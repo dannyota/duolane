@@ -40,10 +40,12 @@ duolane intercept setup --desktop
 duolane intercept status
 ```
 
-New Code sessions then list the Codex models in the model menu. Desktop chat and
-Cowork run elsewhere and keep using Claude. While these settings are in place,
-Code sessions fail when the proxy is not running; `duolane intercept cleanup`
-removes them.
+Desktop's model menu lists only Claude models. To switch a Code session to
+Codex, type the model with its `[1m]` hint alone in the prompt, for example
+`/model sol[1m]`, then send your message; a bare `/model sol` is refused by
+Desktop. Desktop chat and Cowork run elsewhere and keep using Claude. While
+these settings are in place, Code sessions fail when the proxy is not running;
+`duolane intercept cleanup` removes them.
 
 ## Gateway
 

@@ -21,7 +21,7 @@ use super::{PROXY_USER, lock};
 const ENV: &str = "env";
 const SETTINGS_FILE: &str = "settings.json";
 const DEFAULT_INDENT: &[u8] = b"  ";
-const DESKTOP_RESTART: &str = "Quit Claude Desktop fully (Cmd+Q on macOS) and open it again so new Code sessions read the new settings.";
+const DESKTOP_RESTART: &str = "Quit Claude Desktop fully (Cmd+Q on macOS) and open it again, then type `/model sol[1m]` alone in a new Code session to use Codex.";
 const PROJECT_FILES: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
 #[cfg(target_os = "macos")]
 pub(super) const MANAGED_SETTINGS: Option<&str> =

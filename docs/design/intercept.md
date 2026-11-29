@@ -264,9 +264,12 @@ duolane through the user settings file instead:
   settings file. It does not when its own environment already names a CA file,
   so duolane never launches Desktop with one. The proxy variables in the
   settings file win over those Desktop derives from the system proxy.
-- Desktop builds its model menu from the session's `initialize` reply, which
-  carries the `modelPicker` rows, and selects a row with `set_model`. Requests
-  then reach the routes of
+- Desktop starts each session with `--model` set to a Claude model from its own
+  menu, so a `model` key in a settings file has no effect. The menu lists only
+  Desktop's Claude models; it does not show the `modelPicker` rows. Typing
+  `/model sol[1m]` alone in the prompt switches the session: Desktop compares a
+  bare word such as `sol` with its menu and refuses it, but passes a name with
+  the `[1m]` hint to Claude Code. Requests then reach the routes of
   [Requests on the intercepted host](#requests-on-the-intercepted-host)
   unchanged.
 - Desktop chat runs on claude.ai and Cowork runs in a virtual machine with its
@@ -278,11 +281,12 @@ duolane through the user settings file instead:
 Checked on 2026-11-29 with Claude Desktop 6.28899.6 and its bundled Claude Code
 2.1.330, using isolated config directories and a Codex route without a login: a
 session started with Desktop's environment sent its turns through the listener
-after `setup --desktop`; the `initialize` reply listed the Codex rows; and
-`set_model` to `sol[1m]` routed the next turn to Codex. With Desktop's
-`ca-bundle.pem` in `NODE_EXTRA_CA_CERTS`, the same session failed certificate
-verification. A Code session started from the Desktop window was not observed
-end to end.
+after `setup --desktop`, and `set_model` or `/model` with `sol[1m]` routed the
+next turn to Codex. With Desktop's `ca-bundle.pem` in `NODE_EXTRA_CA_CERTS`, the
+same session failed certificate verification. Then, against the owner's install,
+a Code session started from the Desktop window answered on a Claude model
+through the listener, and after `/model sol[1m]` its turns went to the Codex
+route and were answered.
 
 ## Security rules
 
