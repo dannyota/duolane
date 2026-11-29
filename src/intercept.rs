@@ -12,12 +12,14 @@ mod picker;
 mod relay;
 mod renewal;
 mod settings;
+mod status;
 mod tunnel;
 mod wrapper;
 
 pub use listener::InterceptListener;
 pub use renewal::renew;
 pub use settings::{cleanup, setup};
+pub use status::status;
 pub use wrapper::run as run_claude;
 
 const PROXY_USER: &str = "duolane";

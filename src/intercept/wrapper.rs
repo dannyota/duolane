@@ -100,29 +100,53 @@ pub(super) fn same_file(value: &str, expected: &Path) -> bool {
     }
 }
 
+pub(super) struct Ready {
+    pub(super) install: Install,
+    pub(super) due: Due,
+    authorities: Vec<CertificateDer<'static>>,
+    leaf: CertificateDer<'static>,
+}
+
+impl Ready {
+    pub(super) fn load() -> anyhow::Result<Self> {
+        let dir = super::intercept_dir();
+        let required = |name: &str| {
+            files::read(&dir.join(name))?.ok_or_else(|| {
+                anyhow::anyhow!("{name} is missing in {}; {START_FIRST}", dir.display())
+            })
+        };
+        let ca = required(CA_FILE)?;
+        let leaf = required(LEAF_FILE)?;
+        let password = String::from_utf8(required(PASSWORD_FILE)?)
+            .map(|text| text.trim().to_string())
+            .ok()
+            .filter(|text| files::valid_password(text))
+            .ok_or_else(|| anyhow::anyhow!("{PASSWORD_FILE} is not valid; {START_FIRST}"))?;
+        let leaf = CertificateDer::from_pem_slice(&leaf)?.into_owned();
+        let authorities = certs::authorities(&ca);
+        Ok(Self {
+            due: renewal::due(&authorities, &leaf, OffsetDateTime::now_utc()),
+            install: Install::new(password)?,
+            authorities,
+            leaf,
+        })
+    }
+
+    pub(super) fn check_listener(&self) -> anyhow::Result<()> {
+        check_listener(&self.install, &self.authorities, &self.leaf)
+    }
+}
+
 pub fn run(arguments: Vec<OsString>, expected: Option<(&str, Option<&str>)>) -> anyhow::Result<()> {
-    let dir = super::intercept_dir();
-    let required = |name: &str| {
-        files::read(&dir.join(name))?
-            .ok_or_else(|| anyhow::anyhow!("{name} is missing in {}; {START_FIRST}", dir.display()))
-    };
-    let ca = required(CA_FILE)?;
-    let leaf = required(LEAF_FILE)?;
-    let password = String::from_utf8(required(PASSWORD_FILE)?)
-        .map(|text| text.trim().to_string())
-        .ok()
-        .filter(|text| files::valid_password(text))
-        .ok_or_else(|| anyhow::anyhow!("{PASSWORD_FILE} is not valid; {START_FIRST}"))?;
-    let leaf = CertificateDer::from_pem_slice(&leaf)?;
-    let authorities = certs::authorities(&ca);
-    match renewal::due(&authorities, &leaf, OffsetDateTime::now_utc()) {
+    let ready = Ready::load()?;
+    match ready.due {
         Due::Expired => anyhow::bail!(renewal::EXPIRED),
         Due::Soon => eprintln!("warning: {}", renewal::SOON),
         Due::Fine => {}
     }
-    let install = Install::new(password)?;
-    check_environment(&install)?;
-    check_listener(&install, &authorities, &leaf)?;
+    check_environment(&ready.install)?;
+    ready.check_listener()?;
+    let install = ready.install;
     let profile = crate::claude_accounts::prepare_launch(&arguments, expected)?;
     let command = child_command(
         &arguments,

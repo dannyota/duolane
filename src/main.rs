@@ -145,7 +145,12 @@ enum AgentsCommand {
 #[derive(Debug, Subcommand)]
 enum InterceptCommand {
     #[command(about = "Write the intercept proxy settings to the Claude Code user settings")]
-    Setup,
+    Setup {
+        #[arg(long, help = "Write them to the settings file Claude Desktop reads")]
+        desktop: bool,
+    },
+    #[command(about = "Check the intercept files, listener, settings, and Claude Desktop")]
+    Status,
     #[command(about = "Remove the intercept proxy settings and files")]
     Cleanup,
     #[command(about = "Replace the intercept certificate while the intercept proxy is stopped")]
@@ -436,7 +441,8 @@ fn main() -> Result<()> {
             AgentsCommand::Remove => duolane::agents::remove(),
         },
         Commands::Intercept { command } => match command {
-            InterceptCommand::Setup => duolane::intercept::setup(),
+            InterceptCommand::Setup { desktop } => duolane::intercept::setup(desktop),
+            InterceptCommand::Status => duolane::intercept::status(),
             InterceptCommand::Cleanup => duolane::intercept::cleanup(),
             InterceptCommand::Renew => duolane::intercept::renew(),
         },

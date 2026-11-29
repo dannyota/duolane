@@ -44,8 +44,8 @@ each family. Pin a full model ID when you need a specific version.
 
 This launch keeps Claude Code using its first-party API hostname, so Remote
 Control can stay on. The wrapper does not install a system CA or edit Claude
-Code proxy settings. For gateway mode or background agents, see
-[Connections][connections].
+Code proxy settings. For gateway mode, background agents, or the Code tab of
+Claude Desktop, see [Connections][connections].
 
 ## Everyday commands
 
@@ -54,6 +54,7 @@ Code proxy settings. For gateway mode or background agents, see
 | `duolane models`                 | Discover model IDs and aliases                          |
 | `duolane monitor`                | Attach a dashboard to the running proxy                 |
 | `duolane agents setup`           | Install opt-in Claude Code subagents for Codex families |
+| `duolane intercept status`       | Check the intercept proxy, settings, and Claude Desktop |
 | `duolane accounts list`          | Show Claude profiles and which one is selected          |
 | `duolane accounts use [name]`    | Pick which Claude login the next `duolane claude` uses  |
 | `duolane accounts remove <name>` | Sign out of a named Claude profile and delete it        |

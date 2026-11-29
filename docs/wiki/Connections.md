@@ -3,6 +3,7 @@
 | Mode      | Use it for                                                       | Start Claude Code                                  |
 | --------- | ---------------------------------------------------------------- | -------------------------------------------------- |
 | Intercept | Local Claude Code with Remote Control and the Codex model picker | `duolane claude`                                   |
+| Desktop   | The Code tab of Claude Desktop                                   | `duolane intercept setup --desktop`, then reopen   |
 | Gateway   | Clients that support a custom Anthropic base URL                 | `ANTHROPIC_BASE_URL=http://127.0.0.1:18765 claude` |
 
 ## Intercept
@@ -26,6 +27,23 @@ duolane intercept setup
 The proxy must stay running for those sessions. To restore the previous setup,
 run `duolane intercept cleanup`. To replace an expiring certificate, stop the
 proxy, run `duolane intercept renew`, then restart the proxy and Claude Code.
+
+## Claude Desktop
+
+The Code tab of Claude Desktop runs its own bundled Claude Code, which reads
+`~/.claude/settings.json`. Write the intercept settings there, then quit Claude
+Desktop fully (Cmd+Q on macOS) and open it again:
+
+```bash
+duolane serve --intercept
+duolane intercept setup --desktop
+duolane intercept status
+```
+
+New Code sessions then list the Codex models in the model menu. Desktop chat and
+Cowork run elsewhere and keep using Claude. While these settings are in place,
+Code sessions fail when the proxy is not running; `duolane intercept cleanup`
+removes them.
 
 ## Gateway
 

@@ -846,3 +846,79 @@ async fn claude_accounts_switch_launches_the_selected_profile_with_session_argum
         assert!(output(reset).await.status.success());
     }
 }
+
+#[test]
+fn setup_desktop_writes_the_home_settings_and_ignores_the_shell_and_project() {
+    let sandbox = Sandbox::new(None);
+    let project = sandbox.path("project/.claude");
+    std::fs::create_dir_all(&project).unwrap();
+    let conflict = json!({"env": {"HTTPS_PROXY": "http://proxy.example:3128"}});
+    std::fs::write(project.join("settings.json"), conflict.to_string()).unwrap();
+    let written = sandbox
+        .command(SETUP_PORT)
+        .args(["intercept", "setup", "--desktop"])
+        .env("HTTPS_PROXY", "http://proxy.example:3128")
+        .output()
+        .unwrap();
+    assert!(written.status.success());
+    let stdout = text(&written.stdout);
+    assert!(stdout.contains("Quit Claude Desktop"));
+    assert!(!stdout.contains(&sandbox.password()));
+    assert!(!sandbox.settings().exists());
+    let desktop = sandbox.path("home/.claude/settings.json");
+    let document: Value = serde_json::from_slice(&std::fs::read(&desktop).unwrap()).unwrap();
+    for name in VARIABLES {
+        assert!(document["env"][name].is_string(), "{name}");
+    }
+    let proxy = format!(
+        "http://duolane:{}@127.0.0.1:{SETUP_PORT}",
+        sandbox.password()
+    );
+    assert!(document["env"]["HTTPS_PROXY"] == proxy.as_str());
+
+    let refused = sandbox.run(&["intercept", "setup"]);
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("run `duolane intercept cleanup`"));
+
+    let cleaned = sandbox.run(&["intercept", "cleanup"]);
+    assert!(cleaned.status.success());
+    let document: Value = serde_json::from_slice(&std::fs::read(&desktop).unwrap()).unwrap();
+    assert!(document.get("env").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reports_the_listener_and_settings_without_printing_the_password() {
+    let (port, password) = listen().await;
+    let sandbox = Sandbox::new(hermetic_config());
+    let status = |port| {
+        let mut command = sandbox.command(port);
+        command.args(["intercept", "status"]);
+        output(command)
+    };
+    let missing = status(port).await;
+    assert!(!missing.status.success());
+    let stdout = text(&missing.stdout);
+    assert!(stdout.contains("ok       listener: 127.0.0.1:"));
+    assert!(stdout.contains("no Claude Code settings file holds the intercept proxy"));
+
+    let mut command = sandbox.command(port);
+    command.args(["intercept", "setup", "--desktop"]);
+    assert!(output(command).await.status.success());
+    let ready = status(port).await;
+    let stdout = text(&ready.stdout);
+    assert!(ready.status.success());
+    assert!(stdout.contains("routes Claude Code through the intercept proxy"));
+    assert!(!stdout.contains(&password));
+
+    let desktop = sandbox.path("home/.claude/settings.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&desktop).unwrap()).unwrap();
+    document["env"]["HTTPS_PROXY"] = json!("http://proxy.example:3128");
+    std::fs::write(&desktop, document.to_string()).unwrap();
+    let down = status(free_port()).await;
+    assert!(!down.status.success());
+    let stdout = text(&down.stdout);
+    assert!(stdout.contains("problem  listener:"));
+    assert!(stdout.contains("lacks or differs in HTTPS_PROXY"));
+    assert!(!stdout.contains(&password));
+    assert!(!text(&down.stderr).contains(&password));
+}

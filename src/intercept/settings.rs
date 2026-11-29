@@ -21,6 +21,7 @@ use super::{PROXY_USER, lock};
 const ENV: &str = "env";
 const SETTINGS_FILE: &str = "settings.json";
 const DEFAULT_INDENT: &[u8] = b"  ";
+const DESKTOP_RESTART: &str = "Quit Claude Desktop fully (Cmd+Q on macOS) and open it again so new Code sessions read the new settings.";
 const PROJECT_FILES: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
 #[cfg(target_os = "macos")]
 pub(super) const MANAGED_SETTINGS: Option<&str> =
@@ -233,6 +234,39 @@ pub(super) fn settings_path() -> anyhow::Result<PathBuf> {
     Ok(crate::paths::claude_config_dir()?.join(SETTINGS_FILE))
 }
 
+pub(super) fn desktop_settings_path() -> anyhow::Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("cannot find the home directory"))?;
+    Ok(std::path::absolute(
+        PathBuf::from(home).join(".claude").join(SETTINGS_FILE),
+    )?)
+}
+
+pub(super) fn differing(path: &Path, install: &Install) -> anyhow::Result<Vec<&'static str>> {
+    let document = Document::parse(read_settings(path)?.as_deref(), path)?;
+    let mut wanted = install.fixed();
+    wanted.extend(NO_PROXY.map(|name| (name, LOOPBACK_NO_PROXY.to_string())));
+    let mut names: Vec<&'static str> = wanted
+        .into_iter()
+        .filter(|(name, value)| {
+            document.get(name).is_none_or(|existing| {
+                if *name == CA_VARIABLE {
+                    !same_file(&existing, Path::new(value))
+                } else {
+                    existing != *value
+                }
+            })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    if document.top(PICKER).is_none() && picker::lineup().is_some() {
+        names.push(PICKER);
+    }
+    Ok(names)
+}
+
 fn read_settings(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -278,27 +312,32 @@ struct Place {
     pairs: Vec<(String, String)>,
 }
 
-fn places(user: &Document, user_path: &Path, names: &[&str]) -> anyhow::Result<Vec<Place>> {
-    let shell = names
-        .iter()
-        .chain([&BASE_URL_VARIABLE])
-        .filter_map(|name| variable(name).map(|value| (name.to_string(), value)))
-        .collect();
-    let mut places = vec![
-        Place {
+fn places(
+    user: &Document,
+    user_path: &Path,
+    names: &[&str],
+    desktop: bool,
+) -> anyhow::Result<Vec<Place>> {
+    let mut places = Vec::new();
+    let mut others = Vec::new();
+    if !desktop {
+        let shell = names
+            .iter()
+            .chain([&BASE_URL_VARIABLE])
+            .filter_map(|name| variable(name).map(|value| (name.to_string(), value)))
+            .collect();
+        places.push(Place {
             name: "the environment".to_string(),
             pairs: shell,
-        },
-        Place {
-            name: user_path.display().to_string(),
-            pairs: user.pairs(),
-        },
-    ];
-    let current = std::env::current_dir()?;
-    let others = PROJECT_FILES
-        .iter()
-        .map(|file| current.join(file))
-        .chain(MANAGED_SETTINGS.map(PathBuf::from));
+        });
+        let current = std::env::current_dir()?;
+        others.extend(PROJECT_FILES.iter().map(|file| current.join(file)));
+    }
+    places.push(Place {
+        name: user_path.display().to_string(),
+        pairs: user.pairs(),
+    });
+    others.extend(MANAGED_SETTINGS.map(PathBuf::from));
     for path in others {
         match std::fs::read(&path) {
             Ok(bytes) => places.push(Place {
@@ -356,17 +395,22 @@ fn finish(report: &[String], reminders: &[&str]) {
     }
 }
 
-pub fn setup() -> anyhow::Result<()> {
+pub fn setup(desktop: bool) -> anyhow::Result<()> {
     let dir = super::intercept_dir();
     let _lock = lock::acquire(&dir, lock::WAIT)?;
-    let path = settings_path()?;
+    let path = if desktop {
+        desktop_settings_path()?
+    } else {
+        settings_path()?
+    };
     let previous = manifest::load(&dir).ok().flatten();
     if let Some(previous) = &previous
         && previous.settings_file != path
     {
         anyhow::bail!(
-            "refusing setup: {MANIFEST_FILE} records intercept settings in {}; run `duolane intercept cleanup` with the same CLAUDE_CONFIG_DIR first",
-            previous.settings_file.display()
+            "refusing setup: {MANIFEST_FILE} records intercept settings in {}, not {}; run `duolane intercept cleanup` with the same CLAUDE_CONFIG_DIR first",
+            previous.settings_file.display(),
+            path.display()
         );
     }
     let before = manifest::file_entries(&dir)?;
@@ -400,7 +444,7 @@ pub fn setup() -> anyhow::Result<()> {
         }
     }
     let names: Vec<&str> = wanted.iter().map(|(name, _)| *name).collect();
-    check_conflicts(&wanted, &places(&document, &path, &names)?)?;
+    check_conflicts(&wanted, &places(&document, &path, &names, desktop)?)?;
     let mut settings = Vec::new();
     let mut changed = false;
     for (name, value) in &wanted {
@@ -426,7 +470,11 @@ pub fn setup() -> anyhow::Result<()> {
         report.push(format!("wrote {MANIFEST_FILE}"));
     }
     let mut reminders = vec![
-        "Restart running Claude Code sessions so they read the new settings.",
+        if desktop {
+            DESKTOP_RESTART
+        } else {
+            "Restart running Claude Code sessions so they read the new settings."
+        },
         "Run `duolane serve --intercept` and keep it running: every Claude Code session now goes through it.",
     ];
     if loaded.replaced {

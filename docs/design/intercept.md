@@ -239,6 +239,51 @@ renew, or delete the intercept files.
   fails and names that file.
 - Neither command needs `sudo`. Both print what they changed.
 
+## Claude Desktop
+
+The Code tab of Claude Desktop runs a Claude Code build bundled with the app,
+not the `claude` on the path, so `duolane claude` cannot reach it. It reaches
+duolane through the user settings file instead:
+
+- `duolane intercept setup --desktop` writes the [setup](#setup-and-cleanup)
+  settings and lineup to `~/.claude/settings.json`, the file Desktop sessions
+  read when the login shell does not export `CLAUDE_CONFIG_DIR`, whatever the
+  current shell sets. It skips the conflict checks for the shell environment and
+  for project files in the current directory, because Desktop sees neither. It
+  still checks the user and managed settings files, and refuses while the
+  manifest records another settings file.
+- `duolane intercept status` reports, without changing anything, whether the
+  intercept files exist, how long the certificate lasts, whether the listener
+  presents duolane's leaf, and whether the settings file in the manifest holds
+  every value setup writes. On macOS it also finds `Claude.app`, lists the
+  bundled Claude Code versions, and checks the Desktop settings file when that
+  differs from the manifest. It names variables, never their values, and exits
+  with an error when a check fails.
+- Desktop starts each Code session with `NODE_USE_SYSTEM_CA=1` and without
+  `NODE_EXTRA_CA_CERTS`, so the bundled Claude Code takes the CA path from the
+  settings file. It does not when its own environment already names a CA file,
+  so duolane never launches Desktop with one. The proxy variables in the
+  settings file win over those Desktop derives from the system proxy.
+- Desktop builds its model menu from the session's `initialize` reply, which
+  carries the `modelPicker` rows, and selects a row with `set_model`. Requests
+  then reach the routes of
+  [Requests on the intercepted host](#requests-on-the-intercepted-host)
+  unchanged.
+- Desktop chat runs on claude.ai and Cowork runs in a virtual machine with its
+  own network; neither reaches the listener.
+- Desktop's own `egressProxyUrl` setting drops the proxy credentials, and its CA
+  bundle comes from the system trust store, so neither can carry the proxy
+  password or a per-process CA.
+
+Checked on 2026-11-29 with Claude Desktop 6.28899.6 and its bundled Claude Code
+2.1.330, using isolated config directories and a Codex route without a login: a
+session started with Desktop's environment sent its turns through the listener
+after `setup --desktop`; the `initialize` reply listed the Codex rows; and
+`set_model` to `sol[1m]` routed the next turn to Codex. With Desktop's
+`ca-bundle.pem` in `NODE_EXTRA_CA_CERTS`, the same session failed certificate
+verification. A Code session started from the Desktop window was not observed
+end to end.
+
 ## Security rules
 
 1. The proxy listener binds to loopback only.
