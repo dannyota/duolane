@@ -40,6 +40,9 @@ struct Cli {
 enum Commands {
     #[command(about = "Print version information")]
     Version,
+    #[cfg(unix)]
+    #[command(about = "Run and use the Antigravity bridge")]
+    Agy(duolane::agy::Args),
     #[command(about = "Start the proxy server and monitor")]
     Serve {
         #[arg(long)]
@@ -217,6 +220,8 @@ fn main() -> Result<()> {
     });
 
     match commands {
+        #[cfg(unix)]
+        Commands::Agy(args) => duolane::agy::run(args),
         Commands::Version => {
             println!("duolane {}", VERSION);
             Ok(())

@@ -3,6 +3,8 @@
 mod hermetic;
 
 pub mod agents;
+#[cfg(unix)]
+pub mod agy;
 pub mod anthropic;
 pub mod auth;
 pub mod claude_accounts;

@@ -59,3 +59,16 @@ fn monitor_token_travels_only_to_loopback_or_https() {
 fn listen_url_brackets_ipv6_addresses() {
     assert_eq!(listen_url("::1", 18765), "http://[::1]:18765");
 }
+
+#[cfg(unix)]
+#[test]
+fn agy_commands_and_workspace_parse() {
+    for args in [
+        vec!["duolane", "agy", "serve"],
+        vec!["duolane", "agy", "--workspace", "/w", "mcp"],
+        vec!["duolane", "agy", "list", "--workspace", "/w"],
+    ] {
+        assert!(Cli::try_parse_from(args).is_ok());
+    }
+    assert!(Cli::try_parse_from(["duolane", "serve", "--agy"]).is_err());
+}

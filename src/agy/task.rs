@@ -1,0 +1,180 @@
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use std::{collections::VecDeque, sync::Mutex};
+use tokio::{
+    sync::{oneshot, watch},
+    time::Instant,
+};
+use uuid::Uuid;
+
+const EVENT_LIMIT: usize = 256 * 1024;
+
+pub(super) struct Permission {
+    pub(super) id: Uuid,
+    pub(super) details: String,
+    pub(super) sender: oneshot::Sender<bool>,
+}
+pub(super) struct TaskState {
+    pub(super) status: String,
+    pub(super) events: VecDeque<(u64, Value, usize)>,
+    pub(super) bytes: usize,
+    pub(super) first_cursor: u64,
+    pub(super) next_cursor: u64,
+    pub(super) stop_reason: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) permission: Option<Permission>,
+}
+
+pub(super) struct Task {
+    pub(super) session_id: String,
+    pub(super) interactive: bool,
+    pub(super) cancel: watch::Sender<Option<Instant>>,
+    pub(super) state: Mutex<TaskState>,
+}
+impl Task {
+    pub(super) fn new(session_id: String, interactive: bool) -> Self {
+        let (cancel, _) = watch::channel(None);
+        Self {
+            session_id,
+            interactive,
+            cancel,
+            state: Mutex::new(TaskState {
+                status: "running".into(),
+                events: VecDeque::new(),
+                bytes: 0,
+                first_cursor: 0,
+                next_cursor: 0,
+                stop_reason: None,
+                model: None,
+                error: None,
+                permission: None,
+            }),
+        }
+    }
+    pub(super) fn cancel_receiver(&self) -> watch::Receiver<Option<Instant>> {
+        self.cancel.subscribe()
+    }
+    pub(super) fn append_event(&self, kind: &str, fields: Value) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut event = serde_json::Map::new();
+        event.insert("kind".into(), json!(kind));
+        if let Some(fields) = fields.as_object() {
+            for key in match kind {
+                "agent_message_chunk" => &["text"][..],
+                "tool_call" | "tool_call_update" => &["title", "status", "tool_call_id"][..],
+                _ => &[][..],
+            } {
+                if let Some(Value::String(value)) = fields.get(*key)
+                    && value.len() <= EVENT_LIMIT / 2
+                {
+                    event.insert((*key).into(), json!(value));
+                }
+            }
+        }
+        let cursor = state.next_cursor;
+        state.next_cursor = state.next_cursor.saturating_add(1);
+        event.insert("cursor".into(), json!(cursor));
+        let event = Value::Object(event);
+        let size = serde_json::to_vec(&event).map_or(EVENT_LIMIT + 1, |v| v.len());
+        if size > EVENT_LIMIT {
+            state.first_cursor = state.next_cursor;
+            state.events.clear();
+            state.bytes = 0;
+            return;
+        }
+        while state.bytes.saturating_add(size) > EVENT_LIMIT {
+            if let Some((old, _, n)) = state.events.pop_front() {
+                state.bytes -= n;
+                state.first_cursor = old.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        state.bytes += size;
+        state.events.push_back((cursor, event, size));
+    }
+    pub(super) fn open_permission(
+        &self,
+        details: String,
+    ) -> Option<(Uuid, oneshot::Receiver<bool>)> {
+        if !self.interactive
+            || self.cancel.borrow().is_some()
+            || details.is_empty()
+            || details.chars().count() > 512
+        {
+            return None;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.permission.is_some() || state.status != "running" || self.cancel.borrow().is_some()
+        {
+            return None;
+        }
+        let id = Uuid::new_v4();
+        let (sender, receiver) = oneshot::channel();
+        state.permission = Some(Permission {
+            id,
+            details,
+            sender,
+        });
+        Some((id, receiver))
+    }
+    pub(super) fn clear_permission(&self, id: Uuid) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.permission.as_ref().is_some_and(|p| p.id == id) {
+            state.permission = None;
+        }
+    }
+    pub(super) fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancel.borrow().is_some() || !state.permission.as_ref().is_some_and(|p| p.id == id)
+        {
+            return false;
+        }
+        state
+            .permission
+            .take()
+            .is_some_and(|p| p.sender.send(allow).is_ok())
+    }
+    pub(super) fn cancel(&self) {
+        self.cancel.send_if_modified(|at| {
+            if at.is_some() {
+                return false;
+            }
+            *at = Some(Instant::now());
+            true
+        });
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .permission = None;
+    }
+    pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.status = status.into();
+        state.stop_reason = reason;
+        state.error = error;
+        state.permission = None;
+    }
+    pub(super) fn status(&self, id: &str, cursor: Option<u64>) -> Result<Value> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cursor = cursor.unwrap_or(0);
+        if cursor > state.next_cursor {
+            bail!("invalid cursor");
+        }
+        let events: Vec<_> = state
+            .events
+            .iter()
+            .filter(|(n, _, _)| *n >= cursor)
+            .map(|(_, e, _)| e.clone())
+            .collect();
+        let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
+        if let Some(reason) = &state.stop_reason {
+            value["stop_reason"] = json!(reason);
+        }
+        if let Some(error) = &state.error {
+            value["error"] = json!(error);
+        }
+        Ok(value)
+    }
+}

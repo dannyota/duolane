@@ -68,6 +68,14 @@ Rejections use the Anthropic error shape and never echo request values:
 | Missing or wrong token                         | 401    |
 | Wrong content type                             | 415    |
 
+## Antigravity collaboration
+
+Each opt-in [Antigravity socket](antigravity.md) is local to the OS account and
+serves one workspace. A bridge bounds its processes, messages, and retained
+events. Permission decisions come only from the terminal of the process that
+runs the bridge. Antigravity manages its own login, tool rules, and terminal
+sandbox.
+
 ## Credentials
 
 - The Claude login passes through in transit and is never stored or logged.

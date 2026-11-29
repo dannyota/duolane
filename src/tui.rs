@@ -1,6 +1,10 @@
 mod account_details;
 mod accounts;
 mod actions;
+#[cfg(unix)]
+mod agy;
+#[cfg(unix)]
+mod agy_bridge;
 mod cells;
 mod chrome;
 mod detail;
@@ -110,6 +114,15 @@ pub fn run_monitor(
         || SnapshotUpdate::Live(handle.snapshot().into()),
         UiSession::from(config),
     )
+}
+
+#[cfg(unix)]
+pub fn run_agy_bridge(
+    hub: crate::agy::Hub,
+    workspace: &std::path::Path,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<(), anyhow::Error> {
+    agy_bridge::run(hub, workspace, stop)
 }
 
 pub fn run_attached_monitor(
