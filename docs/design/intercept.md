@@ -269,8 +269,9 @@ duolane through the user settings file instead:
   Desktop's Claude models; it does not show the `modelPicker` rows. Typing
   `/model sol[1m]` alone in the prompt switches the session: Desktop compares a
   bare word such as `sol` with its menu and refuses it, but passes a name with
-  the `[1m]` hint to Claude Code. Requests then reach the routes of
-  [Requests on the intercepted host](#requests-on-the-intercepted-host)
+  the `[1m]` hint to Claude Code. The menu then lists the session's model as
+  "Unsupported model" beside the Claude models. Requests then reach the routes
+  of [Requests on the intercepted host](#requests-on-the-intercepted-host)
   unchanged.
 - Desktop chat runs on claude.ai and Cowork runs in a virtual machine with its
   own network; neither reaches the listener.
