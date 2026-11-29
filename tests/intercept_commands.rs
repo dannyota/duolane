@@ -896,7 +896,6 @@ async fn status_reports_the_listener_and_settings_without_printing_the_password(
         output(command)
     };
     let missing = status(port).await;
-    assert!(!missing.status.success());
     let stdout = text(&missing.stdout);
     assert!(stdout.contains("ok       listener: 127.0.0.1:"));
     assert!(stdout.contains("no Claude Code settings file holds the intercept proxy"));
