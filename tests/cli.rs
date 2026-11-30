@@ -371,7 +371,8 @@ fn claude_accounts_named_login_without_stdin() {
             .join("claude-accounts/backup/.duolane-ready")
             .exists()
     );
-    assert!(!run("default").status.success());
+    assert!(run("default").status.success());
+    assert!(!config.join("claude-accounts/default").exists());
     assert!(!run("Bad!").status.success());
 }
 

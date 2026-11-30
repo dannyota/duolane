@@ -12,6 +12,9 @@ mod local {
             .identities
             .insert("backup".into(), "captured".into());
         accounts
+            .identities
+            .insert("default".into(), "default".into());
+        accounts
     }
 
     fn show(accounts: &mut Accounts) -> String {
@@ -122,14 +125,25 @@ mod local {
     fn actions_refuse_default_the_saved_profile_and_an_overridden_selection() {
         let mut accounts = accounts();
         accounts.focus = 0;
-        for key in ['l', 'd'] {
-            accounts.action_key(key);
-            assert!(!accounts.confirming());
-            assert_eq!(
-                accounts.controls.message().as_deref(),
-                Some("default is managed by Claude Code")
-            );
-        }
+        accounts.action_key('d');
+        assert!(!accounts.confirming());
+        assert_eq!(
+            accounts.controls.message().as_deref(),
+            Some("default is managed by Claude Code")
+        );
+        accounts.action_key('l');
+        assert!(accounts.confirming());
+        assert_eq!(
+            accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "default".into(),
+            ])
+        );
+        accounts.controls.cancel();
         accounts.focus = 2;
         accounts.action_key('s');
         assert!(!accounts.confirming());

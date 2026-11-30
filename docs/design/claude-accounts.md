@@ -16,6 +16,13 @@ switches a running process or falls back on a quota error. Codex is unchanged.
   it prints the account that signed in and warns when another profile holds the
   same account, because the browser signs in whichever claude.ai account is
   already open.
+- `duolane accounts login default` signs the default login in again when it has
+  expired or been signed out. It runs the same `claude auth login` without
+  setting `CLAUDE_CONFIG_DIR`, so it targets the login plain `claude` uses in
+  that environment, the one the `default` row of `list` reports. It creates no
+  profile directory and takes the lock `.profile-default.lock` beside the
+  profiles, inherited by the login child as for a named profile. It accepts
+  `--expect default` and refuses any other identity and `--expect-absent`.
 - `duolane accounts use [name]` accepts `default` or a registered profile name,
   or offers them in a menu. On a terminal the menu shows each profile's account
   and moves with the arrow keys; Esc leaves the selection unchanged. Without a

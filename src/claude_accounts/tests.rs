@@ -184,6 +184,99 @@ fn claude_accounts_login_unlocks_after_descendant_survives() {
 }
 #[test]
 #[ignore]
+fn claude_accounts_default_login_probe() {
+    unsafe {
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
+    }
+    let expected = std::env::var("EXPECTED_IDENTITY").ok();
+    let absent = std::env::var_os("EXPECT_ABSENT").is_some();
+    let result = login(Some("default".into()), expected, absent);
+    match std::env::var("EXPECTED").unwrap().as_str() {
+        "ok" => assert_eq!(result.ok().as_deref(), Some("default")),
+        reason => assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            Some(reason)
+        ),
+    }
+}
+#[test]
+fn claude_accounts_default_login_runs_claude_without_a_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let fake = bin.join("claude");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s|%s' \"$*\" \"${CLAUDE_CONFIG_DIR-unset}\" > \"$ARGS_FILE\"\nexit \"$EXIT_CODE\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = root.path().join("config");
+    let args_file = root.path().join("args");
+    let run = |expected: &str, extra: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(&args_file);
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", root.path())
+            .env("PATH", &bin)
+            .env("TEST_CONFIG", &config)
+            .env("ARGS_FILE", &args_file)
+            .env("EXIT_CODE", "0")
+            .env("EXPECTED", expected)
+            .envs(extra.iter().copied())
+            .stdin(std::process::Stdio::null())
+            .args([
+                "--exact",
+                "--ignored",
+                "claude_accounts::unix::tests::claude_accounts_default_login_probe",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read_to_string(&args_file).ok()
+    };
+    assert_eq!(
+        run("ok", &[("EXPECTED_IDENTITY", "default")]).as_deref(),
+        Some("auth login --claudeai|unset")
+    );
+    assert_eq!(
+        run("ok", &[("CLAUDE_CONFIG_DIR", "explicit")]).as_deref(),
+        Some("auth login --claudeai|explicit")
+    );
+    assert_eq!(
+        run("Claude login failed", &[("EXIT_CODE", "1")]).as_deref(),
+        Some("auth login --claudeai|unset")
+    );
+    assert_eq!(
+        run(
+            "profile changed or identity unknown; reload and retry",
+            &[("EXPECTED_IDENTITY", "1:2:3:4")]
+        ),
+        None
+    );
+    assert_eq!(
+        run(
+            "profile already exists; reload and retry",
+            &[("EXPECT_ABSENT", "1")]
+        ),
+        None
+    );
+    assert_eq!(
+        run(
+            "authentication override set: ANTHROPIC_API_KEY",
+            &[("ANTHROPIC_API_KEY", "toy")]
+        ),
+        None
+    );
+    let dir = File::open(config.join("claude-accounts")).unwrap();
+    assert!(store::lock(&dir, ".profile-default.lock", false).is_ok());
+    assert!(!config.join("claude-accounts/default").exists());
+}
+#[test]
+#[ignore]
 fn claude_accounts_launch_probe() {
     unsafe {
         std::env::set_var("HOME", std::env::var_os("TEST_HOME").unwrap());

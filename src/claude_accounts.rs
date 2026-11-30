@@ -1,6 +1,8 @@
 #[cfg(unix)]
 mod auth_overrides;
 #[cfg(unix)]
+mod default_login;
+#[cfg(unix)]
 mod identity;
 pub(crate) mod limits;
 #[cfg(unix)]
@@ -36,6 +38,7 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 mod unix {
     use super::{
         auth_overrides::{AUTH_OVERRIDE_PAIR, AUTH_OVERRIDES, reject_auth_overrides},
+        default_login::inherit_login_lock,
         identity::identity,
         limits, picker, roster, store, transcripts, valid_name,
     };
@@ -170,7 +173,7 @@ mod unix {
             cwd: None,
         }))
     }
-    fn selector_dir(create: bool) -> Result<Option<File>> {
+    pub(super) fn selector_dir(create: bool) -> Result<Option<File>> {
         let Some(root) = config_root(create)? else {
             return Ok(None);
         };
@@ -187,22 +190,16 @@ mod unix {
         }
         command
     }
-    fn inherit_login_lock(command: &mut Command, lock: &File) -> Result<()> {
-        use std::os::unix::process::CommandExt;
-        let fd = rustix::io::fcntl_dupfd_cloexec(lock, 3)?;
-        unsafe {
-            command.pre_exec(move || {
-                rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty()).map_err(Into::into)
-            });
-        }
-        Ok(())
-    }
     pub fn login(name: Option<String>, expected: Option<String>, absent: bool) -> Result<String> {
         reject_auth_overrides()?;
         let name = match name {
             Some(name) => name,
             None => input("Profile name (lowercase letters, digits, - or _): ")?,
         };
+        if name == "default" {
+            super::default_login::login(expected.as_deref(), absent)?;
+            return Ok(name);
+        }
         let profile = profile_expected(&name, true, expected.as_deref(), absent)?
             .context("profile unavailable")?;
         let mut command = Command::new("claude");
