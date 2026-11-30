@@ -5,7 +5,7 @@ mod cli;
 mod hub;
 mod local;
 mod mcp;
-mod permissions;
+pub(crate) mod permissions;
 mod registry;
 mod screen;
 mod session;

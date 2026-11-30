@@ -237,9 +237,22 @@ expired request is rejected. A bridge reviews requests only when its standard
 input and output are the same terminal, the process has no other controlling
 terminal, and the process is in that terminal's foreground process group when
 the screen starts; otherwise it rejects every request. The dialog displays the
-whole project path and the complete bounded action from the current request and
-matching tool updates, escapes control characters, and uses an `allow_once` or
-`reject_once` option offered by Antigravity. An approval is bound to one live
+whole project path and the complete action from the current request and matching
+tool updates, escapes control characters, and uses an `allow_once` or
+`reject_once` option offered by Antigravity. The action is the tool call merged
+with matching tool updates, as compact JSON. It is bounded at 65,536 bytes of
+UTF-8, measured after `args` is left out and before terminal escaping; a larger
+action is rejected, and a smaller one that does not fit the terminal waits for a
+resize, a rejection, or expiry. The bridge keeps tool updates for a bounded
+number of calls in each turn. A call whose cached update was dropped for size or
+evicted can never be approved, because the bridge can no longer show its whole
+action: its request is rejected as `too_large` when the dropped data held input
+and as `missing_details` otherwise. If the bridge can no longer track which
+calls lost data, it rejects every later request in that turn as
+`missing_details`. Antigravity repeats the input as `args` and `rawInput`, so
+`args` is left out only when it equals `rawInput`, and the dialog then shows
+`args: same as rawInput` so the omission is visible. The code is bound to the
+full tool call, not to the shortened display. An approval is bound to one live
 task and permission request. An approval requires typing a code that the screen
 shows with the request (owner, 2026-12-01): four characters drawn at random from
 an alphabet without look-alike characters, then `Enter`. Input typed before a
@@ -258,6 +271,19 @@ bracketed paste; a paste the terminal marks is ignored and clears what was
 typed. Rejecting is always immediate. The socket, MCP, and the proxy monitor
 cannot approve. Missing details, unavailable review, or expiry reject the
 request. In both modes DuoLane rejects requests to bypass the terminal sandbox.
+
+Each permission request for the session of a running turn, including during its
+cancellation grace, adds exactly one `permission_resolved` event to that task.
+The event has an `outcome` of `allowed`, `rejected`, or `cancelled` and a
+`reason`. The reason is `user` when the person decided, `automatic` when bypass
+mode allowed the request, and otherwise the first check that failed, in this
+order: `review_turn`, `unknown_tool`, `invalid_options`, `no_allow_option`,
+`missing_details`, `sandbox_bypass`, `too_large`, `no_reject_option`, `busy`,
+`review_unavailable`. A request that was waiting ends with `user`, `expired`,
+`cancelled`, or `action_changed` when a tool update changed it. Requests outside
+a turn or for another session are cancelled without a task event. The bridge
+screen, `status`, and `send --wait` show outcome and reason, so a rejection is
+never silent; the code, typed input, and action stay in the dialog.
 
 In both modes DuoLane does not advertise ACP filesystem or terminal
 capabilities. Antigravity runs its tools under its settings and terminal

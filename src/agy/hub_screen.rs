@@ -143,7 +143,7 @@ impl Hub {
             }
             let last_event = if s.ended.is_none() {
                 s.events.back().map(|(_, event, _, received)| {
-                    let event = ["kind", "title", "status", "text"]
+                    let event = ["kind", "title", "status", "text", "outcome", "reason"]
                         .into_iter()
                         .filter_map(|key| {
                             event.get(key).map(|value| (key.to_owned(), value.clone()))

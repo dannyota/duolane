@@ -56,7 +56,9 @@ has a symbol and a word, so no state depends on color alone.
   selection background, and its secondary text is brightened to keep contrast.
 - Live drawer: the newest events of the selected task. It always follows new
   events; scrolling happens only in task details. `l` toggles it, and it is on
-  by default when the terminal has at least 30 rows.
+  by default when the terminal has at least 30 rows. A resolved permission shows
+  its outcome and reason in words, such as
+  `permission · rejected · too large to review`, in red when rejected.
 - Footer: the keys for the current view.
 
 The selection, the details view, and any prompt are bound to a task ID, not to a

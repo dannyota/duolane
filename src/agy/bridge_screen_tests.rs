@@ -24,9 +24,9 @@ fn review_remains_unavailable_until_terminal_is_confirmed() {
         .unwrap();
     let task = hub.new_task("session".into());
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
-    assert!(task.open_permission("action".into(), deadline).is_none());
+    assert!(task.open_permission("action".into(), deadline).is_err());
     bridge.set_interactive(true);
-    assert!(task.open_permission("action".into(), deadline).is_some());
+    assert!(task.open_permission("action".into(), deadline).is_ok());
 }
 
 #[test]

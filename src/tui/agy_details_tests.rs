@@ -450,3 +450,38 @@ fn follows_scrolls_wraps_and_merges_tool_updates() {
         .unwrap();
     assert!(text(&terminal).contains("no longer retained"));
 }
+
+#[test]
+fn permission_resolution_in_details_shows_reason_in_red_and_old_events_fall_back() {
+    let now = Instant::now();
+    let screen = test_screen(
+        vec![
+            ScreenEvent {
+                received: now,
+                event: serde_json::json!({"kind":"permission_resolved", "outcome":"rejected", "reason":"too_large"}),
+            },
+            ScreenEvent {
+                received: now,
+                event: serde_json::json!({"kind":"permission_resolved"}),
+            },
+        ],
+        "running",
+    );
+    let mut state = Details::new(screen.tasks[0].id);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|f| render(f, &screen, &mut state, None))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows = rendered(&terminal);
+    let y = rows
+        .iter()
+        .position(|row| row.contains("permission · rejected · too large to review"))
+        .unwrap() as u16;
+    assert_eq!(buffer[(2, y)].fg, RED);
+    assert!(
+        event_lines(&screen, &state, 116)[1]
+            .2
+            .ends_with(" permission")
+    );
+}

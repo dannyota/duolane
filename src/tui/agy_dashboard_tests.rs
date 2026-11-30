@@ -693,3 +693,6 @@ fn ctrl_c_quits_with_help_open_on_tiny_screen() {
         Action::Quit
     );
 }
+
+#[path = "agy_dashboard_permission_tests.rs"]
+mod permission_tests;

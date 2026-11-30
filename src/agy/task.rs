@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 const EVENT_LIMIT: usize = 256 * 1024;
 
+#[cfg(test)]
+thread_local! { static BEFORE_PERMISSION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None); }
+
 #[derive(Default)]
 pub(super) struct PermissionQueue {
     pub(super) generation: u64,
@@ -144,6 +147,7 @@ impl Task {
             for key in match kind {
                 "agent_message_chunk" => &["text"][..],
                 "tool_call" | "tool_call_update" => &["title", "status", "tool_call_id"][..],
+                "permission_resolved" => &["outcome", "reason"][..],
                 _ => &[][..],
             } {
                 if let Some(Value::String(value)) = fields.get(*key)
@@ -181,18 +185,34 @@ impl Task {
         &self,
         details: String,
         deadline: Instant,
-    ) -> Option<(Uuid, oneshot::Receiver<bool>)> {
-        if !self.interactive.load(std::sync::atomic::Ordering::Acquire)
-            || self.cancel.borrow().is_some()
-            || details.is_empty()
-            || details.chars().count() > 512
-        {
-            return None;
+    ) -> std::result::Result<(Uuid, oneshot::Receiver<bool>), super::permissions::Reason> {
+        if details.is_empty() {
+            return Err(super::permissions::Reason::MissingDetails);
         }
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.permission.is_some() || state.status != "running" || self.cancel.borrow().is_some()
+        if serde_json::from_str::<Value>(&details)
+            .ok()
+            .and_then(|action| super::permissions::display_action(&action))
+            .map_or(details.len(), |(display, _)| display.len())
+            > super::permissions::MAX_ACTION_BYTES
         {
-            return None;
+            return Err(super::permissions::Reason::TooLarge);
+        }
+        #[cfg(test)]
+        BEFORE_PERMISSION_LOCK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancel.borrow().is_some() {
+            return Err(super::permissions::Reason::Cancelled);
+        }
+        if state.permission.is_some() {
+            return Err(super::permissions::Reason::Busy);
+        }
+        if !self.interactive.load(std::sync::atomic::Ordering::Acquire) || state.status != "running"
+        {
+            return Err(super::permissions::Reason::ReviewUnavailable);
         }
         let id = Uuid::new_v4();
         let (sender, receiver) = oneshot::channel();
@@ -208,7 +228,7 @@ impl Task {
             deadline: deadline.into_std(),
         });
         state.permission = Some(Permission { id, sender });
-        Some((id, receiver))
+        Ok((id, receiver))
     }
     pub(super) fn clear_permission(&self, id: Uuid) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -326,6 +346,19 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_between_validation_and_lock_rejects_open() {
+        let task = Arc::new(Task::new("session".into(), true));
+        let cancelling = task.clone();
+        BEFORE_PERMISSION_LOCK
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || cancelling.cancel())));
+        assert!(matches!(
+            task.open_permission("action".into(), Instant::now()),
+            Err(super::super::permissions::Reason::Cancelled)
+        ));
+        assert!(task.permissions.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn expired_permission_cannot_be_approved() {
