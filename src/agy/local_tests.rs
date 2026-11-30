@@ -88,13 +88,7 @@ fn hub_keeps_resolved_workspace_after_replacement() {
     fs::rename(&path, root.path().join("old")).unwrap();
     fs::create_dir(&path).unwrap();
     let replacement = Workspace::resolve(&path).unwrap();
-    let hub = Hub::new(
-        PathBuf::from("/unused"),
-        original,
-        File::open(root.path()).unwrap(),
-        false,
-    )
-    .unwrap();
+    let hub = Hub::new(PathBuf::from("/unused"), original, false).unwrap();
     assert_eq!(hub.workspace().2, original_ino);
     assert_ne!(hub.workspace().2, replacement.ino);
 }
@@ -103,12 +97,7 @@ fn hub_keeps_resolved_workspace_after_replacement() {
 async fn frame_requires_matching_workspace_identity() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::resolve(dir.path()).unwrap();
-    let bridge = Bridge::new(
-        PathBuf::from("/unused"),
-        Arc::new(File::open(dir.path()).unwrap()),
-        true,
-        false,
-    );
+    let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     for (path, ino, expected) in [
         (
             workspace.path.join("other"),
@@ -151,12 +140,7 @@ async fn frame_requires_matching_workspace_identity() {
 async fn reserved_connection_serves_cancel_and_rejects_list() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::resolve(dir.path()).unwrap();
-    let bridge = Bridge::new(
-        "/unused".into(),
-        Arc::new(File::open(dir.path()).unwrap()),
-        false,
-        false,
-    );
+    let bridge = Bridge::new("/unused".into(), false, false);
     let guard = lock_socket_dir(dir.path()).unwrap();
     let socket = guard.path.clone();
     let listener = UnixListener::bind(&socket).unwrap();
@@ -201,13 +185,7 @@ async fn reserved_connection_serves_cancel_and_rejects_list() {
 #[tokio::test]
 async fn shutdown_does_not_wait_for_partial_request() {
     use tokio::io::AsyncWriteExt;
-    let dir = tempfile::tempdir().unwrap();
-    let bridge = Bridge::new(
-        PathBuf::from("/unused"),
-        Arc::new(File::open(dir.path()).unwrap()),
-        true,
-        false,
-    );
+    let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     let (mut client, server) = UnixStream::pair().unwrap();
     let mut requests = JoinSet::new();
     requests.spawn(handle(server, bridge.clone(), false));
@@ -227,12 +205,7 @@ async fn concurrent_stop_waits_for_socket_cleanup() {
     let guard = lock_socket_dir(dir.path()).unwrap();
     let path = guard.path.clone();
     let listener = UnixListener::bind(&path).unwrap();
-    let bridge = Bridge::new(
-        PathBuf::from("/unused"),
-        Arc::new(File::open(dir.path()).unwrap()),
-        true,
-        false,
-    );
+    let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     let service = Service::start(bridge, listener, guard);
     assert!(path.exists());
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -255,12 +228,7 @@ async fn socket_pair_accepts_same_owner_peers() {
 async fn reserved_status_rejects_wait_over_limit() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::resolve(dir.path()).unwrap();
-    let bridge = Bridge::new(
-        "/unused".into(),
-        Arc::new(File::open(dir.path()).unwrap()),
-        false,
-        false,
-    );
+    let bridge = Bridge::new("/unused".into(), false, false);
     let created = bridge
         .request(
             &workspace.path,

@@ -3,8 +3,6 @@ pub(super) use super::task::Task;
 mod fs;
 #[path = "hub_screen.rs"]
 mod screen;
-#[cfg(test)]
-use super::registry::{read_records, write_records};
 use super::{
     session::{Connection, Session},
     turn,
@@ -84,39 +82,38 @@ pub struct PendingPermission {
     pub(super) sequence: u64,
 }
 
-struct State {
+pub(super) struct State {
     stopping: bool,
     active: usize,
     sessions: HashMap<String, ()>,
     tasks: HashMap<String, Arc<Task>>,
     order: VecDeque<String>,
-    records: VecDeque<String>,
 }
-struct Inner {
+pub(super) struct Inner {
     program: PathBuf,
-    cwd: PathBuf,
+    pub(super) cwd: PathBuf,
     workspace: std::fs::File,
     workspace_dev: u64,
     workspace_ino: u64,
-    state_dir: Arc<std::fs::File>,
+    pub(super) records: Arc<super::registry::RecordStore>,
     interactive: bool,
     review: bool,
     processes: Arc<AtomicUsize>,
     permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
     children: Arc<super::children::Children>,
-    state: Mutex<State>,
+    pub(super) state: Mutex<State>,
     notify: Notify,
-    registry_lock: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     check_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     spawn_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    loaded: tokio::sync::OnceCell<()>,
-    stopping: watch::Sender<bool>,
+    #[cfg(test)]
+    deadline_ms: AtomicUsize,
+    pub(super) stopping: watch::Sender<bool>,
 }
 #[derive(Clone)]
 pub struct Hub {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 #[path = "reservation.rs"]
 mod reservation;
@@ -140,13 +137,13 @@ impl Hub {
     pub fn new(
         program: PathBuf,
         workspace: super::local::Workspace,
-        state_dir: std::fs::File,
         interactive_permissions: bool,
     ) -> Result<Self> {
+        let records = Arc::new(super::registry::RecordStore::default());
         Self::new_shared(
             program,
             workspace,
-            state_dir,
+            records,
             interactive_permissions,
             true,
             (
@@ -159,7 +156,7 @@ impl Hub {
     pub(super) fn new_shared(
         program: PathBuf,
         workspace: super::local::Workspace,
-        state_dir: std::fs::File,
+        records: Arc<super::registry::RecordStore>,
         interactive_permissions: bool,
         review: bool,
         process_state: (Arc<AtomicUsize>, Arc<super::children::Children>),
@@ -181,7 +178,7 @@ impl Hub {
                 workspace,
                 workspace_dev,
                 workspace_ino,
-                state_dir: Arc::new(state_dir),
+                records,
                 interactive: interactive_permissions,
                 review,
                 processes: process_state.0,
@@ -193,15 +190,14 @@ impl Hub {
                     sessions: HashMap::new(),
                     tasks: HashMap::new(),
                     order: VecDeque::new(),
-                    records: VecDeque::new(),
                 }),
                 notify: Notify::new(),
-                registry_lock: Arc::new(tokio::sync::Mutex::new(())),
                 #[cfg(test)]
                 check_hook: Mutex::new(None),
                 #[cfg(test)]
                 spawn_hook: Mutex::new(None),
-                loaded: tokio::sync::OnceCell::new(),
+                #[cfg(test)]
+                deadline_ms: AtomicUsize::new(30_000),
                 stopping: watch::channel(false).0,
             }),
         })
@@ -405,20 +401,13 @@ impl Hub {
             .cloned()
             .ok_or_else(|| anyhow!("unknown task"))
     }
-    async fn verify(&self, conn: &mut Connection, id: &str) -> Result<()> {
-        let remembered = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .records
-            .iter()
-            .any(|r| r == id);
+    async fn verify(&self, conn: &mut Connection, id: &str) -> Result<bool> {
         let mut cursor = None;
         let mut found = false;
         for _ in 0..16 {
             self.check_workspace().await?;
             let page = conn.list(cursor.as_deref()).await?;
+            self.observe_page(&page);
             if page.foreign_ids.iter().any(|foreign| foreign == id) {
                 bail!("session not found");
             }
@@ -432,8 +421,10 @@ impl Hub {
                 }
                 Some(_) => bail!("invalid inventory cursor"),
                 None => {
-                    return if found || remembered {
-                        Ok(())
+                    return if found {
+                        Ok(false)
+                    } else if self.is_remembered(id) {
+                        Ok(true)
                     } else {
                         Err(anyhow!("session not found"))
                     };
@@ -447,13 +438,7 @@ impl Hub {
         conn: &mut Connection,
         first: &super::session::Page,
     ) -> Result<VecDeque<String>> {
-        let mut ids = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .records
-            .clone();
+        let mut ids = self.records();
         let remove_reported = |ids: &mut VecDeque<String>, page: &super::session::Page| {
             ids.retain(|id| {
                 !page.foreign_ids.contains(id)
@@ -469,6 +454,7 @@ impl Hub {
             }
             self.check_workspace().await?;
             let page = conn.list(Some(next)).await?;
+            self.observe_page(&page);
             remove_reported(&mut ids, &page);
             if page.next_cursor.as_deref() == Some(next) {
                 return Ok(VecDeque::new());
@@ -485,7 +471,7 @@ impl Hub {
         request: Request,
         permit: Arc<super::children::ProcessPermit>,
     ) -> Result<Value> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = self.operation_deadline();
         tokio::time::timeout_at(deadline, self.check_workspace())
             .await
             .map_err(|_| anyhow!("project directory is not responding"))??;
@@ -493,12 +479,12 @@ impl Hub {
         let replay = matches!(&request, Request::Load { .. });
         let mut stopping = self.inner.stopping.subscribe();
         let operation = async {
-            self.load_records().await?;
             conn.initialize().await?;
             match request {
                 Request::List { cursor } => {
                     self.check_workspace().await?;
                     let page = conn.list(cursor.as_deref()).await?;
+                    self.observe_page(&page);
                     let cached = if cursor.is_none() {
                         self.cached_sessions(&mut conn, &page).await?
                     } else {
@@ -513,8 +499,11 @@ impl Hub {
                         .collect();
                     {
                         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        let remembered = self.records();
                         for id in &cached {
-                            sessions.push(json!({"session_id":id,"title":null,"workspace":self.inner.cwd,"model":null,"status":null,"last_activity":null}));
+                            if remembered.contains(id) {
+                                sessions.push(json!({"session_id":id,"title":null,"workspace":self.inner.cwd,"model":null,"status":null,"last_activity":null}));
+                            }
                         }
                         for session in &mut sessions {
                             if let Some(id) = session.get("session_id").and_then(Value::as_str) {
@@ -549,14 +538,16 @@ impl Hub {
                     if !valid(&session.session_id, 256) || session.workspace != self.inner.cwd {
                         bail!("invalid session");
                     }
-                    self.remember(&session.session_id).await?;
+                    self.remember(&session.session_id);
                     conn.close(&session.session_id).await;
                     Ok(session_json(&session))
                 }
                 Request::Load { session_id } | Request::Resume { session_id } => {
-                    self.verify(&mut conn, &session_id).await?;
+                    let remembered = self.verify(&mut conn, &session_id).await?;
                     self.check_workspace().await?;
-                    let session = conn.restore(&session_id, replay).await?;
+                    let session = self
+                        .restore_checked(&mut conn, &session_id, replay, remembered, deadline)
+                        .await?;
                     self.check_workspace().await?;
                     if session.session_id != session_id || session.workspace != self.inner.cwd {
                         bail!("invalid restored session");
@@ -591,7 +582,7 @@ impl Hub {
             if task.cancel.borrow().is_some() {
                 return Ok(("cancelled", None));
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let deadline = self.operation_deadline();
             let mut initial_cancel = task.cancel_receiver();
             tokio::select! {
                 result = tokio::time::timeout_at(deadline, self.check_workspace()) => result.map_err(|_| anyhow!("project directory is not responding"))??,
@@ -602,12 +593,11 @@ impl Hub {
             _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
         };
             let mut cancelled = task.cancel_receiver();
-            let setup = async {
-                self.load_records().await?;
-                conn.initialize().await?;
-                self.verify(&mut conn, &task.session_id).await?;
+                let setup = async {
+                        conn.initialize().await?;
+                let remembered = self.verify(&mut conn, &task.session_id).await?;
                 self.check_workspace().await?;
-                let mut session = conn.restore(&task.session_id, false).await?;
+                let mut session = self.restore_checked(&mut conn, &task.session_id, false, remembered, deadline).await?;
                 self.check_workspace().await?;
                 if session.session_id != task.session_id || session.workspace != self.inner.cwd { bail!("invalid restored session"); }
                 if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
@@ -654,6 +644,7 @@ impl Hub {
                 let detail = error.to_string();
                 let safe = match detail.as_str() {
                     "session not found"
+                    | super::session::DELETED_SESSION
                     | "session setup timed out"
                     | "model not advertised"
                     | "model configuration unavailable"
@@ -671,6 +662,9 @@ impl Hub {
     }
 }
 
+#[cfg(test)]
+#[path = "hub_inventory_tests.rs"]
+mod inventory_tests;
 #[cfg(test)]
 #[path = "hub_tests.rs"]
 mod tests;

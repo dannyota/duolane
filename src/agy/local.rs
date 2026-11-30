@@ -228,7 +228,9 @@ fn check_peer(stream: &UnixStream) -> Result<()> {
 
 fn safe_error(error: &str) -> &'static str {
     let message = error.to_ascii_lowercase();
-    if matches!(
+    if error == super::session::DELETED_SESSION {
+        super::session::DELETED_SESSION
+    } else if matches!(
         error,
         "workspace mismatch"
             | "too many active projects"
@@ -334,12 +336,7 @@ async fn stop_requests(requests: &mut JoinSet<()>, bridge: &Bridge) {
 impl Service {
     pub async fn bind(review: bool, interactive_permissions: bool) -> Result<Self> {
         let (program, guard) = tokio::task::spawn_blocking(prepare).await??;
-        let bridge = Bridge::new(
-            program,
-            Arc::new(guard.dir.try_clone()?),
-            review,
-            interactive_permissions,
-        );
+        let bridge = Bridge::new(program, review, interactive_permissions);
         let listener =
             UnixListener::bind(&guard.path).map_err(|_| anyhow!("cannot bind agy socket"))?;
         rustix::fs::chmodat(
@@ -466,6 +463,7 @@ pub(super) async fn request(workspace: &Workspace, request: Request) -> Result<V
             }
             Some("bridge is busy") => "bridge is busy",
             Some("session is busy") => "session is busy",
+            Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION,
             Some("session not found in this workspace") => "session not found in this workspace",
             Some("Antigravity is signed out; sign in with agy acp --login") => {
                 "Antigravity is signed out; sign in with agy acp --login"

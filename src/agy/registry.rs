@@ -1,125 +1,119 @@
 use super::hub::RECORD_LIMIT;
-use anyhow::{Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
-    path::{Path, PathBuf},
+    collections::{HashSet, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
-use uuid::Uuid;
 
-#[derive(Serialize, Deserialize)]
-struct Records {
-    workspace: PathBuf,
-    ids: VecDeque<String>,
+#[derive(Default)]
+pub(super) struct RecordStore {
+    ids: Mutex<VecDeque<String>>,
+    clock: Arc<AtomicU64>,
+    used: AtomicU64,
 }
-pub(super) fn registry_path(dir: &Path, cwd: &Path) -> PathBuf {
-    use std::fmt::Write;
-    use std::os::unix::ffi::OsStrExt;
-    let digest = ring::digest::digest(&ring::digest::SHA256, cwd.as_os_str().as_bytes());
-    let mut name = String::from("sessions-");
-    for byte in digest.as_ref() {
-        let _ = write!(name, "{byte:02x}");
+
+impl RecordStore {
+    pub(super) fn new(clock: Arc<AtomicU64>) -> Self {
+        let store = Self {
+            clock,
+            ..Self::default()
+        };
+        store.touch();
+        store
     }
-    dir.join(name)
-}
-pub(super) fn read_records(dir: &std::fs::File, cwd: &Path) -> Result<VecDeque<String>> {
-    use std::io::Read;
-    let name = registry_path(Path::new(""), cwd);
-    let file = match rustix::fs::openat(
-        dir,
-        &name,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NONBLOCK,
-        rustix::fs::Mode::empty(),
-    ) {
-        Ok(file) => std::fs::File::from(file),
-        Err(rustix::io::Errno::NOENT) => return Ok(VecDeque::new()),
-        Err(_) => bail!("cannot read sessions"),
-    };
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o777 != 0o600 {
-        bail!("invalid session registry permissions");
+
+    pub(super) fn touch(&self) {
+        let used = self.clock.fetch_add(1, Ordering::SeqCst);
+        self.used.fetch_max(used, Ordering::SeqCst);
     }
-    let mut bytes = Vec::new();
-    file.take(512 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 512 * 1024 {
-        bail!("session registry too large");
+
+    pub(super) fn used(&self) -> u64 {
+        self.used.load(Ordering::SeqCst)
     }
-    let records: Records =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid session registry"))?;
-    if records.workspace != cwd
-        || records.ids.len() > RECORD_LIMIT
-        || records
-            .ids
+
+    pub(super) fn remember(&self, id: &str) {
+        self.touch();
+        let mut ids = self.ids.lock().unwrap_or_else(|e| e.into_inner());
+        ids.retain(|item| item != id);
+        ids.push_back(id.to_owned());
+        while ids.len() > RECORD_LIMIT {
+            ids.pop_front();
+        }
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.touch();
+        self.ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .any(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control))
-    {
-        bail!("invalid session registry");
+            .any(|item| item == id)
     }
-    Ok(records.ids)
-}
-#[cfg(test)]
-pub(super) fn write_records(dir: &std::fs::File, cwd: &Path, ids: &VecDeque<String>) -> Result<()> {
-    write_records_controlled(dir, cwd, ids, &std::sync::atomic::AtomicBool::new(false))
-}
-pub(super) fn write_records_controlled(
-    dir: &std::fs::File,
-    cwd: &Path,
-    ids: &VecDeque<String>,
-    abandoned: &std::sync::atomic::AtomicBool,
-) -> Result<()> {
-    use std::io::Write;
-    let name = format!(".sessions-{}", Uuid::new_v4());
-    let result = (|| -> Result<()> {
-        let mut file = std::fs::File::from(rustix::fs::openat(
-            dir,
-            name.as_str(),
-            rustix::fs::OFlags::WRONLY
-                | rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::EXCL
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::from_raw_mode(0o600),
-        )?);
-        let bytes = serde_json::to_vec(&Records {
-            workspace: cwd.to_owned(),
-            ids: ids.clone(),
-        })?;
-        if bytes.len() > 512 * 1024 {
-            bail!("session registry too large");
-        }
-        file.write_all(&bytes)?;
-        file.flush()?;
-        file.sync_all()?;
-        if abandoned.load(std::sync::atomic::Ordering::Acquire) {
-            bail!("project directory is not responding");
-        }
-        rustix::fs::renameat(dir, name.as_str(), dir, registry_path(Path::new(""), cwd))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = rustix::fs::unlinkat(dir, name.as_str(), rustix::fs::AtFlags::empty());
+
+    pub(super) fn remove(&self, id: &str) {
+        self.touch();
+        self.ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|item| item != id);
     }
-    result.map_err(|_| anyhow!("cannot persist sessions"))
+
+    pub(super) fn observe(&self, page: &super::session::Page) {
+        self.touch();
+        let reported: HashSet<&str> = page
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .chain(page.foreign_ids.iter().map(String::as_str))
+            .collect();
+        self.ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id| !reported.contains(id.as_str()));
+    }
+
+    pub(super) fn records(&self) -> VecDeque<String> {
+        self.touch();
+        self.ids.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl super::hub::Hub {
+    pub(super) fn remember(&self, id: &str) {
+        self.inner.records.remember(id);
+    }
+
+    pub(super) fn is_remembered(&self, id: &str) -> bool {
+        self.inner.records.contains(id)
+    }
+
+    pub(super) fn forget(&self, id: &str) {
+        self.inner.records.remove(id);
+    }
+
+    pub(super) fn observe_page(&self, page: &super::session::Page) {
+        self.inner.records.observe(page);
+    }
+
+    pub(super) fn records(&self) -> VecDeque<String> {
+        self.inner.records.records()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn registry_stays_in_open_directory_after_replacement() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("state");
-        std::fs::create_dir(&dir).unwrap();
-        let opened = std::fs::File::open(&dir).unwrap();
-        std::fs::rename(&dir, root.path().join("old")).unwrap();
-        std::fs::create_dir(&dir).unwrap();
-        let cwd = Path::new("/workspace");
-        write_records(&opened, cwd, &VecDeque::from(["one".into()])).unwrap();
-        assert_eq!(read_records(&opened, cwd).unwrap()[0], "one");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    fn oldest_id_is_dropped_at_limit() {
+        let records = RecordStore::default();
+        for n in 0..=RECORD_LIMIT {
+            records.remember(&n.to_string());
+        }
+        assert!(!records.contains("0"));
+        assert!(records.contains(&RECORD_LIMIT.to_string()));
+        assert_eq!(records.records().len(), RECORD_LIMIT);
     }
 }
