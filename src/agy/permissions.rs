@@ -20,28 +20,9 @@ pub(super) fn prepare(request: &Value) -> Option<Approval> {
     if details.chars().count() > 512 {
         return None;
     }
-    let mut allow = None;
-    let mut reject = None;
-    for option in request.get("options")?.as_array()? {
-        let kind = option.get("kind")?.as_str()?;
-        let id = option.get("optionId")?.as_str()?;
-        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
-            return None;
-        }
-        let target = match kind {
-            "allow_once" => &mut allow,
-            "reject_once" => &mut reject,
-            _ => continue,
-        };
-        if target.replace(id.to_owned()).is_some() {
-            return None;
-        }
-    }
-    let allow = allow?;
-    let reject = reject?;
-    if allow == reject {
-        return None;
-    }
+    let options = options(request)?;
+    let allow = options.allow?.to_owned();
+    let reject = options.reject?.to_owned();
     Some(Approval {
         details,
         allow,
@@ -49,21 +30,39 @@ pub(super) fn prepare(request: &Value) -> Option<Approval> {
     })
 }
 
-pub(super) fn allow_once(request: &Value) -> Option<&str> {
-    let mut options = request
-        .get("options")?
-        .as_array()?
-        .iter()
-        .filter(|option| option.get("kind").and_then(Value::as_str) == Some("allow_once"));
-    let id = options.next()?.get("optionId")?.as_str()?;
-    if id.is_empty()
-        || id.len() > 256
-        || id.chars().any(char::is_control)
-        || options.next().is_some()
-    {
-        return None;
+pub(super) struct Options<'a> {
+    pub allow: Option<&'a str>,
+    pub reject: Option<&'a str>,
+}
+
+pub(super) fn options(request: &Value) -> Option<Options<'_>> {
+    let mut ids = std::collections::HashSet::new();
+    let mut allow = None;
+    let mut allow_count = 0;
+    let mut reject = None;
+    for option in request.get("options")?.as_array()? {
+        let kind = option.get("kind")?.as_str()?;
+        let id = option.get("optionId")?.as_str()?;
+        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) || !ids.insert(id) {
+            return None;
+        }
+        match kind {
+            "allow_once" => {
+                allow_count += 1;
+                allow = Some(id);
+            }
+            "reject_once" if reject.replace(id).is_some() => return None,
+            _ => (),
+        }
     }
-    Some(id)
+    Some(Options {
+        allow: if allow_count == 1 { allow } else { None },
+        reject,
+    })
+}
+
+pub(super) fn allow_once(request: &Value) -> Option<&str> {
+    options(request)?.allow
 }
 
 #[cfg(test)]
@@ -84,6 +83,20 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn malformed_options_never_allow_or_select_a_rejection() {
+        for options in [
+            json!([{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"},{"optionId":"other"}]),
+            json!([{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"},{"kind":true,"optionId":"other"}]),
+            json!([{"kind":"allow_once","optionId":"same"},{"kind":"reject_once","optionId":"same"}]),
+            json!([{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"},{"kind":"reject_once","optionId":"no2"}]),
+        ] {
+            let request = json!({"options": options});
+            assert!(super::options(&request).is_none());
+            assert!(allow_once(&request).is_none());
+        }
     }
 
     #[test]

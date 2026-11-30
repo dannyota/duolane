@@ -357,3 +357,55 @@ async fn delayed_spawn_keeps_process_permit_after_timeout() {
     assert_eq!(project_count.load(Ordering::Acquire), 0);
     assert!(hub.reserve(Some("session")).is_ok());
 }
+
+#[test]
+fn finished_status_waits_for_session_reservation_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let reservation = hub.reserve(Some("session")).unwrap();
+    let task = Arc::new(Task::new("session".into(), false));
+    let guard = hub.inner.state.lock().unwrap();
+    let worker_task = task.clone();
+    let (started, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        reservation.finish(&worker_task, "completed", None, None);
+    });
+    receiver.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let status = task.status("task", None).unwrap();
+    drop(guard);
+    worker.join().unwrap();
+    assert_eq!(status["status"], "running");
+    assert_eq!(task.status("task", None).unwrap()["status"], "completed");
+    assert!(hub.reserve(Some("session")).is_ok());
+}
+
+#[test]
+fn completion_waits_for_last_process_permit_clone() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let reservation = hub.reserve(Some("session")).unwrap();
+    let permit = reservation.permit.clone();
+    let task = Arc::new(Task::new("session".into(), false));
+    reservation.finish(&task, "failed", None, Some("operation failed".into()));
+    assert_eq!(task.status("task", None).unwrap()["status"], "running");
+    assert!(hub.reserve(Some("session")).is_err());
+    drop(permit);
+    let status = task.status("task", None).unwrap();
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["error"], "operation failed");
+    assert!(hub.reserve(Some("session")).is_ok());
+}

@@ -413,11 +413,35 @@ mod tests {
         let program = dir.path().join("agy");
         std::fs::write(
             &program,
-            "#!/bin/sh\nread line\n/usr/bin/head -c 262144 /dev/zero\nprintf done > finished\n",
+            r##"#!/usr/bin/python3
+import os
+os.set_blocking(1, False)
+chunk = b'x' * 4096
+while True:
+    try:
+        os.write(1, chunk)
+    except BlockingIOError:
+        if len(chunk) == 1:
+            break
+        chunk = b'x'
+with open('ready', 'w') as marker:
+    marker.write('ready')
+os.set_blocking(1, True)
+os.write(1, b'x')
+with open('finished', 'w') as marker:
+    marker.write('done')
+"##,
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !dir.path().join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         client.stop().await.unwrap();
         assert!(dir.path().join("finished").exists());
     }

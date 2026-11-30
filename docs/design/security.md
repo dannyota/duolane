@@ -77,7 +77,8 @@ model output and tool results can drive shell commands and file edits in those
 projects; `duolane agy serve --review` brings the permission requests that
 Antigravity sends over ACP to the bridge's own terminal. The bridge bounds its
 processes, projects, messages, and retained events. Antigravity manages its own
-login, tool rules, and terminal sandbox.
+login, tool rules, and terminal sandbox; the bridge rejects every request to
+bypass that sandbox, in both modes.
 
 ## Credentials
 

@@ -60,6 +60,7 @@ pub enum Request {
     Status {
         task_id: String,
         cursor: Option<u64>,
+        wait_secs: Option<u64>,
     },
     Cancel {
         task_id: String,
@@ -117,32 +118,9 @@ struct Inner {
 pub struct Hub {
     inner: Arc<Inner>,
 }
-pub(super) struct Reservation {
-    permit: Arc<super::children::ProcessPermit>,
-}
-struct ReservationLease {
-    inner: Weak<Inner>,
-    session: Option<String>,
-    operation: Option<Arc<super::bridge::Operation>>,
-}
-impl Reservation {
-    fn finish(self, task: &Task, status: &str, reason: Option<String>, error: Option<String>) {
-        task.finish(status, reason, error);
-    }
-}
-impl Drop for ReservationLease {
-    fn drop(&mut self) {
-        if let Some(inner) = self.inner.upgrade() {
-            let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.active -= 1;
-            if let Some(id) = &self.session {
-                state.sessions.remove(id);
-            }
-            inner.notify.notify_waiters();
-        }
-        let _ = &self.operation;
-    }
-}
+#[path = "reservation.rs"]
+mod reservation;
+use reservation::{Reservation, ReservationLease};
 fn valid(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
@@ -256,13 +234,16 @@ impl Hub {
             state.sessions.insert(id.into(), ());
         }
         state.active += 1;
+        let completion = Arc::new(Mutex::new(None));
         Ok(Reservation {
+            completion: completion.clone(),
             permit: Arc::new(super::children::ProcessPermit {
                 processes: self.inner.processes.clone(),
                 lease: Box::new(ReservationLease {
                     inner: Arc::downgrade(&self.inner),
                     session: session.map(str::to_owned),
                     operation,
+                    completion,
                 }),
             }),
         })
@@ -277,9 +258,36 @@ impl Hub {
         operation: Option<Arc<super::bridge::Operation>>,
     ) -> Result<Value> {
         match request {
-            Request::Status { task_id, cursor } => {
+            Request::Status {
+                task_id,
+                cursor,
+                wait_secs,
+            } => {
+                let wait = wait_secs.unwrap_or(0);
+                if wait > 60 {
+                    bail!("invalid request");
+                }
                 let task = self.find_task(&task_id)?;
-                task.status(&task_id, cursor)
+                let mut changed = task.changed.subscribe();
+                let mut stopping = self.inner.stopping.subscribe();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+                loop {
+                    let status = task.status(&task_id, cursor)?;
+                    if wait == 0
+                        || status["status"] != "running"
+                        || status["next_cursor"]
+                            .as_u64()
+                            .is_some_and(|next| next > cursor.unwrap_or(0))
+                        || *stopping.borrow()
+                    {
+                        return Ok(status);
+                    }
+                    tokio::select! {
+                        _ = changed.changed() => (),
+                        _ = stopping.wait_for(|value| *value) => return task.status(&task_id, cursor),
+                        _ = tokio::time::sleep_until(deadline) => return task.status(&task_id, cursor),
+                    }
+                }
             }
             Request::Cancel { task_id } => {
                 let task = self.find_task(&task_id)?;
