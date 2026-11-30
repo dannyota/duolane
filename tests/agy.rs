@@ -123,7 +123,7 @@ while IFS= read -r line; do
                     if [ -f second-page ]; then
                         result="{\"sessions\":[{\"sessionId\":\"other\",\"cwd\":\"$PWD\"}],\"nextCursor\":\"second-page\"}"
                     else
-                        result="{\"sessions\":[{\"sessionId\":\"other\",\"cwd\":\"$PWD\"},{\"sessionId\":\"foreign\",\"cwd\":\"/\"}]}"
+                        result="{\"sessions\":[{\"sessionId\":\"other\",\"cwd\":\"$PWD\",\"title\":\"Session\\u0001\\u0085Title\"},{\"sessionId\":\"foreign\",\"cwd\":\"/\"}]}"
                     fi ;;
             esac ;;
         *'"method":"session/new"'*) result='{"sessionId":"created"}' ;;
@@ -174,8 +174,12 @@ while IFS= read -r line; do
                     (while [ ! -f release-update ]; do /bin/sleep 0.05; done
                     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"later\"}}}}") & ;;
             esac
-            printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}}}}"
-            printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tool-1\",\"title\":\"Read\",\"status\":\"in_progress\"}}}"
+            if [ -f c1-text ]; then
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello\\u200d\\u0001\\u0085world\"}}}}"
+            else
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}}}}"
+            fi
+            printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tool-1\",\"title\":\"Tool\\u0001\\u0085Title\",\"status\":\"in_progress\"}}}"
             continue ;;
         *'"method":"session/cancel"'*)
             if [ -f cancel-permission ] && [ ! -f "$HOME/cancel-answer" ]; then
@@ -462,6 +466,10 @@ done
 
     mod cancel_review {
         include!("agy/cancel_review.rs");
+    }
+
+    mod title_tests {
+        include!("agy/title_tests.rs");
     }
 
     mod wait_tests {

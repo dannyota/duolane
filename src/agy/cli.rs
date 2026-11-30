@@ -78,7 +78,17 @@ fn safe_text(text: &str) -> String {
 }
 
 fn print_json(value: &Value) -> Result<()> {
-    println!("{}", serde_json::to_string(value)?);
+    let json = serde_json::to_string(value)?;
+    let mut output = String::with_capacity(json.len());
+    for ch in json.chars() {
+        if ('\u{80}'..='\u{9f}').contains(&ch) {
+            use std::fmt::Write as _;
+            write!(output, "\\u{:04x}", ch as u32)?;
+        } else {
+            output.push(ch);
+        }
+    }
+    println!("{output}");
     Ok(())
 }
 

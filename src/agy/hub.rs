@@ -131,7 +131,11 @@ fn valid(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 fn session_json(s: &Session) -> Value {
-    json!({"session_id":s.session_id,"workspace":s.workspace,"model":s.model,"title":s.title,"status":s.status,"last_activity":s.last_activity,"model_options":s.model_options})
+    let title = s
+        .title
+        .as_ref()
+        .filter(|title| !title.chars().any(char::is_control));
+    json!({"session_id":s.session_id,"workspace":s.workspace,"model":s.model,"title":title,"status":s.status,"last_activity":s.last_activity,"model_options":s.model_options})
 }
 
 impl Hub {
@@ -624,8 +628,8 @@ impl Hub {
                 self.record_title(&session);
                 task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
                 if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
-                if review_turn { conn.set_review_mode(&session).await?; }
                 task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
+                if review_turn { conn.set_review_mode(&session).await?; }
                 self.check_workspace().await
             };
             let setup_result = tokio::select! {

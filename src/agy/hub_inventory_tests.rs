@@ -97,25 +97,31 @@ for line in sys.stdin:
     hub.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unchanged_inventory_gets_full_operation_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("peer");
     std::fs::write(
         &program,
         r##"#!/usr/bin/python3
-import json, sys, time
+import json, os, select, sys
 for line in sys.stdin:
     req = json.loads(line)
     if req['method'] == 'initialize':
         result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}}}}
     elif req['method'] == 'session/list':
-        start = float(open('start').read())
-        delay = float(open('delay').read())
-        while time.time() < start + delay: time.sleep(0.01)
+        open('waiting', 'w').close()
+        while not os.path.exists('release'):
+            if select.select([sys.stdin], [], [], 0.001)[0] and not sys.stdin.read(1):
+                open('closed', 'w').close()
+                sys.exit(0)
         result = {'sessions': []}
     else: break
     print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+    if req['method'] == 'session/list':
+        sys.stdin.read()
+        open('closed', 'w').close()
+        break
 "##,
     )
     .unwrap();
@@ -128,15 +134,38 @@ for line in sys.stdin:
     )
     .unwrap();
     hub.inner.deadline_ms.store(2000, Ordering::Release);
-    for (delay, expected) in [(1.7, true), (2.2, false)] {
-        let start = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
-        std::fs::write(dir.path().join("start"), start.to_string()).unwrap();
-        std::fs::write(dir.path().join("delay"), delay.to_string()).unwrap();
-        let result = hub.request(Request::List { cursor: None }).await;
-        assert_eq!(result.is_ok(), expected, "operation deadline");
+    for (delay, expected) in [(1900, true), (2100, false)] {
+        let _ = std::fs::remove_file(dir.path().join("waiting"));
+        let _ = std::fs::remove_file(dir.path().join("release"));
+        let _ = std::fs::remove_file(dir.path().join("closed"));
+        let other = hub.clone();
+        let request =
+            tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
+        let limit = std::time::Instant::now() + Duration::from_secs(10);
+        while !dir.path().join("waiting").exists() {
+            assert!(
+                std::time::Instant::now() < limit,
+                "waiting marker timed out"
+            );
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(delay)).await;
+        if expected {
+            std::fs::write(dir.path().join("release"), "").unwrap();
+        }
+        let limit = std::time::Instant::now() + Duration::from_secs(10);
+        while !dir.path().join("closed").exists() {
+            assert!(std::time::Instant::now() < limit, "closed marker timed out");
+            tokio::task::yield_now().await;
+        }
+        tokio::time::resume();
+        let result = request.await.unwrap();
+        if expected {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.unwrap_err().to_string(), "operation timed out");
+        }
+        tokio::time::pause();
     }
     hub.shutdown().await;
 }

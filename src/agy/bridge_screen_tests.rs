@@ -67,14 +67,19 @@ for line in sys.stdin:
         if os.path.exists('block-list'):
             open('list-started', 'w').close()
             while os.path.exists('block-list'): time.sleep(0.005)
-        result = {'sessions': [{'sessionId': i, 'cwd': os.getcwd(), 'title': 'Title\n'+i} for i in ['a','b','c']]}
+        result = {'sessions': [{'sessionId': i, 'cwd': os.getcwd(), 'title': 'Title\n\u0085'+i} for i in ['a','b','c','d']]}
     elif method == 'session/resume':
-        result = {'title': None, 'configOptions': [{'id':'model','category':'model','currentValue':'original','options':[{'value':'original'}]}]}
+        result = {'title': None, 'configOptions': [{'id':'model','category':'model','currentValue':'original','options':[{'value':'original'},{'value':'new'}]}, {'id':'mode','category':'mode','currentValue':'other','options':[{'value':'default'},{'value':'other'}]}]}
+    elif method == 'session/set_config_option':
+        if params['configId'] == 'mode':
+            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32603,'message':'failed'}}), flush=True)
+            continue
+        result = {'configOptions': [{'id':'model','category':'model','currentValue':'new','options':[{'value':'original'},{'value':'new'}]}]}
     elif method == 'session/prompt':
         prompt_id = request['id']
         session = params['sessionId']
         print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'x'*17000}}}}), flush=True)
-        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,'update':{'sessionUpdate':'tool_call','toolCallId':'tool','title':'Line\nTitle','status':'pending','rawInput':{}}}}), flush=True)
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,'update':{'sessionUpdate':'tool_call','toolCallId':'tool','title':'Line\n\u0085Title','status':'pending','rawInput':{}}}}), flush=True)
         options = [{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]
         print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':session,'toolCall':{'toolCallId':'tool','rawInput':{}},'options':options}}), flush=True)
         continue
@@ -130,7 +135,7 @@ for line in sys.stdin:
     assert!(pending.deadline >= started + Duration::from_secs(60));
     assert!(pending.deadline <= Instant::now() + Duration::from_secs(60));
     let task = screen.tasks.iter().find(|task| task.id == ids[0]).unwrap();
-    assert_eq!(task.title.as_deref(), Some("Title\na"));
+    assert_eq!(task.title.as_deref(), Some("Title\n\u{85}a"));
     let events = screen.selected_events.unwrap().events;
     let chunks: Vec<_> = events
         .iter()
@@ -145,7 +150,7 @@ for line in sys.stdin:
     assert!(
         events
             .iter()
-            .any(|event| event.event["title"] == "Line\nTitle")
+            .any(|event| event.event["title"] == "Line\n\u{85}Title")
     );
     let failed = bridge
         .request(
@@ -171,6 +176,37 @@ for line in sys.stdin:
                 .find(|row| row.id == failed && row.status == "failed")
             {
                 assert_eq!(row.model.as_deref(), Some("original"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let review = bridge
+        .request(
+            &workspace.path,
+            workspace.dev,
+            workspace.ino,
+            Request::SendReview {
+                session_id: "d".into(),
+                message: "test".into(),
+                model: Some("new".into()),
+                timeout_secs: None,
+            },
+        )
+        .await
+        .unwrap();
+    let review_id = Uuid::parse_str(review["task_id"].as_str().unwrap()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let screen = bridge.screen(None);
+            if let Some(row) = screen
+                .tasks
+                .iter()
+                .find(|row| row.id == review_id && row.status == "failed")
+            {
+                assert_eq!(row.model.as_deref(), Some("new"));
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

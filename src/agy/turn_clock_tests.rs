@@ -52,7 +52,8 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_
                     "s",
                     "hello",
                     Duration::from_secs(30),
-                    true
+                    true,
+                    false
                 ),
                 interaction
             )

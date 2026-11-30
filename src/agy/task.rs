@@ -245,7 +245,18 @@ impl Task {
             .events
             .iter()
             .filter(|(n, _, _, _)| *n >= cursor)
-            .map(|(_, e, _, _)| e.clone())
+            .map(|(_, e, _, _)| {
+                let mut event = e.clone();
+                if event
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|title| title.chars().any(char::is_control))
+                    && let Some(object) = event.as_object_mut()
+                {
+                    object.remove("title");
+                }
+                event
+            })
             .collect();
         let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
         if state.status != "running" {
