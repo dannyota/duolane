@@ -312,7 +312,8 @@ for line in sys.stdin:
     elif method == 'session/resume':
         result = {}
     elif method == 'session/prompt':
-        with open('child-pid', 'w') as f: f.write(str(os.getpid()))
+        with open('child-pid.tmp', 'w') as f: f.write(str(os.getpid()))
+        os.replace('child-pid.tmp', 'child-pid')
         continue
     elif method == 'session/cancel':
         continue

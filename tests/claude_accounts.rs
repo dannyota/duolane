@@ -22,7 +22,7 @@ case "$*" in
     ;;
 "auth status --json")
     if [ -n "$STATUS_READY" ]; then
-        printf '%s' "$$" >"$STATUS_READY"
+        printf '%s' "$$" >"$STATUS_READY.tmp" && /bin/mv "$STATUS_READY.tmp" "$STATUS_READY"
         exec /bin/sleep 3
     fi
     if [ "$STATUS_HANG" = 1 ]; then
