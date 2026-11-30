@@ -12,40 +12,42 @@ use std::{
     time::Instant,
 };
 use uuid::Uuid;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Projects,
     Tasks,
 }
-
 #[derive(Clone)]
 enum Prompt {
     Quit(Vec<Uuid>),
     Cancel(Uuid, String, String),
 }
-
 pub(super) struct Dashboard {
+    home: Option<PathBuf>,
     pub selected: Option<Uuid>,
     project: Option<PathBuf>,
     filter: Option<PathBuf>,
     focus: Focus,
     pub help: bool,
+    details: Option<details::Details>,
     prompt: Option<Prompt>,
+    prompt_running: Vec<Uuid>,
     prompt_size: Option<(u16, u16)>,
     drawer: Option<bool>,
     note: Option<String>,
 }
-
 impl Default for Dashboard {
     fn default() -> Self {
         Self {
+            home: std::env::var_os("HOME").map(PathBuf::from),
             selected: None,
             project: None,
             filter: None,
             focus: Focus::Tasks,
             help: false,
+            details: None,
             prompt: None,
+            prompt_running: Vec::new(),
             prompt_size: None,
             drawer: None,
             note: None,
@@ -114,8 +116,14 @@ pub(super) fn running_ids(screen: &Screen) -> Vec<Uuid> {
 }
 impl Dashboard {
     fn reconcile_quit(&mut self, screen: &Screen) -> bool {
-        if matches!(&self.prompt, Some(Prompt::Quit(ids)) if *ids != running_ids(screen)) {
+        let running = running_ids(screen);
+        if self.prompt.is_some() && self.prompt_running != running {
+            let finished =
+                matches!(&self.prompt, Some(Prompt::Cancel(id, _, _)) if !running.contains(id));
             self.dismiss_prompt();
+            if finished {
+                self.note_finished();
+            }
             return true;
         }
         false
@@ -131,13 +139,23 @@ impl Dashboard {
             self.selected = ts.first().map(|t| t.id);
         }
     }
-    pub(super) fn events_selection(&self, width: u16, height: u16) -> Option<Uuid> {
+    pub(super) fn events_selection(
+        &self,
+        width: u16,
+        height: u16,
+        screen: &Screen,
+    ) -> Option<Uuid> {
+        if let Some(details) = &self.details {
+            return details::events_visible(screen, details.id, width, height)
+                .then_some(details.id);
+        }
         (width >= 5 && height >= 30 && self.drawer.unwrap_or(true))
             .then_some(self.selected)
             .flatten()
     }
     pub(super) fn dismiss_prompt(&mut self) {
         self.prompt = None;
+        self.prompt_running.clear();
         self.prompt_size = None;
     }
     pub(super) fn validate_prompt_size(&mut self, size: std::io::Result<(u16, u16)>) {
@@ -181,6 +199,7 @@ impl Dashboard {
             if running.is_empty() {
                 return Action::Quit;
             }
+            self.prompt_running = running.clone();
             self.prompt = Some(Prompt::Quit(running));
             return Action::None;
         }
@@ -190,6 +209,23 @@ impl Dashboard {
             return Action::None;
         }
         self.note = None;
+        if let Some(details) = &mut self.details {
+            match key.code {
+                KeyCode::Esc => {
+                    self.details = None;
+                    return Action::None;
+                }
+                KeyCode::Char('?') => {
+                    self.help = true;
+                    return Action::None;
+                }
+                KeyCode::Char('c') => {}
+                key => {
+                    details.key(key);
+                    return Action::None;
+                }
+            }
+        }
         match key.code {
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('l') => self.drawer = Some(!self.drawer.unwrap_or(true)),
@@ -205,6 +241,11 @@ impl Dashboard {
                 self.filter = self.project.clone();
                 self.focus = Focus::Tasks;
             }
+            KeyCode::Enter if self.focus == Focus::Tasks => {
+                if let Some(id) = self.selected {
+                    self.details = Some(details::Details::new(id));
+                }
+            }
             KeyCode::Char('p') => {
                 let path = if self.focus == Focus::Projects {
                     self.project.clone()
@@ -218,17 +259,17 @@ impl Dashboard {
                 self.filter = if self.filter == path { None } else { path };
             }
             KeyCode::Char('c') => {
-                if let Some(t) = screen
-                    .tasks
-                    .iter()
-                    .find(|t| Some(t.id) == self.selected && t.status == "running")
-                {
+                if let Some(t) = screen.tasks.iter().find(|t| {
+                    Some(t.id) == self.details.as_ref().map(|d| d.id).or(self.selected)
+                        && t.status == "running"
+                }) {
                     let project = t
                         .project
                         .file_name()
                         .unwrap_or(t.project.as_os_str())
                         .to_string_lossy();
                     self.prompt_size = None;
+                    self.prompt_running = running_ids(screen);
                     self.prompt = Some(Prompt::Cancel(
                         t.id,
                         screen_text(&label(t)),
@@ -289,29 +330,6 @@ fn count(n: usize, failed: bool) -> Cell<'static> {
         Style::default().fg(DIM_WHITE)
     };
     Cell::from(Line::styled(text, style).alignment(Alignment::Right))
-}
-fn path_text(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        if let Ok(rest) = Path::new(path.as_ref()).strip_prefix(home) {
-            return format!("~/{}", rest.to_string_lossy());
-        }
-    }
-    path.into_owned()
-}
-fn cancel_prompt(id: Uuid, session: &str, project: &str, width: usize) -> Option<String> {
-    let suffix = format!(" · {}? y/N", &id.to_string()[..8]);
-    let fixed = cells::display_width("Cancel  · ") + cells::display_width(&suffix);
-    let available = width.checked_sub(fixed)?;
-    let session_width = cells::display_width(session).min(available.div_ceil(2));
-    let project_width = cells::display_width(project).min(available - session_width);
-    Some(format!(
-        "Cancel {} · {}{}",
-        fit(session, session_width),
-        fit(project, project_width),
-        suffix
-    ))
 }
 fn event_text(event: &crate::agy::ScreenEvent) -> String {
     let e = &event.event;
@@ -399,7 +417,7 @@ pub(super) fn render(
         let selected = state.project.as_ref() == Some(&p.path) && state.focus == Focus::Projects;
         Row::new(vec![
             Cell::from(fit_middle(
-                &path_text(&p.path),
+                &path_text(&p.path, state.home.as_deref()),
                 usize::from(area.width.saturating_sub(49)),
             )),
             count(p.running, false),
@@ -529,7 +547,12 @@ pub(super) fn render(
     let title = state
         .filter
         .as_ref()
-        .map(|p| format!("Tasks · {}", fit_middle(&path_text(p), 40)))
+        .map(|p| {
+            format!(
+                "Tasks · {}",
+                fit_middle(&path_text(p, state.home.as_deref()), 40)
+            )
+        })
         .unwrap_or_else(|| "Tasks".into());
     frame.render_widget(
         Table::new(
@@ -588,6 +611,9 @@ pub(super) fn render(
             }
         }
     }
+    if let Some(details) = &mut state.details {
+        details::render(frame, screen, details, state.home.as_deref());
+    }
     state.prompt_size = None;
     let footer = match &state.prompt {
         Some(Prompt::Quit(ids)) => Some(format!(
@@ -604,14 +630,21 @@ pub(super) fn render(
         })),
     };
     let footer_area = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-    if state.prompt.is_none() && state.note.is_none() {
+    let enter_action = if state.focus == Focus::Tasks {
+        "details"
+    } else {
+        "filter"
+    };
+    if state.prompt.is_none() && state.note.is_none() && state.details.is_some() {
+        details::footer(frame, screen, state.details.as_ref(), footer_area);
+    } else if state.prompt.is_none() && state.note.is_none() {
         let running = screen
             .tasks
             .iter()
             .any(|task| Some(task.id) == state.selected && task.status == "running");
         let line = Line::from(vec![
             Span::styled(
-                " ↑↓ move  Tab focus  Enter filter  p project  l live  ",
+                format!(" ↑↓ move  Tab focus  Enter {enter_action}  p project  l live  "),
                 Style::default().fg(TEAL),
             ),
             Span::styled(
@@ -643,7 +676,19 @@ pub(super) fn render(
             9.min(area.height / 2),
         );
         frame.render_widget(ratatui::widgets::Clear, h);
-        frame.render_widget(Paragraph::new("↑↓ move    Tab focus\nEnter filter    p toggle project\nl live drawer    c cancel task\nEsc clear filter    q / Ctrl+C quit\n? or Esc close help").block(cells::panel("Keys",true)).style(Style::default().fg(WHITE)),h);
+        let help = if state.details.is_some() {
+            "↑↓ scroll    f follow    w wrap\nc cancel task    Esc back\nq / Ctrl+C quit\n? or Esc close help".to_owned()
+        } else {
+            format!(
+                "↑↓ move    Tab focus\nEnter {enter_action}    p toggle project\nl live drawer    c cancel task\nEsc clear filter    q / Ctrl+C quit\n? or Esc close help"
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(help)
+                .block(cells::panel("Keys", true))
+                .style(Style::default().fg(WHITE)),
+            h,
+        );
     }
 }
 

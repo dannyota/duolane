@@ -1,9 +1,32 @@
 use super::*;
 #[path = "agy_dashboard.rs"]
 mod dashboard;
+#[path = "agy_details.rs"]
+mod details;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+fn path_text(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    if let Some(rest) = home.and_then(|home| path.strip_prefix(home).ok()) {
+        return format!("~/{}", rest.to_string_lossy());
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn cancel_prompt(id: uuid::Uuid, session: &str, project: &str, width: usize) -> Option<String> {
+    let suffix = format!(" · {}? y/N", &id.to_string()[..8]);
+    let fixed = cells::display_width("Cancel  · ") + cells::display_width(&suffix);
+    let available = width.checked_sub(fixed)?;
+    let session_width = cells::display_width(session).min(available.div_ceil(2));
+    let project_width = cells::display_width(project).min(available - session_width);
+    Some(format!(
+        "Cancel {} · {}{}",
+        agy_text::fit(session, session_width),
+        agy_text::fit(project, project_width),
+        suffix
+    ))
+}
 
 struct SigttouGuard(libc::sigset_t);
 
@@ -220,6 +243,19 @@ fn track_request(
     current.is_some()
 }
 
+fn reconcile_prompts(
+    dashboard: &mut dashboard::Dashboard,
+    confirming: &mut QuitPrompt,
+    screen: &crate::agy::Screen,
+    pending: Option<uuid::Uuid>,
+) {
+    confirming.reconcile(pending);
+    confirming.reconcile_running(&dashboard::running_ids(screen));
+    if pending.is_some() {
+        dashboard.dismiss_prompt();
+    }
+}
+
 pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyhow::Error> {
     let mut guard = BridgeTerminalGuard {
         hub: &hub,
@@ -247,17 +283,22 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
             confirming.clear();
         }
         let (width, height) = crossterm::terminal::size()?;
-        let screen = hub.screen(dashboard.events_selection(width, height));
+        let summary = hub.screen(None);
+        let screen = match dashboard.events_selection(width, height, &summary) {
+            Some(id) => hub.screen(Some(id)),
+            None => summary,
+        };
         let pending = if hub.review() {
             screen.pending.clone()
         } else {
             None
         };
-        confirming.reconcile(pending.as_ref().map(|request| request.id));
-        confirming.reconcile_running(&dashboard::running_ids(&screen));
-        if pending.is_some() {
-            dashboard.dismiss_prompt();
-        }
+        reconcile_prompts(
+            &mut dashboard,
+            &mut confirming,
+            &screen,
+            pending.as_ref().map(|request| request.id),
+        );
         if approval
             .armed
             .is_some_and(|(id, _)| Some(id) != pending.as_ref().map(|request| request.id))

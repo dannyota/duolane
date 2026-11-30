@@ -212,11 +212,11 @@ fn hidden_drawer_does_not_request_events() {
     screen.tasks.push(task(id, "/a", "running", Instant::now()));
     let mut state = Dashboard::default();
     state.sync(&screen);
-    assert_eq!(state.events_selection(120, 40), Some(id));
+    assert_eq!(state.events_selection(120, 40, &screen), Some(id));
     state.key(key(KeyCode::Char('l')), &screen, false);
-    assert_eq!(state.events_selection(120, 40), None);
+    assert_eq!(state.events_selection(120, 40, &screen), None);
     state.key(key(KeyCode::Char('l')), &screen, false);
-    assert_eq!(state.events_selection(120, 29), None);
+    assert_eq!(state.events_selection(120, 29, &screen), None);
 }
 
 #[test]
@@ -279,6 +279,168 @@ fn quit_prompt_dismisses_when_running_tasks_change() {
 }
 
 #[test]
+fn details_keys_and_prompt_use_the_bound_task() {
+    let mut screen = empty_screen();
+    let id = Uuid::new_v4();
+    screen.tasks.push(task(id, "/a", "running", Instant::now()));
+    let mut state = Dashboard::default();
+    state.sync(&screen);
+    state.key(key(KeyCode::Enter), &screen, false);
+    assert_eq!(state.events_selection(120, 40, &screen), Some(id));
+    assert!(state.details.is_some());
+    assert_eq!(state.events_selection(120, 8, &screen), None);
+    state.key(key(KeyCode::Char('c')), &screen, false);
+    state.key(key(KeyCode::Esc), &screen, false);
+    assert!(state.details.is_some());
+    state.key(key(KeyCode::Char('c')), &screen, false);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    assert_eq!(
+        state.key(key(KeyCode::Char('y')), &screen, false),
+        Action::Cancel(id)
+    );
+    state.key(key(KeyCode::Char('?')), &screen, false);
+    state.key(key(KeyCode::Esc), &screen, false);
+    assert!(state.details.is_some());
+    state.key(key(KeyCode::Esc), &screen, false);
+    assert!(state.details.is_none());
+}
+
+#[test]
+fn permission_dialog_takes_keys_and_dismisses_details_prompts() {
+    let mut screen = empty_screen();
+    let now = Instant::now();
+    let id = Uuid::new_v4();
+    screen.tasks.push(task(id, "/a", "running", now));
+    screen.selected_events = Some(crate::agy::ScreenEvents {
+        task_id: id, dropped_older: false,
+        events: (0..60).map(|n| crate::agy::ScreenEvent { received: now, event: serde_json::json!({"kind":"agent_message_chunk", "text":format!("event {n} {}", "x".repeat(140))}) }).collect(),
+    });
+    let mut state = Dashboard::default();
+    state.sync(&screen);
+    state.key(key(KeyCode::Enter), &screen, false);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, true))
+        .unwrap();
+    state.key(key(KeyCode::Up), &screen, false);
+    let request = Uuid::new_v4();
+    let mut confirming = super::super::QuitPrompt::default();
+    for prompt in ['c', 'q'] {
+        state.key(key(KeyCode::Char(prompt)), &screen, false);
+        assert!(state.prompt.is_some());
+        confirming.open(None);
+        confirming.bind_running(vec![id]);
+        super::super::reconcile_prompts(&mut state, &mut confirming, &screen, Some(request));
+        assert!(state.prompt.is_none());
+        assert!(!confirming.is_open());
+    }
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, true))
+        .unwrap();
+    let before = terminal.backend().buffer().clone();
+    for code in [KeyCode::Char('f'), KeyCode::Char('w'), KeyCode::Up] {
+        assert_eq!(
+            super::super::key_action(key(code), true, true, false, 1),
+            super::super::KeyAction::Review
+        );
+        assert_eq!(state.key(key(code), &screen, true), Action::None);
+    }
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, true))
+        .unwrap();
+    assert_eq!(&before, terminal.backend().buffer());
+    terminal
+        .draw(|frame| {
+            render(frame, &screen, &mut state, true);
+            let area = frame.area();
+            let dialog = Rect::new(area.x, area.y + 2, area.width, area.height - 3);
+            assert!(
+                crate::tui::agy::render(
+                    frame,
+                    dialog,
+                    request,
+                    Path::new("/a"),
+                    "tool action",
+                    false
+                )
+                .is_some()
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let row: String = (0..120).map(|x| buffer[(x, 2)].symbol()).collect();
+    assert!(row.contains("Antigravity permission review"));
+}
+
+#[test]
+fn cancel_prompt_rejects_changed_running_set_and_reports_finished_target() {
+    let mut screen = empty_screen();
+    let id = Uuid::new_v4();
+    screen.tasks.push(task(id, "/a", "running", Instant::now()));
+    let mut state = Dashboard::default();
+    state.sync(&screen);
+    state.key(key(KeyCode::Char('c')), &screen, false);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|f| render(f, &screen, &mut state, false))
+        .unwrap();
+    screen
+        .tasks
+        .push(task(Uuid::new_v4(), "/b", "running", Instant::now()));
+    assert_eq!(
+        state.key(key(KeyCode::Char('y')), &screen, false),
+        Action::None
+    );
+    state.key(key(KeyCode::Char('c')), &screen, false);
+    terminal
+        .draw(|f| render(f, &screen, &mut state, false))
+        .unwrap();
+    screen.tasks[0].status = "completed".into();
+    state.sync(&screen);
+    assert_eq!(state.note.as_deref(), Some("Task already finished"));
+}
+
+#[test]
+fn paths_use_the_supplied_home() {
+    assert_eq!(
+        path_text(Path::new("/home/test/work"), Some(Path::new("/home/test"))),
+        "~/work"
+    );
+    assert_eq!(
+        path_text(
+            Path::new("/home/tester/work"),
+            Some(Path::new("/home/test"))
+        ),
+        "/home/tester/work"
+    );
+}
+
+#[test]
+fn help_names_enter_action_for_each_focus() {
+    let screen = empty_screen();
+    let mut state = Dashboard::default();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    for (focus, expected) in [
+        (Focus::Tasks, "Enter details"),
+        (Focus::Projects, "Enter filter"),
+    ] {
+        state.focus = focus;
+        state.help = true;
+        terminal
+            .draw(|f| render(f, &screen, &mut state, false))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..40)
+            .flat_map(|y| (0..120).map(move |x| buffer[(x, y)].symbol()))
+            .collect();
+        assert_eq!(text.matches(expected).count(), 2);
+    }
+}
+
+#[test]
 fn dashboard_displays_mode_and_capacity() {
     let screen = empty_screen();
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
@@ -290,4 +452,14 @@ fn dashboard_displays_mode_and_capacity() {
     let row: String = (0..120).map(|x| buffer[(x, 0)].symbol()).collect();
     assert!(row.contains("BYPASS"));
     assert!(row.contains("agy 0/50"));
+    let footer: String = (0..120).map(|x| buffer[(x, 39)].symbol()).collect();
+    assert!(footer.contains("Enter details"));
+    state.key(key(KeyCode::Tab), &screen, false);
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    let footer: String = (0..120)
+        .map(|x| terminal.backend().buffer()[(x, 39)].symbol())
+        .collect();
+    assert!(footer.contains("Enter filter"));
 }
