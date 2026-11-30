@@ -20,13 +20,15 @@ pub(super) struct Permission {
 }
 pub(super) struct TaskState {
     pub(super) status: String,
-    pub(super) events: VecDeque<(u64, Value, usize)>,
+    pub(super) events: VecDeque<(u64, Value, usize, std::time::Instant)>,
     pub(super) bytes: usize,
     pub(super) first_cursor: u64,
     pub(super) next_cursor: u64,
     pub(super) stop_reason: Option<String>,
     pub(super) model: Option<String>,
     pub(super) error: Option<String>,
+    pub(super) started: std::time::Instant,
+    pub(super) ended: Option<std::time::Instant>,
     pub(super) permission: Option<Permission>,
     result: String,
     result_truncated: bool,
@@ -74,6 +76,8 @@ impl Task {
                 stop_reason: None,
                 model: None,
                 error: None,
+                started: std::time::Instant::now(),
+                ended: None,
                 permission: None,
                 result: String::new(),
                 result_truncated: false,
@@ -83,7 +87,11 @@ impl Task {
     pub(super) fn cancel_receiver(&self) -> watch::Receiver<Option<Instant>> {
         self.cancel.subscribe()
     }
+    #[cfg(test)]
     pub(super) fn append_event(&self, kind: &str, fields: Value) {
+        self.append_event_at(kind, fields, std::time::Instant::now());
+    }
+    pub(super) fn append_event_at(&self, kind: &str, fields: Value, received: std::time::Instant) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if kind == "agent_message_chunk"
             && !state.result_truncated
@@ -126,7 +134,7 @@ impl Task {
             return;
         }
         while state.bytes.saturating_add(size) > EVENT_LIMIT {
-            if let Some((old, _, n)) = state.events.pop_front() {
+            if let Some((old, _, n, _)) = state.events.pop_front() {
                 state.bytes -= n;
                 state.first_cursor = old.saturating_add(1);
             } else {
@@ -134,11 +142,12 @@ impl Task {
             }
         }
         state.bytes += size;
-        state.events.push_back((cursor, event, size));
+        state.events.push_back((cursor, event, size, received));
     }
     pub(super) fn open_permission(
         &self,
         details: String,
+        deadline: Instant,
     ) -> Option<(Uuid, oneshot::Receiver<bool>)> {
         if !self.interactive
             || self.cancel.borrow().is_some()
@@ -162,6 +171,8 @@ impl Task {
             sequence,
             details: details.clone(),
             workspace: self.workspace.clone(),
+            session_id: self.session_id.clone(),
+            deadline: deadline.into_std(),
         });
         state.permission = Some(Permission { id, sender });
         Some((id, receiver))
@@ -207,6 +218,7 @@ impl Task {
     pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.status = status.into();
+        state.ended = Some(std::time::Instant::now());
         state.stop_reason = reason;
         state.error = error;
         if let Some(p) = state.permission.take() {
@@ -225,8 +237,8 @@ impl Task {
         let events: Vec<_> = state
             .events
             .iter()
-            .filter(|(n, _, _)| *n >= cursor)
-            .map(|(_, e, _)| e.clone())
+            .filter(|(n, _, _, _)| *n >= cursor)
+            .map(|(_, e, _, _)| e.clone())
             .collect();
         let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
         if state.status != "running" {

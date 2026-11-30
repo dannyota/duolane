@@ -177,9 +177,10 @@ process or reads a credential.
 
 All text from Antigravity and from clients, including titles, tool titles, agent
 text, paths, IDs, and model names, is untrusted. Outside the permission dialog,
-escape sequences, control characters, and bidirectional controls are removed,
-and text is cut or wrapped at grapheme cluster boundaries by terminal cell
-width. Inside the dialog the approval design's escaping applies instead.
+escape sequences, control characters, bidirectional controls, and invisible
+format characters are removed, except a zero-width joiner inside an emoji
+sequence, and text is cut or wrapped at grapheme cluster boundaries by terminal
+cell width. Inside the dialog the approval design's escaping applies instead.
 
 The screen cannot change the permission mode, and nothing but its own review
 dialog can approve a request.

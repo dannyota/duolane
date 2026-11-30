@@ -42,6 +42,8 @@ struct Inner {
     state: Mutex<State>,
     limit: usize,
     stopping: tokio::sync::watch::Sender<bool>,
+    started: std::time::Instant,
+    started_wall: std::time::SystemTime,
 }
 #[derive(Clone)]
 pub struct Bridge {
@@ -70,6 +72,8 @@ impl Bridge {
         Self {
             inner: Arc::new(Inner {
                 program,
+                started: std::time::Instant::now(),
+                started_wall: std::time::SystemTime::now(),
                 review,
                 interactive,
                 processes: Arc::new(AtomicUsize::new(0)),
@@ -251,6 +255,39 @@ impl Bridge {
         };
         hub.request_with_operation(request, Some(_operation)).await
     }
+    pub fn screen(&self, selected: Option<Uuid>) -> super::Screen {
+        let (pending_count, pending) = {
+            let queue = self
+                .inner
+                .permissions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (queue.len(), queue.front().cloned())
+        };
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut projects = Vec::new();
+        let mut tasks = Vec::new();
+        let mut selected_events = None;
+        for project in state.projects.values() {
+            let (row, mut rows, events) = project.hub.screen(selected);
+            projects.push(row);
+            tasks.append(&mut rows);
+            if events.is_some() {
+                selected_events = events;
+            }
+        }
+        super::Screen {
+            started: self.inner.started,
+            started_wall: self.inner.started_wall,
+            processes_in_use: self.inner.processes.load(Ordering::Acquire),
+            process_limit: 50,
+            projects,
+            tasks,
+            selected_events,
+            pending_count,
+            pending,
+        }
+    }
     pub fn review(&self) -> bool {
         self.inner.review
     }
@@ -361,6 +398,10 @@ impl Bridge {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bridge_screen_tests.rs"]
+mod screen_tests;
 
 #[cfg(test)]
 #[path = "bridge_registry_tests.rs"]

@@ -67,8 +67,18 @@ fn permissions_stay_in_registration_order_across_projects() {
         bridge.inner.permissions.clone(),
         "/b".into(),
     );
-    let (a, _a_rx) = first.open_permission("first".into()).unwrap();
-    let (b, _b_rx) = second.open_permission("second".into()).unwrap();
+    let (a, _a_rx) = first
+        .open_permission(
+            "first".into(),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+    let (b, _b_rx) = second
+        .open_permission(
+            "second".into(),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        )
+        .unwrap();
     assert_eq!(bridge.pending_permission().unwrap().id, a);
     assert_eq!(bridge.pending_permission().unwrap().id, a);
     assert!(first.decide_permission(a, true));

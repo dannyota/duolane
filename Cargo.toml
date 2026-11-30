@@ -42,6 +42,7 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["client-proxy", "http1", "server-auto", "server-graceful", "service", "tokio"] }
 url = "2"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+unicode-segmentation = "1.13.3"
 crossterm = "0.29"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tiktoken-rs = { version = "0.12", default-features = false }

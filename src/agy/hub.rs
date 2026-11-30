@@ -85,6 +85,8 @@ pub struct PendingPermission {
     pub id: Uuid,
     pub details: String,
     pub workspace: PathBuf,
+    pub session_id: String,
+    pub deadline: std::time::Instant,
     pub(super) sequence: u64,
 }
 
@@ -94,6 +96,7 @@ pub(super) struct State {
     sessions: HashMap<String, ()>,
     tasks: HashMap<String, Arc<Task>>,
     order: VecDeque<String>,
+    titles: VecDeque<(String, String)>,
 }
 pub(super) struct Inner {
     program: PathBuf,
@@ -196,6 +199,7 @@ impl Hub {
                     sessions: HashMap::new(),
                     tasks: HashMap::new(),
                     order: VecDeque::new(),
+                    titles: VecDeque::new(),
                 }),
                 notify: Notify::new(),
                 #[cfg(test)]
@@ -552,6 +556,7 @@ impl Hub {
                     if !valid(&session.session_id, 256) || session.workspace != self.inner.cwd {
                         bail!("invalid session");
                     }
+                    self.record_title(&session);
                     self.remember(&session.session_id);
                     conn.close(&session.session_id).await;
                     Ok(session_json(&session))
@@ -566,6 +571,7 @@ impl Hub {
                     if session.session_id != session_id || session.workspace != self.inner.cwd {
                         bail!("invalid restored session");
                     }
+                    self.record_title(&session);
                     conn.close(&session_id).await;
                     Ok(session_json(&session))
                 }
@@ -615,6 +621,8 @@ impl Hub {
                 let mut session = self.restore_checked(&mut conn, &task.session_id, false, remembered, deadline).await?;
                 self.check_workspace().await?;
                 if session.session_id != task.session_id || session.workspace != self.inner.cwd { bail!("invalid restored session"); }
+                self.record_title(&session);
+                task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
                 if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
                 if review_turn { conn.set_review_mode(&session).await?; }
                 task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();

@@ -64,3 +64,119 @@ impl Hub {
         }
     }
 }
+
+impl Hub {
+    pub(in crate::agy) fn record_title(&self, session: &super::Session) {
+        let Some(title) = &session.title else { return };
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.titles.retain(|(id, _)| id != &session.session_id);
+        state
+            .titles
+            .push_back((session.session_id.clone(), title.clone()));
+        while state.titles.len() > super::TASK_LIMIT {
+            let candidate = state
+                .titles
+                .iter()
+                .position(|(id, _)| !state.tasks.values().any(|task| task.session_id == *id))
+                .unwrap_or(0);
+            state.titles.remove(candidate);
+        }
+    }
+
+    pub(in crate::agy) fn screen(
+        &self,
+        selected: Option<Uuid>,
+    ) -> (
+        crate::agy::ScreenProject,
+        Vec<crate::agy::ScreenTask>,
+        Option<crate::agy::ScreenEvents>,
+    ) {
+        use crate::agy::{ScreenEvent, ScreenEvents, ScreenProject, ScreenTask};
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut project = ScreenProject {
+            path: self.inner.cwd.clone(),
+            running: 0,
+            done: 0,
+            failed: 0,
+            cancelled: 0,
+            last_activity: None,
+        };
+        let mut tasks = Vec::new();
+        let mut selected_events = None;
+        for (id, task) in &state.tasks {
+            let Ok(id) = Uuid::parse_str(id) else {
+                continue;
+            };
+            let s = task.state.lock().unwrap_or_else(|e| e.into_inner());
+            match s.status.as_str() {
+                "running" => project.running += 1,
+                "completed" => project.done += 1,
+                "cancelled" => project.cancelled += 1,
+                _ => project.failed += 1,
+            }
+            let activity = s.ended.unwrap_or(s.started);
+            project.last_activity = Some(
+                project
+                    .last_activity
+                    .map_or(activity, |old| old.max(activity)),
+            );
+            if selected == Some(id) {
+                selected_events = Some(ScreenEvents {
+                    task_id: id,
+                    events: s
+                        .events
+                        .iter()
+                        .map(|(_, event, _, received)| ScreenEvent {
+                            received: *received,
+                            event: event.clone(),
+                        })
+                        .collect(),
+                    dropped_older: s.first_cursor > 0,
+                });
+            }
+            let last_event = if s.ended.is_none() {
+                s.events.back().map(|(_, event, _, received)| {
+                    let event = ["kind", "title", "status", "text"]
+                        .into_iter()
+                        .filter_map(|key| {
+                            event.get(key).map(|value| (key.to_owned(), value.clone()))
+                        })
+                        .collect();
+                    let event = serde_json::Value::Object(event);
+                    ScreenEvent {
+                        received: *received,
+                        event,
+                    }
+                })
+            } else {
+                None
+            };
+            tasks.push(ScreenTask {
+                id,
+                project: self.inner.cwd.clone(),
+                session_id: task.session_id.clone(),
+                title: state
+                    .titles
+                    .iter()
+                    .find(|(key, _)| key == &task.session_id)
+                    .map(|(_, title)| title.clone()),
+                model: s.model.clone(),
+                status: s.status.clone(),
+                outcome_message: s.ended.map(|_| {
+                    s.error
+                        .clone()
+                        .or_else(|| s.stop_reason.clone())
+                        .unwrap_or_else(|| s.status.clone())
+                }),
+                started: s.started,
+                ended: s.ended,
+                last_event,
+            });
+        }
+        (project, tasks, selected_events)
+    }
+}
+
+#[cfg(test)]
+#[path = "hub_screen_tests.rs"]
+mod tests;

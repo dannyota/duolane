@@ -5,6 +5,8 @@ mod actions;
 mod agy;
 #[cfg(unix)]
 mod agy_bridge;
+#[cfg(unix)]
+mod agy_text;
 mod cells;
 mod chrome;
 mod detail;
