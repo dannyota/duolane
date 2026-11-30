@@ -115,20 +115,19 @@ every other key is ignored.
 Review mode shows each request in a dialog over whatever view is open, including
 task details and help. Every rule of the
 [approval flow](antigravity.md#permissions-and-limits) holds: the queue, the
-expiry, the discarded keys, the two keys with their delays, bracketed paste, and
-the checks at confirmation that the request, its content, and the terminal size
-are unchanged.
+expiry, the discarded keys, the approval code, bracketed paste, and the check at
+confirmation that the request, its content, and the terminal size are unchanged.
 
 - The dialog takes all input while it is open. Opening it dismisses any `c` or
   `q` prompt, and keys queued before it was drawn are discarded; the input drain
   continues until no input is pending before the dialog accepts a key. `Ctrl+C`
   follows the existing stop flow, including its confirmation when tasks run, and
-  clears the first approval step; stopping rejects pending requests.
+  clears what was typed; stopping rejects pending requests.
 - The dialog shows the whole project path, the session, the tool, and the
   complete action, escaped the way the approval design requires, so two
   different actions never look the same. There is no scrolling and no line
-  limit. The 750 millisecond clock starts only when one frame has drawn the
-  path, the whole action, and the keys. If they do not fit, the dialog says
+  limit. The code and its input line are drawn only when one frame shows the
+  path, the whole action, and them together. If they do not fit, the dialog says
   `Resize to review · Esc to reject`; `Esc` rejects at once, `Ctrl+C` follows
   the stop flow, and no other key acts.
 - The title shows the queue position and the time left, measured from when the
@@ -137,13 +136,20 @@ are unchanged.
   next request is never shown beside the buttons.
 - A working directory is shown in yellow with `differs from project` only when
   the action names one and it differs from the project path.
-- `Esc Reject` is marked as the safe choice. The allow button shows the step:
-  `Wait… Allow once`, dimmed, for the first 750 milliseconds after the whole
-  request was drawn; `A Allow once…` from then until `A` is pressed; and
-  `Enter Confirm allow once` in black on yellow after `A`, with a prompt line
-  saying that `Enter` allows this action once. `Enter` is accepted only after
-  that last state has been drawn for 300 milliseconds. A paste, a new request, a
-  resize that no longer fits, or any other key returns to the first step.
+- `Esc Reject` is marked as the safe choice. Below the action the dialog shows
+  `Type K7PM and press Enter to allow once` with the current code in black on
+  yellow, and an input line with what was typed. Letters are accepted in either
+  case and `Backspace` edits. `Enter` with the exact code allows the request
+  once; `Enter` with anything else clears the input and shows a new code. Keys
+  read before the frame with the code was written are discarded. A fifth
+  character or any key outside the code alphabet, `Backspace`, `Enter`, `Esc`,
+  and `Ctrl+C` clears the input and shows a new code. A key with `Alt` counts as
+  `Esc`, because a terminal can merge `Esc` with the next key. A marked paste, a
+  different request shown, a change to the shown request's content, or a resize
+  cancels the code and clears the input; the next frame that shows the whole
+  request draws a new one, and a frame that cannot show it has no code. A code
+  is generated only for the frame that draws it and always differs from the last
+  code shown.
 
 ## Small terminals
 
@@ -152,8 +158,11 @@ summary line (`Projects 3 · 2 running · !1 failed`), the model column and the
 live drawer are hidden, the header drops the uptime, and the footer shortens its
 labels. Below 60 columns or 16 rows the screen shows only the terminal size and
 the size it needs; in review mode it also shows the number of waiting requests
-and the time left on the oldest, so a request does not expire unseen. A request
-that does not fit can only be rejected.
+and the time left on the oldest, so a request does not expire unseen; with one
+row, the size and the request count share it when the columns allow. `Ctrl+C`
+follows the stop flow at every size: its prompt shortens to `Stop? y/N`, and
+where that does not fit a second `Ctrl+C` confirms. A request that does not fit
+can only be rejected.
 
 ## Other states
 

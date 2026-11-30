@@ -1,8 +1,14 @@
 use super::*;
+#[path = "agy_code.rs"]
+mod code;
 #[path = "agy_dashboard.rs"]
 mod dashboard;
 #[path = "agy_details.rs"]
 mod details;
+#[path = "agy_bridge_input.rs"]
+mod input;
+#[path = "agy_bridge_loop.rs"]
+pub(super) mod screen_loop;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,30 +63,60 @@ impl Drop for SigttouGuard {
 struct BridgeTerminalGuard<'a> {
     hub: &'a crate::agy::Bridge,
     terminal: Option<std::mem::ManuallyDrop<Terminal<CrosstermBackend<Stdout>>>>,
+    source: Option<input::EventSource>,
+    entered: &'a AtomicBool,
+}
+
+fn restore_once(entered: &AtomicBool, restore: impl FnOnce()) {
+    if entered.swap(false, Ordering::AcqRel) {
+        restore();
+    }
+}
+
+pub(crate) fn restore_terminal(entered: &AtomicBool) {
+    restore_once(entered, || {
+        let Some(_signal_guard) = SigttouGuard::new() else {
+            return;
+        };
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), event::DisableBracketedPaste);
+        let _ = execute!(io::stdout(), crossterm::cursor::Show);
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    });
 }
 
 impl Drop for BridgeTerminalGuard<'_> {
     fn drop(&mut self) {
         self.hub.begin_shutdown();
-        let Some(_signal_guard) = SigttouGuard::new() else {
-            return;
-        };
-        let _ = disable_raw_mode();
-        let _ = execute!(
-            io::stdout(),
-            event::DisableBracketedPaste,
-            crossterm::cursor::Show,
-            LeaveAlternateScreen
-        );
+        stop_input_and_restore(self.source.take(), || restore_terminal(self.entered));
+    }
+}
+
+fn stop_input_and_restore(source: Option<input::EventSource>, restore: impl FnOnce()) {
+    drop(source);
+    restore();
+}
+
+fn quit_hint(running: u64, width: u16) -> String {
+    let full = format!("{} tasks running. Stop the bridge? y/N", running);
+    if cells::display_width(&full) <= usize::from(width) {
+        full
+    } else {
+        "Stop? y/N".to_owned()
     }
 }
 
 #[derive(Default)]
-struct QuitPrompt(Option<Option<uuid::Uuid>>, Vec<uuid::Uuid>);
+struct QuitPrompt(
+    Option<Option<uuid::Uuid>>,
+    Vec<uuid::Uuid>,
+    Option<((u16, u16), std::time::Instant)>,
+);
 
 impl QuitPrompt {
     fn open(&mut self, request: Option<uuid::Uuid>) {
         self.0 = Some(request);
+        self.2 = None;
     }
     fn is_open(&self) -> bool {
         self.0.is_some()
@@ -101,9 +137,21 @@ impl QuitPrompt {
             self.clear();
         }
     }
+    fn mark_drawn(&mut self, size: (u16, u16), at: std::time::Instant, visible: bool) {
+        if !visible || !self.is_open() {
+            self.2 = None;
+        } else if !self.2.is_some_and(|(old, _)| old == size) {
+            self.2 = Some((size, at));
+        }
+    }
+    fn can_confirm(&self, size: Option<(u16, u16)>, at: std::time::Instant) -> bool {
+        self.2
+            .is_some_and(|(drawn, stamp)| Some(drawn) == size && at >= stamp)
+    }
     fn clear(&mut self) {
         self.0 = None;
         self.1.clear();
+        self.2 = None;
     }
 }
 
@@ -124,8 +172,14 @@ fn key_action(
     confirming: bool,
     running: u64,
 ) -> KeyAction {
+    if key.kind == KeyEventKind::Release {
+        return KeyAction::None;
+    }
     let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
     let quit = ctrl_c || key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE;
+    if pending && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+        return KeyAction::Reject;
+    }
     if confirming {
         return if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
             KeyAction::Quit
@@ -151,84 +205,81 @@ fn key_action(
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum QueueAction {
-    Reject,
-    Disarm,
-    Ignore,
-}
-
-fn queued_action(input: &Event) -> QueueAction {
-    match input {
-        Event::Key(key) if key.kind == KeyEventKind::Press => {
-            if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
-                QueueAction::Reject
-            } else {
-                QueueAction::Disarm
-            }
-        }
-        Event::Paste(_) => QueueAction::Disarm,
-        _ => QueueAction::Ignore,
-    }
-}
-
 #[derive(Default)]
 struct ApprovalState {
-    shown: Option<(uuid::Uuid, std::time::Instant)>,
-    armed: Option<(uuid::Uuid, Option<std::time::Instant>)>,
+    id: Option<uuid::Uuid>,
+    generation: Option<u64>,
+    size: Option<(u16, u16)>,
+    code: Option<code::ApprovalCode>,
+    typed: String,
+    drawn: Option<std::time::Instant>,
 }
 
 impl ApprovalState {
-    fn draw(&mut self, id: Option<uuid::Uuid>, full: bool, now: std::time::Instant) -> bool {
-        let current = id.filter(|_| full);
-        if self.shown.map(|(id, _)| id) != current {
-            self.shown = current.map(|id| (id, now));
-            self.armed = None;
-        }
-        if let Some((armed_id, drawn)) = &mut self.armed {
-            if Some(*armed_id) != current {
-                self.armed = None;
-            } else if drawn.is_none() {
-                *drawn = Some(now);
-                return true;
+    fn reset(&mut self) {
+        self.typed.clear();
+        self.drawn = None;
+    }
+
+    fn prepare_code(&mut self) {
+        if self.drawn.is_none() {
+            loop {
+                let next = code::ApprovalCode::new();
+                if !self
+                    .code
+                    .as_ref()
+                    .is_some_and(|old| old.matches(next.as_str()))
+                {
+                    self.code = Some(next);
+                    break;
+                }
             }
+        }
+    }
+
+    fn reconcile(&mut self, id: Option<uuid::Uuid>, generation: u64, size: (u16, u16)) {
+        if self.id != id || self.generation != Some(generation) || self.size != Some(size) {
+            self.id = id;
+            self.generation = Some(generation);
+            self.size = Some(size);
+            self.reset();
+        }
+    }
+
+    fn event(&mut self, event: &Event) {
+        if matches!(event, Event::Resize(_, _) | Event::Paste(_)) {
+            self.reset();
+        } else if matches!(event, Event::Key(key) if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+        {
+            self.typed.clear();
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent, stamp: std::time::Instant) -> bool {
+        if key.kind == KeyEventKind::Release || !self.drawn.is_some_and(|at| stamp >= at) {
+            return false;
+        }
+        match (key.code, key.modifiers) {
+            (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                if code::valid(ch) && self.typed.len() < 4 =>
+            {
+                self.typed.push(ch.to_ascii_uppercase())
+            }
+            (KeyCode::Backspace, KeyModifiers::NONE) => {
+                self.typed.pop();
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let matches = self
+                    .code
+                    .as_ref()
+                    .is_some_and(|code| code.matches(&self.typed));
+                self.reset();
+                return matches;
+            }
+            _ => self.reset(),
         }
         false
     }
-
-    fn key(&mut self, id: uuid::Uuid, key: KeyEvent, now: std::time::Instant) -> bool {
-        if self.armed.is_some_and(|(armed_id, _)| armed_id != id) {
-            self.armed = None;
-        }
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('A'), KeyModifiers::SHIFT | KeyModifiers::NONE) => {
-                if self
-                    .shown
-                    .is_some_and(|(shown_id, first)| shown_id == id && allow_ready(first, now))
-                    && self.armed.is_none()
-                {
-                    self.armed = Some((id, None));
-                }
-                false
-            }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                self.armed.take().is_some_and(|(armed_id, drawn)| {
-                    armed_id == id
-                        && drawn.is_some_and(|first| {
-                            now.saturating_duration_since(first) >= Duration::from_millis(300)
-                        })
-                })
-            }
-            _ => {
-                self.armed = None;
-                false
-            }
-        }
-    }
-}
-
-fn allow_ready(first_shown: std::time::Instant, now: std::time::Instant) -> bool {
-    now.saturating_duration_since(first_shown) >= Duration::from_millis(750)
 }
 
 fn track_request(
@@ -256,12 +307,20 @@ fn reconcile_prompts(
     }
 }
 
-pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyhow::Error> {
+pub(super) fn run(
+    hub: crate::agy::Bridge,
+    stop: &AtomicBool,
+    entered: &AtomicBool,
+    reader_stop: std::sync::Arc<AtomicBool>,
+) -> Result<(), anyhow::Error> {
     let mut guard = BridgeTerminalGuard {
         hub: &hub,
         terminal: None,
+        source: None,
+        entered,
     };
     enable_raw_mode()?;
+    entered.store(true, Ordering::Release);
     execute!(
         io::stdout(),
         EnterAlternateScreen,
@@ -270,196 +329,23 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
     guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
         CrosstermBackend::new(io::stdout()),
     )?));
-    let mut confirming = QuitPrompt::default();
-    let mut dashboard = dashboard::Dashboard::default();
-    let mut shown = None;
-    let mut approval = ApprovalState::default();
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let activity = hub.activity();
-        if activity.running == 0 {
-            confirming.clear();
-        }
-        let (width, height) = crossterm::terminal::size()?;
-        let summary = hub.screen(None);
-        let screen = match dashboard.events_selection(width, height, &summary) {
-            Some(id) => hub.screen(Some(id)),
-            None => summary,
-        };
-        let pending = if hub.review() {
-            screen.pending.clone()
-        } else {
-            None
-        };
-        reconcile_prompts(
-            &mut dashboard,
-            &mut confirming,
-            &screen,
-            pending.as_ref().map(|request| request.id),
-        );
-        if approval
-            .armed
-            .is_some_and(|(id, _)| Some(id) != pending.as_ref().map(|request| request.id))
-        {
-            approval.armed = None;
-        }
-        let mut review = None;
-        let terminal = guard
-            .terminal
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
-        terminal.draw(|frame| {
-            let area = frame.area();
-            let hint = if confirming.is_open() {
-                format!("{} tasks running. Stop the bridge? y/N", activity.running)
-            } else if pending.is_some() {
-                "Ctrl+C: quit".to_owned()
-            } else {
-                "q / Ctrl+C: quit".to_owned()
-            };
-            dashboard::render(frame, &screen, &mut dashboard, hub.review());
-            if confirming.is_open() {
-                frame.render_widget(
-                    Paragraph::new(hint),
-                    Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
-                );
-            }
-            if let Some(pending) = &pending {
-                let dialog = Rect::new(
-                    area.x,
-                    area.y + area.height.min(2),
-                    area.width,
-                    area.height.saturating_sub(3),
-                );
-                review = agy::render(
-                    frame,
-                    dialog,
-                    pending.id,
-                    &pending.workspace,
-                    &pending.details,
-                    approval.armed.is_some_and(|(id, _)| id == pending.id),
-                );
-            }
-        })?;
-        let armed_drawn = approval.draw(
-            pending.as_ref().map(|request| request.id),
-            review.is_some(),
-            std::time::Instant::now(),
-        );
-        let new_request = track_request(
-            &mut shown,
-            pending.as_ref().map(|request| request.id),
-            std::time::Instant::now(),
-        );
-        if new_request || armed_drawn {
-            for _ in 0..256 {
-                if !event::poll(Duration::ZERO)? {
-                    break;
-                }
-                let input = event::read()?;
-                if armed_drawn && !new_request {
-                    match queued_action(&input) {
-                        QueueAction::Reject => {
-                            approval.armed = None;
-                            if let Some(pending) = &pending {
-                                hub.decide_permission(pending.id, false);
-                            }
-                        }
-                        QueueAction::Disarm => approval.armed = None,
-                        QueueAction::Ignore => {}
-                    }
-                }
-            }
-        }
-        if event::poll(Duration::from_millis(250))? {
-            let input = event::read()?;
-            if matches!(input, Event::Paste(_)) {
-                approval.armed = None;
-            }
-            if let Event::Key(key) = input
-                && key.kind == KeyEventKind::Press
-            {
-                let current = if hub.review() {
-                    hub.pending_permission().map(|request| request.id)
-                } else {
-                    None
-                };
-                if current != pending.as_ref().map(|request| request.id) {
-                    confirming.reconcile(current);
-                    dashboard.dismiss_prompt();
-                    approval.armed = None;
-                    continue;
-                }
-                if pending.is_none() && !confirming.is_open() {
-                    let latest = hub.screen(None);
-                    if hub.review() && latest.pending.is_some() {
-                        dashboard.dismiss_prompt();
-                        continue;
-                    }
-                    dashboard.validate_prompt_size(crossterm::terminal::size());
-                    match dashboard.key(key, &latest, false) {
-                        dashboard::Action::Quit => return Ok(()),
-                        dashboard::Action::Cancel(id) => {
-                            if hub.cancel_task(id) != crate::agy::CancelOutcome::Requested {
-                                dashboard.note_finished();
-                            }
-                        }
-                        dashboard::Action::None => {}
-                    }
-                    continue;
-                }
-                if confirming.is_open() {
-                    let latest = hub.screen(None);
-                    confirming.reconcile_running(&dashboard::running_ids(&latest));
-                    if !confirming.is_open() {
-                        continue;
-                    }
-                }
-                let action = key_action(
-                    key,
-                    pending.is_some(),
-                    review.is_some(),
-                    confirming.valid(current),
-                    hub.activity().running,
-                );
-                if action != KeyAction::Review {
-                    approval.armed = None;
-                }
-                match action {
-                    KeyAction::Quit => return Ok(()),
-                    KeyAction::ShowPrompt => {
-                        confirming.open(current);
-                        confirming.bind_running(dashboard::running_ids(&hub.screen(None)));
-                    }
-                    KeyAction::ClearPrompt => confirming.clear(),
-                    KeyAction::Reject => {
-                        if let Some(pending) = &pending {
-                            hub.decide_permission(pending.id, false);
-                        }
-                    }
-                    KeyAction::Review => {
-                        if let Some(pending) = &pending {
-                            let approve = approval.key(pending.id, key, std::time::Instant::now());
-                            if approve
-                                || key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE
-                            {
-                                agy::decide(
-                                    &hub,
-                                    review.as_ref(),
-                                    key,
-                                    true,
-                                    crossterm::terminal::size(),
-                                );
-                            }
-                        }
-                    }
-                    KeyAction::None => {}
-                }
-            }
-        }
-    }
+    guard.source = Some(input::EventSource::terminal(reader_stop));
+    let terminal = guard
+        .terminal
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
+    let source = guard
+        .source
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
+    screen_loop::run_loop(
+        &hub,
+        stop,
+        terminal,
+        source,
+        &screen_loop::RealClock,
+        &mut screen_loop::RealSize(std::io::stdin()),
+    )
 }
 
 #[cfg(test)]

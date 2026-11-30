@@ -2,6 +2,89 @@ use super::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[test]
+fn drain_rejects_visible_escape_but_discards_stale_escape() {
+    let start = std::time::Instant::now();
+    let previous = uuid::Uuid::new_v4();
+    let current = uuid::Uuid::new_v4();
+    let escape = Event::Key(key(KeyCode::Esc));
+    let shown = Some((current, start));
+    assert_eq!(
+        input::disposition(
+            &escape,
+            start - Duration::from_millis(1),
+            shown,
+            Some(current),
+            true
+        ),
+        input::Disposition::Ignore
+    );
+    assert_eq!(
+        input::disposition(&escape, start, shown, Some(current), true),
+        input::Disposition::Reject(current)
+    );
+    assert_eq!(
+        input::disposition(&escape, start, Some((previous, start)), Some(current), true),
+        input::Disposition::Ignore
+    );
+}
+
+#[test]
+fn stale_events_are_discarded_and_paste_always_resets() {
+    let start = std::time::Instant::now();
+    let id = uuid::Uuid::new_v4();
+    let shown = Some((id, start));
+    let a = Event::Key(key(KeyCode::Char('A')));
+    assert_eq!(
+        input::disposition(&a, start - Duration::from_millis(1), shown, Some(id), false),
+        input::Disposition::Ignore
+    );
+    assert_eq!(
+        input::disposition(&a, start, shown, Some(id), false),
+        input::Disposition::Process
+    );
+    let paste = Event::Paste("text".into());
+    assert_eq!(
+        input::disposition(
+            &paste,
+            start - Duration::from_millis(1),
+            shown,
+            Some(id),
+            true
+        ),
+        input::Disposition::Process
+    );
+}
+
+#[test]
+fn event_source_preserves_read_time_and_joins_on_drop() {
+    let exited = std::sync::Arc::new(AtomicBool::new(false));
+    let marker = exited.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut source = input::EventSource::spawn(
+        move |_| {
+            if let Ok(event) = rx.try_recv() {
+                Ok(Some(event))
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+                Ok(None)
+            }
+        },
+        move || {
+            marker.store(true, Ordering::Release);
+        },
+    );
+    let before = std::time::Instant::now();
+    tx.send(Event::Key(key(KeyCode::Enter))).unwrap();
+    let (_, stamp) = source
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert!(stamp >= before && stamp <= std::time::Instant::now());
+    drop(source);
+    assert!(exited.load(Ordering::Acquire));
+}
+
+#[test]
 fn terminal_guard_blocks_sigttou_and_restores_thread_mask() {
     std::thread::spawn(|| unsafe {
         let mut before: libc::sigset_t = std::mem::zeroed();
@@ -70,12 +153,17 @@ fn running_tasks_require_confirmation_and_escape_cancels() {
 }
 
 #[test]
-fn escape_clears_quit_prompt_before_rejecting_permission() {
+fn release_is_ignored_and_repeat_rejects() {
+    let repeat = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+    let release = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Release);
+    assert_eq!(key_action(repeat, true, true, true, 1), KeyAction::Reject);
+    assert_eq!(key_action(release, true, true, true, 1), KeyAction::None);
+}
+
+#[test]
+fn escape_rejects_permission_before_quit_prompt() {
     let escape = key(KeyCode::Esc);
-    assert_eq!(
-        key_action(escape, true, false, true, 2),
-        KeyAction::ClearPrompt
-    );
+    assert_eq!(key_action(escape, true, false, true, 2), KeyAction::Reject);
     assert_eq!(key_action(escape, true, false, false, 2), KeyAction::Reject);
 }
 
@@ -108,29 +196,6 @@ fn review_quit_prompt_dismisses_when_running_set_changes() {
 }
 
 #[test]
-fn new_request_resets_allow_delay() {
-    let start = std::time::Instant::now();
-    let first = uuid::Uuid::new_v4();
-    let second = uuid::Uuid::new_v4();
-    let mut shown = None;
-    assert!(track_request(&mut shown, Some(first), start));
-    assert!(!allow_ready(
-        shown.unwrap().1,
-        start + Duration::from_millis(100)
-    ));
-    assert!(allow_ready(
-        shown.unwrap().1,
-        start + Duration::from_millis(800)
-    ));
-    let next = start + Duration::from_millis(800);
-    assert!(track_request(&mut shown, Some(second), next));
-    assert!(!allow_ready(
-        shown.unwrap().1,
-        next + Duration::from_millis(100)
-    ));
-}
-
-#[test]
 fn fresh_zero_running_quits_without_prompt() {
     assert_eq!(
         key_action(key(KeyCode::Char('q')), false, false, false, 0),
@@ -139,97 +204,78 @@ fn fresh_zero_running_quits_without_prompt() {
 }
 
 #[test]
-fn approval_requires_fresh_two_key_sequence_for_same_request() {
-    let first = uuid::Uuid::new_v4();
-    let second = uuid::Uuid::new_v4();
-    let a = key(KeyCode::Char('A'));
-    let enter = key(KeyCode::Enter);
+fn blocked_input_reader_does_not_block_drop() {
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let source = input::EventSource::spawn(
+        move |_| {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok(None)
+        },
+        || {},
+    );
+    started_rx.recv().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        release_tx.send(()).unwrap();
+    });
     let start = std::time::Instant::now();
-    let now = start + Duration::from_millis(800);
+    drop(source);
+    assert!(start.elapsed() < Duration::from_millis(400));
+    releaser.join().unwrap();
+}
+
+#[test]
+fn terminal_restore_is_owned_once_and_skips_headless() {
+    let entered = AtomicBool::new(false);
+    let count = std::cell::Cell::new(0);
+    restore_once(&entered, || count.set(count.get() + 1));
+    entered.store(true, Ordering::Release);
+    restore_once(&entered, || count.set(count.get() + 1));
+    restore_once(&entered, || count.set(count.get() + 1));
+    assert_eq!(count.get(), 1);
+}
+
+#[test]
+fn invalid_and_overlong_input_invalidate_code() {
     let mut state = ApprovalState::default();
-    state.draw(Some(first), true, start);
-    for _ in 0..4 {
-        assert!(!state.key(first, a, now));
+    state.prepare_code();
+    let now = std::time::Instant::now();
+    state.drawn = Some(now);
+    for ch in "ACDE".chars() {
+        state.key(key(KeyCode::Char(ch)), now);
     }
-    state.armed = None;
-    for _ in 0..4 {
-        assert!(!state.key(first, enter, now));
-    }
-    assert!(!state.key(first, a, start + Duration::from_millis(100)));
-    assert!(!state.key(first, enter, now));
-    assert!(!state.key(first, a, now));
-    state.draw(Some(first), true, now);
-    assert!(state.key(first, enter, now + Duration::from_millis(400)));
-    assert!(!state.key(first, a, now));
-    state.draw(Some(second), true, now);
-    assert!(!state.key(second, enter, now + Duration::from_millis(400)));
-    state.draw(Some(first), true, start);
-    assert!(!state.key(first, a, now));
-    assert!(!state.key(first, key(KeyCode::Char('x')), now));
-    assert!(!state.key(first, enter, now + Duration::from_millis(400)));
+    state.key(key(KeyCode::Char('A')), now);
+    assert!(state.typed.is_empty() && state.drawn.is_none());
+    state.prepare_code();
+    state.drawn = Some(now);
+    state.key(key(KeyCode::Char('A')), now);
+    state.key(key(KeyCode::Char('B')), now);
+    assert!(state.typed.is_empty() && state.drawn.is_none());
 }
 
 #[test]
-fn confirmation_requires_time_and_rendered_footer() {
-    let start = std::time::Instant::now();
+fn alt_key_rejects_visible_request() {
+    let now = std::time::Instant::now();
     let id = uuid::Uuid::new_v4();
-    let mut state = ApprovalState::default();
-    state.draw(Some(id), true, start);
-    let a = key(KeyCode::Char('A'));
-    let enter = key(KeyCode::Enter);
-    assert!(!state.key(id, a, start + Duration::from_millis(800)));
-    state.draw(Some(id), true, start + Duration::from_millis(801));
-    assert!(!state.key(id, enter, start + Duration::from_millis(850)));
-    assert!(!state.key(id, a, start + Duration::from_millis(900)));
-    assert!(!state.key(id, enter, start + Duration::from_millis(1300)));
-    assert!(!state.key(id, a, start + Duration::from_millis(1400)));
-    state.draw(Some(id), true, start + Duration::from_millis(1401));
-    assert!(state.key(id, enter, start + Duration::from_millis(1800)));
+    let alt = Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+    assert_eq!(
+        input::disposition(&alt, now, Some((id, now)), Some(id), false),
+        input::Disposition::Reject(id)
+    );
 }
 
 #[test]
-fn resize_prompt_does_not_start_allow_clock() {
-    let start = std::time::Instant::now();
-    let id = uuid::Uuid::new_v4();
-    let mut state = ApprovalState::default();
-    state.draw(Some(id), false, start);
-    state.draw(Some(id), true, start + Duration::from_secs(5));
-    assert!(!state.key(
-        id,
-        key(KeyCode::Char('A')),
-        start + Duration::from_millis(5100)
-    ));
-    assert!(state.armed.is_none());
-}
-
-#[test]
-fn confirmation_delay_starts_when_footer_is_drawn() {
-    let start = std::time::Instant::now();
-    let id = uuid::Uuid::new_v4();
-    let mut state = ApprovalState::default();
-    state.draw(Some(id), true, start);
-    let a = key(KeyCode::Char('A'));
-    let enter = key(KeyCode::Enter);
-    state.key(id, a, start + Duration::from_millis(800));
-    state.draw(Some(id), true, start + Duration::from_millis(1100));
-    assert!(!state.key(id, enter, start + Duration::from_millis(1200)));
-    state.key(id, a, start + Duration::from_millis(1300));
-    state.draw(Some(id), true, start + Duration::from_millis(1400));
-    assert!(state.key(id, enter, start + Duration::from_millis(1800)));
-}
-
-#[test]
-fn queued_keys_reject_or_disarm_without_approval() {
-    assert_eq!(
-        queued_action(&Event::Key(key(KeyCode::Esc))),
-        QueueAction::Reject
+fn input_worker_stops_before_terminal_restore() {
+    let stopped = std::sync::Arc::new(AtomicBool::new(false));
+    let marker = stopped.clone();
+    let source = input::EventSource::spawn(
+        |_| {
+            std::thread::sleep(Duration::from_millis(1));
+            Ok(None)
+        },
+        move || marker.store(true, Ordering::Release),
     );
-    assert_eq!(
-        queued_action(&Event::Key(key(KeyCode::Char('x')))),
-        QueueAction::Disarm
-    );
-    assert_eq!(
-        queued_action(&Event::Key(key(KeyCode::Enter))),
-        QueueAction::Disarm
-    );
+    stop_input_and_restore(Some(source), || assert!(stopped.load(Ordering::Acquire)));
 }

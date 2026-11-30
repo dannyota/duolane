@@ -14,6 +14,25 @@ use uuid::Uuid;
 
 const EVENT_LIMIT: usize = 256 * 1024;
 
+#[derive(Default)]
+pub(super) struct PermissionQueue {
+    pub(super) generation: u64,
+    pub(super) entries: VecDeque<PendingPermission>,
+}
+
+impl std::ops::Deref for PermissionQueue {
+    type Target = VecDeque<PendingPermission>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for PermissionQueue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
+
 pub(super) struct Permission {
     pub(super) id: Uuid,
     pub(super) sender: oneshot::Sender<bool>,
@@ -36,11 +55,11 @@ pub(super) struct TaskState {
 
 pub(super) struct Task {
     pub(super) session_id: String,
-    pub(super) interactive: bool,
+    pub(super) interactive: Arc<std::sync::atomic::AtomicBool>,
     pub(super) cancel: watch::Sender<Option<Instant>>,
     pub(super) changed: watch::Sender<u64>,
     pub(super) state: Mutex<TaskState>,
-    pub(super) permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    pub(super) permissions: Arc<Mutex<PermissionQueue>>,
     pub(super) workspace: PathBuf,
 }
 impl Task {
@@ -49,14 +68,28 @@ impl Task {
         Self::new_shared(
             session_id,
             interactive,
-            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(PermissionQueue::default())),
             PathBuf::new(),
         )
     }
+    #[cfg(test)]
     pub(super) fn new_shared(
         session_id: String,
         interactive: bool,
-        permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+        permissions: Arc<Mutex<PermissionQueue>>,
+        workspace: PathBuf,
+    ) -> Self {
+        Self::new_shared_controlled(
+            session_id,
+            Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
+            permissions,
+            workspace,
+        )
+    }
+    pub(super) fn new_shared_controlled(
+        session_id: String,
+        interactive: Arc<std::sync::atomic::AtomicBool>,
+        permissions: Arc<Mutex<PermissionQueue>>,
         workspace: PathBuf,
     ) -> Self {
         let (cancel, _) = watch::channel(None);
@@ -149,7 +182,7 @@ impl Task {
         details: String,
         deadline: Instant,
     ) -> Option<(Uuid, oneshot::Receiver<bool>)> {
-        if !self.interactive
+        if !self.interactive.load(std::sync::atomic::Ordering::Acquire)
             || self.cancel.borrow().is_some()
             || details.is_empty()
             || details.chars().count() > 512
@@ -163,12 +196,12 @@ impl Task {
         }
         let id = Uuid::new_v4();
         let (sender, receiver) = oneshot::channel();
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
-        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if queue.is_empty() {
+            queue.generation = queue.generation.wrapping_add(1);
+        }
         queue.push_back(PendingPermission {
             id,
-            sequence,
             details: details.clone(),
             workspace: self.workspace.clone(),
             session_id: self.session_id.clone(),
@@ -191,12 +224,29 @@ impl Task {
             .retain(|p| p.id != id);
     }
     pub(super) fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
+        self.decide_permission_checked(id, allow, None)
+    }
+    pub(super) fn decide_permission_checked(
+        &self,
+        id: Uuid,
+        allow: bool,
+        generation: Option<u64>,
+    ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if self.cancel.borrow().is_some() || !state.permission.as_ref().is_some_and(|p| p.id == id)
         {
             return false;
         }
-        self.remove_permission(id);
+        let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+        if generation.is_some_and(|expected| {
+            queue.generation != expected
+                || queue.front().is_none_or(|entry| {
+                    entry.id != id || entry.deadline <= std::time::Instant::now()
+                })
+        }) {
+            return false;
+        }
+        queue.retain(|entry| entry.id != id);
         state
             .permission
             .take()
@@ -276,6 +326,18 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_permission_cannot_be_approved() {
+        let task = Task::new("session".into(), true);
+        let (id, _receiver) = task
+            .open_permission(
+                "action".into(),
+                Instant::now() - std::time::Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(!task.decide_permission_checked(id, true, Some(1)));
+    }
 
     #[test]
     fn finished_status_returns_joined_bounded_utf8_result() {

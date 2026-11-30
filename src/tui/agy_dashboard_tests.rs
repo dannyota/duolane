@@ -10,9 +10,98 @@ fn empty_screen() -> Screen {
         tasks: vec![],
         selected_events: None,
         pending_count: 0,
+        pending_generation: 0,
         pending: None,
     }
 }
+#[test]
+fn small_dashboard_collapses_projects_and_hides_model_and_drawer() {
+    let mut screen = empty_screen();
+    let id = Uuid::new_v4();
+    screen
+        .tasks
+        .push(task(id, "/project", "running", Instant::now()));
+    screen.projects.push(ScreenProject {
+        path: "/project".into(),
+        running: 1,
+        done: 0,
+        failed: 0,
+        cancelled: 0,
+        last_activity: None,
+    });
+    let mut state = Dashboard {
+        focus: Focus::Projects,
+        ..Dashboard::default()
+    };
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(99, 30)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..30)
+        .flat_map(|y| (0..99).map(move |x| buffer[(x, y)].symbol()))
+        .collect();
+    assert!(text.contains("Projects 1 · 1 running"));
+    assert!(!text.contains("Model"));
+    assert!(!text.contains("Live"));
+    assert!(state.focus == Focus::Tasks);
+}
+
+#[test]
+fn tiny_dashboard_shows_terminal_size_notice() {
+    let screen = empty_screen();
+    let mut state = Dashboard::default();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(59, 16)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..16)
+        .flat_map(|y| (0..59).map(move |x| buffer[(x, y)].symbol()))
+        .collect();
+    assert!(text.contains("59×16"));
+    assert!(text.contains("60×16"));
+    assert!(!text.contains("Tasks"));
+}
+
+#[test]
+fn tiny_review_keeps_waiting_count_and_deadline_visible() {
+    let mut screen = empty_screen();
+    screen.pending_count = 2;
+    screen.pending = Some(crate::agy::PendingPermission {
+        id: Uuid::new_v4(),
+        details: "action".into(),
+        workspace: "/project".into(),
+        session_id: "session".into(),
+        deadline: Instant::now() + std::time::Duration::from_secs(52),
+    });
+    let mut state = Dashboard::default();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(59, 16)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, true))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..16)
+        .flat_map(|y| (0..59).map(move |x| buffer[(x, y)].symbol()))
+        .collect();
+    assert!(text.contains("2 waiting"));
+    assert!(text.contains("oldest expires in"));
+}
+
+#[test]
+fn process_limit_explains_operations_fail_until_a_slot_is_free() {
+    let mut screen = empty_screen();
+    screen.processes_in_use = 50;
+    let mut state = Dashboard::default();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..100).map(|x| buffer[(x, 29)].symbol()).collect();
+    assert!(text.contains("new operations fail until a slot is free"));
+}
+
 fn task(id: Uuid, project: &str, status: &str, started: Instant) -> ScreenTask {
     ScreenTask {
         id,
@@ -358,13 +447,20 @@ fn permission_dialog_takes_keys_and_dismisses_details_prompts() {
             let area = frame.area();
             let dialog = Rect::new(area.x, area.y + 2, area.width, area.height - 3);
             assert!(
-                crate::tui::agy::render(
+                crate::tui::agy::render_dialog(
                     frame,
                     dialog,
-                    request,
-                    Path::new("/a"),
-                    "tool action",
-                    false
+                    crate::tui::agy::Dialog {
+                        id: request,
+                        workspace: Path::new("/a"),
+                        session: "session",
+                        details: "tool action",
+                        remaining: std::time::Duration::from_secs(52),
+                        count: 1,
+                        generation: 0,
+                        code: "AC34",
+                        typed: "",
+                    },
                 )
                 .is_some()
             );
@@ -372,7 +468,7 @@ fn permission_dialog_takes_keys_and_dismisses_details_prompts() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     let row: String = (0..120).map(|x| buffer[(x, 2)].symbol()).collect();
-    assert!(row.contains("Antigravity permission review"));
+    assert!(row.contains("Permission request 1 of 1"));
 }
 
 #[test]
@@ -462,4 +558,138 @@ fn dashboard_displays_mode_and_capacity() {
         .map(|x| terminal.backend().buffer()[(x, 39)].symbol())
         .collect();
     assert!(footer.contains("Enter filter"));
+}
+
+#[test]
+fn narrow_review_displays_count_and_seconds() {
+    let mut screen = empty_screen();
+    screen.pending_count = 2;
+    screen.pending = Some(crate::agy::PendingPermission {
+        id: Uuid::new_v4(),
+        details: "action".into(),
+        workspace: "/project".into(),
+        session_id: "session".into(),
+        deadline: Instant::now() + std::time::Duration::from_secs(52),
+    });
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(20, 16)).unwrap();
+    terminal
+        .draw(|f| render(f, &screen, &mut Dashboard::default(), true))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..16)
+        .flat_map(|y| (0..20).map(move |x| buffer[(x, y)].symbol()))
+        .collect();
+    assert!(text.contains("20×16"));
+    assert!(text.contains("60×16"));
+    assert!(text.contains("2 waiting"));
+    assert!(text.contains("51s") || text.contains("52s"));
+}
+
+#[test]
+fn compact_task_row_displays_last_event() {
+    let mut screen = empty_screen();
+    screen
+        .tasks
+        .push(task(Uuid::new_v4(), "/a", "failed", Instant::now()));
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|f| render(f, &screen, &mut Dashboard::default(), false))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..24)
+        .flat_map(|y| (0..80).map(move |x| buffer[(x, y)].symbol()))
+        .collect();
+    assert!(text.contains("failed safely"));
+    let mut narrow = Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
+    narrow
+        .draw(|f| render(f, &screen, &mut Dashboard::default(), false))
+        .unwrap();
+    let buffer = narrow.backend().buffer();
+    let text: String = (0..16)
+        .flat_map(|y| (0..60).map(move |x| buffer[(x, y)].symbol()))
+        .collect();
+    assert!(text.contains("failed safely"));
+    assert!(text.contains("Last"));
+}
+
+#[test]
+fn quit_confirmation_requires_a_visible_frame() {
+    let mut screen = empty_screen();
+    screen
+        .tasks
+        .push(task(Uuid::new_v4(), "/p", "running", Instant::now()));
+    let mut state = Dashboard::default();
+    state.key(key(KeyCode::Char('q')), &screen, false);
+    assert_eq!(
+        state.key(key(KeyCode::Char('y')), &screen, false),
+        Action::None
+    );
+    state.key(key(KeyCode::Char('q')), &screen, false);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    assert_eq!(
+        state.key(key(KeyCode::Char('y')), &screen, false),
+        Action::Quit
+    );
+}
+
+#[test]
+fn repeated_navigation_moves_selection() {
+    let mut screen = empty_screen();
+    let now = Instant::now();
+    screen.tasks = vec![
+        task(Uuid::new_v4(), "/p", "running", now),
+        task(Uuid::new_v4(), "/p", "running", now),
+    ];
+    let mut state = Dashboard::default();
+    state.sync(&screen);
+    let first = state.selected;
+    let repeated = KeyEvent::new_with_kind(KeyCode::Down, KeyModifiers::NONE, KeyEventKind::Repeat);
+    state.key(repeated, &screen, false);
+    assert_ne!(state.selected, first);
+}
+
+#[test]
+fn one_row_shows_waiting_count_and_deadline() {
+    let mut screen = empty_screen();
+    screen.pending_count = 2;
+    screen.pending = Some(crate::agy::PendingPermission {
+        id: Uuid::new_v4(),
+        details: "action".into(),
+        workspace: "/project".into(),
+        session_id: "session".into(),
+        deadline: Instant::now() + std::time::Duration::from_secs(52),
+    });
+    let mut state = Dashboard::default();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(25, 1)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, true))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = (0..25).map(|x| buffer[(x, 0)].symbol()).collect();
+    assert!(text.contains("2 waiting"));
+    assert!(text.contains("waiting · 51s") || text.contains("waiting · 52s"));
+}
+
+#[test]
+fn ctrl_c_quits_with_help_open_on_tiny_screen() {
+    let screen = empty_screen();
+    let mut state = Dashboard {
+        help: true,
+        ..Dashboard::default()
+    };
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(25, 10)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &screen, &mut state, false))
+        .unwrap();
+    assert_eq!(
+        state.key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            &screen,
+            false
+        ),
+        Action::Quit
+    );
 }

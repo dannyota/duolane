@@ -5,7 +5,7 @@ use super::{
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -41,11 +41,11 @@ struct State {
 struct Inner {
     program: PathBuf,
     review: bool,
-    interactive: bool,
+    interactive: Arc<std::sync::atomic::AtomicBool>,
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
     shutdown_begun: std::sync::atomic::AtomicBool,
-    permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    permissions: Arc<Mutex<super::task::PermissionQueue>>,
     state: Mutex<State>,
     limit: usize,
     stopping: tokio::sync::watch::Sender<bool>,
@@ -75,6 +75,13 @@ impl Drop for Operation {
     }
 }
 impl Bridge {
+    #[cfg(test)]
+    pub(super) fn interactive(&self) -> bool {
+        self.inner.interactive.load(Ordering::Acquire)
+    }
+    pub(super) fn set_interactive(&self, value: bool) {
+        self.inner.interactive.store(value, Ordering::Release);
+    }
     pub(super) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -82,11 +89,11 @@ impl Bridge {
                 started: std::time::Instant::now(),
                 started_wall: std::time::SystemTime::now(),
                 review,
-                interactive,
+                interactive: Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
                 shutdown_begun: std::sync::atomic::AtomicBool::new(false),
-                permissions: Arc::new(Mutex::new(VecDeque::new())),
+                permissions: Arc::new(Mutex::new(super::task::PermissionQueue::default())),
                 state: Mutex::new(State {
                     stopping: false,
                     clock: 0,
@@ -207,7 +214,7 @@ impl Bridge {
                 self.inner.program.clone(),
                 workspace,
                 records,
-                self.inner.interactive,
+                self.inner.interactive.clone(),
                 self.inner.review,
                 (self.inner.processes.clone(), self.inner.children.clone()),
                 self.inner.permissions.clone(),
@@ -263,13 +270,13 @@ impl Bridge {
         hub.request_with_operation(request, Some(_operation)).await
     }
     pub fn screen(&self, selected: Option<Uuid>) -> super::Screen {
-        let (pending_count, pending) = {
+        let (pending_count, pending, pending_generation) = {
             let queue = self
                 .inner
                 .permissions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            (queue.len(), queue.front().cloned())
+            (queue.len(), queue.front().cloned(), queue.generation)
         };
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut projects = Vec::new();
@@ -292,6 +299,7 @@ impl Bridge {
             tasks,
             selected_events,
             pending_count,
+            pending_generation,
             pending,
         }
     }
@@ -348,10 +356,7 @@ impl Bridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .front()
-            .map(|p| {
-                let _ = p.sequence;
-                p.clone()
-            })
+            .cloned()
     }
     pub fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
         let entry = self
@@ -374,6 +379,20 @@ impl Bridge {
             .get(&entry.workspace)
             .map(|p| p.hub.clone());
         hub.is_some_and(|hub| hub.decide_permission(id, allow))
+    }
+    pub fn decide_permission_at(&self, id: Uuid, generation: u64) -> bool {
+        let Some(entry) = self.pending_permission().filter(|entry| entry.id == id) else {
+            return false;
+        };
+        let hub = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .projects
+            .get(&entry.workspace)
+            .map(|project| project.hub.clone());
+        hub.is_some_and(|hub| hub.decide_permission_at(id, generation))
     }
     pub fn kill_children(&self) {
         self.inner.children.kill();

@@ -87,7 +87,6 @@ pub struct PendingPermission {
     pub workspace: PathBuf,
     pub session_id: String,
     pub deadline: std::time::Instant,
-    pub(super) sequence: u64,
 }
 
 pub(super) struct State {
@@ -105,10 +104,10 @@ pub(super) struct Inner {
     workspace_dev: u64,
     workspace_ino: u64,
     pub(super) records: Arc<super::registry::RecordStore>,
-    interactive: bool,
+    interactive: Arc<std::sync::atomic::AtomicBool>,
     review: bool,
     processes: Arc<AtomicUsize>,
-    permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    permissions: Arc<Mutex<super::task::PermissionQueue>>,
     children: Arc<super::children::Children>,
     pub(super) state: Mutex<State>,
     notify: Notify,
@@ -139,6 +138,14 @@ fn session_json(s: &Session) -> Value {
 }
 
 impl Hub {
+    pub(super) fn new_task(&self, session_id: String) -> Task {
+        Task::new_shared_controlled(
+            session_id,
+            self.inner.interactive.clone(),
+            self.inner.permissions.clone(),
+            self.inner.cwd.clone(),
+        )
+    }
     pub fn workspace(&self) -> (&std::path::Path, u64, u64) {
         (
             &self.inner.cwd,
@@ -157,23 +164,23 @@ impl Hub {
             program,
             workspace,
             records,
-            interactive_permissions,
+            Arc::new(std::sync::atomic::AtomicBool::new(interactive_permissions)),
             true,
             (
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(super::children::Children::new()),
             ),
-            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(super::task::PermissionQueue::default())),
         )
     }
     pub(super) fn new_shared(
         program: PathBuf,
         workspace: super::local::Workspace,
         records: Arc<super::registry::RecordStore>,
-        interactive_permissions: bool,
+        interactive_permissions: Arc<std::sync::atomic::AtomicBool>,
         review: bool,
         process_state: (Arc<AtomicUsize>, Arc<super::children::Children>),
-        permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+        permissions: Arc<Mutex<super::task::PermissionQueue>>,
     ) -> Result<Self> {
         if workspace.path.to_str().is_none() {
             bail!("workspace must be UTF-8");
@@ -332,12 +339,7 @@ impl Hub {
                     bail!("invalid request");
                 }
                 let reservation = self.reserve_with_operation(Some(&session_id), operation)?;
-                let task = Arc::new(Task::new_shared(
-                    session_id.clone(),
-                    self.inner.interactive,
-                    self.inner.permissions.clone(),
-                    self.inner.cwd.clone(),
-                ));
+                let task = Arc::new(self.new_task(session_id.clone()));
                 let id = Uuid::new_v4().to_string();
                 {
                     let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -8,23 +8,23 @@ use uuid::Uuid;
 
 pub(super) struct Rendered {
     id: Uuid,
-    size: (u16, u16),
     details: String,
     workspace: std::path::PathBuf,
+    generation: u64,
 }
 
 impl Rendered {
     fn valid(
         &self,
         id: Uuid,
-        size: (u16, u16),
         running: bool,
         workspace: &std::path::Path,
         details: &str,
+        generation: u64,
     ) -> bool {
         running
+            && self.generation == generation
             && self.id == id
-            && self.size == size
             && self.workspace == workspace
             && self.details == details
     }
@@ -45,73 +45,149 @@ fn escape_details(details: &str) -> String {
         .collect()
 }
 
-pub(super) fn render(
+#[derive(Clone, Copy)]
+pub(super) struct Dialog<'a> {
+    pub id: Uuid,
+    pub workspace: &'a std::path::Path,
+    pub session: &'a str,
+    pub details: &'a str,
+    pub remaining: std::time::Duration,
+    pub count: usize,
+    pub generation: u64,
+    pub code: &'a str,
+    pub typed: &'a str,
+}
+
+pub(super) fn render_dialog(
     frame: &mut Frame<'_>,
     area: ratatui::layout::Rect,
-    id: Uuid,
-    workspace: &std::path::Path,
-    details: &str,
-    armed: bool,
+    dialog: Dialog<'_>,
 ) -> Option<Rendered> {
-    frame.render_widget(Clear, area);
-    let safe = escape_details(details);
-    let width = usize::from(area.width);
-    let header = "Antigravity permission review";
-    let footer = if armed {
-        "Enter: allow once   Esc: reject"
-    } else {
-        "A then Enter: allow once   Esc: reject"
+    use ratatui::{
+        style::Modifier,
+        text::{Line, Span},
+        widgets::{Block, BorderType, Borders},
     };
+    frame.render_widget(Clear, area);
+    let width = usize::from(area.width.saturating_sub(2));
+    let title = format!(
+        "Permission request 1 of {} · expires in {}s",
+        dialog.count,
+        dialog.remaining.as_secs()
+    );
+    let instruction = format!("Type {} and press Enter to allow once", dialog.code);
+    let input = format!("Input: {}", dialog.typed);
     let mut project = String::from("Project: ");
-    for chunk in workspace.as_os_str().as_encoded_bytes().utf8_chunks() {
+    for chunk in dialog
+        .workspace
+        .as_os_str()
+        .as_encoded_bytes()
+        .utf8_chunks()
+    {
         project.push_str(&escape_details(chunk.valid()));
         for byte in chunk.invalid() {
             project.push_str(&format!("\\x{byte:02x}"));
         }
     }
-    let project_lines = if width > 0 {
-        project
-            .as_bytes()
-            .chunks(width)
-            .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let lines = if width > 0 {
-        safe.as_bytes()
-            .chunks(width)
-            .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    if details.is_empty()
-        || width < header.len().max(footer.len())
-        || lines.len() + project_lines.len() + 2 > usize::from(area.height)
+    let data: serde_json::Value = serde_json::from_str(dialog.details).unwrap_or_default();
+    let tool = data
+        .get("title")
+        .or_else(|| data.get("kind"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown");
+    let mut body = vec![
+        (project, Style::default().add_modifier(Modifier::BOLD)),
+        (
+            format!("Session: {}", escape_details(dialog.session)),
+            Style::default(),
+        ),
+        (format!("Tool: {}", escape_details(tool)), Style::default()),
+    ];
+    if let Some(cwd) = data
+        .get("rawInput")
+        .and_then(|input| {
+            input
+                .get("cwd")
+                .or_else(|| input.get("workingDirectory"))
+                .or_else(|| input.get("working_directory"))
+        })
+        .and_then(|value| value.as_str())
+        && std::path::Path::new(cwd) != dialog.workspace
+    {
+        body.push((
+            format!("Directory: {} - differs from project", escape_details(cwd)),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    body.push((
+        format!("Action: {}", escape_details(dialog.details)),
+        Style::default(),
+    ));
+    let mut lines = Vec::new();
+    if width > 0 {
+        for (text, style) in body {
+            for chunk in text.as_bytes().chunks(width) {
+                lines.push(Line::styled(
+                    String::from_utf8_lossy(chunk).into_owned(),
+                    style,
+                ));
+            }
+        }
+    }
+    lines.push(Line::from(vec![
+        Span::raw("Type "),
+        Span::styled(
+            dialog.code,
+            Style::default().fg(Color::Black).bg(Color::Yellow),
+        ),
+        Span::raw(" and press Enter to allow once"),
+    ]));
+    lines.push(Line::from(input.clone()));
+    lines.push(Line::from(Span::styled(
+        "Esc Reject (safe)",
+        Style::default()
+            .fg(Color::Green)
+            .add_modifier(Modifier::BOLD),
+    )));
+    if dialog.details.is_empty()
+        || width
+            < crate::tui::cells::display_width(&title)
+                .max(crate::tui::cells::display_width(&instruction))
+                .max(crate::tui::cells::display_width(&input))
+                .max(crate::tui::cells::display_width("Esc Reject (safe)"))
+        || lines.len().saturating_add(2) > usize::from(area.height)
     {
         frame.render_widget(
-            Paragraph::new("Resize to review · Esc to reject")
-                .style(Style::default().fg(Color::Yellow)),
+            Paragraph::new(vec![
+                Line::raw(title),
+                Line::raw("Resize to review · Esc to reject"),
+            ])
+            .style(Style::default().fg(Color::Yellow)),
             area,
         );
         return None;
     }
-    let text = std::iter::once(header)
-        .chain(project_lines)
-        .chain(lines)
-        .chain(std::iter::once(footer))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let title_color = if dialog.remaining.as_secs() < 10 {
+        Color::Red
+    } else {
+        Color::White
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(title_color))
+        .title(Line::styled(title, Style::default().fg(title_color)));
     frame.render_widget(
-        Paragraph::new(text).style(Style::default().fg(Color::White).bg(Color::Black)),
+        Paragraph::new(lines)
+            .style(Style::default().fg(Color::White).bg(Color::Black))
+            .block(block),
         area,
     );
     Some(Rendered {
-        id,
-        size: (frame.area().width, frame.area().height),
-        details: details.to_owned(),
-        workspace: workspace.to_owned(),
+        id: dialog.id,
+        details: dialog.details.to_owned(),
+        workspace: dialog.workspace.to_owned(),
+        generation: dialog.generation,
     })
 }
 
@@ -124,25 +200,28 @@ fn decision(key: KeyEvent) -> Option<bool> {
 }
 
 pub(super) fn decide(
-    hub: &crate::agy::Bridge,
+    hub: &impl super::agy_bridge::screen_loop::ScreenBridge,
     rendered: Option<&Rendered>,
     key: KeyEvent,
     running: bool,
-    size: std::io::Result<(u16, u16)>,
 ) {
     let Some(allow) = decision(key) else { return };
-    let (Some(rendered), Some(pending), Ok(size)) = (rendered, hub.pending_permission(), size)
-    else {
+    let snapshot = hub.screen(None);
+    let (Some(rendered), Some(pending)) = (rendered, snapshot.pending) else {
         return;
     };
     if rendered.valid(
         pending.id,
-        size,
         running,
         &pending.workspace,
         &pending.details,
+        snapshot.pending_generation,
     ) {
-        hub.decide_permission(pending.id, allow);
+        if allow {
+            hub.decide(pending.id, true, Some(rendered.generation));
+        } else {
+            hub.decide(pending.id, false, None);
+        }
     }
 }
 
@@ -150,6 +229,164 @@ pub(super) fn decide(
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn dialog_shows_queue_and_waiting_action() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_dialog(
+                    frame,
+                    frame.area(),
+                    Dialog {
+                        id: Uuid::new_v4(),
+                        workspace: std::path::Path::new("/project"),
+                        session: "session",
+                        details: "{\"title\":\"Shell\",\"rawInput\":{\"command\":\"pwd\"}}",
+                        remaining: std::time::Duration::from_secs(52),
+                        count: 2,
+                        generation: 0,
+                        code: "AC34",
+                        typed: "AC",
+                    },
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..20)
+            .flat_map(|y| (0..100).map(move |x| buffer[(x, y)].symbol()))
+            .collect();
+        assert!(text.contains("Permission request 1 of 2"));
+        assert!(text.contains("Type AC34 and press Enter to allow once"));
+        assert!(text.contains("Input: AC"));
+        assert_eq!(buffer[(6, 5)].fg, Color::Black);
+        assert_eq!(buffer[(6, 5)].bg, Color::Yellow);
+        assert!(text.contains("Project: /project"));
+        assert!(text.contains("Session: session"));
+        assert!(text.contains("Tool: Shell"));
+        assert!(text.contains("Esc Reject (safe)"));
+        assert!(!text.contains("differs from project"));
+        assert!(
+            buffer[(1, 1)]
+                .modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        );
+        assert_eq!(buffer[(0, 0)].symbol(), "╭");
+    }
+
+    #[test]
+    fn dialog_shows_states_warning_and_expiry() {
+        {
+            let expected = "Type AC34 and press Enter to allow once";
+            let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+            terminal.draw(|frame| {
+                assert!(render_dialog(frame, frame.area(), Dialog {
+                    id: Uuid::new_v4(), workspace: std::path::Path::new("/project"), session: "session",
+                    details: "{\"title\":\"Shell\",\"rawInput\":{\"cwd\":\"/elsewhere\"}}",
+                    remaining: std::time::Duration::from_secs(8), count: 2, generation: 0, code: "AC34", typed: "",
+                }).is_some());
+            }).unwrap();
+            let buffer = terminal.backend().buffer();
+            let text: String = (0..20)
+                .flat_map(|y| (0..100).map(move |x| buffer[(x, y)].symbol()))
+                .collect();
+            assert!(text.contains(expected));
+            assert!(text.contains("differs from project"));
+            assert_eq!(buffer[(0, 0)].fg, Color::Red);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(35, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert!(render_dialog(frame, frame.area(), Dialog {
+                id: Uuid::new_v4(), workspace: std::path::Path::new("/project"), session: "session",
+                details: "{\"rawInput\":{\"command\":\"a long action that will not fit\"}}",
+                remaining: std::time::Duration::from_secs(20), count: 1, generation: 0, code: "AC34", typed: "",
+            }).is_none());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..5)
+            .flat_map(|y| (0..35).map(move |x| buffer[(x, y)].symbol()))
+            .collect();
+        assert!(text.contains("Resize to review"));
+    }
+
+    #[test]
+    fn resize_notice_keeps_queue_and_deadline() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        let details = "x".repeat(1000);
+        terminal
+            .draw(|frame| {
+                assert!(
+                    render_dialog(
+                        frame,
+                        frame.area(),
+                        Dialog {
+                            id: Uuid::new_v4(),
+                            workspace: std::path::Path::new("/p"),
+                            session: "s",
+                            details: &details,
+                            remaining: std::time::Duration::from_secs(52),
+                            count: 2,
+                            generation: 0,
+                            code: "AC34",
+                            typed: "",
+                        }
+                    )
+                    .is_none()
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..10)
+            .flat_map(|y| (0..100).map(move |x| buffer[(x, y)].symbol()))
+            .collect();
+        assert!(text.contains("Permission request 1 of 2 · expires in 52s"));
+        assert!(text.contains("Resize to review · Esc to reject"));
+    }
+
+    #[test]
+    fn first_frame_reserves_confirmation_line() {
+        for (height, fits) in [(8, false), (9, true)] {
+            {
+                let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+                terminal
+                    .draw(|frame| {
+                        let result = render_dialog(
+                            frame,
+                            frame.area(),
+                            Dialog {
+                                id: Uuid::new_v4(),
+                                workspace: std::path::Path::new("/p"),
+                                session: "s",
+                                details: "{}",
+                                remaining: std::time::Duration::from_secs(50),
+                                count: 1,
+                                generation: 0,
+                                code: "AC34",
+                                typed: "",
+                            },
+                        );
+                        assert_eq!(result.is_some(), fits);
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn confirmation_requires_matching_generation_and_content() {
+        let id = Uuid::new_v4();
+        let rendered = Rendered {
+            id,
+            details: "action".into(),
+            workspace: "/project".into(),
+            generation: 3,
+        };
+        assert!(rendered.valid(id, true, std::path::Path::new("/project"), "action", 3));
+        assert!(!rendered.valid(id, true, std::path::Path::new("/project"), "action", 4));
+        assert!(!rendered.valid(id, true, std::path::Path::new("/project"), "changed", 3));
+    }
 
     #[test]
     fn escapes_controls_and_bidi_without_losing_text() {
@@ -181,180 +418,5 @@ mod tests {
             decision(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::CONTROL)),
             None
         );
-    }
-
-    #[test]
-    fn review_names_project_and_requires_space_for_it() {
-        let id = uuid::Uuid::new_v4();
-        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
-        terminal
-            .draw(|frame| {
-                assert!(
-                    render(
-                        frame,
-                        frame.area(),
-                        id,
-                        std::path::Path::new("/safe/\u{1b}project"),
-                        "action",
-                        false
-                    )
-                    .is_some()
-                )
-            })
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let project: String = (0..40).map(|x| buffer[(x, 1)].symbol()).collect();
-        assert!(project.contains("Project: /safe/\\u{1b}project"));
-        let mut small = Terminal::new(TestBackend::new(40, 3)).unwrap();
-        small
-            .draw(|frame| {
-                assert!(
-                    render(
-                        frame,
-                        frame.area(),
-                        id,
-                        std::path::Path::new("/safe/project"),
-                        "action",
-                        false
-                    )
-                    .is_none()
-                )
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn long_project_paths_render_in_full_or_require_resize() {
-        let id = Uuid::new_v4();
-        let first = "/a-very-long-common-project-path-that-exceeds-width/first";
-        let second = "/a-very-long-common-project-path-that-exceeds-width/second";
-        let mut displays = Vec::new();
-        for path in [first, second] {
-            let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
-            terminal
-                .draw(|frame| {
-                    assert!(
-                        render(
-                            frame,
-                            frame.area(),
-                            id,
-                            std::path::Path::new(path),
-                            "action",
-                            false
-                        )
-                        .is_some()
-                    )
-                })
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            let text: String = (1..3)
-                .flat_map(|y| (0..40).map(move |x| buffer[(x, y)].symbol()))
-                .collect();
-            assert_eq!(text.trim_end(), format!("Project: {path}"));
-            displays.push(text);
-        }
-        assert_ne!(displays[0], displays[1]);
-        use std::os::unix::ffi::OsStrExt;
-        let invalid = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/project/\xff"));
-        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
-        terminal
-            .draw(|frame| {
-                assert!(render(frame, frame.area(), id, invalid, "action", false).is_some())
-            })
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let text: String = (0..40).map(|x| buffer[(x, 1)].symbol()).collect();
-        assert!(text.contains("Project: /project/\\xff"));
-        let mut small = Terminal::new(TestBackend::new(40, 4)).unwrap();
-        small
-            .draw(|frame| {
-                assert!(
-                    render(
-                        frame,
-                        frame.area(),
-                        id,
-                        std::path::Path::new(first),
-                        "action",
-                        false
-                    )
-                    .is_none()
-                )
-            })
-            .unwrap();
-        let buffer = small.backend().buffer();
-        let text: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert!(text.contains("Resize to review"));
-        assert!(!text.contains("allow"));
-    }
-
-    #[test]
-    fn review_requires_full_frame_and_matching_request() {
-        let id = uuid::Uuid::new_v4();
-        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
-        let mut rendered = None;
-        terminal
-            .draw(|frame| {
-                rendered = render(
-                    frame,
-                    frame.area(),
-                    id,
-                    std::path::Path::new("/project"),
-                    "run command",
-                    false,
-                )
-            })
-            .unwrap();
-        let rendered = rendered.unwrap();
-        assert!(rendered.valid(
-            id,
-            (40, 8),
-            true,
-            std::path::Path::new("/project"),
-            "run command"
-        ));
-        assert!(!rendered.valid(
-            id,
-            (40, 8),
-            true,
-            std::path::Path::new("/another"),
-            "run command"
-        ));
-        assert!(!rendered.valid(
-            uuid::Uuid::new_v4(),
-            (40, 8),
-            true,
-            std::path::Path::new("/project"),
-            "run command"
-        ));
-        assert!(!rendered.valid(
-            id,
-            (39, 8),
-            true,
-            std::path::Path::new("/project"),
-            "run command"
-        ));
-        assert!(!rendered.valid(
-            id,
-            (40, 8),
-            false,
-            std::path::Path::new("/project"),
-            "run command"
-        ));
-        let mut small = Terminal::new(TestBackend::new(10, 3)).unwrap();
-        small
-            .draw(|frame| {
-                assert!(
-                    render(
-                        frame,
-                        frame.area(),
-                        id,
-                        std::path::Path::new("/project"),
-                        "run command",
-                        false
-                    )
-                    .is_none()
-                )
-            })
-            .unwrap();
     }
 }

@@ -33,6 +33,7 @@ fn renders_task_events_and_outcome_safely() {
             }],
         }),
         pending_count: 0,
+        pending_generation: 0,
         pending: None,
     };
     let mut state = Details::new(id);
@@ -88,6 +89,7 @@ fn update_with_dropped_start_renders_on_its_own_line() {
             ],
         }),
         pending_count: 0,
+        pending_generation: 0,
         pending: None,
     };
     let mut state = Details::new(id);
@@ -138,6 +140,7 @@ fn test_screen(events: Vec<ScreenEvent>, status: &str) -> Screen {
             dropped_older: false,
         }),
         pending_count: 0,
+        pending_generation: 0,
         pending: None,
     }
 }
@@ -411,6 +414,7 @@ fn follows_scrolls_wraps_and_merges_tool_updates() {
             dropped_older: false,
         }),
         pending_count: 0,
+        pending_generation: 0,
         pending: None,
     };
     let mut state = Details::new(id);

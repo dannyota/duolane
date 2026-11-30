@@ -195,12 +195,12 @@ Requests to leave Antigravity's terminal sandbox are always rejected. Run the
 bridge only for projects and content you trust, because text in a repository, a
 web page, or a tool result can steer those actions. Start it with
 `duolane agy serve --review` to review each permission request that Antigravity
-sends on the bridge's screen instead: press `A` then `Enter` to allow once, or
-`Esc` to reject. In that mode unreviewed requests are denied, and a bridge
-without a terminal denies every request. The bridge runs up to 50 `agy`
-processes at once across all projects. Press `q` to stop the bridge. If tasks
-are running it asks for `y` first, then cancels them. Antigravity applies its
-own permission rules, sandbox availability, and
+sends on the bridge's screen instead: type the four-character code it shows and
+press `Enter` to allow once, or `Esc` to reject. In that mode unreviewed
+requests are denied, and a bridge without a terminal denies every request. The
+bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
+stop the bridge. If tasks are running it asks for `y` first, then cancels them.
+Antigravity applies its own permission rules, sandbox availability, and
 [plan limits](https://antigravity.google/docs/plans/).
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and

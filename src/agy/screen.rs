@@ -16,6 +16,7 @@ pub struct Screen {
     pub tasks: Vec<ScreenTask>,
     pub selected_events: Option<ScreenEvents>,
     pub pending_count: usize,
+    pub pending_generation: u64,
     pub pending: Option<PendingPermission>,
 }
 

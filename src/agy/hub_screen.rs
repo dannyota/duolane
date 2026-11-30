@@ -34,6 +34,13 @@ impl Hub {
             .values()
             .any(|task| task.decide_permission(id, allow))
     }
+    pub(in crate::agy) fn decide_permission_at(&self, id: Uuid, generation: u64) -> bool {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .tasks
+            .values()
+            .any(|task| task.decide_permission_checked(id, true, Some(generation)))
+    }
     pub fn begin_shutdown(&self) {
         self.inner.stopping.send_replace(true);
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());

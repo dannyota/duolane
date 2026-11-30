@@ -229,6 +229,45 @@ pub fn run(args: Args) -> Result<()> {
     })
 }
 
+fn foreground(terminal: impl AsFd) -> bool {
+    rustix::termios::tcgetpgrp(terminal).ok() == Some(rustix::process::getpgrp())
+}
+
+fn enable_screen(
+    bridge: &super::Bridge,
+    interactive: bool,
+    foreground_now: impl FnOnce() -> bool,
+) -> bool {
+    let enabled = interactive && foreground_now();
+    if enabled {
+        bridge.set_interactive(true);
+    }
+    enabled
+}
+
+fn bind_screen<T, U>(
+    bind: impl FnOnce() -> Result<T>,
+    setup: impl FnOnce(&T) -> U,
+    bridge: impl FnOnce(&T) -> super::Bridge,
+    interactive: bool,
+    foreground_now: impl FnOnce() -> bool,
+) -> Result<(T, U, bool)> {
+    let service = bind()?;
+    let state = setup(&service);
+    let interactive = enable_screen(&bridge(&service), interactive, foreground_now);
+    Ok((service, state, interactive))
+}
+
+fn bind_service(
+    runtime: &tokio::runtime::Runtime,
+    review: bool,
+    config: local::BindConfig,
+) -> Result<Arc<local::Service>> {
+    runtime
+        .block_on(local::Service::bind(review, config))
+        .map(Arc::new)
+}
+
 fn same_terminal(first: &std::fs::Metadata, second: &std::fs::Metadata) -> bool {
     first.dev() == second.dev() && first.ino() == second.ino()
 }
@@ -239,7 +278,7 @@ const EXPIRED: u8 = 2;
 
 fn watchdog(
     begun: impl Fn() -> bool,
-    outcome: &AtomicU8,
+    state: (&AtomicU8, &AtomicBool),
     kill: impl Fn(),
     restore: impl FnOnce() + Send + 'static,
     exit: impl Fn(),
@@ -248,18 +287,20 @@ fn watchdog(
 ) {
     let mut started = None;
     loop {
-        if outcome.load(Ordering::Acquire) != RUNNING {
+        if state.0.load(Ordering::Acquire) != RUNNING {
             return;
         }
         if begun() {
             started.get_or_insert_with(std::time::Instant::now);
         }
         if started.is_some_and(|at| at.elapsed() >= bound) {
-            if outcome
+            if state
+                .0
                 .compare_exchange(RUNNING, EXPIRED, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 kill();
+                state.1.store(true, Ordering::Release);
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let _ = std::thread::Builder::new().spawn(move || {
                     unsafe {
@@ -319,35 +360,53 @@ fn serve(review: bool) -> Result<()> {
         };
         let _ = writeln!(io::stderr().lock(), "{notice}");
     }
-    let service = Arc::new(runtime.block_on(local::Service::bind(review, interactive))?);
-    let stop = Arc::new(AtomicBool::new(false));
-    let signal_stop = stop.clone();
-    let signal_hub = service.bridge();
-    let watch_hub = service.bridge();
-    let outcome = Arc::new(AtomicU8::new(RUNNING));
-    let watch_outcome = outcome.clone();
-    let watchdog_thread = std::thread::spawn(move || {
-        watchdog(
-            || watch_hub.shutdown_begun(),
-            &watch_outcome,
-            || watch_hub.kill_children(),
-            || {
-                let _ = crossterm::terminal::disable_raw_mode();
+    let (service, (stop, entered, reader_stop, outcome, watchdog_thread, signal_task), interactive) =
+        bind_screen(
+            || bind_service(&runtime, review, local::BindConfig::from_environment()),
+            |service| {
+                let stop = Arc::new(AtomicBool::new(false));
+                let signal_stop = stop.clone();
+                let signal_hub = service.bridge();
+                let watch_hub = service.bridge();
+                let outcome = Arc::new(AtomicU8::new(RUNNING));
+                let watch_outcome = outcome.clone();
+                let entered = Arc::new(AtomicBool::new(false));
+                let watch_entered = entered.clone();
+                let reader_stop = Arc::new(AtomicBool::new(false));
+                let watch_reader_stop = reader_stop.clone();
+                let watchdog_thread = std::thread::spawn(move || {
+                    watchdog(
+                        || watch_hub.shutdown_begun(),
+                        (&watch_outcome, &watch_reader_stop),
+                        || watch_hub.kill_children(),
+                        move || crate::tui::agy_bridge::restore_terminal(&watch_entered),
+                        || unsafe { libc::_exit(1) },
+                        Duration::from_secs(30),
+                        Duration::from_millis(100),
+                    );
+                });
+                let signal_task = runtime.spawn(async move {
+                tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => (), _ = hangup.recv() => () }
+                signal_hub.begin_shutdown();
+                signal_stop.store(true, Ordering::Release);
+                std::future::pending::<()>().await;
+            });
+                (
+                    stop,
+                    entered,
+                    reader_stop,
+                    outcome,
+                    watchdog_thread,
+                    signal_task,
+                )
             },
-            || unsafe { libc::_exit(1) },
-            Duration::from_secs(30),
-            Duration::from_millis(100),
-        );
-    });
-    let signal_task = runtime.spawn(async move {
-        tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => (), _ = hangup.recv() => () }
-        signal_hub.begin_shutdown();
-        signal_stop.store(true, Ordering::Release);
-        std::future::pending::<()>().await;
-    });
+            |service| service.bridge(),
+            interactive,
+            || foreground(&stdin),
+        )?;
     let result = if interactive {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::tui::run_agy_bridge(service.bridge(), &stop)
+            crate::tui::run_agy_bridge(service.bridge(), &stop, &entered, reader_stop)
         })) {
             Ok(result) => result,
             Err(_) => Err(anyhow!("Antigravity bridge screen failed")),
@@ -391,7 +450,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             super::watchdog(
                 || b.load(Ordering::Acquire),
-                &f,
+                (&f, &AtomicBool::new(false)),
                 || e.lock().unwrap().push("kill"),
                 || {},
                 || e.lock().unwrap().push("exit"),
@@ -407,7 +466,10 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         super::watchdog(
             || true,
-            &std::sync::atomic::AtomicU8::new(super::FINISHED),
+            (
+                &std::sync::atomic::AtomicU8::new(super::FINISHED),
+                &std::sync::atomic::AtomicBool::new(false),
+            ),
             || calls.set(calls.get() + 1),
             || {},
             || calls.set(calls.get() + 1),
@@ -426,7 +488,7 @@ mod tests {
                 outcome.store(super::FINISHED, std::sync::atomic::Ordering::Release);
                 true
             },
-            &outcome,
+            (&outcome, &std::sync::atomic::AtomicBool::new(false)),
             || called.set(true),
             || {},
             || called.set(true),
@@ -437,7 +499,7 @@ mod tests {
         outcome.store(super::RUNNING, std::sync::atomic::Ordering::Release);
         super::watchdog(
             || true,
-            &outcome,
+            (&outcome, &std::sync::atomic::AtomicBool::new(false)),
             || {},
             || {},
             || {},
@@ -464,7 +526,7 @@ mod tests {
             let outcome = std::sync::atomic::AtomicU8::new(super::RUNNING);
             super::watchdog(
                 || true,
-                &outcome,
+                (&outcome, &std::sync::atomic::AtomicBool::new(false)),
                 || {},
                 move || {
                     let _ = release_rx.recv();
@@ -494,6 +556,70 @@ mod tests {
             result.unwrap_err().to_string(),
             "serve does not take --workspace"
         );
+    }
+
+    #[test]
+    fn background_after_bind_keeps_screen_and_review_disabled() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("agy");
+        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let phase = std::cell::Cell::new(false);
+        let (service, (), enabled) = super::bind_screen(
+            || {
+                super::bind_service(
+                    &runtime,
+                    true,
+                    super::local::BindConfig {
+                        path: dir.path().as_os_str().to_owned(),
+                        state_dir: dir.path().join("state"),
+                    },
+                )
+            },
+            |service| {
+                assert!(!service.bridge().interactive());
+                phase.set(true);
+            },
+            |service| service.bridge(),
+            true,
+            || {
+                assert!(phase.get());
+                false
+            },
+        )
+        .unwrap();
+        assert!(!enabled && !service.bridge().interactive());
+        runtime.block_on(service.stop());
+    }
+
+    #[test]
+    fn watchdog_signals_reader_before_restore() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let check = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::watchdog(
+            || true,
+            (&std::sync::atomic::AtomicU8::new(super::RUNNING), &stop),
+            || {},
+            move || {
+                let _ = tx.send(check.load(std::sync::atomic::Ordering::Acquire));
+            },
+            || {},
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(1),
+        );
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap());
+    }
+
+    #[test]
+    fn foreground_rejects_non_terminal() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert!(!super::foreground(file));
     }
 
     #[test]

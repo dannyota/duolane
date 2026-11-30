@@ -1,3 +1,4 @@
+use super::super::task::Task;
 use super::*;
 
 #[test]
@@ -11,6 +12,48 @@ fn empty_screen_reports_process_limit_and_no_events() {
     assert!(screen.selected_events.is_none());
     assert_eq!(screen.pending_count, 0);
     assert!(screen.pending.is_none());
+}
+
+#[test]
+fn review_remains_unavailable_until_terminal_is_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = super::super::local::Workspace::resolve(dir.path()).unwrap();
+    let bridge = Bridge::new("/unused".into(), true, false);
+    let (hub, _operation) = bridge
+        .project(&workspace.path, workspace.dev, workspace.ino)
+        .unwrap();
+    let task = hub.new_task("session".into());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    assert!(task.open_permission("action".into(), deadline).is_none());
+    bridge.set_interactive(true);
+    assert!(task.open_permission("action".into(), deadline).is_some());
+}
+
+#[test]
+fn generation_ignores_a_request_that_arrives_and_leaves_behind_the_head() {
+    let bridge = Bridge::new("/unused".into(), true, true);
+    let first = Task::new_shared(
+        "first".into(),
+        true,
+        bridge.inner.permissions.clone(),
+        "/project".into(),
+    );
+    let second = Task::new_shared(
+        "second".into(),
+        true,
+        bridge.inner.permissions.clone(),
+        "/project".into(),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let (id, _receiver) = first.open_permission("action".into(), deadline).unwrap();
+    let before = bridge.screen(None);
+    let (other, _receiver) = second.open_permission("action".into(), deadline).unwrap();
+    second.clear_permission(other);
+    let after = bridge.screen(None);
+    assert_eq!(before.pending_count, after.pending_count);
+    assert_eq!(after.pending.unwrap().id, id);
+    assert_eq!(after.pending_generation, before.pending_generation);
+    assert!(first.decide_permission_checked(id, true, Some(before.pending_generation)));
 }
 
 #[test]
@@ -95,6 +138,7 @@ for line in sys.stdin:
     let bridge = Bridge::new(program, true, true);
     let started = Instant::now();
     let mut ids = Vec::new();
+    let mut first_permission = None;
     for session in ["a", "b"] {
         let value = bridge
             .request(
@@ -118,7 +162,14 @@ for line in sys.stdin:
         })
         .await
         .unwrap();
+        if first_permission.is_none() {
+            let snapshot = bridge.screen(None);
+            first_permission = Some((snapshot.pending.unwrap().id, snapshot.pending_generation));
+        }
     }
+    let (first_id, first_generation) = first_permission.unwrap();
+    assert_eq!(bridge.screen(None).pending_generation, first_generation);
+    assert_eq!(bridge.screen(None).pending.unwrap().id, first_id);
     let screen = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let screen = bridge.screen(Some(ids[0]));
@@ -132,6 +183,8 @@ for line in sys.stdin:
     .unwrap();
     let pending = screen.pending.unwrap();
     assert_eq!(pending.session_id, "a");
+    assert!(bridge.decide_permission_at(first_id, screen.pending_generation));
+    assert_eq!(bridge.screen(None).pending.unwrap().session_id, "b");
     assert!(pending.deadline >= started + Duration::from_secs(60));
     assert!(pending.deadline <= Instant::now() + Duration::from_secs(60));
     let task = screen.tasks.iter().find(|task| task.id == ids[0]).unwrap();

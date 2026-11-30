@@ -112,14 +112,28 @@ fn checked_state_dir(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn prepare() -> Result<(PathBuf, SocketGuard)> {
-    let program = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+pub(super) struct BindConfig {
+    pub path: std::ffi::OsString,
+    pub state_dir: PathBuf,
+}
+
+impl BindConfig {
+    pub fn from_environment() -> Self {
+        Self {
+            path: std::env::var_os("PATH").unwrap_or_default(),
+            state_dir: crate::paths::state_dir(),
+        }
+    }
+}
+
+fn prepare(config: BindConfig) -> Result<(PathBuf, SocketGuard)> {
+    let program = std::env::split_paths(&config.path)
         .filter(|path| path.is_absolute())
         .map(|path| path.join("agy"))
         .find(|path| path.is_file() && fs::metadata(path).is_ok_and(|m| m.mode() & 0o111 != 0))
         .and_then(|path| fs::canonicalize(path).ok())
         .ok_or_else(|| anyhow!("agy executable not found in PATH"))?;
-    let base = state_dir()?;
+    let base = checked_state_dir(config.state_dir)?;
     fs::create_dir_all(&base).map_err(|_| anyhow!("cannot create state directory"))?;
     let dir = base.join("agy");
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
@@ -334,9 +348,9 @@ async fn stop_requests(requests: &mut JoinSet<()>, bridge: &Bridge) {
 }
 
 impl Service {
-    pub async fn bind(review: bool, interactive_permissions: bool) -> Result<Self> {
-        let (program, guard) = tokio::task::spawn_blocking(prepare).await??;
-        let bridge = Bridge::new(program, review, interactive_permissions);
+    pub(super) async fn bind(review: bool, config: BindConfig) -> Result<Self> {
+        let (program, guard) = tokio::task::spawn_blocking(move || prepare(config)).await??;
+        let bridge = Bridge::new(program, review, false);
         let listener =
             UnixListener::bind(&guard.path).map_err(|_| anyhow!("cannot bind agy socket"))?;
         rustix::fs::chmodat(
