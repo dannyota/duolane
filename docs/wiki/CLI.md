@@ -143,11 +143,12 @@ which model to use when it opens the session.
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
 `agy_send_message` with the exact Antigravity session ID. Its optional `model`
 field takes an exact ID from `model_options`. Get the options from
-`agy_create_session` for a new session or `duolane agy resume SESSION_ID` for a
-saved session. Continue other work while the task runs. `agy_get_status` returns
-updates and a cursor for the next read. `agy_cancel` takes the task ID returned
-by `agy_send_message`. Switching Claude Code models keeps the same tools and
-Antigravity session ID.
+`agy_create_session` for a new session. For a saved session, run
+`duolane agy resume SESSION_ID` from the MCP project's directory or pass
+`--workspace PATH` to specify it. Continue other work while the task runs.
+`agy_get_status` returns updates and a cursor for the next read. `agy_cancel`
+takes the task ID returned by `agy_send_message`. Switching Claude Code models
+keeps the same tools and Antigravity session ID.
 
 By default the bridge does not ask before Antigravity acts: Antigravity runs
 shell commands and edits files in a project without a permission request. Run

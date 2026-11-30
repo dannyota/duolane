@@ -32,7 +32,7 @@ fn tools() -> Value {
     json!([
         {"name":"agy_list_sessions","description":"List workspace sessions","inputSchema":{"type":"object","properties":{"cursor":{"type":"string"}},"additionalProperties":false}},
         {"name":"agy_create_session","description":"Create a workspace session and return model_options","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"agy_send_message","description":"Start a turn in a saved session","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options in agy_create_session, or run duolane agy resume SESSION_ID for a saved session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false}},
+        {"name":"agy_send_message","description":"Start a turn in a saved session","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options in agy_create_session, or run duolane agy resume SESSION_ID for a saved session from the MCP project directory, or pass --workspace PATH for that directory. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false}},
         {"name":"agy_get_status","description":"Read task events and status","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"required":["task_id"],"additionalProperties":false}},
         {"name":"agy_cancel","description":"Cancel a task","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}}
     ])
@@ -73,7 +73,7 @@ async fn dispatch(frame: Value, workspace: &Workspace) -> Option<Value> {
             };
             let path = crate::text::terminal_text(&workspace.path.to_string_lossy());
             let instructions = format!(
-                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message can take a model ID from model_options returned by agy_create_session or duolane agy resume SESSION_ID."
+                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message can take a model ID from model_options returned by agy_create_session or duolane agy resume SESSION_ID, run from the MCP project directory or with --workspace PATH for that directory."
             );
             json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
@@ -308,6 +308,10 @@ mod tests {
         let guidance = schema["properties"]["model"]["description"]
             .as_str()
             .unwrap();
+        for text in [instructions, guidance] {
+            assert!(text.contains("MCP project directory"));
+            assert!(text.contains("--workspace PATH"));
+        }
         for phrase in [
             "model_options",
             "agy_create_session",
