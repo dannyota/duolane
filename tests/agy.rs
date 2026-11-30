@@ -110,7 +110,7 @@ mod unix {
     fn fake_agy(bin: &Path) {
         let fake = bin.join("agy");
         fs::write(&fake, r##"#!/bin/sh
-printf '%s\n' "$*" >> "$HOME/args"
+printf '%s\n' "$*" > "$HOME/args-$$.tmp" && /bin/mv "$HOME/args-$$.tmp" "$HOME/args-$$"
 prompt_id=
 session=
 while IFS= read -r line; do
@@ -143,14 +143,14 @@ while IFS= read -r line; do
         *'"method":"session/close"'*) result='{}' ;;
         *'"method":"session/prompt"'*'"text":"interrupt the test"'*) exit 1 ;;
         *'"method":"session/prompt"'*)
-            printf '%s\n' "$$" > fake-pid
+            printf '%s\n' "$$" > fake-pid.tmp && /bin/mv fake-pid.tmp fake-pid
             prompt_id=${line#*'"id":'}
             prompt_id=${prompt_id%%,*}
             case "$line" in
                 *'"text":"request permission"'*)
                     printf '%s\n' '{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{"sessionId":"'"$session"'","toolCall":{"toolCallId":"c","rawInput":{}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}'
                     IFS= read -r answer
-                    printf '%s\n' "$answer" > "$HOME/answer" ;;
+                    printf '%s\n' "$answer" > "$HOME/answer.tmp" && /bin/mv "$HOME/answer.tmp" "$HOME/answer" ;;
             esac
             case "$line" in
                 *'"text":"wait for update"'*)
@@ -251,6 +251,26 @@ done
             assert!(Instant::now() < deadline, "file wait timed out");
             thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    fn assert_args(root: &Path, expected: &str) {
+        let values: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.strip_prefix("args-")
+                    .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
+            })
+            .map(|entry| fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert!(!values.is_empty());
+        assert!(
+            values
+                .iter()
+                .all(|value| value.strip_suffix('\n') == Some(expected))
+        );
     }
 
     #[test]
@@ -381,11 +401,7 @@ done
             second.ok("agy_get_status", json!({"task_id":id_b}))["status"],
             "running"
         );
-        assert!(
-            wait_file(&root.join("args"))
-                .lines()
-                .all(|line| line == "acp --sandbox --dangerously-skip-permissions")
-        );
+        assert_args(root, "acp --sandbox --dangerously-skip-permissions");
         let pid_a: libc::pid_t = wait_file(&a.join("fake-pid")).trim().parse().unwrap();
         let pid_b: libc::pid_t = wait_file(&b.join("fake-pid")).trim().parse().unwrap();
         signal(&bridge);
@@ -475,11 +491,7 @@ done
             outcome["outcome"] == "cancelled"
                 || (outcome["outcome"] == "selected" && outcome["optionId"] == "no")
         );
-        assert!(
-            wait_file(&root.join("args"))
-                .lines()
-                .all(|line| line == "acp --sandbox")
-        );
+        assert_args(root, "acp --sandbox");
         let id = task["task_id"].as_str().unwrap();
         mcp.status_until(id, |s| s["events"].as_array().is_some_and(|e| e.len() >= 2));
         let pid: libc::pid_t = wait_file(&project.join("fake-pid")).trim().parse().unwrap();
