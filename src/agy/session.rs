@@ -105,12 +105,136 @@ fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
     Ok(result)
 }
 
+type ResolutionValue = Option<Result<PathBuf, ()>>;
+type Resolutions =
+    std::collections::HashMap<PathBuf, tokio::sync::watch::Receiver<ResolutionValue>>;
+fn in_flight() -> &'static std::sync::Mutex<Resolutions> {
+    static PATHS: std::sync::OnceLock<std::sync::Mutex<Resolutions>> = std::sync::OnceLock::new();
+    PATHS.get_or_init(Default::default)
+}
+struct Resolution(PathBuf);
+impl Drop for Resolution {
+    fn drop(&mut self) {
+        in_flight()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+async fn inventory_entries<F>(
+    entries: &[Value],
+    cwd: &Path,
+    resolve: F,
+) -> Result<(Vec<Session>, Vec<String>)>
+where
+    F: Fn(PathBuf) -> std::io::Result<PathBuf> + Clone + Send + 'static,
+{
+    let mut paths = std::collections::HashSet::new();
+    for entry in entries {
+        if let Some(path) = optional(entry.get("cwd"), 4096).map(PathBuf::from)
+            && path.is_absolute()
+            && path.as_os_str() != cwd.as_os_str()
+        {
+            paths.insert(path);
+        }
+    }
+    let mut jobs = tokio::task::JoinSet::new();
+    for path in paths {
+        let mut active = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        let mut receiver = if let Some(existing) = active.get(&path) {
+            existing.clone()
+        } else {
+            if active.len() >= 1024 {
+                continue;
+            }
+            let (sender, receiver) = tokio::sync::watch::channel(None);
+            active.insert(path.clone(), receiver.clone());
+            let guard = Resolution(path.clone());
+            let resolver = resolve.clone();
+            let worker_path = path.clone();
+            tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                let result = resolver(worker_path).map_err(|_| ());
+                sender.send_replace(Some(result));
+            });
+            receiver
+        };
+        drop(active);
+        jobs.spawn(async move {
+            let result = receiver
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|value| value.clone());
+            (path, result)
+        });
+    }
+    let mut resolved = std::collections::HashMap::new();
+    super::hub::tracked(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while !jobs.is_empty() {
+            match tokio::time::timeout_at(deadline, jobs.join_next()).await {
+                Ok(Some(Ok((path, Some(Ok(actual)))))) => {
+                    resolved.insert(path, actual);
+                }
+                Ok(Some(_)) => (),
+                _ => break,
+            }
+        }
+    })
+    .await;
+    let mut sessions = Vec::new();
+    let mut foreign_ids = Vec::new();
+    for entry in entries {
+        let Some(id) = optional(entry.get("sessionId"), 256) else {
+            continue;
+        };
+        let Some(workspace) = optional(entry.get("cwd"), 4096) else {
+            foreign_ids.push(id);
+            continue;
+        };
+        let path = Path::new(&workspace);
+        if path.as_os_str() != cwd.as_os_str()
+            && resolved.get(path).is_none_or(|actual| actual != cwd)
+        {
+            foreign_ids.push(id);
+            continue;
+        }
+        sessions.push(session(id, cwd, entry)?);
+    }
+    Ok((sessions, foreign_ids))
+}
+
 impl Connection {
-    pub(super) fn start(program: &Path, cwd: &Path, workspace: &std::fs::File) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) fn start(
+        program: &Path,
+        cwd: &Path,
+        workspace: &std::fs::File,
+        review: bool,
+    ) -> Result<Self> {
+        Self::start_shared(
+            program,
+            cwd,
+            workspace,
+            review,
+            std::sync::Arc::new(super::children::Children::new()),
+            None,
+        )
+    }
+    pub(super) fn start_shared(
+        program: &Path,
+        cwd: &Path,
+        workspace: &std::fs::File,
+        review: bool,
+        children: std::sync::Arc<super::children::Children>,
+        permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
+    ) -> Result<Self> {
         if cwd.to_str().is_none() {
             bail!("workspace must be UTF-8");
         }
-        let client = acp::Client::start(program, workspace)?;
+        let client = acp::Client::start_shared(program, workspace, review, children, permit)?;
         Ok(Self {
             client,
             cwd: cwd.to_path_buf(),
@@ -122,7 +246,7 @@ impl Connection {
     }
 
     pub(super) async fn initialize(&mut self) -> Result<()> {
-        let canonical = tokio::fs::canonicalize(&self.cwd)
+        let canonical = super::hub::tracked(tokio::fs::canonicalize(&self.cwd))
             .await
             .map_err(|_| anyhow!("invalid workspace"))?;
         if canonical != self.cwd {
@@ -170,31 +294,8 @@ impl Connection {
         if entries.len() > 1024 {
             bail!("session list exceeds limit");
         }
-        let mut sessions = Vec::new();
-        let mut foreign_ids = Vec::new();
-        for entry in entries {
-            let Some(id) = optional(entry.get("sessionId"), 256) else {
-                continue;
-            };
-            let Some(workspace) = optional(entry.get("cwd"), 4096) else {
-                foreign_ids.push(id);
-                continue;
-            };
-            let path = Path::new(&workspace);
-            if !path.is_absolute() {
-                foreign_ids.push(id);
-                continue;
-            }
-            let Ok(workspace) = tokio::fs::canonicalize(path).await else {
-                foreign_ids.push(id);
-                continue;
-            };
-            if workspace != self.cwd {
-                foreign_ids.push(id);
-                continue;
-            }
-            sessions.push(session(id, &self.cwd, entry)?);
-        }
+        let (sessions, foreign_ids) =
+            inventory_entries(entries, &self.cwd, std::fs::canonicalize).await?;
         let next_cursor = match response.get("nextCursor") {
             None | Some(Value::Null) => None,
             Some(value) => {
@@ -287,6 +388,125 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
+    async fn inventory_fast_path_and_stalled_foreign_path() {
+        let cwd = Path::new("/healthy");
+        let exact = vec![json!({"sessionId":"exact", "cwd":"/healthy"})];
+        assert_eq!(
+            inventory_entries(&exact, cwd, |_| panic!("must not resolve exact path"))
+                .await
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let started = tokio::time::Instant::now();
+        let entries = vec![
+            json!({"sessionId":"foreign", "cwd":"/stalled"}),
+            json!({"sessionId":"local", "cwd":"/healthy"}),
+        ];
+        let (sessions, foreign) = inventory_entries(&entries, cwd, move |_| {
+            let _ = rx.lock().unwrap().recv();
+            Ok("/healthy".into())
+        })
+        .await
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(foreign, ["foreign"]);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "local");
+        tx.send(()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_stalled_paths_share_one_bounded_resolution() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let cwd = Path::new("/healthy");
+        let mut entries = (0..20)
+            .map(|n| json!({"sessionId":format!("foreign{n}"), "cwd":"/stall-round4"}))
+            .collect::<Vec<_>>();
+        entries.push(json!({"sessionId":"local", "cwd":"/healthy"}));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver = {
+            let calls = calls.clone();
+            let release_rx = release_rx.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::AcqRel);
+                let _ = release_rx.lock().unwrap().recv();
+                Ok("/healthy".into())
+            }
+        };
+        let first = tokio::time::timeout(
+            Duration::from_millis(1500),
+            inventory_entries(&entries, cwd, resolver.clone()),
+        )
+        .await;
+        if first.is_err() {
+            drop(release_tx);
+        } else {
+            let (sessions, foreign) = first.unwrap().unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(foreign.len(), 20);
+            let (_, foreign) = inventory_entries(&entries, cwd, resolver).await.unwrap();
+            assert_eq!(foreign.len(), 20);
+            assert_eq!(calls.load(Ordering::Acquire), 1);
+            drop(release_tx);
+            return;
+        }
+        panic!("inventory exceeded deadline");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_inventory_waits_for_shared_resolution() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let entries = vec![json!({"sessionId":"local", "cwd":"/shared-resolver-round5"})];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let resolver = {
+            let calls = calls.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::AcqRel);
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok("/healthy".into())
+            }
+        };
+        let first_entries = entries.clone();
+        let first_resolver = resolver.clone();
+        let first = tokio::spawn(async move {
+            inventory_entries(&first_entries, Path::new("/healthy"), first_resolver)
+                .await
+                .unwrap()
+        });
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+            .await
+            .unwrap();
+        let second = tokio::spawn(async move {
+            inventory_entries(&entries, Path::new("/healthy"), resolver)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        release_tx.send(()).unwrap();
+        let first = first.await.unwrap();
+        let second = second.await.unwrap();
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(first.0.len(), 1);
+        assert_eq!(second.0.len(), 1);
+    }
+
+    #[tokio::test]
     async fn connection_filters_workspaces_and_applies_advertised_model() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("peer");
@@ -316,7 +536,7 @@ for line in sys.stdin:
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let cwd = std::fs::canonicalize(dir.path()).unwrap();
         let mut conn =
-            Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap()).unwrap();
+            Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), true).unwrap();
         conn.initialize().await.unwrap();
         let page = conn.list(None).await.unwrap();
         assert_eq!(page.sessions.len(), 1);

@@ -71,7 +71,11 @@ async fn dispatch(frame: Value, workspace: &Workspace) -> Option<Value> {
             } else {
                 "2025-06-18"
             };
-            json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")}})
+            let path = crate::text::terminal_text(&workspace.path.to_string_lossy());
+            let instructions = format!(
+                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task."
+            );
+            json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
@@ -270,6 +274,12 @@ mod tests {
         let workspace = Workspace::resolve(std::path::Path::new(".")).unwrap();
         let response = dispatch(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}), &workspace).await.unwrap();
         assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
+        assert!(
+            response["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains(workspace.path.to_str().unwrap())
+        );
         let response = dispatch(
             json!({"jsonrpc":"2.0","id":2,"method":"unknown"}),
             &workspace,

@@ -15,7 +15,7 @@
 | `duolane accounts switch [name]` | Select another profile and resume the latest session under it         |
 | `duolane agents setup`           | Install the Codex-family Claude Code subagents                        |
 | `duolane agents remove`          | Remove only the unchanged agents installed by setup                   |
-| `duolane agy serve`              | Run the Antigravity bridge for the current directory                  |
+| `duolane agy serve`              | Run the Antigravity bridge for every project                          |
 | `duolane intercept setup`        | Opt in to persistent intercept settings                               |
 | `duolane intercept cleanup`      | Remove the settings and files setup installed                         |
 | `duolane intercept renew`        | Replace the intercept certificate while the proxy is stopped          |
@@ -101,28 +101,26 @@ See [Connections](Connections.md) for launcher setup and
 ## Antigravity collaboration
 
 Install [Antigravity CLI](https://antigravity.google/docs/cli/acp/) on macOS or
-Linux and sign in with `agy acp --login`. In each trusted project directory, run
-a bridge. It needs no proxy and no port, and bridges for several projects run
-side by side:
+Linux and sign in with `agy acp --login`. Run one bridge, from any directory. It
+needs no proxy and no port, and it serves every project:
 
 ```bash
 duolane agy serve
 ```
 
-Register the MCP server once for all projects, then open Claude Code in a
-project that has a bridge:
+Register the MCP server once for all projects, then open Claude Code in any
+project:
 
 ```bash
 claude mcp add --scope user --transport stdio agy -- duolane agy mcp
 ```
 
-Each Claude Code session reaches only the bridge of the directory it was
-launched in, so its agents see that project's Antigravity sessions and no
-others. Every `duolane agy` command works the same way from the current
-directory. Pass `--workspace PATH` to any of them to name another directory. The
-directory must match the bridge exactly; a subdirectory has no bridge unless you
-start one there. The bridge is separate from `duolane serve`; run either one
-without the other.
+Each Claude Code session works with the Antigravity sessions of the directory it
+was launched in, and the server tells its agents which project that is. Sessions
+and tasks of other projects stay out of reach. Every `duolane agy` command works
+the same way from the current directory; pass `--workspace PATH` to name another
+directory. The directory must match exactly; a subdirectory is its own project.
+The bridge is separate from `duolane serve`; run either one without the other.
 
 Use `duolane agy list` to find a session whose workspace matches the bridge. Use
 `duolane agy create` to start a new session. To reopen a saved session, use
@@ -146,11 +144,17 @@ while the task runs. `agy_get_status` returns updates and a cursor for the next
 read. `agy_cancel` takes the task ID returned by `agy_send_message`. Switching
 Claude Code models keeps the same tools and Antigravity session ID.
 
-Review permission requests on the screen of `duolane agy serve`. Press `A` then
-`Enter` to allow once, or `Esc` to reject. Unreviewed requests are denied, and a
-bridge started without a terminal denies every request. Press `q` to stop a
-bridge. If tasks are running it asks for `y` first, then cancels them.
-Antigravity applies its own permission rules, sandbox availability, and
+By default the bridge does not ask before Antigravity acts: Antigravity runs
+shell commands and edits files in a project without a permission request. Run
+the bridge only for projects and content you trust, because text in a
+repository, a web page, or a tool result can steer those actions. Start it with
+`duolane agy serve --review` to review each permission request that Antigravity
+sends on the bridge's screen instead: press `A` then `Enter` to allow once, or
+`Esc` to reject. In that mode unreviewed requests are denied, and a bridge
+without a terminal denies every request. The bridge runs up to 50 `agy`
+processes at once across all projects. Press `q` to stop the bridge. If tasks
+are running it asks for `y` first, then cancels them. Antigravity applies its
+own permission rules, sandbox availability, and
 [plan limits](https://antigravity.google/docs/plans/).
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and

@@ -1,6 +1,11 @@
+use super::hub::PendingPermission;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use tokio::{
     sync::{oneshot, watch},
     time::Instant,
@@ -11,7 +16,6 @@ const EVENT_LIMIT: usize = 256 * 1024;
 
 pub(super) struct Permission {
     pub(super) id: Uuid,
-    pub(super) details: String,
     pub(super) sender: oneshot::Sender<bool>,
 }
 pub(super) struct TaskState {
@@ -31,13 +35,31 @@ pub(super) struct Task {
     pub(super) interactive: bool,
     pub(super) cancel: watch::Sender<Option<Instant>>,
     pub(super) state: Mutex<TaskState>,
+    pub(super) permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    pub(super) workspace: PathBuf,
 }
 impl Task {
+    #[cfg(test)]
     pub(super) fn new(session_id: String, interactive: bool) -> Self {
+        Self::new_shared(
+            session_id,
+            interactive,
+            Arc::new(Mutex::new(VecDeque::new())),
+            PathBuf::new(),
+        )
+    }
+    pub(super) fn new_shared(
+        session_id: String,
+        interactive: bool,
+        permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+        workspace: PathBuf,
+    ) -> Self {
         let (cancel, _) = watch::channel(None);
         Self {
             session_id,
             interactive,
+            permissions,
+            workspace,
             cancel,
             state: Mutex::new(TaskState {
                 status: "running".into(),
@@ -112,18 +134,30 @@ impl Task {
         }
         let id = Uuid::new_v4();
         let (sender, receiver) = oneshot::channel();
-        state.permission = Some(Permission {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        queue.push_back(PendingPermission {
             id,
-            details,
-            sender,
+            sequence,
+            details: details.clone(),
+            workspace: self.workspace.clone(),
         });
+        state.permission = Some(Permission { id, sender });
         Some((id, receiver))
     }
     pub(super) fn clear_permission(&self, id: Uuid) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.permission.as_ref().is_some_and(|p| p.id == id) {
             state.permission = None;
+            self.remove_permission(id);
         }
+    }
+    fn remove_permission(&self, id: Uuid) {
+        self.permissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p.id != id);
     }
     pub(super) fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -131,6 +165,7 @@ impl Task {
         {
             return false;
         }
+        self.remove_permission(id);
         state
             .permission
             .take()
@@ -144,17 +179,19 @@ impl Task {
             *at = Some(Instant::now());
             true
         });
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .permission = None;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = state.permission.take() {
+            self.remove_permission(p.id);
+        }
     }
     pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.status = status.into();
         state.stop_reason = reason;
         state.error = error;
-        state.permission = None;
+        if let Some(p) = state.permission.take() {
+            self.remove_permission(p.id);
+        }
     }
     pub(super) fn status(&self, id: &str, cursor: Option<u64>) -> Result<Value> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());

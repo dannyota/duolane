@@ -118,11 +118,10 @@ pub fn run_monitor(
 
 #[cfg(unix)]
 pub fn run_agy_bridge(
-    hub: crate::agy::Hub,
-    workspace: &std::path::Path,
+    bridge: crate::agy::Bridge,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<(), anyhow::Error> {
-    agy_bridge::run(hub, workspace, stop)
+    agy_bridge::run(bridge, stop)
 }
 
 pub fn run_attached_monitor(

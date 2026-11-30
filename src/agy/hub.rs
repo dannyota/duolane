@@ -1,6 +1,11 @@
 pub(super) use super::task::Task;
+#[path = "hub_fs.rs"]
+mod fs;
+#[path = "hub_screen.rs"]
+mod screen;
+#[cfg(test)]
+use super::registry::{read_records, write_records};
 use super::{
-    registry::{read_records, write_records},
     session::{Connection, Session},
     turn,
 };
@@ -10,11 +15,25 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
+
+tokio::task_local! {
+    static FS_WAITING: std::cell::Cell<bool>;
+}
+
+pub(super) async fn tracked<T>(future: impl std::future::Future<Output = T>) -> T {
+    let _ = FS_WAITING.try_with(|waiting| waiting.set(true));
+    let result = future.await;
+    let _ = FS_WAITING.try_with(|waiting| waiting.set(false));
+    result
+}
 
 const TASK_LIMIT: usize = 32;
 pub(super) const RECORD_LIMIT: usize = 1024;
@@ -60,6 +79,8 @@ pub struct Activity {
 pub struct PendingPermission {
     pub id: Uuid,
     pub details: String,
+    pub workspace: PathBuf,
+    pub(super) sequence: u64,
 }
 
 struct State {
@@ -78,9 +99,17 @@ struct Inner {
     workspace_ino: u64,
     state_dir: Arc<std::fs::File>,
     interactive: bool,
+    review: bool,
+    processes: Arc<AtomicUsize>,
+    permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    children: Arc<super::children::Children>,
     state: Mutex<State>,
     notify: Notify,
-    registry_lock: Mutex<()>,
+    registry_lock: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    check_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(test)]
+    spawn_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     loaded: tokio::sync::OnceCell<()>,
     stopping: watch::Sender<bool>,
 }
@@ -88,25 +117,20 @@ struct Inner {
 pub struct Hub {
     inner: Arc<Inner>,
 }
-struct Reservation {
+pub(super) struct Reservation {
+    permit: Arc<super::children::ProcessPermit>,
+}
+struct ReservationLease {
     inner: Weak<Inner>,
     session: Option<String>,
+    operation: Option<Arc<super::bridge::Operation>>,
 }
 impl Reservation {
-    fn finish(mut self, task: &Task, status: &str, reason: Option<String>, error: Option<String>) {
-        if let Some(inner) = self.inner.upgrade() {
-            let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.active -= 1;
-            if let Some(id) = &self.session {
-                state.sessions.remove(id);
-            }
-            task.finish(status, reason, error);
-            self.inner = Weak::new();
-            inner.notify.notify_waiters();
-        }
+    fn finish(self, task: &Task, status: &str, reason: Option<String>, error: Option<String>) {
+        task.finish(status, reason, error);
     }
 }
-impl Drop for Reservation {
+impl Drop for ReservationLease {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.upgrade() {
             let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -116,6 +140,7 @@ impl Drop for Reservation {
             }
             inner.notify.notify_waiters();
         }
+        let _ = &self.operation;
     }
 }
 fn valid(value: &str, max: usize) -> bool {
@@ -133,11 +158,34 @@ impl Hub {
             self.inner.workspace_ino,
         )
     }
+    #[cfg(test)]
     pub fn new(
         program: PathBuf,
         workspace: super::local::Workspace,
         state_dir: std::fs::File,
         interactive_permissions: bool,
+    ) -> Result<Self> {
+        Self::new_shared(
+            program,
+            workspace,
+            state_dir,
+            interactive_permissions,
+            true,
+            (
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(super::children::Children::new()),
+            ),
+            Arc::new(Mutex::new(VecDeque::new())),
+        )
+    }
+    pub(super) fn new_shared(
+        program: PathBuf,
+        workspace: super::local::Workspace,
+        state_dir: std::fs::File,
+        interactive_permissions: bool,
+        review: bool,
+        process_state: (Arc<AtomicUsize>, Arc<super::children::Children>),
+        permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
     ) -> Result<Self> {
         if workspace.path.to_str().is_none() {
             bail!("workspace must be UTF-8");
@@ -157,6 +205,10 @@ impl Hub {
                 workspace_ino,
                 state_dir: Arc::new(state_dir),
                 interactive: interactive_permissions,
+                review,
+                processes: process_state.0,
+                permissions,
+                children: process_state.1,
                 state: Mutex::new(State {
                     stopping: false,
                     active: 0,
@@ -166,50 +218,64 @@ impl Hub {
                     records: VecDeque::new(),
                 }),
                 notify: Notify::new(),
-                registry_lock: Mutex::new(()),
+                registry_lock: Arc::new(tokio::sync::Mutex::new(())),
+                #[cfg(test)]
+                check_hook: Mutex::new(None),
+                #[cfg(test)]
+                spawn_hook: Mutex::new(None),
                 loaded: tokio::sync::OnceCell::new(),
                 stopping: watch::channel(false).0,
             }),
         })
     }
-    async fn check_workspace(&self) -> Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let cwd = tokio::fs::canonicalize(&self.inner.cwd)
-            .await
-            .map_err(|_| anyhow!("workspace changed; restart the service"))?;
-        let metadata = tokio::fs::metadata(&cwd)
-            .await
-            .map_err(|_| anyhow!("workspace changed; restart the service"))?;
-        if cwd != self.inner.cwd
-            || !metadata.is_dir()
-            || metadata.dev() != self.inner.workspace_dev
-            || metadata.ino() != self.inner.workspace_ino
-        {
-            bail!("workspace changed; restart the service");
-        }
-        Ok(())
+    #[cfg(test)]
+    pub(super) fn reserve(&self, session: Option<&str>) -> Result<Reservation> {
+        self.reserve_with_operation(session, None)
     }
-    fn reserve(&self, session: Option<&str>) -> Result<Reservation> {
+    fn reserve_with_operation(
+        &self,
+        session: Option<&str>,
+        operation: Option<Arc<super::bridge::Operation>>,
+    ) -> Result<Reservation> {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.stopping {
             bail!("service stopping");
         }
-        if state.active >= 4 {
-            bail!("process limit reached");
+        if let Some(id) = session
+            && state.sessions.contains_key(id)
+        {
+            bail!("session busy");
         }
+        self.inner
+            .processes
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < 50).then_some(n + 1)
+            })
+            .map_err(|_| anyhow!("process limit reached"))?;
         if let Some(id) = session {
-            if state.sessions.contains_key(id) {
-                bail!("session busy");
-            }
             state.sessions.insert(id.into(), ());
         }
         state.active += 1;
         Ok(Reservation {
-            inner: Arc::downgrade(&self.inner),
-            session: session.map(str::to_owned),
+            permit: Arc::new(super::children::ProcessPermit {
+                processes: self.inner.processes.clone(),
+                lease: Box::new(ReservationLease {
+                    inner: Arc::downgrade(&self.inner),
+                    session: session.map(str::to_owned),
+                    operation,
+                }),
+            }),
         })
     }
+    #[cfg(test)]
     pub async fn request(&self, request: Request) -> Result<Value> {
+        self.request_with_operation(request, None).await
+    }
+    pub(super) async fn request_with_operation(
+        &self,
+        request: Request,
+        operation: Option<Arc<super::bridge::Operation>>,
+    ) -> Result<Value> {
         match request {
             Request::Status { task_id, cursor } => {
                 let task = self.find_task(&task_id)?;
@@ -240,8 +306,13 @@ impl Hub {
                 {
                     bail!("invalid request");
                 }
-                let reservation = self.reserve(Some(&session_id))?;
-                let task = Arc::new(Task::new(session_id.clone(), self.inner.interactive));
+                let reservation = self.reserve_with_operation(Some(&session_id), operation)?;
+                let task = Arc::new(Task::new_shared(
+                    session_id.clone(),
+                    self.inner.interactive,
+                    self.inner.permissions.clone(),
+                    self.inner.cwd.clone(),
+                ));
                 let id = Uuid::new_v4().to_string();
                 {
                     let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -266,14 +337,18 @@ impl Hub {
                 }
                 let hub = self.clone();
                 tokio::spawn(async move {
-                    hub.run_task(
-                        task,
-                        reservation,
-                        message,
-                        model,
-                        Duration::from_secs(timeout_secs.unwrap_or(600)),
-                    )
-                    .await;
+                    FS_WAITING
+                        .scope(
+                            std::cell::Cell::new(false),
+                            hub.run_task(
+                                task,
+                                reservation,
+                                message,
+                                model,
+                                Duration::from_secs(timeout_secs.unwrap_or(600)),
+                            ),
+                        )
+                        .await;
                 });
                 Ok(json!({"task_id":id,"session_id":session_id,"status":"running"}))
             }
@@ -293,11 +368,16 @@ impl Hub {
                     }
                     _ => None,
                 };
-                let reservation = self.reserve(session)?;
+                let reservation = self.reserve_with_operation(session, operation)?;
                 let hub = self.clone();
                 tokio::spawn(async move {
                     let _reservation = reservation;
-                    hub.lifecycle(other).await
+                    FS_WAITING
+                        .scope(
+                            std::cell::Cell::new(false),
+                            hub.lifecycle(other, _reservation.permit.clone()),
+                        )
+                        .await
                 })
                 .await
                 .map_err(|_| anyhow!("operation failed"))?
@@ -316,25 +396,6 @@ impl Hub {
             .get(id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown task"))
-    }
-    async fn load_records(&self) -> Result<()> {
-        self.inner
-            .loaded
-            .get_or_try_init(|| async {
-                let dir = self.inner.state_dir.clone();
-                let cwd = self.inner.cwd.clone();
-                let records = tokio::task::spawn_blocking(move || read_records(&dir, &cwd))
-                    .await
-                    .map_err(|_| anyhow!("cannot read sessions"))??;
-                self.inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .records = records;
-                Ok::<(), anyhow::Error>(())
-            })
-            .await?;
-        Ok(())
     }
     async fn verify(&self, conn: &mut Connection, id: &str) -> Result<()> {
         let remembered = self
@@ -411,10 +472,16 @@ impl Hub {
         }
         Ok(ids)
     }
-    async fn lifecycle(&self, request: Request) -> Result<Value> {
-        self.check_workspace().await?;
-        let mut conn =
-            Connection::start(&self.inner.program, &self.inner.cwd, &self.inner.workspace)?;
+    async fn lifecycle(
+        &self,
+        request: Request,
+        permit: Arc<super::children::ProcessPermit>,
+    ) -> Result<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        tokio::time::timeout_at(deadline, self.check_workspace())
+            .await
+            .map_err(|_| anyhow!("project directory is not responding"))??;
+        let mut conn = self.start_connection(deadline, permit).await?;
         let replay = matches!(&request, Request::Load { .. });
         let mut stopping = self.inner.stopping.subscribe();
         let operation = async {
@@ -493,8 +560,9 @@ impl Hub {
             }
         };
         let result = tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(30), operation) => match result { Ok(value) => value, Err(_) => Err(anyhow!("operation timed out")) },
-            _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!("service stopping")),
+            biased;
+            result = tokio::time::timeout_at(deadline, operation) => match result { Ok(value) => value, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("operation timed out")) },
+            _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!(if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) { "project directory is not responding" } else { "service stopping" })),
         };
         if let Err(error) = conn.client.stop().await {
             self.begin_shutdown();
@@ -502,46 +570,6 @@ impl Hub {
             return Err(error);
         }
         result
-    }
-    async fn remember(&self, id: &str) -> Result<()> {
-        let inner = self.inner.clone();
-        let id = id.to_owned();
-        {
-            inner.state.lock().unwrap_or_else(|e| e.into_inner()).active += 1;
-        }
-        let reservation = Reservation {
-            inner: Arc::downgrade(&inner),
-            session: None,
-        };
-        tokio::task::spawn_blocking(move || {
-            let _reservation = reservation;
-            let _guard = inner
-                .registry_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut records = {
-                inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .records
-                    .clone()
-            };
-            records.retain(|r| r != &id);
-            records.push_back(id);
-            while records.len() > RECORD_LIMIT {
-                records.pop_front();
-            }
-            write_records(&inner.state_dir, &inner.cwd, &records)?;
-            inner
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .records = records;
-            Ok::<(), anyhow::Error>(())
-        })
-        .await
-        .map_err(|_| anyhow!("cannot persist sessions"))?
     }
     async fn run_task(
         &self,
@@ -555,8 +583,16 @@ impl Hub {
             if task.cancel.borrow().is_some() {
                 return Ok(("cancelled", None));
             }
-            self.check_workspace().await?;
-        let mut conn = Connection::start(&self.inner.program, &self.inner.cwd, &self.inner.workspace)?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let mut initial_cancel = task.cancel_receiver();
+            tokio::select! {
+                result = tokio::time::timeout_at(deadline, self.check_workspace()) => result.map_err(|_| anyhow!("project directory is not responding"))??,
+                _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
+            }
+        let mut conn = tokio::select! {
+            result = self.start_connection(deadline, reservation.permit.clone()) => result?,
+            _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
+        };
             let mut cancelled = task.cancel_receiver();
             let setup = async {
                 self.load_records().await?;
@@ -571,7 +607,7 @@ impl Hub {
                 self.check_workspace().await
             };
             let setup_result = tokio::select! {
-                result = tokio::time::timeout(Duration::from_secs(30), setup) => match result { Ok(result) => result, Err(_) => Err(anyhow!("session setup timed out")) },
+                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("session setup timed out")) },
                 _ = cancelled.wait_for(Option::is_some) => Err(anyhow!("session setup cancelled")),
             };
             let result = match setup_result {
@@ -579,7 +615,7 @@ impl Hub {
                 Err(error) => Err(error),
                 Ok(()) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
                 Ok(()) => {
-                    match turn::run(&mut conn.client, &task, &task.session_id, &message, timeout).await {
+                    match turn::run(&mut conn.client, &task, &task.session_id, &message, timeout, self.inner.review).await {
                         Ok(outcome) => {
                             if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
                             Ok((outcome.status, outcome.stop_reason))
@@ -603,6 +639,9 @@ impl Hub {
         .await;
         match result {
             Ok((status, reason)) => reservation.finish(&task, status, reason, None),
+            Err(_) if task.cancel.borrow().is_some() => {
+                reservation.finish(&task, "cancelled", None, None)
+            }
             Err(error) => {
                 let detail = error.to_string();
                 let safe = match detail.as_str() {
@@ -613,6 +652,7 @@ impl Hub {
                     | "session list unsupported"
                     | "session resume unsupported"
                     | "workspace changed; restart the service"
+                    | "project directory is not responding"
                     | "agy process cleanup could not be confirmed; restart the service"
                     | "unsupported ACP version" => detail,
                     _ => "operation failed".to_owned(),
@@ -621,289 +661,8 @@ impl Hub {
             }
         }
     }
-    pub fn activity(&self) -> Activity {
-        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut activity = Activity::default();
-        for task in state.tasks.values() {
-            let s = task.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.permission.is_some() {
-                activity.pending_permissions += 1;
-            }
-            match s.status.as_str() {
-                "running" => activity.running += 1,
-                "completed" => activity.completed += 1,
-                "cancelled" => activity.cancelled += 1,
-                _ => activity.failed += 1,
-            }
-        }
-        activity
-    }
-    pub fn pending_permission(&self) -> Option<PendingPermission> {
-        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        for task in state.tasks.values() {
-            let s = task.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(p) = &s.permission {
-                return Some(PendingPermission {
-                    id: p.id,
-                    details: p.details.clone(),
-                });
-            }
-        }
-        None
-    }
-    pub fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
-        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        state
-            .tasks
-            .values()
-            .any(|task| task.decide_permission(id, allow))
-    }
-    pub fn begin_shutdown(&self) {
-        self.inner.stopping.send_replace(true);
-        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.stopping = true;
-        for task in state.tasks.values() {
-            task.cancel();
-        }
-        self.inner.notify.notify_waiters();
-    }
-    pub async fn shutdown(&self) {
-        self.begin_shutdown();
-        self.closed().await;
-    }
-    pub async fn closed(&self) {
-        loop {
-            let notified = self.inner.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let done = {
-                let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.stopping && state.active == 0
-            };
-            if done {
-                break;
-            }
-            notified.await;
-        }
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_non_utf8_workspace_before_starting() {
-        use std::os::unix::ffi::OsStringExt;
-        let cwd = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]));
-        assert!(super::super::local::Workspace::resolve(&cwd).is_err());
-    }
-    #[test]
-    fn registry_is_scoped_and_rejects_unsafe_file_modes() {
-        use super::super::registry::registry_path;
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("first");
-        let second = dir.path().join("second");
-        write_records(
-            &std::fs::File::open(dir.path()).unwrap(),
-            &first,
-            &VecDeque::from(["one".into()]),
-        )
-        .unwrap();
-        write_records(
-            &std::fs::File::open(dir.path()).unwrap(),
-            &second,
-            &VecDeque::from(["two".into()]),
-        )
-        .unwrap();
-        assert_eq!(
-            read_records(&std::fs::File::open(dir.path()).unwrap(), &first).unwrap()[0],
-            "one"
-        );
-        assert_eq!(
-            read_records(&std::fs::File::open(dir.path()).unwrap(), &second).unwrap()[0],
-            "two"
-        );
-        std::fs::set_permissions(
-            registry_path(dir.path(), &first),
-            std::fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
-        assert!(read_records(&std::fs::File::open(dir.path()).unwrap(), &first).is_err());
-    }
-    #[tokio::test]
-    async fn remembered_ids_cannot_override_foreign_inventory() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("peer");
-        std::fs::write(&program, r##"#!/usr/bin/python3
-import json, sys
-for line in sys.stdin:
-    req = json.loads(line)
-    method = req.get('method')
-    if method == 'initialize':
-        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}}}
-    elif method == 'session/list':
-        result = {'sessions': [{'sessionId': 'collision', 'cwd': '/'}]}
-    elif method == 'session/resume':
-        result = {'sessionId': req['params']['sessionId']}
-    else:
-        break
-    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
-"##).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let cwd = std::fs::canonicalize(dir.path()).unwrap();
-        write_records(
-            &std::fs::File::open(dir.path()).unwrap(),
-            &cwd,
-            &VecDeque::from(["collision".into(), "empty".into()]),
-        )
-        .unwrap();
-        let hub = Hub::new(
-            program,
-            super::super::local::Workspace::resolve(&cwd).unwrap(),
-            std::fs::File::open(dir.path()).unwrap(),
-            false,
-        )
-        .unwrap();
-        let list = hub.request(Request::List { cursor: None }).await.unwrap();
-        assert!(
-            !list["sessions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|s| s["session_id"] == "collision")
-        );
-        assert!(
-            hub.request(Request::Resume {
-                session_id: "collision".into()
-            })
-            .await
-            .is_err()
-        );
-        assert!(
-            hub.request(Request::Resume {
-                session_id: "empty".into()
-            })
-            .await
-            .is_ok()
-        );
-        hub.shutdown().await;
-    }
-    #[tokio::test]
-    async fn workspace_replacement_is_rejected_before_spawn() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().join("workspace");
-        std::fs::create_dir(&workspace).unwrap();
-        let hub = Hub::new(
-            PathBuf::from("/bin/true"),
-            super::super::local::Workspace::resolve(&workspace).unwrap(),
-            std::fs::File::open(dir.path()).unwrap(),
-            false,
-        )
-        .unwrap();
-        assert!(hub.check_workspace().await.is_ok());
-        std::fs::rename(&workspace, dir.path().join("original")).unwrap();
-        std::fs::create_dir(&workspace).unwrap();
-        assert!(hub.check_workspace().await.is_err());
-    }
-    #[tokio::test]
-    async fn shutdown_cancels_tasks_and_rejects_new_reservations() {
-        let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(
-            dir.path().join("peer"),
-            super::super::local::Workspace::resolve(dir.path()).unwrap(),
-            std::fs::File::open(dir.path()).unwrap(),
-            true,
-        )
-        .unwrap();
-        let reservation = hub.reserve(Some("session")).unwrap();
-        assert!(hub.reserve(Some("session")).is_err());
-        hub.begin_shutdown();
-        assert!(hub.reserve(None).is_err());
-        drop(reservation);
-        hub.shutdown().await;
-    }
-    #[tokio::test]
-    async fn closed_waits_for_child_and_reservation() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("agy");
-        std::fs::write(&program, r##"#!/usr/bin/python3
-import json, os, sys
-for line in sys.stdin:
-    req = json.loads(line)
-    method = req.get('method')
-    if method == 'initialize':
-        result = {'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'list':{},'resume':{},'close':{}}}}
-    elif method == 'session/list':
-        result = {'sessions':[{'sessionId':'s','cwd':os.getcwd()}]}
-    elif method == 'session/resume':
-        result = {}
-    elif method == 'session/prompt':
-        with open('child-pid', 'w') as f: f.write(str(os.getpid()))
-        continue
-    elif method == 'session/cancel':
-        continue
-    elif method == 'session/close':
-        result = {}
-    else:
-        continue
-    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
-"##).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let hub = Hub::new(
-            program,
-            super::super::local::Workspace::resolve(dir.path()).unwrap(),
-            std::fs::File::open(dir.path()).unwrap(),
-            false,
-        )
-        .unwrap();
-        hub.request(Request::Send {
-            session_id: "s".into(),
-            message: "test".into(),
-            model: None,
-            timeout_secs: None,
-        })
-        .await
-        .unwrap();
-        let pid_path = dir.path().join("child-pid");
-        let pid = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(pid) = std::fs::read_to_string(&pid_path)
-                    .ok()
-                    .and_then(|s| s.parse::<libc::pid_t>().ok())
-                {
-                    break pid;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        hub.begin_shutdown();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), hub.closed())
-                .await
-                .is_err()
-        );
-        tokio::time::timeout(Duration::from_secs(12), hub.closed())
-            .await
-            .unwrap();
-        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
-    }
-    #[test]
-    fn event_window_reports_truncation_and_permission_decisions_are_single_use() {
-        let task = Task::new("session".into(), true);
-        for _ in 0..300 {
-            task.append_event("agent_message_chunk", json!({"text":"a".repeat(1024)}));
-        }
-        let state = task.state.lock().unwrap();
-        assert!(state.first_cursor > 0);
-        drop(state);
-        let (id, receiver) = task.open_permission("action".into()).unwrap();
-        assert!(task.decide_permission(id, true));
-        assert!(!task.decide_permission(id, true));
-        assert_eq!(receiver.blocking_recv(), Ok(true));
-    }
-}
+#[path = "hub_tests.rs"]
+mod tests;

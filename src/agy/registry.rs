@@ -61,7 +61,16 @@ pub(super) fn read_records(dir: &std::fs::File, cwd: &Path) -> Result<VecDeque<S
     }
     Ok(records.ids)
 }
+#[cfg(test)]
 pub(super) fn write_records(dir: &std::fs::File, cwd: &Path, ids: &VecDeque<String>) -> Result<()> {
+    write_records_controlled(dir, cwd, ids, &std::sync::atomic::AtomicBool::new(false))
+}
+pub(super) fn write_records_controlled(
+    dir: &std::fs::File,
+    cwd: &Path,
+    ids: &VecDeque<String>,
+    abandoned: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     use std::io::Write;
     let name = format!(".sessions-{}", Uuid::new_v4());
     let result = (|| -> Result<()> {
@@ -85,6 +94,9 @@ pub(super) fn write_records(dir: &std::fs::File, cwd: &Path, ids: &VecDeque<Stri
         file.write_all(&bytes)?;
         file.flush()?;
         file.sync_all()?;
+        if abandoned.load(std::sync::atomic::Ordering::Acquire) {
+            bail!("project directory is not responding");
+        }
         rustix::fs::renameat(dir, name.as_str(), dir, registry_path(Path::new(""), cwd))?;
         Ok(())
     })();

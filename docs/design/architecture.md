@@ -109,7 +109,8 @@ it; `serve` and intercept setup never write agents.
 [Antigravity collaboration](antigravity.md) is an opt-in MCP connection from
 Claude Code to saved sessions in the Antigravity CLI. The connection uses ACP
 locally and does not add a model to the HTTP routes or model catalog. Its bridge
-is a separate process, `duolane agy serve`, and the proxy is unchanged by it.
+is one separate process for all projects, `duolane agy serve`, and the proxy is
+unchanged by it.
 
 ## Claude route
 

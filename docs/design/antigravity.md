@@ -6,40 +6,44 @@ same MCP tools whether a Claude or Codex model handles the turn.
 
 ## Approach
 
-A bridge process owns one workspace and serves it on a local Unix socket. The
-bridge needs no proxy, intercept listener, or model route.
+One bridge process serves every project of the OS user on one local Unix socket.
+The bridge needs no proxy, intercept listener, or model route.
 
 - `duolane agy serve` runs the bridge as its own process. It binds no TCP port
   and reads no proxy configuration. `duolane serve` never starts a bridge and
   does not change when one runs.
-- The other `duolane agy` commands and the MCP stdio adapter are clients of the
-  bridge for their workspace and share its task state.
+- The other `duolane agy` commands and the MCP stdio adapter are clients. Each
+  client works in one project directory, and the bridge keeps the sessions and
+  tasks of each project apart.
 
-The socket accepts one request per connection. The HTTP proxy and intercept
-listener do not expose collaboration commands. Use `agy acp --sandbox` with ACP
-v1 over stdin/stdout. Headless print mode lacks the ACP lifecycle and permission
-protocol. An MCP process per client would fragment ownership and cancellation.
+The socket accepts one request per connection, up to 256 connections at once.
+Beyond that it still answers `status` and `cancel` on 64 more and tells every
+other client that the bridge is busy; it never drops a connection silently. The
+HTTP proxy and intercept listener do not expose collaboration commands. Use
+`agy acp --sandbox` with ACP v1 over stdin/stdout. Headless print mode lacks the
+ACP lifecycle and permission protocol. An MCP process per client would fragment
+ownership and cancellation.
 
-## Workspace selection
+## Projects
 
-Each workspace has its own socket and lock in a private directory under the
-DuoLane state directory, so bridges for several projects run at once without
-separate state directories or ports. The file names are the first 32 hexadecimal
-characters of the SHA-256 of the canonical workspace path, followed by `.sock`
-and `.lock`. A bridge and a client both refuse a socket path longer than the
-platform allows and name `DUOLANE_STATE_DIR` as the setting to shorten.
+The bridge has one socket and one lock, `bridge.sock` and `bridge.lock`, in a
+private directory under the DuoLane state directory. A bridge and a client both
+refuse a relative state directory, because they run in different directories and
+must find the same socket, and a socket path longer than the platform allows;
+both errors name `DUOLANE_STATE_DIR`.
 
-A bridge takes its lock before it removes a stale socket and binds. It keeps the
-lock until its `agy` processes are reaped and its socket is removed, and it
+The bridge takes its lock before it removes a stale socket and binds. It keeps
+the lock until its `agy` processes are reaped and its socket is removed, and it
 never deletes the lock file. It opens the state directory once and uses that
 open directory for its lock, its socket checks and removal, and its session
-file, so a state directory that is moved or replaced cannot mix two bridges'
+files, so a state directory that is moved or replaced cannot mix two bridges'
 files. Binding needs a path, so after it binds the bridge checks that its socket
-exists in the opened directory and fails startup otherwise. A second bridge for
-the same workspace in the same state directory therefore fails on the lock, and
-a stopping bridge cannot remove its successor's socket.
+exists in the opened directory and fails startup otherwise. A second bridge in
+the same state directory therefore fails on the lock (a bridge and its limits
+are per state directory), and a stopping bridge cannot remove its successor's
+socket.
 
-A bridge and its clients resolve the workspace the same way, in this order:
+A client resolves its project directory in this order:
 
 1. `duolane agy --workspace PATH`.
 2. For the MCP adapter only, `CLAUDE_PROJECT_DIR`, which Claude Code sets for
@@ -47,30 +51,61 @@ A bridge and its clients resolve the workspace the same way, in this order:
    ([MCP docs](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server)).
 3. The current directory.
 
-The result is canonicalized and must be a directory. A process resolves it once
+The result is canonicalized and must be a directory. A client resolves it once
 at startup, opens the directory, and keeps it open until it exits. It reads the
 device and inode from that open directory, so neither can be reused while the
-process runs. Every request carries that path, device, and inode, and a bridge
-answers only when all three equal those of the directory it opened at startup. A
-path that later points at another directory therefore cannot move a running MCP
-adapter to another workspace, even when a bridge is started for the new
-directory. A client reaches only the bridge whose workspace is exactly that
-directory. It does not search parent directories, because Antigravity scopes
-conversations to the exact directory
+client runs. Every request carries that path, device, and inode.
+
+The bridge serves any project directory a client names (owner, 2026-11-30):
+running the bridge allows Antigravity in every project where one of the owner's
+clients asks for it. On the first request for a project, the bridge opens the
+directory at that path and requires its device and inode to equal the request's.
+It opens the directory without holding up other projects or shutdown. A project
+or state directory that stops responding, such as a lost network mount, fails
+the operation at its deadline and never keeps the bridge from stopping. It keeps
+that directory open and keeps the project's sessions and tasks under that path,
+device, and inode. The bridge keeps at most one open project for a path. A
+request for a path whose open project has another device or inode replaces that
+project once it has no running task and no operation in progress, and is refused
+until then. So a path that later points at another directory never reaches the
+earlier directory's tasks, and two directories never run turns for one path at
+the same time. The bridge keeps state for at most 64 projects. When that is
+full, it drops the least recently used project that has no running task and no
+operation in progress, and it refuses a new project when none qualifies. A
+project stays in the table from the moment the bridge accepts an operation for
+it until that operation's cleanup ends.
+
+Saved sessions belong to the path, as they do in Antigravity: a new directory at
+the same path, such as a recreated worktree, lists the sessions saved for that
+path. The device and inode keep running clients and tasks apart; they do not
+hide a path's saved history.
+
+A client sees only its own project: the bridge looks up sessions and task IDs
+within the project the request names. A client does not search parent
+directories, because Antigravity scopes conversations to the exact directory
 ([conversations](https://antigravity.google/docs/cli/conversations/)). Without a
-bridge, the client reports the directory and the command that starts one, and it
-never resends a request. One MCP registration therefore serves every project:
-each Claude Code session reaches the bridge of its own project directory and
-sees only that workspace's sessions.
+bridge, the client reports the command that starts one, and it never resends a
+request. One MCP registration serves every project: each Claude Code session
+works in the directory it was launched in. Agents cannot choose the project
+through tool arguments.
+
+The MCP adapter names its project directory in the `instructions` of its
+`initialize` result, which Claude Code loads when a session starts
+([MCP docs](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search)), so
+an agent knows which project's Antigravity sessions it is using.
 
 ## Sessions and tasks
 
-- Resolve and open one existing workspace directory at startup. Launch the child
-  from that descriptor and recheck the workspace identity before setup calls.
-  Advertise and accept only session records whose resolved `cwd` equals that
-  workspace. Filter the response locally even when passing `cwd` to
-  `session/list`. Agents cannot set the workspace, add roots, or supply ACP MCP
-  servers or launch arguments.
+- For each project, launch the child from the project's open directory and
+  recheck the directory's identity before setup calls. Advertise and accept only
+  session records whose resolved `cwd` equals that project directory. Filter the
+  response locally even when passing `cwd` to `session/list`. A record whose
+  `cwd` equals the project path as text needs no filesystem call. The other
+  distinct paths of one operation are resolved together within one second, and a
+  path that does not resolve in time belongs to another project. An operation
+  that meets a path whose resolution is still running waits for that result
+  within its own second and starts no second resolution. Agents cannot set the
+  workspace, add roots, or supply ACP MCP servers or launch arguments.
 - `list` exposes paginated ID, title, workspace, last activity, and model or
   status when known. Saved sessions without observed model or activity have
   unknown values. DuoLane status describes work the bridge owns.
@@ -87,9 +122,11 @@ sees only that workspace's sessions.
   conversation. ACP does not promise a connection to an already running
   Antigravity terminal or IDE. Close any other client running the conversation
   before opening it here.
-- One operation per selected session and at most four simultaneous `agy`
-  processes, including management operations. Each operation owns and reaps its
-  process and holds its slot through cleanup. Give each task a unique ID. `send`
+- One operation per selected session and at most 50 simultaneous `agy` processes
+  across all projects (owner, 2026-11-30), including management operations. Each
+  operation owns and reaps its process and holds its slot through cleanup. A
+  process whose start outlives its request keeps its slot, its session busy, and
+  its project in use until it is reaped. Give each task a unique ID. `send`
   returns the task ID immediately. `status` reads a bounded event stream using a
   cursor, and `send --wait` displays those events as they arrive. Cancel targets
   the task ID. Recover the saved conversation on the next explicit prompt and
@@ -103,28 +140,61 @@ sees only that workspace's sessions.
   turn outcome as unconfirmed. On the normal path, close the session when
   supported, close stdin, and reap the process.
 - Forward selected text and tool status updates as untrusted MCP data. The
-  bridge's own screen shows task counts. Only its approval dialog displays tool
-  arguments or permission details, and only while a decision is pending. The
-  proxy's HTTP surface and monitor carry no collaboration data or controls.
+  bridge's own screen shows the permission mode and the task counts of each
+  project. Only its approval dialog displays tool arguments or permission
+  details, and only while a decision is pending. The proxy's HTTP surface and
+  monitor carry no collaboration data or controls.
 - A bridge stops on its quit key or on an interrupt, terminate, or hangup
-  signal. It stops accepting requests, cancels its tasks, and exits only after
-  every `agy` process it started is reaped. Cancellation starts before the
-  bridge restores its terminal and does not wait for it: a signal starts it
-  directly, and a bridge whose terminal stops accepting output still reaps its
-  processes and then exits. Every exit after a successful bind waits for that
-  cleanup, including a terminal error on the review screen and a repeated
-  signal. If a process cannot be confirmed dead, the bridge stops accepting work
-  and keeps its socket and lock until the process is reaped. A failed `accept`
-  is retried after a pause and never ends the bridge.
+  signal. It first stops accepting requests and signals cancellation to every
+  project, including operations that are still setting up, and only then waits;
+  it exits only after every `agy` process it started is reaped. Cancellation
+  starts before the bridge restores its terminal and does not wait for it: a
+  signal starts it directly, and a bridge whose terminal stops accepting output
+  still reaps its processes and then exits. Every exit after a successful bind
+  waits for that cleanup, including a terminal error on the review screen and a
+  repeated signal. If a process cannot be confirmed dead, the bridge stops
+  accepting work for that project and keeps the project's slot, and its own
+  socket and lock, until the process is reaped. A failed `accept` is retried
+  after a pause and never ends the bridge. Shutdown has a hard bound: if the
+  bridge is still running 30 seconds after shutdown began, for example because a
+  filesystem call never returns, it sends a kill signal to every `agy` process
+  group it started and exits with a failure status without waiting further. The
+  bound and a completed shutdown are decided once, so a bridge that finished in
+  time never exits with a failure. The kill pass excludes reaping and registers
+  no new process, so the signal never reaches a reused process group ID. The
+  forced exit tries to restore the terminal for at most half a second and never
+  waits for it. Every terminal restore blocks the terminal-output stop signal on
+  its own thread, so a bridge moved to the background still exits. The next
+  bridge removes the socket that such an exit leaves. A child that is still
+  starting in a directory that does not respond has no process ID yet and cannot
+  be signalled; when the directory responds, it finds its input closed and
+  exits.
 
 ## Permissions and limits
 
-Only the review screen of `duolane agy serve`, in the terminal of the process
-that runs the bridge, can approve an ACP permission request. The screen shows
-the workspace, the task counts, and the pending request. A bridge reviews
-requests only when its standard input and output are the same terminal and the
-process has no other controlling terminal; otherwise it rejects every request.
-The dialog displays the complete bounded action from the current request and
+By default the bridge does not ask before Antigravity acts (owner, 2026-11-30).
+It starts `agy acp` with `--dangerously-skip-permissions`, the flag Antigravity
+documents for ACP clients
+([permissions](https://antigravity.google/docs/ide/extensions/acp/#permissions)),
+so Antigravity runs shell commands and edits files in a project without a
+permission request. If a request still arrives, the bridge selects its
+`allow_once` option, or answers `cancelled` when none is offered. Hostile text
+in a repository, a web page, or a tool result can steer those actions, so run
+the bridge only for projects and content the owner trusts. The terminal sandbox
+flag stays on in both modes.
+
+`duolane agy serve --review` asks instead. In that mode the bridge starts
+`agy acp` without that flag, and only the review screen of `duolane agy serve`,
+in the terminal of the process that runs the bridge, can approve an ACP
+permission request. Pending requests from all projects form one queue in arrival
+order. The dialog shows the project's whole path and the oldest request, and
+keeps showing it until it is decided, cancelled, or expired; a newer request
+never replaces it. A request expires 60 seconds after the bridge received it,
+measured on a monotonic clock and including its time in the queue, and an
+expired request is rejected. A bridge reviews requests only when its standard
+input and output are the same terminal and the process has no other controlling
+terminal; otherwise it rejects every request. The dialog displays the whole
+project path and the complete bounded action from the current request and
 matching tool updates, escapes control characters, and uses an `allow_once` or
 `reject_once` option offered by Antigravity. An approval is bound to one live
 task and permission request. An approval takes two different keys, `A` then
@@ -137,21 +207,23 @@ clears the first step. A terminal without bracketed paste sends pasted text as
 keys, and the timing rules above apply to them. A new request, a request that no
 longer fits, or any other key also clears the first step. Rejecting is always
 immediate. The socket, MCP, and the proxy monitor cannot approve. Missing
-details, unavailable review, or expiry reject the request. DuoLane rejects
-requests to bypass the terminal sandbox and does not advertise ACP filesystem or
-terminal capabilities. Antigravity runs its tools under its settings and
-terminal sandbox. Existing rule exceptions and sandbox availability are governed
-by Antigravity. Use a trusted workspace and review Antigravity's configured
-allow rules and tools.
+details, unavailable review, or expiry reject the request. In review mode
+DuoLane rejects requests to bypass the terminal sandbox.
 
-Bounds for this interface are four active tasks, 32 retained tasks, 64 KiB per
-prompt, 1 MiB per ACP/MCP frame, 256 KiB of events per task, ten minutes per
-default turn with a 30-minute ceiling, 30 seconds for lifecycle calls, 60
-seconds for an approval, and five seconds of cancellation grace. Report a
-truncated event window and its next cursor when old events are dropped. DuoLane
-never reads Antigravity credentials. It inherits only launch variables needed
-for local execution and cached login. Use `agy acp --login` to sign in. Model
-availability, quota, and credit settings come from the Antigravity plan.
+In both modes DuoLane does not advertise ACP filesystem or terminal
+capabilities. Antigravity runs its tools under its settings and terminal
+sandbox. Existing rule exceptions and sandbox availability are governed by
+Antigravity.
+
+Bounds for this interface are 50 simultaneous `agy` processes, 64 projects, 32
+retained tasks for each project, 64 KiB per prompt, 1 MiB per ACP/MCP frame, 256
+KiB of events per task, ten minutes per default turn with a 30-minute ceiling,
+30 seconds for lifecycle calls, 60 seconds for an approval, and five seconds of
+cancellation grace. Report a truncated event window and its next cursor when old
+events are dropped. DuoLane never reads Antigravity credentials. It inherits
+only launch variables needed for local execution and cached login. Use
+`agy acp --login` to sign in. Model availability, quota, and credit settings
+come from the Antigravity plan.
 
 ## Antigravity 1.5.19 observations
 
@@ -166,26 +238,30 @@ The installed account reported Gemini 4 Hydrogen and omitted Gemini 4 Neon.
 `session/set_config_option` accepted the model selector's current value. A shell
 action produced an `allow_once` permission request. After the native sandbox
 rejected the action, Antigravity requested a separate bypass, which DuoLane
-rejected.
+rejected. With `--dangerously-skip-permissions`, with and without `--sandbox`,
+Antigravity sent no permission request and completed a shell write and a
+file-tool write in the workspace.
 
-In a live DuoLane run, two `duolane agy serve` bridges served two workspaces
-from one state directory, and a second bridge for the same workspace was
-refused. Each MCP adapter listed and created sessions only in its own workspace.
-An adapter for a directory without a bridge was told to start one, and a session
-ID from the other workspace failed as not found. One turn read a file and
-returned its contents while a turn in the other workspace was cancelled, and the
-next turn kept the session's history. Claude Code 2.1.332 sent a turn through
-`claude-haiku-5-5` and read the same task through `gpt-6.2-sol` after reopening
-the same Claude Code conversation. The bridge screen showed an Antigravity
-permission request; an early `A` and `Enter` and a repeated `A` did not approve
-it, and `A` then `Enter` did. `q` and a terminate signal each stopped a bridge
-with exit status 0, removed its socket, and left no `agy` process.
+In a live DuoLane run, one `duolane agy serve` bridge, started outside any
+project, served two project directories, and a second bridge was refused. Each
+MCP adapter named its project in its instructions and listed and created
+sessions only in that project. A task ID and a session ID from the other project
+were not found. In the default mode a shell command wrote a file in the project
+with no permission request, while a turn in the other project was cancelled, and
+the next turn kept the session's history. Claude Code 2.1.332 sent a turn
+through `claude-haiku-5-5`, which named the project from the server
+instructions, and read the same task through `gpt-6.2-sol` after reopening the
+same Claude Code conversation. With `--review`, the bridge screen showed a
+permission request with its project, and `A` then `Enter` resolved it. `q` and a
+terminate signal each stopped a bridge with exit status 0, removed its socket,
+and left no `agy` process; an adapter then reported that no bridge was running.
 
 Claude Code 2.1.332 started a stdio MCP server with `CLAUDE_PROJECT_DIR` and the
 working directory both set to the directory Claude Code was launched in.
 Launched from a subdirectory of a Git repository, both were that subdirectory,
 not the repository root. On macOS, `realpath` returned the on-disk letter case
-of a path typed in another case, so both sides derive the same socket name.
+of a path typed in another case, so a bridge and a client agree on the canonical
+path.
 
 ## References
 

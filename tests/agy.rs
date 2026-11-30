@@ -6,7 +6,7 @@ mod unix {
     use serde_json::{Value, json};
     use std::{
         fs,
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         os::unix::fs::PermissionsExt,
         path::Path,
         process::{Child, ChildStdin, Command, Stdio},
@@ -45,7 +45,7 @@ mod unix {
     }
 
     struct Mcp {
-        process: Process,
+        _process: Process,
         input: ChildStdin,
         output: Receiver<String>,
         id: u64,
@@ -98,7 +98,7 @@ mod unix {
             .env("XDG_STATE_HOME", root.join("state"))
             .env("XDG_DATA_HOME", root.join("data"))
             .env("DUOLANE_CONFIG_DIR", root.join("config"))
-            .env("DUOLANE_STATE_DIR", "state")
+            .env("DUOLANE_STATE_DIR", root.join("s"))
             .current_dir(root)
             .env("PATH", bin)
             .stdin(Stdio::null())
@@ -107,20 +107,10 @@ mod unix {
         command
     }
 
-    fn sockets(dir: &Path) -> Vec<std::path::PathBuf> {
-        fs::read_dir(dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "sock"))
-            .collect()
-    }
-
     fn fake_agy(bin: &Path) {
         let fake = bin.join("agy");
         fs::write(&fake, r##"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/args"
 prompt_id=
 session=
 while IFS= read -r line; do
@@ -147,6 +137,12 @@ while IFS= read -r line; do
             printf '%s\n' "$$" > fake-pid
             prompt_id=${line#*'"id":'}
             prompt_id=${prompt_id%%,*}
+            case "$line" in
+                *'"text":"request permission"'*)
+                    printf '%s\n' '{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{"sessionId":"'"$session"'","toolCall":{"toolCallId":"c","rawInput":{}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}'
+                    IFS= read -r answer
+                    printf '%s\n' "$answer" > "$HOME/answer" ;;
+            esac
             printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}}}}"
             printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tool-1\",\"title\":\"Read\",\"status\":\"in_progress\"}}}"
             continue ;;
@@ -167,6 +163,7 @@ done
         let mut cmd = command(root, bin);
         cmd.args(["agy", "mcp"])
             .env("CLAUDE_PROJECT_DIR", project)
+            .current_dir(project)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if let Some(path) = explicit {
@@ -184,288 +181,242 @@ done
             }
         });
         Mcp {
-            process: Process(child),
+            _process: Process(child),
             input,
             output: rx,
             id: 0,
         }
     }
 
+    fn start_bridge(root: &Path, bin: &Path, review: bool) -> Process {
+        let mut cmd = command(root, bin);
+        cmd.args(["agy", "serve"]);
+        if review {
+            cmd.arg("--review");
+        }
+        let mut bridge = Process(cmd.spawn().unwrap());
+        let socket = root.join("s/agy/bridge.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(
+                bridge.0.try_wait().unwrap().is_none(),
+                "bridge exited during startup"
+            );
+            assert!(Instant::now() < deadline, "bridge startup timed out");
+            thread::sleep(Duration::from_millis(25));
+        }
+        bridge
+    }
+
+    fn wait_exit(process: &mut Process) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "process exit timed out");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn signal(process: &Process) {
+        assert_eq!(
+            unsafe { libc::kill(process.0.id() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+    }
+
+    fn wait_file(path: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(value) = fs::read_to_string(path)
+                && !value.is_empty()
+            {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "file wait timed out");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     #[test]
-    fn standalone_bridges_route_by_workspace_and_stop_cleanly() {
+    fn shared_bridge_isolates_projects_and_reaps_children() {
         let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
         let root = temp.path();
         let bin = root.join("bin");
         let a = root.join("a");
         let b = root.join("b");
-        let c = root.join("c");
-        for path in [&bin, &a, &b, &c] {
+        for path in [&bin, &a, &b] {
             fs::create_dir_all(path).unwrap();
         }
         fake_agy(&bin);
-        let mut bridges: Vec<Process> = [&a, &b]
-            .into_iter()
-            .map(|path| {
-                Process(
-                    command(root, &bin)
-                        .args(["agy", "serve", "--workspace"])
-                        .arg(path)
-                        .spawn()
-                        .unwrap(),
-                )
-            })
-            .collect();
-        let dir = root.join("state/agy");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while sockets(&dir).len() != 2 {
-            for bridge in &mut bridges {
-                assert!(bridge.0.try_wait().unwrap().is_none());
-            }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(25));
-        }
-        for (project, explicit, expected) in
-            [(&a, None, &a), (&b, None, &b), (&a, Some(b.as_path()), &b)]
-        {
-            let mut mcp = adapter(root, &bin, project, explicit);
+        let mut relative = Process(
+            command(root, &bin)
+                .args(["agy", "serve"])
+                .env("DUOLANE_STATE_DIR", "relative")
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(!wait_exit(&mut relative).success());
+        let mut error = String::new();
+        relative
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut error)
+            .unwrap();
+        assert!(error.contains("must be an absolute path"));
+        let _fake_a = FakeProcess(a.join("fake-pid"));
+        let _fake_b = FakeProcess(b.join("fake-pid"));
+        let mut bridge = start_bridge(root, &bin, false);
+        let mut first = adapter(root, &bin, &a, None);
+        let mut second = adapter(root, &bin, &b, None);
+        for (mcp, project) in [(&mut first, &a), (&mut second, &b)] {
+            let init = mcp.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+            let expected = fs::canonicalize(project).unwrap();
+            assert!(
+                init["instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected.to_str().unwrap())
+            );
             let list = mcp.ok("agy_list_sessions", json!({}));
             let rows = list["sessions"].as_array().unwrap();
             assert!(!rows.is_empty());
-            assert!(rows.iter().all(
-                |row| row["workspace"] == fs::canonicalize(expected).unwrap().to_str().unwrap()
-            ));
+            assert!(
+                rows.iter()
+                    .all(|row| row["workspace"] == expected.to_str().unwrap())
+            );
         }
-        let mut missing = adapter(root, &bin, &c, None);
+        let mut duplicate = Process(command(root, &bin).args(["agy", "serve"]).spawn().unwrap());
+        assert!(!wait_exit(&mut duplicate).success());
+
+        let task_a = first.ok(
+            "agy_send_message",
+            json!({"session_id":"other","message":"first"}),
+        );
+        let id_a = task_a["task_id"].as_str().unwrap();
+        first.status_until(id_a, |s| {
+            s["events"].as_array().is_some_and(|e| e.len() >= 2)
+        });
+        assert_eq!(
+            second.call("agy_get_status", json!({"task_id":id_a}))["isError"],
+            true
+        );
+        let busy = first.call(
+            "agy_send_message",
+            json!({"session_id":"other","message":"again"}),
+        );
+        assert_eq!(busy["isError"], true);
+        assert_eq!(busy["content"][0]["text"], "session is busy");
+        let task_b = second.ok(
+            "agy_send_message",
+            json!({"session_id":"other","message":"second"}),
+        );
+        let id_b = task_b["task_id"].as_str().unwrap();
+        second.status_until(id_b, |s| {
+            s["events"].as_array().is_some_and(|e| e.len() >= 2)
+        });
+        let first_pid: libc::pid_t = wait_file(&a.join("fake-pid")).trim().parse().unwrap();
+        first.ok("agy_cancel", json!({"task_id":id_a}));
+        first.status_until(id_a, |s| s["status"] == "cancelled");
+        assert_ne!(unsafe { libc::kill(first_pid, 0) }, 0);
+        fs::remove_file(a.join("fake-pid")).unwrap();
+        assert_eq!(
+            second.ok("agy_get_status", json!({"task_id":id_b}))["status"],
+            "running"
+        );
+
+        let interrupted = first.ok(
+            "agy_send_message",
+            json!({"session_id":"other","message":"interrupt the test"}),
+        );
+        let interrupted_id = interrupted["task_id"].as_str().unwrap();
+        assert!(
+            first.status_until(interrupted_id, |s| s["status"] == "failed")["events"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let resumed = first.ok(
+            "agy_send_message",
+            json!({"session_id":"other","message":"resume the test"}),
+        );
+        let resumed_id = resumed["task_id"].as_str().unwrap();
+        assert_ne!(interrupted_id, resumed_id);
+        first.status_until(resumed_id, |s| {
+            s["events"].as_array().is_some_and(|e| e.len() >= 2)
+        });
+        assert_eq!(
+            first.ok("agy_get_status", json!({"task_id":resumed_id}))["status"],
+            "running"
+        );
+        assert_eq!(
+            second.ok("agy_get_status", json!({"task_id":id_b}))["status"],
+            "running"
+        );
+        assert!(
+            wait_file(&root.join("args"))
+                .lines()
+                .all(|line| line == "acp --sandbox --dangerously-skip-permissions")
+        );
+        let pid_a: libc::pid_t = wait_file(&a.join("fake-pid")).trim().parse().unwrap();
+        let pid_b: libc::pid_t = wait_file(&b.join("fake-pid")).trim().parse().unwrap();
+        signal(&bridge);
+        thread::sleep(Duration::from_millis(100));
+        signal(&bridge);
+        assert!(wait_exit(&mut bridge).success());
+        assert!(!root.join("s/agy/bridge.sock").exists());
+        assert_ne!(unsafe { libc::kill(pid_a, 0) }, 0);
+        fs::remove_file(a.join("fake-pid")).unwrap();
+        assert_ne!(unsafe { libc::kill(pid_b, 0) }, 0);
+        fs::remove_file(b.join("fake-pid")).unwrap();
+        let mut missing = adapter(root, &bin, &a, None);
         let result = missing.call("agy_list_sessions", json!({}));
         assert_eq!(result["isError"], true);
         assert!(
             result["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .starts_with("no Antigravity bridge for")
+                .starts_with("no Antigravity bridge is running")
         );
-        let mut duplicate = Process(
-            command(root, &bin)
-                .args(["agy", "serve", "--workspace"])
-                .arg(&a)
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = duplicate.0.try_wait().unwrap() {
-                assert!(!status.success());
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(25));
-        }
-        let mut active = adapter(root, &bin, &a, None);
-        let pid_file = a.join("fake-pid");
-        let guard = FakeProcess(pid_file.clone());
-        let turn = active.ok(
-            "agy_send_message",
-            json!({"session_id":"other","message":"keep running"}),
-        );
-        assert_eq!(turn["status"], "running");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let pid: libc::pid_t = loop {
-            if let Some(pid) = fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|value| value.trim().parse().ok())
-            {
-                break pid;
-            }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(25));
-        };
-        for bridge in &mut bridges {
-            assert_eq!(
-                unsafe { libc::kill(bridge.0.id() as libc::pid_t, libc::SIGTERM) },
-                0
-            );
-        }
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            unsafe { libc::kill(bridges[0].0.id() as libc::pid_t, libc::SIGTERM) },
-            0
-        );
-        for bridge in &mut bridges {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Some(status) = bridge.0.try_wait().unwrap() {
-                    assert!(status.success());
-                    break;
-                }
-                assert!(Instant::now() < deadline);
-                thread::sleep(Duration::from_millis(25));
-            }
-        }
-        assert!(sockets(&dir).is_empty());
-        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
-        fs::remove_file(&pid_file).unwrap();
-        drop(guard);
     }
 
     #[test]
-    fn mcp_scopes_sessions_and_isolates_concurrent_tasks() {
+    fn headless_review_rejects_permission_requests() {
         let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
         let root = temp.path();
-        let workspace = root.join("workspace");
         let bin = root.join("bin");
-        fs::create_dir_all(&workspace).unwrap();
+        let project = root.join("project");
         fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&project).unwrap();
         fake_agy(&bin);
-        let mut server = Process(
-            command(root, &bin)
-                .args(["agy", "serve", "--workspace"])
-                .arg(&workspace)
-                .spawn()
-                .unwrap(),
-        );
-        let socket_dir = root.join("state/agy");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while sockets(&socket_dir).is_empty() {
-            assert!(
-                server.0.try_wait().unwrap().is_none(),
-                "service exited during startup"
-            );
-            assert!(Instant::now() < deadline, "service startup timed out");
-            thread::sleep(Duration::from_millis(25));
-        }
-        let mut child = command(root, &bin)
-            .args(["agy", "mcp"])
-            .env("CLAUDE_PROJECT_DIR", &workspace)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                if tx.send(line.unwrap()).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut mcp = Mcp {
-            process: Process(child),
-            input,
-            output: rx,
-            id: 0,
-        };
-        let initialized = mcp.request(
-            "initialize",
-            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
-        );
-        assert_eq!(initialized["protocolVersion"], "2025-06-18");
-        writeln!(
-            mcp.input,
-            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
-        )
-        .unwrap();
-        let list = mcp.ok("agy_list_sessions", json!({}));
-        let sessions = list["sessions"].as_array().unwrap();
-        assert!(sessions.iter().any(|s| s["session_id"] == "other"));
-        assert!(!sessions.iter().any(|s| s["session_id"] == "foreign"));
-        let created = mcp.ok("agy_create_session", json!({}));
-        let session = created["session_id"].as_str().unwrap();
-        assert_eq!(session, "created");
-        fs::write(workspace.join("second-page"), b"").unwrap();
-        let list = mcp.ok("agy_list_sessions", json!({}));
-        assert_eq!(list["next_cursor"], "second-page");
-        assert!(
-            list["sessions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|row| row["session_id"] != session)
-        );
-        fs::remove_file(workspace.join("second-page")).unwrap();
-        let first = mcp.ok(
+        let _fake = FakeProcess(project.join("fake-pid"));
+        let mut bridge = start_bridge(root, &bin, true);
+        let mut mcp = adapter(root, &bin, &project, None);
+        let task = mcp.ok(
             "agy_send_message",
-            json!({"session_id":session,"message":"first"}),
+            json!({"session_id":"other","message":"request permission"}),
         );
-        assert_eq!(first["status"], "running");
-        let first_id = first["task_id"].as_str().unwrap();
-        let status = mcp.status_until(first_id, |s| {
-            s["events"].as_array().is_some_and(|e| e.len() >= 2)
-        });
-        assert_eq!(status["status"], "running");
-        let events = status["events"].as_array().unwrap();
+        let answer: Value = serde_json::from_str(&wait_file(&root.join("answer"))).unwrap();
+        let outcome = &answer["result"]["outcome"];
         assert!(
-            events
-                .iter()
-                .any(|e| e["kind"] == "agent_message_chunk" && e["text"] == "hello")
+            outcome["outcome"] == "cancelled"
+                || (outcome["outcome"] == "selected" && outcome["optionId"] == "no")
         );
         assert!(
-            events
-                .iter()
-                .any(|e| e["kind"] == "tool_call" && e["status"] == "in_progress")
+            wait_file(&root.join("args"))
+                .lines()
+                .all(|line| line == "acp --sandbox")
         );
-        let busy = mcp.call(
-            "agy_send_message",
-            json!({"session_id":session,"message":"again"}),
-        );
-        assert_eq!(busy["isError"], true);
-        assert_eq!(busy["content"][0]["text"], "session is busy");
-        let second = mcp.ok(
-            "agy_send_message",
-            json!({"session_id":"other","message":"second"}),
-        );
-        let second_id = second["task_id"].as_str().unwrap();
-        assert_ne!(first_id, second_id);
-        mcp.status_until(second_id, |s| {
-            s["events"].as_array().is_some_and(|e| e.len() >= 2)
-        });
-        mcp.ok("agy_cancel", json!({"task_id":first_id}));
-        mcp.status_until(first_id, |s| s["status"] == "cancelled");
-        assert_eq!(
-            mcp.ok("agy_get_status", json!({"task_id":second_id}))["status"],
-            "running"
-        );
-        mcp.ok("agy_cancel", json!({"task_id":second_id}));
-        mcp.status_until(second_id, |s| s["status"] == "cancelled");
-        let interrupted = mcp.ok(
-            "agy_send_message",
-            json!({"session_id":session,"message":"interrupt the test"}),
-        );
-        let interrupted_id = interrupted["task_id"].as_str().unwrap();
-        assert!(
-            mcp.status_until(interrupted_id, |s| s["status"] == "failed")["events"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        let resumed = mcp.ok(
-            "agy_send_message",
-            json!({"session_id":session,"message":"resume the test"}),
-        );
-        let resumed_id = resumed["task_id"].as_str().unwrap();
-        assert_ne!(interrupted_id, resumed_id);
-        mcp.status_until(resumed_id, |s| s["events"].as_array().unwrap().len() >= 2);
-        mcp.ok("agy_cancel", json!({"task_id":resumed_id}));
-        mcp.status_until(resumed_id, |s| s["status"] == "cancelled");
-        drop(mcp.input);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while mcp.process.0.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "MCP shutdown timed out");
-            thread::sleep(Duration::from_millis(25));
-        }
-        assert_eq!(
-            unsafe { libc::kill(server.0.id() as libc::pid_t, libc::SIGTERM) },
-            0
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = server.0.try_wait().unwrap() {
-                assert!(status.success(), "service shutdown failed");
-                break;
-            }
-            assert!(Instant::now() < deadline, "service shutdown timed out");
-            thread::sleep(Duration::from_millis(25));
-        }
+        let id = task["task_id"].as_str().unwrap();
+        mcp.status_until(id, |s| s["events"].as_array().is_some_and(|e| e.len() >= 2));
+        let pid: libc::pid_t = wait_file(&project.join("fake-pid")).trim().parse().unwrap();
+        signal(&bridge);
+        assert!(wait_exit(&mut bridge).success());
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+        fs::remove_file(project.join("fake-pid")).unwrap();
     }
 }

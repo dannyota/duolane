@@ -37,10 +37,38 @@ pub(super) struct Client {
     stdout: wire::Reader<ChildStdout>,
     pgid: Option<u32>,
     id: u64,
+    children: std::sync::Arc<super::children::Children>,
+    slot: Option<usize>,
+    child_id: u32,
+    permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
+}
+
+fn arguments(review: bool) -> &'static [&'static str] {
+    if review {
+        &["acp", "--sandbox"]
+    } else {
+        &["acp", "--sandbox", "--dangerously-skip-permissions"]
+    }
 }
 
 impl Client {
-    pub(super) fn start(program: &Path, cwd: &File) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) fn start(program: &Path, cwd: &File, review: bool) -> Result<Self> {
+        Self::start_shared(
+            program,
+            cwd,
+            review,
+            std::sync::Arc::new(super::children::Children::new()),
+            None,
+        )
+    }
+    pub(super) fn start_shared(
+        program: &Path,
+        cwd: &File,
+        review: bool,
+        children: std::sync::Arc<super::children::Children>,
+        permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
+    ) -> Result<Self> {
         if !program.is_absolute() {
             bail!("agy program path must be absolute");
         }
@@ -52,7 +80,7 @@ impl Client {
             command.pre_exec(move || rustix::process::fchdir(&cwd).map_err(Into::into));
         }
         command
-            .args(["acp", "--sandbox"])
+            .args(arguments(review))
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -95,7 +123,16 @@ impl Client {
         let mut child = command
             .spawn()
             .map_err(|_| anyhow!("failed to start agy"))?;
-        let pgid = Some(child.id());
+        let child_id = child.id();
+        let Some(slot) = children.insert(child_id) else {
+            unsafe {
+                libc::kill(-(child_id as libc::pid_t), libc::SIGKILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("process limit reached");
+        };
+        let pgid = Some(child_id);
         let pipes = (|| -> Result<(ChildStdin, ChildStdout)> {
             let stdin = child
                 .stdin
@@ -114,6 +151,7 @@ impl Client {
                     libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
                 }
                 let _ = child.kill();
+                children.remove(slot, child_id);
                 let _ = child.wait();
                 return Err(error);
             }
@@ -124,6 +162,10 @@ impl Client {
             stdout: wire::Reader::new(stdout),
             pgid,
             id: 0,
+            children,
+            slot: Some(slot),
+            child_id,
+            permit,
         })
     }
 
@@ -192,13 +234,35 @@ impl Client {
         self.stop_inner(true).await
     }
 
+    fn untrack(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            self.children.remove(slot, self.child_id);
+        }
+    }
+    pub(super) fn abandon(mut self) {
+        let _ = self.kill_group();
+        let _ = self.child.kill();
+        self.untrack();
+        let _ = self.child.wait();
+    }
+
     async fn wait_reaped(&mut self, timeout: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return true,
-                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
-                _ => (),
+            let done = if let Some(slot) = self.slot {
+                self.children
+                    .poll(slot, self.child_id, || match self.child.try_wait() {
+                        Ok(Some(_)) => true,
+                        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => true,
+                        _ => false,
+                    })
+            } else {
+                matches!(self.child.try_wait(), Ok(Some(_)))
+            };
+            if done {
+                self.slot = None;
+                self.pgid = None;
+                return true;
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -282,6 +346,34 @@ impl Drop for Client {
         if self.kill_group().is_err() {
             let _ = self.child.kill();
         }
+        if let Some(slot) = self.slot.take() {
+            let children = self.children.clone();
+            let id = self.child_id;
+            let permit = self.permit.take();
+            let worker_permit = permit.clone();
+            children.remove(slot, id);
+            let wait = move || {
+                let mut status = 0;
+                loop {
+                    let result = unsafe { libc::waitpid(id as libc::pid_t, &mut status, 0) };
+                    if result >= 0
+                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                    {
+                        break;
+                    }
+                }
+            };
+            if std::thread::Builder::new()
+                .spawn(move || {
+                    let _permit = worker_permit;
+                    wait();
+                })
+                .is_err()
+            {
+                wait();
+            }
+            drop(permit);
+        }
     }
 }
 
@@ -291,16 +383,25 @@ mod tests {
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
+    #[test]
+    fn bypass_adds_skip_permissions_argument() {
+        assert_eq!(
+            arguments(false),
+            ["acp", "--sandbox", "--dangerously-skip-permissions"]
+        );
+        assert_eq!(arguments(true), ["acp", "--sandbox"]);
+    }
+
     #[tokio::test]
     async fn child_exit_is_reaped_and_stop_reaps_running_child() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("agy");
         std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         assert!(client.wait_reaped(Duration::from_secs(2)).await);
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         let pid = client.child.id();
         client.stop().await.unwrap();
         assert_ne!(unsafe { libc::kill(pid as libc::pid_t, 0) }, 0);
@@ -316,7 +417,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         client.stop().await.unwrap();
         assert!(dir.path().join("finished").exists());
     }
@@ -327,7 +428,7 @@ mod tests {
         let program = dir.path().join("agy");
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(100),
@@ -355,7 +456,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         assert!(client.call("initialize", json!({})).await.is_err());
         client.stop().await.unwrap();
     }
@@ -366,7 +467,7 @@ mod tests {
         let program = dir.path().join("agy");
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         let outcome = tokio::time::timeout(
             Duration::from_secs(4),
             client.send(&json!("x".repeat(512 * 1024))),
@@ -378,12 +479,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lifecycle_cancels_permission_even_in_bypass() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("agy");
+        std::fs::write(&program, r##"#!/bin/sh
+read line
+printf '%s\n' '{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{"options":[{"kind":"allow_once","optionId":"yes"}]}}'
+read answer
+case "$answer" in *cancelled*) result=true;; *) result=false;; esac
+printf '{"jsonrpc":"2.0","id":1,"result":{"cancelled":%s}}\n' "$result"
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for review in [false, true] {
+            let mut client =
+                Client::start(&program, &File::open(dir.path()).unwrap(), review).unwrap();
+            assert_eq!(
+                client.call("session/close", json!({})).await.unwrap()["cancelled"],
+                true
+            );
+            client.stop().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn call_handles_interleaved_requests_and_updates() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("agy");
         std::fs::write(&program, "#!/bin/sh\nread line\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}' '{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"session/request_permission\",\"params\":{}}'\nread answer\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}'\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::start(&program, &File::open(dir.path()).unwrap()).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         assert_eq!(
             client.call("initialize", json!({})).await.unwrap(),
             json!({"ok":true})

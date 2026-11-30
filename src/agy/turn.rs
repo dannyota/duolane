@@ -151,10 +151,11 @@ pub(super) async fn run(
     session_id: &str,
     message: &str,
     timeout: Duration,
+    review: bool,
 ) -> Result<Outcome> {
     let cancel = task.cancel_receiver();
     let start = Instant::now();
-    match run_inner(client, task, session_id, message, timeout).await {
+    match run_inner(client, task, session_id, message, timeout, review).await {
         Err(_) if cancel.borrow().is_some() || Instant::now().duration_since(start) >= timeout => {
             Ok(Outcome {
                 status: "cancellation_unconfirmed",
@@ -171,6 +172,7 @@ async fn run_inner(
     session_id: &str,
     message: &str,
     timeout: Duration,
+    review: bool,
 ) -> Result<Outcome> {
     let mut cancel = task.cancel_receiver();
     if cancel.borrow().is_some() {
@@ -249,6 +251,12 @@ async fn run_inner(
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
+                            if !review {
+                                task.append_event("permission_resolved", json!({}));
+                                let response = permissions::allow_once(&request).map_or_else(|| cancelled(id), |option| selected(id, option));
+                                send(client, &response, grace).await?;
+                                continue;
+                            }
                             tools.merge(&mut request);
                             if let Some(approval) = permissions::prepare(&request).filter(|_| pending.is_none() && rejection(&request).is_some()) {
                                 if let Some((permission_id, receiver)) = task.open_permission(approval.details) {
@@ -320,6 +328,46 @@ async fn run_inner(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn permission_modes_select_once_or_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("agy");
+        std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+prompt = json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc':'2.0','id':42,'method':'session/request_permission','params':{'sessionId':'s','toolCall':{'toolCallId':'c','rawInput':{}},'options':[{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]}}),flush=True)
+answer = json.loads(sys.stdin.readline())['result']['outcome']
+print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answer.get('optionId',answer['outcome'])}}),flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for (review, expected) in [(false, "yes"), (true, "no")] {
+            let mut client =
+                acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), review)
+                    .unwrap();
+            let task = hub::Task::new("s".into(), false);
+            let result = run(
+                &mut client,
+                &task,
+                "s",
+                "hello",
+                Duration::from_secs(5),
+                review,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.stop_reason.as_deref(), Some(expected));
+            assert!(
+                task.status("id", None).unwrap()["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["kind"] == "permission_resolved")
+            );
+            client.stop().await.unwrap();
+        }
+    }
 
     #[test]
     fn changed_action_invalidates_only_matching_permission() {

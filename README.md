@@ -49,11 +49,12 @@ Code proxy settings. For gateway mode or background agents, see
 
 ## Antigravity collaboration
 
-With Antigravity CLI installed and signed in, run `duolane agy serve` in each
-project directory. It needs no proxy. Register the stdio MCP server once with
+With Antigravity CLI installed and signed in, run `duolane agy serve` once. It
+needs no proxy and serves every project. Register the stdio MCP server once with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`. Each
-Claude Code session then reaches the bridge of its own project, and either
-Claude Code model can delegate to the same Antigravity session. See the [CLI
+Claude Code session then works with the Antigravity sessions of its own project
+directory, and either Claude Code model can delegate to the same session. By
+default Antigravity acts without asking for permission. See the [CLI
 guide][agy-cli] for session selection, permissions, and live output.
 
 ## Everyday commands

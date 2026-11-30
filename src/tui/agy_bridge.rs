@@ -1,19 +1,45 @@
 use super::*;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
-use std::{
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct SigttouGuard(libc::sigset_t);
+
+impl SigttouGuard {
+    fn new() -> Option<Self> {
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            let mut previous = std::mem::zeroed();
+            if libc::sigemptyset(&mut signals) != 0
+                || libc::sigaddset(&mut signals, libc::SIGTTOU) != 0
+                || libc::pthread_sigmask(libc::SIG_BLOCK, &signals, &mut previous) != 0
+            {
+                return None;
+            }
+            Some(Self(previous))
+        }
+    }
+}
+
+impl Drop for SigttouGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
+}
 
 struct BridgeTerminalGuard<'a> {
-    hub: &'a crate::agy::Hub,
+    hub: &'a crate::agy::Bridge,
     terminal: Option<std::mem::ManuallyDrop<Terminal<CrosstermBackend<Stdout>>>>,
 }
 
 impl Drop for BridgeTerminalGuard<'_> {
     fn drop(&mut self) {
         self.hub.begin_shutdown();
+        let Some(_signal_guard) = SigttouGuard::new() else {
+            return;
+        };
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
@@ -162,42 +188,88 @@ fn track_request(
     current.is_some()
 }
 
-fn render_header(frame: &mut ratatui::Frame<'_>, workspace: &str) {
+pub(super) fn short_path(path: &str, width: usize) -> String {
+    let text = crate::text::terminal_text(path);
+    if Span::raw(text.as_str()).width() <= width {
+        return text;
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut result = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let char_width = Span::raw(ch.to_string()).width();
+        if used + char_width > width - 1 {
+            break;
+        }
+        result.push(ch);
+        used += char_width;
+    }
+    result.push('…');
+    result
+}
+
+fn render_screen(
+    frame: &mut ratatui::Frame<'_>,
+    review: bool,
+    activity: &crate::agy::Activity,
+    projects: &[crate::agy::ProjectActivity],
+    hint: &str,
+) {
     let area = frame.area();
     if area.height == 0 {
         return;
     }
-    let text = crate::text::terminal_text(&format!("Antigravity bridge {workspace}"));
-    let width = usize::from(area.width);
-    let rendered = if Span::raw(text.as_str()).width() <= width {
-        text
-    } else if width == 0 {
-        String::new()
-    } else {
-        let mut result = String::new();
-        let mut used = 0;
-        for ch in text.chars() {
-            let char_width = Span::raw(ch.to_string()).width();
-            if used + char_width > width - 1 {
-                break;
-            }
-            result.push(ch);
-            used += char_width;
-        }
-        result.push('…');
-        result
-    };
+    let mode = if review { "review" } else { "bypass" };
     frame.render_widget(
-        Paragraph::new(rendered),
+        Paragraph::new(format!("Antigravity bridge  permissions: {mode}")),
         Rect::new(area.x, area.y, area.width, 1),
+    );
+    if area.height > 1 {
+        frame.render_widget(
+            Paragraph::new(format!(
+                "Running {}  Pending permissions {}  Completed {}  Failed {}  Cancelled {}",
+                activity.running,
+                activity.pending_permissions,
+                activity.completed,
+                activity.failed,
+                activity.cancelled
+            )),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+    }
+    let available = usize::from(area.height.saturating_sub(3));
+    let shown = if projects.len() > available {
+        available.saturating_sub(1)
+    } else {
+        projects.len()
+    };
+    for (index, project) in projects.iter().take(shown).enumerate() {
+        let counts = format!(
+            "running {}  done {}  failed {}",
+            project.activity.running, project.activity.completed, project.activity.failed
+        );
+        let width = usize::from(area.width).saturating_sub(counts.len() + 2);
+        let path = short_path(&project.workspace.to_string_lossy(), width);
+        frame.render_widget(
+            Paragraph::new(format!("{path}  {counts}")),
+            Rect::new(area.x, area.y + 2 + index as u16, area.width, 1),
+        );
+    }
+    if projects.len() > available && available > 0 {
+        frame.render_widget(
+            Paragraph::new(format!("+{} more", projects.len() - shown)),
+            Rect::new(area.x, area.y + 2 + shown as u16, area.width, 1),
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(hint),
+        Rect::new(area.x, area.y + area.height - 1, area.width, 1),
     );
 }
 
-pub(super) fn run(
-    hub: crate::agy::Hub,
-    workspace: &Path,
-    stop: &AtomicBool,
-) -> Result<(), anyhow::Error> {
+pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyhow::Error> {
     let mut guard = BridgeTerminalGuard {
         hub: &hub,
         terminal: None,
@@ -222,7 +294,12 @@ pub(super) fn run(
         if activity.running == 0 {
             confirming = false;
         }
-        let pending = hub.pending_permission();
+        let pending = if hub.review() {
+            hub.pending_permission()
+        } else {
+            None
+        };
+        let projects = hub.projects();
         if approval
             .armed
             .is_some_and(|(id, _)| Some(id) != pending.as_ref().map(|request| request.id))
@@ -236,20 +313,17 @@ pub(super) fn run(
             .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
         terminal.draw(|frame| {
             let area = frame.area();
-            render_header(frame, &workspace.to_string_lossy());
-            if area.height > 1 {
-                frame.render_widget(
-                    Paragraph::new(format!(
-                        "Running {}  Pending permissions {}  Completed {}  Failed {}  Cancelled {}",
-                        activity.running,
-                        activity.pending_permissions,
-                        activity.completed,
-                        activity.failed,
-                        activity.cancelled
-                    )),
-                    Rect::new(area.x, area.y + 1, area.width, 1),
-                );
-            }
+            let hint = if confirming {
+                format!(
+                    "Quit cancels {} running task(s). Press y to quit, any other key to stay.",
+                    activity.running
+                )
+            } else if pending.is_some() {
+                "Ctrl+C: quit".to_owned()
+            } else {
+                "q / Ctrl+C: quit".to_owned()
+            };
+            render_screen(frame, hub.review(), &activity, &projects, &hint);
             if let Some(pending) = &pending {
                 let dialog = Rect::new(
                     area.x,
@@ -261,27 +335,10 @@ pub(super) fn run(
                     frame,
                     dialog,
                     pending.id,
+                    &pending.workspace,
                     &pending.details,
                     approval.armed.is_some_and(|(id, _)| id == pending.id),
                 );
-            }
-            if area.height > 0 {
-                let hint = if confirming {
-                    format!(
-                        "Quit cancels {} running task(s). Press y to quit, any other key to stay.",
-                        activity.running
-                    )
-                } else if pending.is_some() {
-                    "Ctrl+C: quit".to_owned()
-                } else {
-                    "q / Ctrl+C: quit".to_owned()
-                };
-                if !hint.is_empty() {
-                    frame.render_widget(
-                        Paragraph::new(hint),
-                        Rect::new(area.x, area.y + area.height - 1, area.width, 1),
-                    );
-                }
             }
         })?;
         let armed_drawn = approval.draw(
@@ -369,6 +426,39 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn terminal_guard_blocks_sigttou_and_restores_thread_mask() {
+        std::thread::spawn(|| unsafe {
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            assert_eq!(
+                libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut before),
+                0
+            );
+            {
+                let _guard = SigttouGuard::new().unwrap();
+                let mut during: libc::sigset_t = std::mem::zeroed();
+                assert_eq!(
+                    libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut during),
+                    0
+                );
+                assert_eq!(libc::sigismember(&during, libc::SIGTTOU), 1);
+            }
+            let mut after: libc::sigset_t = std::mem::zeroed();
+            assert_eq!(
+                libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut after),
+                0
+            );
+            for signal in 1..=128 {
+                assert_eq!(
+                    libc::sigismember(&before, signal),
+                    libc::sigismember(&after, signal)
+                );
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -542,16 +632,58 @@ mod tests {
         );
     }
 
-    #[test]
-    fn header_sanitizes_and_ellipsizes_workspace() {
-        let mut terminal = Terminal::new(TestBackend::new(28, 4)).unwrap();
-        terminal
-            .draw(|frame| render_header(frame, "/safe/\u{1b}long-workspace-name"))
-            .unwrap();
+    fn row(terminal: &Terminal<TestBackend>, y: u16) -> String {
         let buffer = terminal.backend().buffer();
-        let text: String = (0..28).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert!(text.starts_with("Antigravity bridge /safe/"));
-        assert!(text.ends_with('…'));
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn header_displays_permission_mode() {
+        for (review, mode) in [(false, "bypass"), (true, "review")] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 4)).unwrap();
+            terminal
+                .draw(|frame| render_screen(frame, review, &Default::default(), &[], "quit"))
+                .unwrap();
+            assert!(row(&terminal, 0).contains(&format!("permissions: {mode}")));
+        }
+    }
+
+    #[test]
+    fn project_paths_are_sanitized_and_shortened_before_counts() {
+        let projects = [crate::agy::ProjectActivity {
+            workspace: "/safe/\u{1b}a-very-long-project-path".into(),
+            activity: crate::agy::Activity {
+                running: 2,
+                completed: 3,
+                failed: 4,
+                ..Default::default()
+            },
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
+        terminal
+            .draw(|frame| render_screen(frame, false, &Default::default(), &projects, "quit"))
+            .unwrap();
+        let text = row(&terminal, 2);
         assert!(!text.contains('\u{1b}'));
+        assert!(text.contains('…'));
+        assert!(text.contains("running 2  done 3  failed 4"));
+    }
+
+    #[test]
+    fn overflow_shows_count_of_hidden_projects() {
+        let projects: Vec<_> = (0..4)
+            .map(|n| crate::agy::ProjectActivity {
+                workspace: format!("/project/{n}").into(),
+                activity: Default::default(),
+            })
+            .collect();
+        let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
+        terminal
+            .draw(|frame| render_screen(frame, false, &Default::default(), &projects, "quit"))
+            .unwrap();
+        assert!(row(&terminal, 2).contains("/project/0"));
+        assert_eq!(row(&terminal, 3).trim(), "+3 more");
     }
 }

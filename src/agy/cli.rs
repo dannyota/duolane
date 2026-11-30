@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::time::Duration;
 
@@ -29,8 +29,11 @@ pub struct Args {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    #[command(about = "Run the Antigravity bridge for a workspace")]
-    Serve,
+    #[command(about = "Run the Antigravity bridge")]
+    Serve {
+        #[arg(long, help = "Review each permission request on this terminal")]
+        review: bool,
+    },
     #[command(about = "List workspace sessions")]
     List {
         #[arg(long, help = "Continue from a session-list cursor")]
@@ -119,6 +122,12 @@ async fn wait_for_task(workspace: &Workspace, task_id: String) -> Result<()> {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    if let Command::Serve { review } = args.command {
+        if args.workspace.is_some() {
+            bail!("serve does not take --workspace");
+        }
+        return serve(review);
+    }
     let path = args
         .workspace
         .or_else(|| {
@@ -135,9 +144,6 @@ pub fn run(args: Args) -> Result<()> {
     let command = args.command;
     if matches!(command, Command::Mcp) {
         return mcp::run(workspace);
-    }
-    if matches!(command, Command::Serve) {
-        return serve(workspace);
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -171,7 +177,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         Command::Status { task_id, cursor } => (Request::Status { task_id, cursor }, false),
         Command::Cancel { task_id } => (Request::Cancel { task_id }, false),
-        Command::Mcp | Command::Serve => unreachable!(),
+        Command::Mcp | Command::Serve { .. } => unreachable!(),
     };
     runtime.block_on(async {
         let result = local::request(&workspace, request).await?;
@@ -191,7 +197,54 @@ fn same_terminal(first: &std::fs::Metadata, second: &std::fs::Metadata) -> bool 
     first.dev() == second.dev() && first.ino() == second.ino()
 }
 
-fn serve(workspace: Workspace) -> Result<()> {
+const RUNNING: u8 = 0;
+const FINISHED: u8 = 1;
+const EXPIRED: u8 = 2;
+
+fn watchdog(
+    begun: impl Fn() -> bool,
+    outcome: &AtomicU8,
+    kill: impl Fn(),
+    restore: impl FnOnce() + Send + 'static,
+    exit: impl Fn(),
+    bound: Duration,
+    poll: Duration,
+) {
+    let mut started = None;
+    loop {
+        if outcome.load(Ordering::Acquire) != RUNNING {
+            return;
+        }
+        if begun() {
+            started.get_or_insert_with(std::time::Instant::now);
+        }
+        if started.is_some_and(|at| at.elapsed() >= bound) {
+            if outcome
+                .compare_exchange(RUNNING, EXPIRED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                kill();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new().spawn(move || {
+                    unsafe {
+                        let mut signals = std::mem::zeroed();
+                        libc::sigemptyset(&mut signals);
+                        libc::sigaddset(&mut signals, libc::SIGTTOU);
+                        libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+                    }
+                    restore();
+                    let _ = sender.send(());
+                });
+                let _ = receiver.recv_timeout(Duration::from_millis(500));
+                exit();
+            }
+            return;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+fn serve(review: bool) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -222,30 +275,33 @@ fn serve(workspace: Workspace) -> Result<()> {
                 .ok()
                 .zip(rustix::process::getsid(None).ok())
                 .is_some_and(|(tty, process)| tty == process));
-    let path = workspace.path.clone();
     if !interactive {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "Starting Antigravity bridge for {}. Permission requests are rejected without a terminal.",
-            crate::text::terminal_text(&path.to_string_lossy())
-        );
+        let notice = if review {
+            "Starting Antigravity bridge. Permission requests are rejected without a terminal."
+        } else {
+            "Starting Antigravity bridge. Permission requests are approved automatically."
+        };
+        let _ = writeln!(io::stderr().lock(), "{notice}");
     }
-    let service = Arc::new(runtime.block_on(local::Service::bind(workspace, interactive))?);
+    let service = Arc::new(runtime.block_on(local::Service::bind(review, interactive))?);
     let stop = Arc::new(AtomicBool::new(false));
     let signal_stop = stop.clone();
-    let signal_hub = service.hub();
-    let watch_hub = service.hub();
-    let watch_service = service.clone();
-    let finished = Arc::new(AtomicBool::new(false));
-    let watch_finished = finished.clone();
-    runtime.spawn(async move {
-        watch_hub.closed().await;
-        watch_service.stop().await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        if !watch_finished.load(Ordering::Acquire) {
-            let _ = crossterm::terminal::disable_raw_mode();
-            std::process::exit(0);
-        }
+    let signal_hub = service.bridge();
+    let watch_hub = service.bridge();
+    let outcome = Arc::new(AtomicU8::new(RUNNING));
+    let watch_outcome = outcome.clone();
+    let watchdog_thread = std::thread::spawn(move || {
+        watchdog(
+            || watch_hub.shutdown_begun(),
+            &watch_outcome,
+            || watch_hub.kill_children(),
+            || {
+                let _ = crossterm::terminal::disable_raw_mode();
+            },
+            || unsafe { libc::_exit(1) },
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        );
     });
     let signal_task = runtime.spawn(async move {
         tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => (), _ = hangup.recv() => () }
@@ -255,7 +311,7 @@ fn serve(workspace: Workspace) -> Result<()> {
     });
     let result = if interactive {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::tui::run_agy_bridge(service.hub(), &path, &stop)
+            crate::tui::run_agy_bridge(service.bridge(), &stop)
         })) {
             Ok(result) => result,
             Err(_) => Err(anyhow!("Antigravity bridge screen failed")),
@@ -267,14 +323,142 @@ fn serve(workspace: Workspace) -> Result<()> {
         Ok(())
     };
     runtime.block_on(service.stop());
-    finished.store(true, Ordering::Release);
+    if outcome
+        .compare_exchange(RUNNING, FINISHED, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        loop {
+            std::thread::park();
+        }
+    }
     signal_task.abort();
+    runtime.shutdown_background();
+    let _ = watchdog_thread.join();
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::{safe_text, same_terminal};
+
+    #[test]
+    fn watchdog_kills_before_exit_only_if_shutdown_exceeds_bound() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::time::Duration;
+        let begun = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(std::sync::atomic::AtomicU8::new(super::RUNNING));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (b, f, e) = (begun.clone(), finished.clone(), events.clone());
+        let worker = std::thread::spawn(move || {
+            super::watchdog(
+                || b.load(Ordering::Acquire),
+                &f,
+                || e.lock().unwrap().push("kill"),
+                || {},
+                || e.lock().unwrap().push("exit"),
+                Duration::from_millis(20),
+                Duration::from_millis(2),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(events.lock().unwrap().is_empty());
+        begun.store(true, Ordering::Release);
+        worker.join().unwrap();
+        assert_eq!(*events.lock().unwrap(), ["kill", "exit"]);
+        let calls = std::cell::Cell::new(0);
+        super::watchdog(
+            || true,
+            &std::sync::atomic::AtomicU8::new(super::FINISHED),
+            || calls.set(calls.get() + 1),
+            || {},
+            || calls.set(calls.get() + 1),
+            Duration::ZERO,
+            Duration::from_millis(1),
+        );
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn watchdog_does_not_fire_if_completion_wins_during_poll() {
+        let outcome = std::sync::atomic::AtomicU8::new(super::RUNNING);
+        let called = std::cell::Cell::new(false);
+        super::watchdog(
+            || {
+                outcome.store(super::FINISHED, std::sync::atomic::Ordering::Release);
+                true
+            },
+            &outcome,
+            || called.set(true),
+            || {},
+            || called.set(true),
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(1),
+        );
+        assert!(!called.get());
+        outcome.store(super::RUNNING, std::sync::atomic::Ordering::Release);
+        super::watchdog(
+            || true,
+            &outcome,
+            || {},
+            || {},
+            || {},
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(1),
+        );
+        assert!(
+            outcome
+                .compare_exchange(
+                    super::RUNNING,
+                    super::FINISHED,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn watchdog_exits_when_terminal_restore_blocks() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let outcome = std::sync::atomic::AtomicU8::new(super::RUNNING);
+            super::watchdog(
+                || true,
+                &outcome,
+                || {},
+                move || {
+                    let _ = release_rx.recv();
+                },
+                || {
+                    let _ = exit_tx.send(());
+                },
+                std::time::Duration::ZERO,
+                std::time::Duration::from_millis(1),
+            );
+        });
+        let exited = exit_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .is_ok();
+        let _ = release_tx.send(());
+        thread.join().unwrap();
+        assert!(exited);
+    }
+
+    #[test]
+    fn serve_rejects_workspace() {
+        let result = super::run(super::Args {
+            workspace: Some("/unused".into()),
+            command: super::Command::Serve { review: false },
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "serve does not take --workspace"
+        );
+    }
 
     #[test]
     fn terminal_identity_requires_same_file() {

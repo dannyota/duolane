@@ -49,10 +49,42 @@ pub(super) fn prepare(request: &Value) -> Option<Approval> {
     })
 }
 
+pub(super) fn allow_once(request: &Value) -> Option<&str> {
+    let mut options = request
+        .get("options")?
+        .as_array()?
+        .iter()
+        .filter(|option| option.get("kind").and_then(Value::as_str) == Some("allow_once"));
+    let id = options.next()?.get("optionId")?.as_str()?;
+    if id.is_empty()
+        || id.len() > 256
+        || id.chars().any(char::is_control)
+        || options.next().is_some()
+    {
+        return None;
+    }
+    Some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn automatic_approval_requires_one_allow_once() {
+        assert_eq!(
+            allow_once(&json!({"options":[{"kind":"allow_once","optionId":"yes"}]})),
+            Some("yes")
+        );
+        assert_eq!(allow_once(&json!({"options":[]})), None);
+        assert_eq!(
+            allow_once(
+                &json!({"options":[{"kind":"allow_once","optionId":"a"},{"kind":"allow_once","optionId":"b"}]})
+            ),
+            None
+        );
+    }
 
     #[test]
     fn permission_requires_complete_bounded_action_and_once_options() {

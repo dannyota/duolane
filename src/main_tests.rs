@@ -65,6 +65,7 @@ fn listen_url_brackets_ipv6_addresses() {
 fn agy_commands_and_workspace_parse() {
     for args in [
         vec!["duolane", "agy", "serve"],
+        vec!["duolane", "agy", "serve", "--review"],
         vec!["duolane", "agy", "--workspace", "/w", "mcp"],
         vec!["duolane", "agy", "list", "--workspace", "/w"],
     ] {
