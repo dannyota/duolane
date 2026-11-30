@@ -5,40 +5,6 @@ fn rejects_non_utf8_workspace_before_starting() {
     let cwd = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]));
     assert!(super::super::local::Workspace::resolve(&cwd).is_err());
 }
-#[test]
-fn registry_is_scoped_and_rejects_unsafe_file_modes() {
-    use super::super::registry::registry_path;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let first = dir.path().join("first");
-    let second = dir.path().join("second");
-    write_records(
-        &std::fs::File::open(dir.path()).unwrap(),
-        &first,
-        &VecDeque::from(["one".into()]),
-    )
-    .unwrap();
-    write_records(
-        &std::fs::File::open(dir.path()).unwrap(),
-        &second,
-        &VecDeque::from(["two".into()]),
-    )
-    .unwrap();
-    assert_eq!(
-        read_records(&std::fs::File::open(dir.path()).unwrap(), &first).unwrap()[0],
-        "one"
-    );
-    assert_eq!(
-        read_records(&std::fs::File::open(dir.path()).unwrap(), &second).unwrap()[0],
-        "two"
-    );
-    std::fs::set_permissions(
-        registry_path(dir.path(), &first),
-        std::fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
-    assert!(read_records(&std::fs::File::open(dir.path()).unwrap(), &first).is_err());
-}
 #[tokio::test]
 async fn remembered_ids_cannot_override_foreign_inventory() {
     use std::os::unix::fs::PermissionsExt;
@@ -61,20 +27,16 @@ for line in sys.stdin:
 "##).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cwd = std::fs::canonicalize(dir.path()).unwrap();
-    write_records(
-        &std::fs::File::open(dir.path()).unwrap(),
-        &cwd,
-        &VecDeque::from(["collision".into(), "empty".into()]),
-    )
-    .unwrap();
     let hub = Hub::new(
         program,
         super::super::local::Workspace::resolve(&cwd).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
+    hub.remember("collision");
+    hub.remember("empty");
     let list = hub.request(Request::List { cursor: None }).await.unwrap();
+    assert_eq!(hub.records(), VecDeque::from(["empty".into()]));
     assert!(
         !list["sessions"]
             .as_array()
@@ -99,6 +61,209 @@ for line in sys.stdin:
     hub.shutdown().await;
 }
 #[tokio::test]
+async fn listed_remembered_session_is_removed_from_registry() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("peer");
+    std::fs::write(
+        &program,
+        r##"#!/usr/bin/python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}}}}
+    elif req['method'] == 'session/list':
+        result = {'sessions': [{'sessionId': 'listed', 'cwd': os.getcwd()}]}
+    else:
+        break
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"##,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    let hub = Hub::new(
+        program,
+        super::super::local::Workspace::resolve(&cwd).unwrap(),
+        false,
+    )
+    .unwrap();
+    hub.remember("listed");
+    hub.remember("empty");
+    hub.request(Request::List { cursor: None }).await.unwrap();
+    assert_eq!(hub.records(), VecDeque::from(["empty".into()]));
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleted_remembered_session_is_forgotten_and_empty_session_remains() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("peer");
+    std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['method']
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'sessionCapabilities': {'list': {}, 'resume': {}}}}
+    elif method == 'session/list':
+        result = {'sessions': []}
+    elif method in ('session/resume', 'session/load'):
+        if req['params']['sessionId'] == 'deleted':
+            code = -32603 if method == 'session/resume' else -32002
+            print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'error': {'code': code, 'message': 'failed'}}), flush=True)
+            continue
+        result = {}
+    else:
+        break
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"##).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    let hub = Hub::new(
+        program,
+        super::super::local::Workspace::resolve(&cwd).unwrap(),
+        false,
+    )
+    .unwrap();
+    hub.remember("deleted");
+    hub.remember("empty");
+    hub.request(Request::Resume {
+        session_id: "empty".into(),
+    })
+    .await
+    .unwrap();
+    hub.request(Request::Load {
+        session_id: "empty".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        hub.request(Request::Resume {
+            session_id: "deleted".into()
+        })
+        .await
+        .unwrap_err()
+        .to_string(),
+        "session no longer exists in Antigravity; it may have been deleted. List sessions or create a new one."
+    );
+    assert_eq!(hub.records(), VecDeque::from(["empty".into()]));
+    let list = hub.request(Request::List { cursor: None }).await.unwrap();
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["sessions"][0]["session_id"], "empty");
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn stalled_probe_preserves_original_open_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("peer");
+    std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys, time
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'sessionCapabilities': {'resume': {}}}}
+        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+    elif req['method'] == 'session/resume':
+        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-32603,'message':'failed'}}), flush=True)
+    elif req['method'] == 'session/load':
+        while True: time.sleep(0.01)
+"##).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    let hub = Hub::new(
+        program.clone(),
+        super::super::local::Workspace::resolve(&cwd).unwrap(),
+        false,
+    )
+    .unwrap();
+    let mut conn =
+        Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), false).unwrap();
+    conn.initialize().await.unwrap();
+    hub.remember("empty");
+    let result = hub
+        .restore_checked(
+            &mut conn,
+            "empty",
+            false,
+            true,
+            tokio::time::Instant::now() + Duration::from_millis(1300),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        result
+            .downcast_ref::<super::super::acp::AcpError>()
+            .unwrap()
+            .code,
+        -32603
+    );
+    assert!(hub.is_remembered("empty"));
+    conn.client.stop_immediately().await.unwrap();
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn workspace_replacement_prevents_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let program = dir.path().join("peer");
+    std::fs::write(&program, r##"#!/usr/bin/python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'initialize':
+        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'protocolVersion':1,'agentCapabilities':{'loadSession':True,'sessionCapabilities':{'resume':{}}}}}), flush=True)
+    elif req['method'] == 'session/resume':
+        cwd = os.getcwd()
+        os.rename(cwd, cwd + '-old')
+        os.mkdir(cwd)
+        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-32603,'message':'failed'}}), flush=True)
+    elif req['method'] == 'session/load':
+        open('probe', 'w').close()
+"##).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = std::fs::canonicalize(&workspace).unwrap();
+    let hub = Hub::new(
+        program.clone(),
+        super::super::local::Workspace::resolve(&cwd).unwrap(),
+        false,
+    )
+    .unwrap();
+    let mut conn =
+        Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), false).unwrap();
+    conn.initialize().await.unwrap();
+    hub.remember("empty");
+    let result = hub
+        .restore_checked(
+            &mut conn,
+            "empty",
+            false,
+            true,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        result
+            .downcast_ref::<super::super::acp::AcpError>()
+            .unwrap()
+            .code,
+        -32603
+    );
+    assert!(hub.is_remembered("empty"));
+    assert!(!dir.path().join("workspace-old/probe").exists());
+    conn.client.stop_immediately().await.unwrap();
+    hub.shutdown().await;
+}
+
+#[tokio::test]
 async fn workspace_replacement_is_rejected_before_spawn() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
@@ -106,7 +271,6 @@ async fn workspace_replacement_is_rejected_before_spawn() {
     let hub = Hub::new(
         PathBuf::from("/bin/true"),
         super::super::local::Workspace::resolve(&workspace).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
@@ -121,7 +285,6 @@ async fn shutdown_cancels_tasks_and_rejects_new_reservations() {
     let hub = Hub::new(
         dir.path().join("peer"),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         true,
     )
     .unwrap();
@@ -163,7 +326,6 @@ for line in sys.stdin:
     let hub = Hub::new(
         program,
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
@@ -221,7 +383,6 @@ async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
     let hub = Hub::new(
         "/unused".into(),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
@@ -255,7 +416,6 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
     let hub = Hub::new(
         "/unused".into(),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
@@ -307,7 +467,6 @@ async fn delayed_spawn_keeps_process_permit_after_timeout() {
     let hub = Hub::new(
         "/unused".into(),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
@@ -364,7 +523,6 @@ fn finished_status_waits_for_session_reservation_release() {
     let hub = Hub::new(
         "/unused".into(),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();
@@ -393,7 +551,6 @@ fn completion_waits_for_last_process_permit_clone() {
     let hub = Hub::new(
         "/unused".into(),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        std::fs::File::open(dir.path()).unwrap(),
         false,
     )
     .unwrap();

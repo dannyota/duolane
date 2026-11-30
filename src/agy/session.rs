@@ -2,6 +2,8 @@ use super::acp;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(super) const DELETED_SESSION: &str = "session no longer exists in Antigravity; it may have been deleted. List sessions or create a new one.";
+
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -340,7 +342,18 @@ impl Connection {
                 method,
                 json!({"sessionId": session_id, "cwd": self.cwd, "mcpServers": []}),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if replay
+                    && error
+                        .downcast_ref::<acp::AcpError>()
+                        .is_some_and(|e| e.code == -32002)
+                {
+                    anyhow!(DELETED_SESSION)
+                } else {
+                    error
+                }
+            })?;
         if response
             .get("sessionId")
             .is_some_and(|v| v.as_str() != Some(session_id))
@@ -348,6 +361,10 @@ impl Connection {
             bail!("session id mismatch");
         }
         session(session_id.to_owned(), &self.cwd, &response)
+    }
+
+    pub(super) fn can_load(&self) -> bool {
+        self.load_supported
     }
 
     pub(super) async fn set_model(&mut self, session: &mut Session, model: &str) -> Result<()> {
@@ -379,6 +396,49 @@ impl Connection {
             )
             .await;
         }
+    }
+}
+
+impl super::hub::Hub {
+    pub(super) async fn restore_checked(
+        &self,
+        conn: &mut Connection,
+        id: &str,
+        replay: bool,
+        remembered: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<Session> {
+        if remembered && !self.is_remembered(id) {
+            bail!("session not found");
+        }
+        let result = conn.restore(id, replay).await;
+        let result = match result {
+            Err(error) if remembered && conn.can_load() && error.to_string() != DELETED_SESSION => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                let probe = tokio::time::timeout_at(deadline, async {
+                    self.check_workspace().await?;
+                    if !self.is_remembered(id) || tokio::time::Instant::now() >= deadline {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    Ok(Some(conn.restore(id, true).await))
+                })
+                .await;
+                match probe {
+                    Ok(Ok(Some(Err(probe)))) if probe.to_string() == DELETED_SESSION => Err(probe),
+                    _ => Err(error),
+                }
+            }
+            other => other,
+        };
+        if result
+            .as_ref()
+            .is_err_and(|e| e.to_string() == DELETED_SESSION)
+        {
+            self.forget(id);
+        }
+        result
     }
 }
 

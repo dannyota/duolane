@@ -35,13 +35,12 @@ both errors name `DUOLANE_STATE_DIR`.
 The bridge takes its lock before it removes a stale socket and binds. It keeps
 the lock until its `agy` processes are reaped and its socket is removed, and it
 never deletes the lock file. It opens the state directory once and uses that
-open directory for its lock, its socket checks and removal, and its session
-files, so a state directory that is moved or replaced cannot mix two bridges'
-files. Binding needs a path, so after it binds the bridge checks that its socket
-exists in the opened directory and fails startup otherwise. A second bridge in
-the same state directory therefore fails on the lock (a bridge and its limits
-are per state directory), and a stopping bridge cannot remove its successor's
-socket.
+open directory for its lock and its socket checks and removal, so a state
+directory that is moved or replaced cannot mix two bridges' files. Binding needs
+a path, so after it binds the bridge checks that its socket exists in the opened
+directory and fails startup otherwise. A second bridge in the same state
+directory therefore fails on the lock (a bridge and its limits are per state
+directory), and a stopping bridge cannot remove its successor's socket.
 
 A client resolves its project directory in this order:
 
@@ -110,9 +109,21 @@ an agent knows which project's Antigravity sessions it is using.
   status when known. Saved sessions without observed model or activity have
   unknown values. DuoLane status describes work the bridge owns.
 - Antigravity 1.5.19 can resume an empty saved session that it omits from
-  `session/list`. Remember bridge-created IDs in a private, bounded file keyed
-  by workspace. Merge those IDs into the first list page. Never store text,
-  history, or credentials in the file.
+  `session/list`. Remember bridge-created IDs in memory for the life of the
+  bridge, bounded and kept per workspace path across project entries for that
+  path, and merge them into the first list page (owner, 2026-11-30). At most 256
+  workspace paths keep remembered IDs; past that, the least recently used path
+  with no open project entry forgets its IDs, the same outcome as a restart.
+  Nothing is written to disk, so a session created empty is no longer listed
+  after the bridge restarts; a session with any message is listed by Antigravity
+  itself. An ID is forgotten once a `session/list` page reports it, in this
+  workspace or another. When a remembered ID that the inventory does not report
+  cannot be opened, ask Antigravity to load it once; if Antigravity answers that
+  the session does not exist, for example after `agy conversations clean`,
+  forget the ID and tell the client that the session no longer exists in
+  Antigravity and may have been deleted. Client messages never carry upstream
+  error codes or text. Whether a remembered ID may be opened is checked under
+  the same lock that forgets it, immediately before the request is sent.
 - Use `session/new` only for explicit creation. Verify any existing ID against
   the workspace-filtered inventory; an empty page can still have a cursor. Use
   advertised `session/resume` or `session/load` with the same ID and workspace.

@@ -6,11 +6,10 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    fs::File,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 use uuid::Uuid;
@@ -29,10 +28,11 @@ struct State {
     stopping: bool,
     clock: u64,
     projects: HashMap<PathBuf, Project>,
+    records: HashMap<PathBuf, Arc<super::registry::RecordStore>>,
+    records_clock: Arc<AtomicU64>,
 }
 struct Inner {
     program: PathBuf,
-    state_dir: Arc<File>,
     review: bool,
     interactive: bool,
     processes: Arc<AtomicUsize>,
@@ -66,16 +66,10 @@ impl Drop for Operation {
     }
 }
 impl Bridge {
-    pub(super) fn new(
-        program: PathBuf,
-        state_dir: Arc<File>,
-        review: bool,
-        interactive: bool,
-    ) -> Self {
+    pub(super) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 program,
-                state_dir,
                 review,
                 interactive,
                 processes: Arc::new(AtomicUsize::new(0)),
@@ -86,6 +80,8 @@ impl Bridge {
                     stopping: false,
                     clock: 0,
                     projects: HashMap::new(),
+                    records: HashMap::new(),
+                    records_clock: Arc::new(AtomicU64::new(1)),
                 }),
                 limit: 64,
                 stopping: tokio::sync::watch::channel(false).0,
@@ -139,15 +135,7 @@ impl Bridge {
             if workspace.path != path || (workspace.dev, workspace.ino) != (dev, ino) {
                 bail!("workspace mismatch");
             }
-            Some(Hub::new_shared(
-                self.inner.program.clone(),
-                workspace,
-                self.inner.state_dir.try_clone()?,
-                self.inner.interactive,
-                self.inner.review,
-                (self.inner.processes.clone(), self.inner.children.clone()),
-                self.inner.permissions.clone(),
-            )?)
+            Some(workspace)
         } else {
             None
         };
@@ -171,7 +159,7 @@ impl Bridge {
             {
                 bail!("project directory was replaced while tasks are running");
             }
-            let Some(hub) = opened else {
+            let Some(workspace) = opened else {
                 drop(state);
                 drop(permit);
                 return self.project_controlled(path, dev, ino, Workspace::resolve, control);
@@ -186,6 +174,33 @@ impl Bridge {
                     .ok_or_else(|| anyhow!("too many active projects"))?;
                 state.projects.remove(&oldest);
             }
+            if !state.records.contains_key(path) && state.records.len() >= 256 {
+                let oldest = state
+                    .records
+                    .iter()
+                    .filter(|(path, _)| !state.projects.contains_key(*path))
+                    .min_by_key(|(_, records)| records.used())
+                    .map(|(path, _)| path.clone());
+                if let Some(oldest) = oldest {
+                    state.records.remove(&oldest);
+                }
+            }
+            let clock = state.records_clock.clone();
+            let records = state
+                .records
+                .entry(path.to_path_buf())
+                .or_insert_with(|| Arc::new(super::registry::RecordStore::new(clock)))
+                .clone();
+            records.touch();
+            let hub = Hub::new_shared(
+                self.inner.program.clone(),
+                workspace,
+                records,
+                self.inner.interactive,
+                self.inner.review,
+                (self.inner.processes.clone(), self.inner.children.clone()),
+                self.inner.permissions.clone(),
+            )?;
             state.projects.insert(
                 path.to_path_buf(),
                 Project {
@@ -348,264 +363,9 @@ impl Bridge {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agy::local::Workspace;
+#[path = "bridge_registry_tests.rs"]
+mod registry_tests;
 
-    fn workspace(root: &Path, name: &str) -> Workspace {
-        let path = root.join(name);
-        std::fs::create_dir(&path).unwrap();
-        Workspace::resolve(&path).unwrap()
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stalled_open_does_not_block_other_projects_or_shutdown() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = workspace(dir.path(), "first");
-        let second = workspace(dir.path(), "second");
-        let bridge = Bridge::new(
-            "/unused".into(),
-            Arc::new(File::open(dir.path()).unwrap()),
-            false,
-            false,
-        );
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let other = bridge.clone();
-        let opening = tokio::task::spawn_blocking(move || {
-            other
-                .project_with_open(&first.path, first.dev, first.ino, |path| {
-                    started_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    Workspace::resolve(path)
-                })
-                .err()
-                .unwrap()
-                .to_string()
-        });
-        started_rx.await.unwrap();
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            bridge.request(
-                &second.path,
-                second.dev,
-                second.ino,
-                Request::Status {
-                    task_id: "missing".into(),
-                    cursor: None,
-                    wait_secs: None,
-                },
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.unwrap_err().to_string(), "invalid task");
-        bridge.begin_shutdown();
-        tokio::time::timeout(std::time::Duration::from_secs(1), bridge.closed())
-            .await
-            .unwrap();
-        release_tx.send(()).unwrap();
-        assert_eq!(opening.await.unwrap(), "service stopping");
-    }
-
-    #[test]
-    fn permissions_stay_in_registration_order_across_projects() {
-        let dir = tempfile::tempdir().unwrap();
-        let bridge = Bridge::new(
-            "/unused".into(),
-            Arc::new(File::open(dir.path()).unwrap()),
-            true,
-            true,
-        );
-        let first = super::super::task::Task::new_shared(
-            "a".into(),
-            true,
-            bridge.inner.permissions.clone(),
-            "/a".into(),
-        );
-        let second = super::super::task::Task::new_shared(
-            "b".into(),
-            true,
-            bridge.inner.permissions.clone(),
-            "/b".into(),
-        );
-        let (a, _a_rx) = first.open_permission("first".into()).unwrap();
-        let (b, _b_rx) = second.open_permission("second".into()).unwrap();
-        assert_eq!(bridge.pending_permission().unwrap().id, a);
-        assert_eq!(bridge.pending_permission().unwrap().id, a);
-        assert!(first.decide_permission(a, true));
-        assert_eq!(bridge.pending_permission().unwrap().id, b);
-        second.cancel();
-        assert!(bridge.pending_permission().is_none());
-    }
-
-    #[tokio::test]
-    async fn isolates_projects_and_replaces_only_when_idle() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = workspace(dir.path(), "first");
-        let second = workspace(dir.path(), "second");
-        let bridge = Bridge::new(
-            "/unused".into(),
-            Arc::new(File::open(dir.path()).unwrap()),
-            false,
-            false,
-        );
-        let task = bridge
-            .request(
-                &first.path,
-                first.dev,
-                first.ino,
-                Request::Send {
-                    session_id: "s".into(),
-                    message: "hello".into(),
-                    model: None,
-                    timeout_secs: None,
-                },
-            )
-            .await
-            .unwrap();
-        let id = task["task_id"].as_str().unwrap().to_owned();
-        assert!(
-            bridge
-                .request(
-                    &second.path,
-                    second.dev,
-                    second.ino,
-                    Request::Status {
-                        task_id: id.clone(),
-                        cursor: None,
-                        wait_secs: None
-                    }
-                )
-                .await
-                .is_err()
-        );
-        let (_, operation) = bridge.project(&first.path, first.dev, first.ino).unwrap();
-        std::fs::rename(&first.path, dir.path().join("old")).unwrap();
-        std::fs::create_dir(&first.path).unwrap();
-        let replacement = Workspace::resolve(&first.path).unwrap();
-        assert_eq!(
-            bridge
-                .request(
-                    &replacement.path,
-                    replacement.dev,
-                    replacement.ino,
-                    Request::Status {
-                        task_id: id.clone(),
-                        cursor: None,
-                        wait_secs: None
-                    }
-                )
-                .await
-                .unwrap_err()
-                .to_string(),
-            "project directory was replaced while tasks are running"
-        );
-        drop(operation);
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            loop {
-                if !bridge.inner.state.lock().unwrap().projects[&first.path]
-                    .hub
-                    .busy()
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            bridge
-                .request(
-                    &replacement.path,
-                    replacement.dev,
-                    replacement.ino,
-                    Request::Status {
-                        task_id: id,
-                        cursor: None,
-                        wait_secs: None
-                    }
-                )
-                .await
-                .unwrap_err()
-                .to_string(),
-            "unknown task"
-        );
-        assert_eq!(bridge.projects().len(), 2);
-        bridge.begin_shutdown();
-        bridge.closed().await;
-    }
-
-    #[test]
-    fn evicts_only_idle_projects_and_limits_processes_across_hubs() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = workspace(dir.path(), "first");
-        let second = workspace(dir.path(), "second");
-        let third = workspace(dir.path(), "third");
-        let mut bridge = Bridge::new(
-            "/unused".into(),
-            Arc::new(File::open(dir.path()).unwrap()),
-            false,
-            false,
-        );
-        Arc::get_mut(&mut bridge.inner).unwrap().limit = 2;
-        let (one, one_op) = bridge.project(&first.path, first.dev, first.ino).unwrap();
-        let (two, two_op) = bridge
-            .project(&second.path, second.dev, second.ino)
-            .unwrap();
-        assert_eq!(
-            bridge
-                .project(&third.path, third.dev, third.ino)
-                .err()
-                .unwrap()
-                .to_string(),
-            "too many active projects"
-        );
-        drop(one_op);
-        let (_, third_op) = bridge.project(&third.path, third.dev, third.ino).unwrap();
-        assert!(!bridge.projects().iter().any(|p| p.workspace == first.path));
-        drop(third_op);
-        drop(two_op);
-        let mut reservations = Vec::new();
-        for n in 0..50 {
-            reservations.push(if n % 2 == 0 {
-                one.reserve(None).unwrap()
-            } else {
-                two.reserve(None).unwrap()
-            });
-        }
-        assert_eq!(
-            one.reserve(None).err().unwrap().to_string(),
-            "process limit reached"
-        );
-        reservations.pop();
-        assert!(one.reserve(None).is_ok());
-    }
-
-    #[tokio::test]
-    async fn rejects_mismatched_directory_identity() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = Workspace::resolve(dir.path()).unwrap();
-        let bridge = Bridge::new(
-            "/unused".into(),
-            Arc::new(File::open(dir.path()).unwrap()),
-            false,
-            false,
-        );
-        let result = bridge
-            .request(
-                &workspace.path,
-                workspace.dev,
-                workspace.ino.wrapping_add(1),
-                Request::Status {
-                    task_id: "invalid".into(),
-                    cursor: None,
-                    wait_secs: None,
-                },
-            )
-            .await;
-        assert_eq!(result.unwrap_err().to_string(), "workspace mismatch");
-        assert!(bridge.projects().is_empty());
-    }
-}
+#[cfg(test)]
+#[path = "bridge_tests.rs"]
+mod tests;
