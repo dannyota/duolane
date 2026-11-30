@@ -1,0 +1,113 @@
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CHECK = pathlib.Path(__file__).resolve().parents[1] / 'check-plugin.py'
+TOOLS = ['Read', 'Grep', 'Glob'] + ['mcp__plugin_duolane_agy__agy_' + name for name in ('create_session', 'get_session', 'send_review', 'get_status', 'cancel')]
+
+
+class PluginCheck(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.write('.claude-plugin/marketplace.json', json.dumps({'name': 'duolane', 'owner': {'name': 'owner'}, 'plugins': [{'name': 'duolane', 'source': './plugin'}]}))
+        self.write('plugin/.claude-plugin/plugin.json', json.dumps({'name': 'duolane', 'description': 'description', 'author': {'name': 'author'}, 'version': '1.2.3'}))
+        self.write('plugin/.mcp.json', json.dumps({'mcpServers': {'agy': {'command': 'duolane', 'args': ['agy', 'mcp']}}}))
+        self.write('plugin/skills/agy-review/SKILL.md', '---\nname: agy-review\ndescription:\n  A folded\n  description\n---\n')
+        self.write('plugin/agents/agy-reviewer.md', '---\nname: agy-reviewer\ndescription: Review\ntools: ' + ', '.join(TOOLS) + '\n---\n')
+        self.write('Cargo.toml', '[package]\nversion = "1.2.3"\n')
+        self.write('src/agy/mcp.rs', 'const TOOLS: &[Tool] = &[\n' + '\n'.join('    Tool { name: "' + tool.split('__')[-1] + '", op: "x", schema: x },' for tool in TOOLS[3:]) + '\n];\n')
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def run_check(self):
+        return subprocess.run([sys.executable, '-I', str(CHECK), str(self.root)], capture_output=True, text=True)
+
+    def test_valid_and_yaml_list(self):
+        self.assertEqual(self.run_check().returncode, 0)
+        self.write('plugin/agents/agy-reviewer.md', '---\nname: reviewer\ndescription: Review\ntools:\n' + ''.join('  - ' + tool + '\n' for tool in TOOLS) + '---\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_invalid_rules(self):
+        cases = {
+            'marketplace name': ('.claude-plugin/marketplace.json', {'name': 'wrong', 'owner': {'name': 'owner'}, 'plugins': [{'name': 'duolane', 'source': './plugin'}]}),
+            'marketplace owner': ('.claude-plugin/marketplace.json', {'name': 'duolane', 'plugins': [{'name': 'duolane', 'source': './plugin'}]}),
+            'marketplace plugins': ('.claude-plugin/marketplace.json', {'name': 'duolane', 'owner': {'name': 'owner'}, 'plugins': []}),
+            'plugin name': ('plugin/.claude-plugin/plugin.json', {'name': 'wrong', 'description': 'x', 'author': {'name': 'x'}, 'version': '1.2.3'}),
+            'plugin description': ('plugin/.claude-plugin/plugin.json', {'name': 'duolane', 'author': {'name': 'x'}, 'version': '1.2.3'}),
+            'plugin author': ('plugin/.claude-plugin/plugin.json', {'name': 'duolane', 'description': 'x', 'version': '1.2.3'}),
+            'plugin version': ('plugin/.claude-plugin/plugin.json', {'name': 'duolane', 'description': 'x', 'author': {'name': 'x'}, 'version': '2'}),
+            'server': ('plugin/.mcp.json', {'mcpServers': {'agy': {'command': 'duolane', 'args': ['wrong']}}}),
+            'skill front matter': ('plugin/skills/agy-review/SKILL.md', 'not front matter'),
+            'invalid quoted scalar': ('plugin/skills/agy-review/SKILL.md', '---\nname: "unterminated\n---\n'),
+            'empty front matter': ('plugin/skills/agy-review/SKILL.md', '---\n---\n'),
+            'agent front matter': ('plugin/agents/agy-reviewer.md', '---\ninvalid\n---\n'),
+            'agent tools': ('plugin/agents/agy-reviewer.md', '---\nname: x\ntools: Read\n---\n'),
+            'adapter tools': ('src/agy/mcp.rs', ''),
+            'crate version': ('Cargo.toml', '[package]\nname = "x"\n'),
+        }
+        for name, (path, content) in cases.items():
+            with self.subTest(rule=name):
+                original = (self.root / path).read_text()
+                self.write(path, json.dumps(content) if isinstance(content, dict) else content)
+                result = self.run_check()
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertTrue(result.stdout.strip() or result.stderr.strip(), name)
+                self.write(path, original)
+
+    def test_rejects_unsafe_frontmatter_and_json(self):
+        agent = 'plugin/agents/agy-reviewer.md'
+        prefix = '---\nname: reviewer\ntools:\n'
+        valid = ''.join('  - ' + tool + '\n' for tool in TOOLS)
+        for bad in [
+            prefix + '  - Read, Grep\n' + ''.join('  - ' + t + '\n' for t in TOOLS[2:]) + '---\n',
+            prefix + valid + 'description: "broken" trailing\n---\n',
+            '---\nname: reviewer\ntools: Read, "Grep", ' + ', '.join(TOOLS[2:]) + '\n---\n',
+            prefix + valid + 'description: trailing:\n---\n',
+            prefix + valid + 'description: control\x01character\n---\n',
+            prefix + valid + 'description: *missing\n---\n',
+            prefix + valid + 'description: |bad\n---\n',
+            prefix + valid + 'name: duplicate\n---\n',
+            prefix + valid + '\n---\n',
+            prefix + valid + '# comment\n---\n',
+            prefix + valid + 'description:\n   wrong indent\n---\n',
+            prefix + valid + 'description: words\n  - invalid nested list\n---\n',
+        ]:
+            with self.subTest(frontmatter=bad):
+                self.write(agent, bad)
+                self.assertNotEqual(self.run_check().returncode, 0)
+        self.write(agent, '---\nname: reviewer\ntools: ' + ', '.join(TOOLS) + '\n---\n')
+        for path, data in [
+            ('plugin/.mcp.json', '{"extra":NaN,"mcpServers":{"agy":{"command":"duolane","args":["agy","mcp"]}}}'),
+            ('plugin/.mcp.json', '{"extra":Infinity,"mcpServers":{"agy":{"command":"duolane","args":["agy","mcp"]}}}'),
+            ('plugin/.mcp.json', '{"mcpServers":{},"mcpServers":{"agy":{"command":"duolane","args":["agy","mcp"]}}}'),
+            ('plugin/.claude-plugin/plugin.json', '{"name":"bad","name":"duolane","description":"x","author":{"name":"x"},"version":"1.2.3"}'),
+            ('.claude-plugin/marketplace.json', '{"name":"bad","name":"duolane","owner":{"name":"x"},"plugins":[{"name":"duolane","source":"./plugin"}]}'),
+            ('plugin/.mcp.json', json.dumps({'mcpServers': {'agy': {'type': 'sse', 'command': 'duolane', 'args': ['agy', 'mcp']}}})),
+        ]:
+            original = (self.root / path).read_text()
+            self.write(path, data)
+            self.assertNotEqual(self.run_check().returncode, 0)
+            self.write(path, original)
+
+    def test_adapter_requires_registry_entry(self):
+        path = self.root / 'src/agy/mcp.rs'
+        text = path.read_text()
+        name = 'agy_send_review'
+        self.write('src/agy/mcp.rs', '\n'.join(line for line in text.splitlines() if name not in line) + '\n{"name":"' + name + '"}\n')
+        self.assertNotEqual(self.run_check().returncode, 0)
+
+    def test_missing_file(self):
+        (self.root / 'plugin/skills/agy-review/SKILL.md').unlink()
+        self.assertNotEqual(self.run_check().returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -135,7 +135,23 @@ while IFS= read -r line; do
                 printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"failed\"}}"
                 continue
             fi
-            result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]}]}' ;;
+            if [ -f mode ]; then
+                result='{"configOptions":[{"id":"permission-mode","category":"mode","options":[{"value":"default"},{"value":"other"}]}]}'
+            else
+                result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]}]}'
+            fi ;;
+        *'"method":"session/set_config_option"'*)
+            printf '%s\n' "$line" > "$HOME/mode-set"
+            if [ -f mode-fail ]; then
+                id=${line#*'"id":'}; id=${id%%,*}
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"failed\"}}"
+                continue
+            fi
+            if [ -f mode-auto ]; then
+                result='{"configOptions":[{"id":"permission-mode","currentValue":"auto"}]}'
+            else
+                result='{"configOptions":[{"id":"permission-mode","currentValue":"default"}]}'
+            fi ;;
         *'"method":"session/load"'*)
             id=${line#*'"id":'}; id=${id%%,*}
             printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"missing\"}}"
@@ -143,6 +159,7 @@ while IFS= read -r line; do
         *'"method":"session/close"'*) result='{}' ;;
         *'"method":"session/prompt"'*'"text":"interrupt the test"'*) exit 1 ;;
         *'"method":"session/prompt"'*)
+            if [ -f mode ] && [ ! -f "$HOME/mode-set" ]; then exit 1; fi
             printf '%s\n' "$$" > fake-pid.tmp && /bin/mv fake-pid.tmp fake-pid
             prompt_id=${line#*'"id":'}
             prompt_id=${prompt_id%%,*}
@@ -161,6 +178,19 @@ while IFS= read -r line; do
             printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tool-1\",\"title\":\"Read\",\"status\":\"in_progress\"}}}"
             continue ;;
         *'"method":"session/cancel"'*)
+            if [ -f cancel-permission ] && [ ! -f "$HOME/cancel-answer" ]; then
+                printf '%s\n' '{"jsonrpc":"2.0","id":43,"method":"session/request_permission","params":{"sessionId":"'"$session"'","toolCall":{"toolCallId":"c","rawInput":{}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}'
+                while IFS= read -r answer; do
+                    case "$answer" in
+                        *'"method":"session/cancel"'*) continue ;;
+                        *'"id":43,'*)
+                            printf '%s\n' "$answer" > "$HOME/cancel-answer.tmp" && /bin/mv "$HOME/cancel-answer.tmp" "$HOME/cancel-answer"
+                            break ;;
+                        *) exit 1 ;;
+                    esac
+                done
+                continue
+            fi
             printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$prompt_id,\"result\":{\"stopReason\":\"cancelled\"}}"
             continue ;;
         *) exit 1 ;;
@@ -251,6 +281,12 @@ done
             assert!(Instant::now() < deadline, "file wait timed out");
             thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    fn turn_args(root: &Path, project: &Path) -> String {
+        let pid = wait_file(&project.join("fake-pid"));
+        let pid: u32 = pid.trim().parse().unwrap();
+        wait_file(&root.join(format!("args-{pid}")))
     }
 
     fn assert_args(root: &Path, expected: &str) {
@@ -424,6 +460,10 @@ done
         );
     }
 
+    mod cancel_review {
+        include!("agy/cancel_review.rs");
+    }
+
     mod wait_tests {
         include!("agy/wait_tests.rs");
     }
@@ -467,6 +507,125 @@ done
         assert!(!project.join("fake-pid").exists());
         signal(&bridge);
         assert!(wait_exit(&mut bridge).success());
+    }
+
+    #[test]
+    fn review_turn_does_not_skip_permissions_in_bypass_mode() {
+        let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+        let root = temp.path();
+        let bin = root.join("bin");
+        let project = root.join("project");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fake_agy(&bin);
+        let _fake = FakeProcess(project.join("fake-pid"));
+        let mut bridge = start_bridge(root, &bin, false);
+        let mut mcp = adapter(root, &bin, &project, None);
+        for (tool, expected) in [
+            (
+                "agy_send_message",
+                "acp --sandbox --dangerously-skip-permissions",
+            ),
+            ("agy_send_review", "acp --sandbox"),
+        ] {
+            let task = mcp.ok(tool, json!({"session_id":"other","message":"hello"}));
+            let id = task["task_id"].as_str().unwrap();
+            mcp.status_until(id, |s| {
+                s["events"].as_array().is_some_and(|e| !e.is_empty())
+            });
+            assert_eq!(turn_args(root, &project).trim(), expected);
+            mcp.ok("agy_cancel", json!({"task_id":id}));
+            mcp.status_until(id, |s| s["status"] == "cancelled");
+            fs::remove_file(project.join("fake-pid")).unwrap();
+        }
+        signal(&bridge);
+        assert!(wait_exit(&mut bridge).success());
+        let _ = fs::remove_file(project.join("fake-pid"));
+    }
+
+    #[test]
+    fn review_turn_sets_default_mode_before_prompt_and_stops_on_failure() {
+        let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+        let root = temp.path();
+        let bin = root.join("bin");
+        let project = root.join("project");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fake_agy(&bin);
+        fs::write(project.join("mode"), "").unwrap();
+        let mut bridge = start_bridge(root, &bin, false);
+        let mut mcp = adapter(root, &bin, &project, None);
+        let task = mcp.ok(
+            "agy_send_review",
+            json!({"session_id":"other","message":"hello"}),
+        );
+        let id = task["task_id"].as_str().unwrap();
+        mcp.status_until(id, |s| {
+            s["events"].as_array().is_some_and(|e| !e.is_empty())
+        });
+        let mode: Value = serde_json::from_str(&wait_file(&root.join("mode-set"))).unwrap();
+        assert_eq!(mode["params"]["configId"], "permission-mode");
+        assert_eq!(mode["params"]["value"], "default");
+        mcp.ok("agy_cancel", json!({"task_id":id}));
+        mcp.status_until(id, |s| s["status"] == "cancelled");
+        fs::remove_file(root.join("mode-set")).unwrap();
+        fs::remove_file(project.join("fake-pid")).unwrap();
+        fs::write(project.join("mode-fail"), "").unwrap();
+        let task = mcp.ok(
+            "agy_send_review",
+            json!({"session_id":"other","message":"hello"}),
+        );
+        mcp.status_until(task["task_id"].as_str().unwrap(), |s| {
+            s["status"] == "failed"
+        });
+        assert!(!project.join("fake-pid").exists());
+        fs::remove_file(project.join("mode-fail")).unwrap();
+        fs::write(project.join("mode-auto"), "").unwrap();
+        let task = mcp.ok(
+            "agy_send_review",
+            json!({"session_id":"other","message":"hello"}),
+        );
+        mcp.status_until(task["task_id"].as_str().unwrap(), |s| {
+            s["status"] == "failed" || project.join("fake-pid").exists()
+        });
+        assert!(!project.join("fake-pid").exists());
+        signal(&bridge);
+        assert!(wait_exit(&mut bridge).success());
+    }
+
+    #[test]
+    fn review_turn_rejects_permission_in_both_bridge_modes() {
+        for review in [false, true] {
+            let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+            let root = temp.path();
+            let bin = root.join("bin");
+            let project = root.join("project");
+            fs::create_dir_all(&bin).unwrap();
+            fs::create_dir_all(&project).unwrap();
+            fake_agy(&bin);
+            let _fake = FakeProcess(project.join("fake-pid"));
+            let mut bridge = start_bridge(root, &bin, review);
+            let mut mcp = adapter(root, &bin, &project, None);
+            let task = mcp.ok(
+                "agy_send_review",
+                json!({"session_id":"other","message":"request permission"}),
+            );
+            let answer: Value = serde_json::from_str(&wait_file(&root.join("answer"))).unwrap();
+            assert_eq!(answer["result"]["outcome"]["optionId"], "no");
+            let id = task["task_id"].as_str().unwrap();
+            let status =
+                mcp.status_until(id, |s| s["events"].as_array().is_some_and(|e| e.len() >= 2));
+            assert!(
+                !status["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["kind"] == "permission_waiting")
+            );
+            signal(&bridge);
+            assert!(wait_exit(&mut bridge).success());
+            let _ = fs::remove_file(project.join("fake-pid"));
+        }
     }
 
     #[test]

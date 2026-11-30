@@ -221,10 +221,21 @@ pub(super) async fn run(
     message: &str,
     timeout: Duration,
     review: bool,
+    review_turn: bool,
 ) -> Result<Outcome> {
     let cancel = task.cancel_receiver();
     let start = Instant::now();
-    match run_inner(client, task, session_id, message, timeout, review).await {
+    match run_inner(
+        client,
+        task,
+        session_id,
+        message,
+        timeout,
+        review,
+        review_turn,
+    )
+    .await
+    {
         Err(_) if cancel.borrow().is_some() || Instant::now().duration_since(start) >= timeout => {
             Ok(Outcome {
                 status: "cancellation_unconfirmed",
@@ -242,6 +253,7 @@ async fn run_inner(
     message: &str,
     timeout: Duration,
     review: bool,
+    review_turn: bool,
 ) -> Result<Outcome> {
     let mut cancel = task.cancel_receiver();
     if cancel.borrow().is_some() {
@@ -318,6 +330,12 @@ async fn run_inner(
                             let mut request = frame.get("params").cloned().unwrap_or(Value::Null);
                             if request.get("sessionId").and_then(Value::as_str) != Some(session_id) {
                                 send(client, &cancelled(id), grace).await?;
+                                continue;
+                            }
+                            if review_turn {
+                                task.append_event("permission_resolved", json!({}));
+                                let response = rejection(&request).map_or_else(|| cancelled(id), |option| selected(id, &option));
+                                send(client, &response, grace).await?;
                                 continue;
                             }
                             let classifiable = tools.classifiable(&request);
@@ -405,6 +423,10 @@ async fn run_inner(
 }
 
 #[cfg(test)]
+#[path = "turn_review_tests.rs"]
+mod review_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -434,6 +456,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
                 "hello",
                 Duration::from_secs(5),
                 review,
+                false,
             )
             .await
             .unwrap();
@@ -476,6 +499,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':','.j
             "s",
             "hello",
             Duration::from_secs(5),
+            false,
             false,
         )
         .await
@@ -529,6 +553,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':','.j
                 "hello",
                 Duration::from_secs(10),
                 review,
+                false,
             )
             .await
             .unwrap();
@@ -651,7 +676,8 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
                     "s",
                     "hello",
                     Duration::from_secs(4),
-                    true
+                    true,
+                    false
                 ),
                 interaction
             )

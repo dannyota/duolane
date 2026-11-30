@@ -8,16 +8,83 @@ use tokio::sync::{Semaphore, mpsc};
 
 use super::{hub::Request, local};
 
+struct Tool {
+    name: &'static str,
+    op: &'static str,
+    description: &'static str,
+    schema: fn() -> Value,
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "agy_list_sessions",
+        op: "list",
+        description: "List workspace sessions",
+        schema: list_schema,
+    },
+    Tool {
+        name: "agy_create_session",
+        op: "create",
+        description: "Create a workspace session and return model_options",
+        schema: empty_schema,
+    },
+    Tool {
+        name: "agy_get_session",
+        op: "resume",
+        description: "Open a saved session of this project and return its current model and model_options",
+        schema: session_schema,
+    },
+    Tool {
+        name: "agy_send_message",
+        op: "send",
+        description: "Start a turn in a saved session",
+        schema: send_schema,
+    },
+    Tool {
+        name: "agy_send_review",
+        op: "send_review",
+        description: "Start a review turn that cannot change files or run commands through a permission request; this is not a sandbox",
+        schema: send_schema,
+    },
+    Tool {
+        name: "agy_get_status",
+        op: "status",
+        description: "Read task events and status",
+        schema: status_schema,
+    },
+    Tool {
+        name: "agy_cancel",
+        op: "cancel",
+        description: "Cancel a task",
+        schema: cancel_schema,
+    },
+];
+
+fn list_schema() -> Value {
+    json!({"type":"object","properties":{"cursor":{"type":"string"}},"additionalProperties":false})
+}
+fn empty_schema() -> Value {
+    json!({"type":"object","properties":{},"additionalProperties":false})
+}
+fn session_schema() -> Value {
+    json!({"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false})
+}
+fn send_schema() -> Value {
+    json!({"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false})
+}
+fn status_schema() -> Value {
+    json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60}},"required":["task_id"],"additionalProperties":false})
+}
+fn cancel_schema() -> Value {
+    json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false})
+}
+
 fn tool_request(name: &str, arguments: Value) -> Result<Request> {
-    let op = match name {
-        "agy_list_sessions" => "list",
-        "agy_create_session" => "create",
-        "agy_get_session" => "resume",
-        "agy_send_message" => "send",
-        "agy_get_status" => "status",
-        "agy_cancel" => "cancel",
-        _ => return Err(anyhow!("unknown tool")),
-    };
+    let op = TOOLS
+        .iter()
+        .find(|tool| tool.name == name)
+        .ok_or_else(|| anyhow!("unknown tool"))?
+        .op;
     let mut args = arguments
         .as_object()
         .cloned()
@@ -35,14 +102,7 @@ fn tool_request(name: &str, arguments: Value) -> Result<Request> {
 }
 
 fn tools() -> Value {
-    json!([
-        {"name":"agy_list_sessions","description":"List workspace sessions","inputSchema":{"type":"object","properties":{"cursor":{"type":"string"}},"additionalProperties":false}},
-        {"name":"agy_create_session","description":"Create a workspace session and return model_options","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"agy_get_session","description":"Open a saved session of this project and return its current model and model_options","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}},
-        {"name":"agy_send_message","description":"Start a turn in a saved session","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false}},
-        {"name":"agy_get_status","description":"Read task events and status","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60}},"required":["task_id"],"additionalProperties":false}},
-        {"name":"agy_cancel","description":"Cancel a task","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}}
-    ])
+    Value::Array(TOOLS.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"inputSchema":(tool.schema)()})).collect())
 }
 
 fn error(id: Value, code: i32, message: &str) -> Value {
@@ -255,6 +315,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_registered_tool_dispatches() {
+        for tool in TOOLS {
+            let schema = (tool.schema)();
+            let mut args = serde_json::Map::new();
+            for key in schema["required"].as_array().into_iter().flatten() {
+                args.insert(key.as_str().unwrap().to_owned(), json!("example"));
+            }
+            let request = tool_request(tool.name, Value::Object(args)).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap()["op"], tool.op);
+        }
+    }
+
+    #[test]
+    fn review_tool_has_send_schema() {
+        let list = tools();
+        let items = list.as_array().unwrap();
+        let send = items
+            .iter()
+            .find(|t| t["name"] == "agy_send_message")
+            .unwrap();
+        let review = items
+            .iter()
+            .find(|t| t["name"] == "agy_send_review")
+            .unwrap();
+        assert_eq!(send["inputSchema"], review["inputSchema"]);
+        assert!(
+            tool_request(
+                "agy_send_review",
+                json!({"session_id":"s","message":"review"})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn writer_completion_reports_errors_and_times_out() {
         let (tx, rx) = std::sync::mpsc::channel();
         assert!(wait_writer(&rx, std::time::Duration::from_millis(5)).is_err());
@@ -281,6 +376,7 @@ mod tests {
                 "agy_create_session",
                 "agy_get_session",
                 "agy_send_message",
+                "agy_send_review",
                 "agy_get_status",
                 "agy_cancel"
             ]

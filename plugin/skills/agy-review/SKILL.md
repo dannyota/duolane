@@ -1,0 +1,56 @@
+---
+name: agy-review
+description:
+  Get an independent review or a second opinion from Antigravity (Gemini and
+  other models) on a design, an architecture, code, or a UI, through the duolane
+  bridge. Use only when the user asks for a review, an audit, or a second
+  opinion from another model, not for other Antigravity work such as writing
+  code or tests.
+---
+
+# Review with Antigravity
+
+Hand the review to the `duolane:agy-reviewer` subagent with the Agent tool, so
+the long reply stays out of this conversation. Give it a self-contained brief:
+
+- what to review, as file paths or a directory in this project;
+- what to judge, for example correctness risks, security, simplicity, product
+  gaps, documentation gaps, or UI and UX;
+- the model, when the user named one;
+- the output wanted: ranked findings with severity, file and section, problem,
+  scenario, and one concrete fix.
+
+For several independent reviews, start one subagent per review in the same
+message; each uses its own Antigravity session.
+
+## Models
+
+- `gemini-4-carbon`: deep design and code review; slower, often 5 to 10 minutes.
+- `gemini-4-neon`: UI and UX, readable reviews; a few minutes.
+- `gemini-3.8-flash`: quick checks.
+- `claude-sonnet-5-5` or `gpt-oss-120b-medium`: an opinion from another model
+  family.
+
+The models a session offers are its `model_options`; the subagent uses only
+those.
+
+## Before acting on a review
+
+Check every finding against the code or the live system before changing
+anything. Reviewers can be wrong about behaviour they did not observe. Report
+which findings you confirmed and which you could not.
+
+## Limits
+
+- Needs duolane 0.15.0 or later for both the adapter and the running
+  `duolane agy serve`. If a tool is missing, or a review fails with
+  `agy request failed` or rejects `wait_secs`, tell the user to check
+  `duolane --version`, upgrade, and restart `duolane agy serve`.
+- The subagent sends review turns. Antigravity cannot change files or run
+  commands through a permission request in a review turn, but it is not a
+  sandbox: an action the user's Antigravity settings allow without asking still
+  runs. If the user needs a guarantee that nothing in the workspace changes, say
+  so and do not start the review.
+- Only the project this Claude Code session was started in is reachable. To
+  review another directory, the user runs `duolane agy` there or passes
+  `--workspace PATH`.
