@@ -36,7 +36,14 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["kind"] == "permission_resolved")
+                .any(|e| e["kind"] == "permission_resolved"
+                    && e["outcome"] == if review { "rejected" } else { "allowed" }
+                    && e["reason"]
+                        == if review {
+                            "review_unavailable"
+                        } else {
+                            "automatic"
+                        })
         );
         client.stop().await.unwrap();
     }
@@ -165,6 +172,10 @@ fn changed_action_invalidates_only_matching_permission() {
     assert!(action_changed(
         &action,
         &json!({"toolCallId":"one","rawInput":{"path":"b"}})
+    ));
+    assert!(action_changed(
+        &action,
+        &json!({"toolCallId":"one","args":{"path":"changed"}})
     ));
     assert!(!action_changed(
         &action,

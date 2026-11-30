@@ -62,5 +62,14 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_
     .await
     .unwrap();
     assert_eq!(result.unwrap().status, "completed");
+    assert!(
+        task.status("id", None).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "permission_resolved"
+                && event["outcome"] == "rejected"
+                && event["reason"] == "user")
+    );
     client.stop().await.unwrap();
 }

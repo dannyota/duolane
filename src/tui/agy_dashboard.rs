@@ -345,11 +345,56 @@ fn count(n: usize, failed: bool) -> Cell<'static> {
 }
 fn event_text(event: &crate::agy::ScreenEvent) -> String {
     let e = &event.event;
+    if e.get("kind").and_then(|v| v.as_str()) == Some("permission_resolved") {
+        return permission_text(event);
+    }
     ["kind", "title", "status", "text"]
         .into_iter()
         .filter_map(|k| e.get(k).and_then(|v| v.as_str()))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+pub(super) fn permission_text(event: &crate::agy::ScreenEvent) -> String {
+    let outcome = event.event.get("outcome").and_then(|v| v.as_str());
+    let reason = event.event.get("reason").and_then(|v| v.as_str());
+    let outcome = match outcome {
+        Some("allowed") => "allowed",
+        Some("rejected") => "rejected",
+        Some("cancelled") => "cancelled",
+        _ => return "permission".into(),
+    };
+    let reason = match reason {
+        Some("user") => "by you",
+        Some("automatic") => "bypass mode",
+        Some("review_turn") => "review turn",
+        Some("unknown_tool") => "unknown tool",
+        Some("invalid_options") => "invalid options",
+        Some("no_allow_option") => "no allow option",
+        Some("missing_details") => "missing details",
+        Some("sandbox_bypass") => "sandbox bypass",
+        Some("too_large") => "too large to review",
+        Some("no_reject_option") => "no reject option",
+        Some("busy") => "another request pending",
+        Some("review_unavailable") => "review unavailable",
+        Some("expired") => "expired",
+        Some("cancelled") => "task cancelled",
+        Some("action_changed") => "action changed",
+        _ => return "permission".into(),
+    };
+    format!("permission · {outcome} · {reason}")
+}
+
+pub(super) fn event_color(event: &crate::agy::ScreenEvent) -> ratatui::style::Color {
+    if event.event.get("kind").and_then(|v| v.as_str()) == Some("permission_resolved")
+        && matches!(
+            event.event.get("outcome").and_then(|v| v.as_str()),
+            Some("rejected" | "cancelled")
+        )
+    {
+        RED
+    } else {
+        DIM_WHITE
+    }
 }
 #[path = "agy_dashboard_view.rs"]
 mod view;

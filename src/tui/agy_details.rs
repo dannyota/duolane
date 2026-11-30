@@ -179,6 +179,8 @@ fn event_lines(screen: &Screen, state: &Details, width: usize) -> Vec<(u64, usiz
         } else {
             let text = if kind == "agent_message_chunk" {
                 format!("{time} agent · {}", screen_text(field(event, "text")))
+            } else if kind == "permission_resolved" {
+                format!("{time} {}", super::dashboard::permission_text(event))
             } else {
                 format!("{time} {}", screen_text(kind))
             };
@@ -390,9 +392,29 @@ pub(super) fn render(
         )
     };
     frame.render_widget(cells::panel(&format!("Events · {mode}"), false), event_area);
-    for (index, (_, _, line)) in lines.iter().skip(offset).take(state.visible).enumerate() {
+    for (index, (cursor, _, line)) in lines.iter().skip(offset).take(state.visible).enumerate() {
+        let color = screen
+            .selected_events
+            .as_ref()
+            .and_then(|events| {
+                events
+                    .events
+                    .iter()
+                    .enumerate()
+                    .find(|(index, event)| {
+                        event
+                            .event
+                            .get("cursor")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(*index as u64)
+                            .saturating_add(1)
+                            == *cursor
+                    })
+                    .map(|(_, event)| super::dashboard::event_color(event))
+            })
+            .unwrap_or(DIM_WHITE);
         frame.render_widget(
-            Paragraph::new(line.as_str()).style(Style::default().fg(DIM_WHITE)),
+            Paragraph::new(line.as_str()).style(Style::default().fg(color)),
             Rect::new(
                 event_area.x + 1,
                 event_area.y + 1 + index as u16,

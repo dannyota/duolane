@@ -357,7 +357,7 @@ pub(in crate::tui::agy_bridge) fn render(
             for (i, e) in lines.into_iter().rev().enumerate() {
                 frame.render_widget(
                     Paragraph::new(fit(&event_text(e), usize::from(da.width.saturating_sub(4))))
-                        .style(Style::default().fg(DIM_WHITE)),
+                        .style(Style::default().fg(event_color(e))),
                     Rect::new(da.x + 2, da.y + 1 + i as u16, da.width.saturating_sub(4), 1),
                 );
             }

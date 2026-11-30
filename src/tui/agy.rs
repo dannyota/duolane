@@ -119,8 +119,13 @@ pub(super) fn render_dialog(
             Style::default().fg(Color::Yellow),
         ));
     }
+    let (display, omitted) = crate::agy::permissions::display_action(&data)
+        .unwrap_or_else(|| (dialog.details.to_owned(), false));
+    if omitted {
+        body.push(("args: same as rawInput".into(), Style::default()));
+    }
     body.push((
-        format!("Action: {}", escape_details(dialog.details)),
+        format!("Action: {}", escape_details(&display)),
         Style::default(),
     ));
     let mut lines = Vec::new();
@@ -272,6 +277,45 @@ mod tests {
                 .contains(ratatui::style::Modifier::BOLD)
         );
         assert_eq!(buffer[(0, 0)].symbol(), "╭");
+    }
+
+    #[test]
+    fn dialog_omits_only_duplicate_args() {
+        for (details, omitted) in [
+            (r#"{"rawInput":{"path":"a"},"args":{"path":"a"}}"#, true),
+            (r#"{"rawInput":{"path":"a"},"args":{"path":"b"}}"#, false),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+            terminal
+                .draw(|frame| {
+                    assert!(
+                        render_dialog(
+                            frame,
+                            frame.area(),
+                            Dialog {
+                                id: Uuid::new_v4(),
+                                workspace: std::path::Path::new("/p"),
+                                session: "s",
+                                details,
+                                remaining: std::time::Duration::from_secs(50),
+                                count: 1,
+                                generation: 0,
+                                code: "AC34",
+                                typed: "",
+                            }
+                        )
+                        .is_some()
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let text: String = (0..20)
+                .flat_map(|y| (0..100).map(move |x| buffer[(x, y)].symbol()))
+                .collect();
+            assert_eq!(text.contains("args: same as rawInput"), omitted);
+            assert_eq!(text.contains(r#""args":{"path":"b"}"#), !omitted);
+            assert!(!text.contains(r#""args":{"path":"a"}"#));
+        }
     }
 
     #[test]
