@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.0
+
+### Added
+
+- `duolane agy serve` runs one Antigravity bridge for all projects on macOS and
+  Linux. Register `duolane agy mcp` once at user scope to let Claude Code list
+  and create Antigravity sessions, send messages, read progress, and cancel
+  tasks in each project. The optional `model` selects an advertised Antigravity
+  model for the turn.
+- The bridge bypasses Antigravity permission prompts by default. Start it with
+  `duolane agy serve --review` to review permission requests in its terminal.
+
 ## 0.13.1
 
 ### Fixed
