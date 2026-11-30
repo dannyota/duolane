@@ -203,6 +203,13 @@ impl Task {
             .is_some_and(|p| p.sender.send(allow).is_ok())
     }
     pub(super) fn cancel(&self) {
+        self.cancel_running();
+    }
+    pub(super) fn cancel_running(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.status != "running" {
+            return false;
+        }
         self.cancel.send_if_modified(|at| {
             if at.is_some() {
                 return false;
@@ -210,10 +217,10 @@ impl Task {
             *at = Some(Instant::now());
             true
         });
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = state.permission.take() {
             self.remove_permission(p.id);
         }
+        true
     }
     pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

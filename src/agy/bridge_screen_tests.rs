@@ -71,6 +71,7 @@ for line in sys.stdin:
     elif method == 'session/resume':
         result = {'title': None, 'configOptions': [{'id':'model','category':'model','currentValue':'original','options':[{'value':'original'}]}]}
     elif method == 'session/prompt':
+        prompt_id = request['id']
         session = params['sessionId']
         print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'x'*17000}}}}), flush=True)
         print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,'update':{'sessionUpdate':'tool_call','toolCallId':'tool','title':'Line\nTitle','status':'pending','rawInput':{}}}}), flush=True)
@@ -78,6 +79,7 @@ for line in sys.stdin:
         print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':session,'toolCall':{'toolCallId':'tool','rawInput':{}},'options':options}}), flush=True)
         continue
     elif method == 'session/cancel':
+        print(json.dumps({'jsonrpc':'2.0','id':prompt_id,'result':{'stopReason':'cancelled'}}), flush=True)
         continue
     else:
         result = {}
@@ -194,7 +196,38 @@ for line in sys.stdin:
     })
     .await
     .unwrap();
-    assert_eq!(bridge.screen(None).processes_in_use, 3);
+    assert_eq!(
+        bridge.cancel_task(Uuid::new_v4()),
+        super::super::CancelOutcome::NotFound
+    );
+    assert_eq!(
+        bridge.cancel_task(failed),
+        super::super::CancelOutcome::AlreadyFinished
+    );
+    assert_eq!(
+        bridge.cancel_task(ids[0]),
+        super::super::CancelOutcome::Requested
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let screen = bridge.screen(None);
+            if screen
+                .tasks
+                .iter()
+                .any(|task| task.id == ids[0] && task.status == "cancelled")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        bridge.cancel_task(ids[0]),
+        super::super::CancelOutcome::AlreadyFinished
+    );
+    assert_eq!(bridge.screen(None).processes_in_use, 2);
     std::fs::remove_file(block).unwrap();
     worker.await.unwrap().unwrap();
     bridge.begin_shutdown();

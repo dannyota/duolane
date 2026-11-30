@@ -14,6 +14,13 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Requested,
+    AlreadyFinished,
+    NotFound,
+}
+
 pub struct ProjectActivity {
     pub workspace: PathBuf,
     pub activity: Activity,
@@ -287,6 +294,20 @@ impl Bridge {
             pending_count,
             pending,
         }
+    }
+    pub fn cancel_task(&self, id: Uuid) -> CancelOutcome {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = id.to_string();
+        for project in state.projects.values() {
+            if let Ok(task) = project.hub.find_task(&id) {
+                return if task.cancel_running() {
+                    CancelOutcome::Requested
+                } else {
+                    CancelOutcome::AlreadyFinished
+                };
+            }
+        }
+        CancelOutcome::NotFound
     }
     pub fn review(&self) -> bool {
         self.inner.review

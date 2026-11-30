@@ -1,4 +1,6 @@
 use super::*;
+#[path = "agy_dashboard.rs"]
+mod dashboard;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +52,38 @@ impl Drop for BridgeTerminalGuard<'_> {
     }
 }
 
+#[derive(Default)]
+struct QuitPrompt(Option<Option<uuid::Uuid>>, Vec<uuid::Uuid>);
+
+impl QuitPrompt {
+    fn open(&mut self, request: Option<uuid::Uuid>) {
+        self.0 = Some(request);
+    }
+    fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+    fn valid(&self, request: Option<uuid::Uuid>) -> bool {
+        self.0 == Some(request)
+    }
+    fn reconcile(&mut self, request: Option<uuid::Uuid>) {
+        if self.is_open() && !self.valid(request) {
+            self.0 = None;
+        }
+    }
+    fn bind_running(&mut self, ids: Vec<uuid::Uuid>) {
+        self.1 = ids;
+    }
+    fn reconcile_running(&mut self, ids: &[uuid::Uuid]) {
+        if self.is_open() && self.1 != ids {
+            self.clear();
+        }
+    }
+    fn clear(&mut self) {
+        self.0 = None;
+        self.1.clear();
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum KeyAction {
     Quit,
@@ -72,8 +106,6 @@ fn key_action(
     if confirming {
         return if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
             KeyAction::Quit
-        } else if quit {
-            KeyAction::ShowPrompt
         } else {
             KeyAction::ClearPrompt
         };
@@ -188,87 +220,6 @@ fn track_request(
     current.is_some()
 }
 
-pub(super) fn short_path(path: &str, width: usize) -> String {
-    let text = crate::text::terminal_text(path);
-    if Span::raw(text.as_str()).width() <= width {
-        return text;
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut result = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let char_width = Span::raw(ch.to_string()).width();
-        if used + char_width > width - 1 {
-            break;
-        }
-        result.push(ch);
-        used += char_width;
-    }
-    result.push('…');
-    result
-}
-
-fn render_screen(
-    frame: &mut ratatui::Frame<'_>,
-    review: bool,
-    activity: &crate::agy::Activity,
-    projects: &[crate::agy::ProjectActivity],
-    hint: &str,
-) {
-    let area = frame.area();
-    if area.height == 0 {
-        return;
-    }
-    let mode = if review { "review" } else { "bypass" };
-    frame.render_widget(
-        Paragraph::new(format!("Antigravity bridge  permissions: {mode}")),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-    if area.height > 1 {
-        frame.render_widget(
-            Paragraph::new(format!(
-                "Running {}  Pending permissions {}  Completed {}  Failed {}  Cancelled {}",
-                activity.running,
-                activity.pending_permissions,
-                activity.completed,
-                activity.failed,
-                activity.cancelled
-            )),
-            Rect::new(area.x, area.y + 1, area.width, 1),
-        );
-    }
-    let available = usize::from(area.height.saturating_sub(3));
-    let shown = if projects.len() > available {
-        available.saturating_sub(1)
-    } else {
-        projects.len()
-    };
-    for (index, project) in projects.iter().take(shown).enumerate() {
-        let counts = format!(
-            "running {}  done {}  failed {}",
-            project.activity.running, project.activity.completed, project.activity.failed
-        );
-        let width = usize::from(area.width).saturating_sub(counts.len() + 2);
-        let path = short_path(&project.workspace.to_string_lossy(), width);
-        frame.render_widget(
-            Paragraph::new(format!("{path}  {counts}")),
-            Rect::new(area.x, area.y + 2 + index as u16, area.width, 1),
-        );
-    }
-    if projects.len() > available && available > 0 {
-        frame.render_widget(
-            Paragraph::new(format!("+{} more", projects.len() - shown)),
-            Rect::new(area.x, area.y + 2 + shown as u16, area.width, 1),
-        );
-    }
-    frame.render_widget(
-        Paragraph::new(hint),
-        Rect::new(area.x, area.y + area.height - 1, area.width, 1),
-    );
-}
-
 pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyhow::Error> {
     let mut guard = BridgeTerminalGuard {
         hub: &hub,
@@ -283,7 +234,8 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
     guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
         CrosstermBackend::new(io::stdout()),
     )?));
-    let mut confirming = false;
+    let mut confirming = QuitPrompt::default();
+    let mut dashboard = dashboard::Dashboard::default();
     let mut shown = None;
     let mut approval = ApprovalState::default();
     loop {
@@ -292,14 +244,20 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
         }
         let activity = hub.activity();
         if activity.running == 0 {
-            confirming = false;
+            confirming.clear();
         }
+        let (width, height) = crossterm::terminal::size()?;
+        let screen = hub.screen(dashboard.events_selection(width, height));
         let pending = if hub.review() {
-            hub.pending_permission()
+            screen.pending.clone()
         } else {
             None
         };
-        let projects = hub.projects();
+        confirming.reconcile(pending.as_ref().map(|request| request.id));
+        confirming.reconcile_running(&dashboard::running_ids(&screen));
+        if pending.is_some() {
+            dashboard.dismiss_prompt();
+        }
         if approval
             .armed
             .is_some_and(|(id, _)| Some(id) != pending.as_ref().map(|request| request.id))
@@ -313,17 +271,20 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
             .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
         terminal.draw(|frame| {
             let area = frame.area();
-            let hint = if confirming {
-                format!(
-                    "Quit cancels {} running task(s). Press y to quit, any other key to stay.",
-                    activity.running
-                )
+            let hint = if confirming.is_open() {
+                format!("{} tasks running. Stop the bridge? y/N", activity.running)
             } else if pending.is_some() {
                 "Ctrl+C: quit".to_owned()
             } else {
                 "q / Ctrl+C: quit".to_owned()
             };
-            render_screen(frame, hub.review(), &activity, &projects, &hint);
+            dashboard::render(frame, &screen, &mut dashboard, hub.review());
+            if confirming.is_open() {
+                frame.render_widget(
+                    Paragraph::new(hint),
+                    Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+                );
+            }
             if let Some(pending) = &pending {
                 let dialog = Rect::new(
                     area.x,
@@ -379,11 +340,47 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
             if let Event::Key(key) = input
                 && key.kind == KeyEventKind::Press
             {
+                let current = if hub.review() {
+                    hub.pending_permission().map(|request| request.id)
+                } else {
+                    None
+                };
+                if current != pending.as_ref().map(|request| request.id) {
+                    confirming.reconcile(current);
+                    dashboard.dismiss_prompt();
+                    approval.armed = None;
+                    continue;
+                }
+                if pending.is_none() && !confirming.is_open() {
+                    let latest = hub.screen(None);
+                    if hub.review() && latest.pending.is_some() {
+                        dashboard.dismiss_prompt();
+                        continue;
+                    }
+                    dashboard.validate_prompt_size(crossterm::terminal::size());
+                    match dashboard.key(key, &latest, false) {
+                        dashboard::Action::Quit => return Ok(()),
+                        dashboard::Action::Cancel(id) => {
+                            if hub.cancel_task(id) != crate::agy::CancelOutcome::Requested {
+                                dashboard.note_finished();
+                            }
+                        }
+                        dashboard::Action::None => {}
+                    }
+                    continue;
+                }
+                if confirming.is_open() {
+                    let latest = hub.screen(None);
+                    confirming.reconcile_running(&dashboard::running_ids(&latest));
+                    if !confirming.is_open() {
+                        continue;
+                    }
+                }
                 let action = key_action(
                     key,
                     pending.is_some(),
                     review.is_some(),
-                    confirming,
+                    confirming.valid(current),
                     hub.activity().running,
                 );
                 if action != KeyAction::Review {
@@ -391,8 +388,11 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
                 }
                 match action {
                     KeyAction::Quit => return Ok(()),
-                    KeyAction::ShowPrompt => confirming = true,
-                    KeyAction::ClearPrompt => confirming = false,
+                    KeyAction::ShowPrompt => {
+                        confirming.open(current);
+                        confirming.bind_running(dashboard::running_ids(&hub.screen(None)));
+                    }
+                    KeyAction::ClearPrompt => confirming.clear(),
                     KeyAction::Reject => {
                         if let Some(pending) = &pending {
                             hub.decide_permission(pending.id, false);
@@ -422,268 +422,5 @@ pub(super) fn run(hub: crate::agy::Bridge, stop: &AtomicBool) -> Result<(), anyh
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ratatui::{Terminal, backend::TestBackend};
-
-    #[test]
-    fn terminal_guard_blocks_sigttou_and_restores_thread_mask() {
-        std::thread::spawn(|| unsafe {
-            let mut before: libc::sigset_t = std::mem::zeroed();
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut before),
-                0
-            );
-            {
-                let _guard = SigttouGuard::new().unwrap();
-                let mut during: libc::sigset_t = std::mem::zeroed();
-                assert_eq!(
-                    libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut during),
-                    0
-                );
-                assert_eq!(libc::sigismember(&during, libc::SIGTTOU), 1);
-            }
-            let mut after: libc::sigset_t = std::mem::zeroed();
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut after),
-                0
-            );
-            for signal in 1..=128 {
-                assert_eq!(
-                    libc::sigismember(&before, signal),
-                    libc::sigismember(&after, signal)
-                );
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    #[test]
-    fn quit_without_running_tasks_is_immediate() {
-        assert_eq!(
-            key_action(key(KeyCode::Char('q')), false, false, false, 0),
-            KeyAction::Quit
-        );
-    }
-
-    #[test]
-    fn running_tasks_require_confirmation_and_escape_cancels() {
-        let quit = key(KeyCode::Char('q'));
-        assert_eq!(
-            key_action(quit, false, false, false, 2),
-            KeyAction::ShowPrompt
-        );
-        assert_eq!(
-            key_action(key(KeyCode::Esc), false, false, true, 2),
-            KeyAction::ClearPrompt
-        );
-        for _ in 0..4 {
-            assert_eq!(
-                key_action(quit, false, false, true, 2),
-                KeyAction::ShowPrompt
-            );
-        }
-        assert_eq!(
-            key_action(key(KeyCode::Char('y')), false, false, true, 2),
-            KeyAction::Quit
-        );
-    }
-
-    #[test]
-    fn escape_clears_quit_prompt_before_rejecting_permission() {
-        let escape = key(KeyCode::Esc);
-        assert_eq!(
-            key_action(escape, true, false, true, 2),
-            KeyAction::ClearPrompt
-        );
-        assert_eq!(key_action(escape, true, false, false, 2), KeyAction::Reject);
-    }
-
-    #[test]
-    fn new_request_resets_allow_delay() {
-        let start = std::time::Instant::now();
-        let first = uuid::Uuid::new_v4();
-        let second = uuid::Uuid::new_v4();
-        let mut shown = None;
-        assert!(track_request(&mut shown, Some(first), start));
-        assert!(!allow_ready(
-            shown.unwrap().1,
-            start + Duration::from_millis(100)
-        ));
-        assert!(allow_ready(
-            shown.unwrap().1,
-            start + Duration::from_millis(800)
-        ));
-        let next = start + Duration::from_millis(800);
-        assert!(track_request(&mut shown, Some(second), next));
-        assert!(!allow_ready(
-            shown.unwrap().1,
-            next + Duration::from_millis(100)
-        ));
-    }
-
-    #[test]
-    fn fresh_zero_running_quits_without_prompt() {
-        assert_eq!(
-            key_action(key(KeyCode::Char('q')), false, false, false, 0),
-            KeyAction::Quit
-        );
-    }
-
-    #[test]
-    fn approval_requires_fresh_two_key_sequence_for_same_request() {
-        let first = uuid::Uuid::new_v4();
-        let second = uuid::Uuid::new_v4();
-        let a = key(KeyCode::Char('A'));
-        let enter = key(KeyCode::Enter);
-        let start = std::time::Instant::now();
-        let now = start + Duration::from_millis(800);
-        let mut state = ApprovalState::default();
-        state.draw(Some(first), true, start);
-        for _ in 0..4 {
-            assert!(!state.key(first, a, now));
-        }
-        state.armed = None;
-        for _ in 0..4 {
-            assert!(!state.key(first, enter, now));
-        }
-        assert!(!state.key(first, a, start + Duration::from_millis(100)));
-        assert!(!state.key(first, enter, now));
-        assert!(!state.key(first, a, now));
-        state.draw(Some(first), true, now);
-        assert!(state.key(first, enter, now + Duration::from_millis(400)));
-        assert!(!state.key(first, a, now));
-        state.draw(Some(second), true, now);
-        assert!(!state.key(second, enter, now + Duration::from_millis(400)));
-        state.draw(Some(first), true, start);
-        assert!(!state.key(first, a, now));
-        assert!(!state.key(first, key(KeyCode::Char('x')), now));
-        assert!(!state.key(first, enter, now + Duration::from_millis(400)));
-    }
-
-    #[test]
-    fn confirmation_requires_time_and_rendered_footer() {
-        let start = std::time::Instant::now();
-        let id = uuid::Uuid::new_v4();
-        let mut state = ApprovalState::default();
-        state.draw(Some(id), true, start);
-        let a = key(KeyCode::Char('A'));
-        let enter = key(KeyCode::Enter);
-        assert!(!state.key(id, a, start + Duration::from_millis(800)));
-        state.draw(Some(id), true, start + Duration::from_millis(801));
-        assert!(!state.key(id, enter, start + Duration::from_millis(850)));
-        assert!(!state.key(id, a, start + Duration::from_millis(900)));
-        assert!(!state.key(id, enter, start + Duration::from_millis(1300)));
-        assert!(!state.key(id, a, start + Duration::from_millis(1400)));
-        state.draw(Some(id), true, start + Duration::from_millis(1401));
-        assert!(state.key(id, enter, start + Duration::from_millis(1800)));
-    }
-
-    #[test]
-    fn resize_prompt_does_not_start_allow_clock() {
-        let start = std::time::Instant::now();
-        let id = uuid::Uuid::new_v4();
-        let mut state = ApprovalState::default();
-        state.draw(Some(id), false, start);
-        state.draw(Some(id), true, start + Duration::from_secs(5));
-        assert!(!state.key(
-            id,
-            key(KeyCode::Char('A')),
-            start + Duration::from_millis(5100)
-        ));
-        assert!(state.armed.is_none());
-    }
-
-    #[test]
-    fn confirmation_delay_starts_when_footer_is_drawn() {
-        let start = std::time::Instant::now();
-        let id = uuid::Uuid::new_v4();
-        let mut state = ApprovalState::default();
-        state.draw(Some(id), true, start);
-        let a = key(KeyCode::Char('A'));
-        let enter = key(KeyCode::Enter);
-        state.key(id, a, start + Duration::from_millis(800));
-        state.draw(Some(id), true, start + Duration::from_millis(1100));
-        assert!(!state.key(id, enter, start + Duration::from_millis(1200)));
-        state.key(id, a, start + Duration::from_millis(1300));
-        state.draw(Some(id), true, start + Duration::from_millis(1400));
-        assert!(state.key(id, enter, start + Duration::from_millis(1800)));
-    }
-
-    #[test]
-    fn queued_keys_reject_or_disarm_without_approval() {
-        assert_eq!(
-            queued_action(&Event::Key(key(KeyCode::Esc))),
-            QueueAction::Reject
-        );
-        assert_eq!(
-            queued_action(&Event::Key(key(KeyCode::Char('x')))),
-            QueueAction::Disarm
-        );
-        assert_eq!(
-            queued_action(&Event::Key(key(KeyCode::Enter))),
-            QueueAction::Disarm
-        );
-    }
-
-    fn row(terminal: &Terminal<TestBackend>, y: u16) -> String {
-        let buffer = terminal.backend().buffer();
-        (0..buffer.area.width)
-            .map(|x| buffer[(x, y)].symbol())
-            .collect()
-    }
-
-    #[test]
-    fn header_displays_permission_mode() {
-        for (review, mode) in [(false, "bypass"), (true, "review")] {
-            let mut terminal = Terminal::new(TestBackend::new(80, 4)).unwrap();
-            terminal
-                .draw(|frame| render_screen(frame, review, &Default::default(), &[], "quit"))
-                .unwrap();
-            assert!(row(&terminal, 0).contains(&format!("permissions: {mode}")));
-        }
-    }
-
-    #[test]
-    fn project_paths_are_sanitized_and_shortened_before_counts() {
-        let projects = [crate::agy::ProjectActivity {
-            workspace: "/safe/\u{1b}a-very-long-project-path".into(),
-            activity: crate::agy::Activity {
-                running: 2,
-                completed: 3,
-                failed: 4,
-                ..Default::default()
-            },
-        }];
-        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
-        terminal
-            .draw(|frame| render_screen(frame, false, &Default::default(), &projects, "quit"))
-            .unwrap();
-        let text = row(&terminal, 2);
-        assert!(!text.contains('\u{1b}'));
-        assert!(text.contains('…'));
-        assert!(text.contains("running 2  done 3  failed 4"));
-    }
-
-    #[test]
-    fn overflow_shows_count_of_hidden_projects() {
-        let projects: Vec<_> = (0..4)
-            .map(|n| crate::agy::ProjectActivity {
-                workspace: format!("/project/{n}").into(),
-                activity: Default::default(),
-            })
-            .collect();
-        let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
-        terminal
-            .draw(|frame| render_screen(frame, false, &Default::default(), &projects, "quit"))
-            .unwrap();
-        assert!(row(&terminal, 2).contains("/project/0"));
-        assert_eq!(row(&terminal, 3).trim(), "+3 more");
-    }
-}
+#[path = "agy_bridge_tests.rs"]
+mod tests;

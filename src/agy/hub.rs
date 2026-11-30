@@ -406,7 +406,7 @@ impl Hub {
             }
         }
     }
-    fn find_task(&self, id: &str) -> Result<Arc<Task>> {
+    pub(super) fn find_task(&self, id: &str) -> Result<Arc<Task>> {
         if Uuid::parse_str(id).is_err() {
             bail!("invalid task");
         }

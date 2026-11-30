@@ -62,6 +62,44 @@ fn snapshot_counts_outcomes_and_returns_only_selected_events() {
 }
 
 #[test]
+fn timeout_outcome_uses_final_status_and_prefers_client_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let timed = Arc::new(Task::new("s".into(), false));
+    timed.finish("timed_out", Some("cancelled".into()), None);
+    let id = Uuid::new_v4();
+    hub.inner
+        .state
+        .lock()
+        .unwrap()
+        .tasks
+        .insert(id.to_string(), timed);
+    let rows = hub.screen(None).1;
+    assert_eq!(rows[0].outcome_message.as_deref(), Some("timed_out"));
+    let failed = Arc::new(Task::new("s".into(), false));
+    failed.finish(
+        "timed_out",
+        Some("cancelled".into()),
+        Some("client error".into()),
+    );
+    hub.inner
+        .state
+        .lock()
+        .unwrap()
+        .tasks
+        .insert(id.to_string(), failed);
+    assert_eq!(
+        hub.screen(None).1[0].outcome_message.as_deref(),
+        Some("client error")
+    );
+}
+
+#[test]
 fn event_times_are_ordered_and_eviction_is_visible() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(

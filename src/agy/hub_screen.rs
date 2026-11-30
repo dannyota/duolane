@@ -162,12 +162,9 @@ impl Hub {
                     .map(|(_, title)| title.clone()),
                 model: s.model.clone(),
                 status: s.status.clone(),
-                outcome_message: s.ended.map(|_| {
-                    s.error
-                        .clone()
-                        .or_else(|| s.stop_reason.clone())
-                        .unwrap_or_else(|| s.status.clone())
-                }),
+                outcome_message: s
+                    .ended
+                    .map(|_| s.error.clone().unwrap_or_else(|| s.status.clone())),
                 started: s.started,
                 ended: s.ended,
                 last_event,
