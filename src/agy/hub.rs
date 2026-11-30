@@ -85,7 +85,8 @@ pub struct PendingPermission {
     pub id: Uuid,
     pub details: String,
     pub workspace: PathBuf,
-    pub(super) sequence: u64,
+    pub session_id: String,
+    pub deadline: std::time::Instant,
 }
 
 pub(super) struct State {
@@ -94,6 +95,7 @@ pub(super) struct State {
     sessions: HashMap<String, ()>,
     tasks: HashMap<String, Arc<Task>>,
     order: VecDeque<String>,
+    titles: VecDeque<(String, String)>,
 }
 pub(super) struct Inner {
     program: PathBuf,
@@ -102,10 +104,10 @@ pub(super) struct Inner {
     workspace_dev: u64,
     workspace_ino: u64,
     pub(super) records: Arc<super::registry::RecordStore>,
-    interactive: bool,
+    interactive: Arc<std::sync::atomic::AtomicBool>,
     review: bool,
     processes: Arc<AtomicUsize>,
-    permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    permissions: Arc<Mutex<super::task::PermissionQueue>>,
     children: Arc<super::children::Children>,
     pub(super) state: Mutex<State>,
     notify: Notify,
@@ -128,10 +130,22 @@ fn valid(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 fn session_json(s: &Session) -> Value {
-    json!({"session_id":s.session_id,"workspace":s.workspace,"model":s.model,"title":s.title,"status":s.status,"last_activity":s.last_activity,"model_options":s.model_options})
+    let title = s
+        .title
+        .as_ref()
+        .filter(|title| !title.chars().any(char::is_control));
+    json!({"session_id":s.session_id,"workspace":s.workspace,"model":s.model,"title":title,"status":s.status,"last_activity":s.last_activity,"model_options":s.model_options})
 }
 
 impl Hub {
+    pub(super) fn new_task(&self, session_id: String) -> Task {
+        Task::new_shared_controlled(
+            session_id,
+            self.inner.interactive.clone(),
+            self.inner.permissions.clone(),
+            self.inner.cwd.clone(),
+        )
+    }
     pub fn workspace(&self) -> (&std::path::Path, u64, u64) {
         (
             &self.inner.cwd,
@@ -150,23 +164,23 @@ impl Hub {
             program,
             workspace,
             records,
-            interactive_permissions,
+            Arc::new(std::sync::atomic::AtomicBool::new(interactive_permissions)),
             true,
             (
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(super::children::Children::new()),
             ),
-            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(super::task::PermissionQueue::default())),
         )
     }
     pub(super) fn new_shared(
         program: PathBuf,
         workspace: super::local::Workspace,
         records: Arc<super::registry::RecordStore>,
-        interactive_permissions: bool,
+        interactive_permissions: Arc<std::sync::atomic::AtomicBool>,
         review: bool,
         process_state: (Arc<AtomicUsize>, Arc<super::children::Children>),
-        permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+        permissions: Arc<Mutex<super::task::PermissionQueue>>,
     ) -> Result<Self> {
         if workspace.path.to_str().is_none() {
             bail!("workspace must be UTF-8");
@@ -196,6 +210,7 @@ impl Hub {
                     sessions: HashMap::new(),
                     tasks: HashMap::new(),
                     order: VecDeque::new(),
+                    titles: VecDeque::new(),
                 }),
                 notify: Notify::new(),
                 #[cfg(test)]
@@ -324,12 +339,7 @@ impl Hub {
                     bail!("invalid request");
                 }
                 let reservation = self.reserve_with_operation(Some(&session_id), operation)?;
-                let task = Arc::new(Task::new_shared(
-                    session_id.clone(),
-                    self.inner.interactive,
-                    self.inner.permissions.clone(),
-                    self.inner.cwd.clone(),
-                ));
+                let task = Arc::new(self.new_task(session_id.clone()));
                 let id = Uuid::new_v4().to_string();
                 {
                     let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -402,7 +412,7 @@ impl Hub {
             }
         }
     }
-    fn find_task(&self, id: &str) -> Result<Arc<Task>> {
+    pub(super) fn find_task(&self, id: &str) -> Result<Arc<Task>> {
         if Uuid::parse_str(id).is_err() {
             bail!("invalid task");
         }
@@ -552,6 +562,7 @@ impl Hub {
                     if !valid(&session.session_id, 256) || session.workspace != self.inner.cwd {
                         bail!("invalid session");
                     }
+                    self.record_title(&session);
                     self.remember(&session.session_id);
                     conn.close(&session.session_id).await;
                     Ok(session_json(&session))
@@ -566,6 +577,7 @@ impl Hub {
                     if session.session_id != session_id || session.workspace != self.inner.cwd {
                         bail!("invalid restored session");
                     }
+                    self.record_title(&session);
                     conn.close(&session_id).await;
                     Ok(session_json(&session))
                 }
@@ -615,9 +627,11 @@ impl Hub {
                 let mut session = self.restore_checked(&mut conn, &task.session_id, false, remembered, deadline).await?;
                 self.check_workspace().await?;
                 if session.session_id != task.session_id || session.workspace != self.inner.cwd { bail!("invalid restored session"); }
-                if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
-                if review_turn { conn.set_review_mode(&session).await?; }
+                self.record_title(&session);
                 task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
+                if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
+                task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
+                if review_turn { conn.set_review_mode(&session).await?; }
                 self.check_workspace().await
             };
             let setup_result = tokio::select! {

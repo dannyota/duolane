@@ -672,6 +672,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tower",
+ "unicode-segmentation",
  "url",
  "uuid",
  "webpki-roots",

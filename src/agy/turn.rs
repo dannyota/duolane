@@ -8,6 +8,17 @@ use std::{
 use tokio::{sync::oneshot, time::Instant};
 use uuid::Uuid;
 
+#[cfg(test)]
+tokio::task_local! { static FRAME_CLOCK: Instant; }
+
+fn frame_received() -> Instant {
+    #[cfg(test)]
+    if let Ok(received) = FRAME_CLOCK.try_with(|received| *received) {
+        return received;
+    }
+    Instant::now()
+}
+
 pub(super) struct Outcome {
     pub(super) status: &'static str,
     pub(super) stop_reason: Option<String>,
@@ -203,9 +214,14 @@ async fn resolve(
     pending: Pending,
     decision: Option<bool>,
     grace: Option<Instant>,
+    received: Option<Instant>,
 ) -> Result<()> {
     task.clear_permission(pending.id);
-    task.append_event("permission_resolved", json!({}));
+    task.append_event_at(
+        "permission_resolved",
+        json!({}),
+        received.unwrap_or_else(Instant::now).into_std(),
+    );
     let response = match decision {
         Some(true) => selected(&pending.rpc_id, &pending.allow),
         Some(false) => selected(&pending.rpc_id, &pending.reject),
@@ -279,7 +295,7 @@ async fn run_inner(
             grace = Some(started + Duration::from_secs(5));
             retry = now;
             if let Some(p) = pending.take() {
-                resolve(client, task, p, None, grace).await?;
+                resolve(client, task, p, None, grace, None).await?;
             }
         }
         if let Some(end) = grace {
@@ -300,7 +316,7 @@ async fn run_inner(
                 .is_some_and(|p| Instant::now() >= p.deadline)
             && let Some(p) = pending.take()
         {
-            resolve(client, task, p, Some(false), None).await?;
+            resolve(client, task, p, Some(false), None, None).await?;
         }
         let wake = if let Some(end) = grace {
             end.min(retry)
@@ -311,6 +327,7 @@ async fn run_inner(
             biased;
             changed = cancel.changed(), if grace.is_none() => { if changed.is_err() { break; } }
             frame = client.next() => {
+                let received = frame_received();
                 let frame = frame?;
                 if let Some(method) = frame.get("method").and_then(Value::as_str) {
                     let requested = *cancel.borrow();
@@ -319,7 +336,7 @@ async fn run_inner(
                         timed_out = requested.is_none_or(|at| at > deadline);
                         grace = Some(started + Duration::from_secs(5));
                         retry = Instant::now();
-                        if let Some(p) = pending.take() { resolve(client, task, p, None, grace).await?; }
+                        if let Some(p) = pending.take() { resolve(client, task, p, None, grace, Some(received)).await?; }
                     }
                     if let Some(id) = frame.get("id") {
                         if method != "session/request_permission" {
@@ -327,46 +344,47 @@ async fn run_inner(
                         } else if grace.is_some() || cancel.borrow().is_some() || Instant::now() >= deadline {
                             send(client, &cancelled(id), grace).await?;
                         } else {
+                            let permission_deadline = received + Duration::from_secs(60);
                             let mut request = frame.get("params").cloned().unwrap_or(Value::Null);
                             if request.get("sessionId").and_then(Value::as_str) != Some(session_id) {
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
                             if review_turn {
-                                task.append_event("permission_resolved", json!({}));
+                                task.append_event_at("permission_resolved", json!({}), received.into_std());
                                 let response = rejection(&request).map_or_else(|| cancelled(id), |option| selected(id, &option));
                                 send(client, &response, grace).await?;
                                 continue;
                             }
                             let classifiable = tools.classifiable(&request);
                             if pending.as_ref().is_some_and(|p| tools.unclassifiable || p.action.get("toolCallId").and_then(Value::as_str).is_some_and(|id| tools.flagged.contains(id)))
-                                && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace).await?; }
+                                && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace, Some(received)).await?; }
                             tools.merge(&mut request);
                             if !classifiable || permissions::allow_once(&request).is_none() {
-                                task.append_event("permission_resolved", json!({}));
+                                task.append_event_at("permission_resolved", json!({}), received.into_std());
                                 let response = rejection(&request).map_or_else(|| cancelled(id), |option| selected(id, &option));
                                 send(client, &response, grace).await?;
                                 continue;
                             }
                             if !review {
-                                task.append_event("permission_resolved", json!({}));
+                                task.append_event_at("permission_resolved", json!({}), received.into_std());
                                 let response = permissions::allow_once(&request).map_or_else(|| cancelled(id), |option| selected(id, option));
                                 send(client, &response, grace).await?;
                                 continue;
                             }
                             if let Some(approval) = permissions::prepare(&request).filter(|_| pending.is_none() && rejection(&request).is_some()) {
-                                if let Some((permission_id, receiver)) = task.open_permission(approval.details) {
-                                    task.append_event("permission_waiting", json!({}));
-                                    pending = Some(Pending { rpc_id:id.clone(), id:permission_id, receiver, allow:approval.allow, reject:approval.reject, deadline:Instant::now()+Duration::from_secs(60), action:request["toolCall"].clone() });
+                                if let Some((permission_id, receiver)) = task.open_permission(approval.details, permission_deadline) {
+                                    task.append_event_at("permission_waiting", json!({}), received.into_std());
+                                    pending = Some(Pending { rpc_id:id.clone(), id:permission_id, receiver, allow:approval.allow, reject:approval.reject, deadline:permission_deadline, action:request["toolCall"].clone() });
                                 } else {
-                                    task.append_event("permission_resolved", json!({}));
+                                    task.append_event_at("permission_resolved", json!({}), received.into_std());
                                     send(client, &selected(id, &approval.reject), grace).await?;
                                 }
                             } else if let Some(option) = rejection(&request) {
-                                task.append_event("permission_resolved", json!({}));
+                                task.append_event_at("permission_resolved", json!({}), received.into_std());
                                 send(client, &selected(id, &option), grace).await?;
                             } else {
-                                task.append_event("permission_resolved", json!({}));
+                                task.append_event_at("permission_resolved", json!({}), received.into_std());
                                 send(client, &cancelled(id), grace).await?;
                             }
                         }
@@ -380,23 +398,23 @@ async fn run_inner(
                                     && let Some(text) = update["content"].get("text").and_then(Value::as_str) {
                                         let mut chunk = String::new();
                                         for ch in text.chars() {
-                                            if chunk.len() + ch.len_utf8() > 8192 { task.append_event("agent_message_chunk", json!({"text":chunk})); chunk = String::new(); }
+                                            if chunk.len() + ch.len_utf8() > 8192 { task.append_event_at("agent_message_chunk", json!({"text":chunk}), received.into_std()); chunk = String::new(); }
                                             chunk.push(ch);
                                         }
-                                        if !chunk.is_empty() { task.append_event("agent_message_chunk", json!({"text":chunk})); }
+                                        if !chunk.is_empty() { task.append_event_at("agent_message_chunk", json!({"text":chunk}), received.into_std()); }
                                     }
                             }
                             Some("tool_call" | "tool_call_update") => {
                                 if pending.as_ref().is_some_and(|p| action_changed(&p.action, update))
-                                    && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace).await?; }
+                                    && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace, Some(received)).await?; }
                                 tools.update(update);
                                 if pending.as_ref().is_some_and(|p| tools.unclassifiable || p.action.get("toolCallId").and_then(Value::as_str).is_some_and(|id| tools.flagged.contains(id)))
-                                    && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace).await?; }
+                                    && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace, Some(received)).await?; }
                                 if let Some(id) = bounded(update.get("toolCallId"), 256) {
-                                    let title = bounded(update.get("title"), 256);
+                                    let title = update.get("title").and_then(Value::as_str).filter(|text| !text.is_empty() && text.chars().count() <= 256).map(str::to_owned);
                                     let status = bounded(update.get("status"), 64);
                                     let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or("tool_call");
-                                    task.append_event(kind, json!({"tool_call_id":id,"title":title,"status":status}));
+                                    task.append_event_at(kind, json!({"tool_call_id":id,"title":title,"status":status}), received.into_std());
                                 }
                             }
                             _ => {}
@@ -405,7 +423,7 @@ async fn run_inner(
                     continue;
                 }
                 if frame.get("id").and_then(Value::as_u64) != Some(prompt_id) { continue; }
-                if let Some(p) = pending.take() { let _ = resolve(client, task, p, None, grace).await; }
+                if let Some(p) = pending.take() { let _ = resolve(client, task, p, None, grace, Some(received)).await; }
                 if let Some(error) = frame.get("error") {
                     return Err(acp::AcpError { id: prompt_id, code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) }.into());
                 }
@@ -414,7 +432,7 @@ async fn run_inner(
                 return Ok(Outcome { status, stop_reason:Some(reason) });
             }
             decision = async { match pending.as_mut() { Some(p) => (&mut p.receiver).await.ok(), None => std::future::pending().await } }, if pending.is_some() => {
-                if let Some(p) = pending.take() { let answer = if cancel.borrow().is_some() || Instant::now() >= deadline { None } else if Instant::now() >= p.deadline || !tools.classifiable(&json!({"toolCall":p.action})) { Some(false) } else { Some(decision.unwrap_or(false)) }; resolve(client, task, p, answer, grace).await?; }
+                if let Some(p) = pending.take() { let answer = if cancel.borrow().is_some() || Instant::now() >= deadline { None } else if Instant::now() >= p.deadline || !tools.classifiable(&json!({"toolCall":p.action})) { Some(false) } else { Some(decision.unwrap_or(false)) }; resolve(client, task, p, answer, grace, None).await?; }
             }
             _ = tokio::time::sleep_until(wake) => {}
         }
@@ -423,268 +441,12 @@ async fn run_inner(
 }
 
 #[cfg(test)]
+#[path = "turn_clock_tests.rs"]
+mod clock_tests;
+#[cfg(test)]
 #[path = "turn_review_tests.rs"]
 mod review_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn permission_modes_select_once_or_cancel() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("agy");
-        std::fs::write(&program, r##"#!/usr/bin/python3
-import json, sys
-prompt = json.loads(sys.stdin.readline())
-print(json.dumps({'jsonrpc':'2.0','id':42,'method':'session/request_permission','params':{'sessionId':'s','toolCall':{'toolCallId':'c','rawInput':{}},'options':[{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]}}),flush=True)
-answer = json.loads(sys.stdin.readline())['result']['outcome']
-print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answer.get('optionId',answer['outcome'])}}),flush=True)
-"##).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        for (review, expected) in [(false, "yes"), (true, "no")] {
-            let mut client =
-                acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), review)
-                    .unwrap();
-            let task = hub::Task::new("s".into(), false);
-            let result = run(
-                &mut client,
-                &task,
-                "s",
-                "hello",
-                Duration::from_secs(5),
-                review,
-                false,
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.stop_reason.as_deref(), Some(expected));
-            assert!(
-                task.status("id", None).unwrap()["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|e| e["kind"] == "permission_resolved")
-            );
-            client.stop().await.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn bypass_mode_rejects_sandbox_escape_from_request_or_cache() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("agy");
-        std::fs::write(&program, r##"#!/usr/bin/python3
-import json, sys
-prompt = json.loads(sys.stdin.readline())
-options = [{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]
-answers = []
-for i, call in enumerate([{'toolCallId':'a','rawInput':{'BypassSandbox':True}}, {'toolCallId':'b'}, {'toolCallId':'c','rawInput':{}}]):
-    if i == 1:
-        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'tool_call','toolCallId':'b','rawInput':{'BypassSandbox':True}}}}),flush=True)
-    print(json.dumps({'jsonrpc':'2.0','id':42+i,'method':'session/request_permission','params':{'sessionId':'s','toolCall':call,'options':options}}),flush=True)
-    answers.append(json.loads(sys.stdin.readline())['result']['outcome'].get('optionId','cancelled'))
-print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':','.join(answers)}}),flush=True)
-"##).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client =
-            acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), false).unwrap();
-        let task = hub::Task::new("s".into(), false);
-        let result = run(
-            &mut client,
-            &task,
-            "s",
-            "hello",
-            Duration::from_secs(5),
-            false,
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(result.stop_reason.as_deref(), Some("no,no,yes"));
-        client.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn permission_rejects_unsafe_or_unclassifiable_calls_in_both_modes() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("agy");
-        std::fs::write(&program, r##"#!/usr/bin/python3
-import json, sys
-prompt = json.loads(sys.stdin.readline())
-options = [{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]
-def update(call):
-    call['sessionUpdate'] = 'tool_call_update'
-    print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':call}}),flush=True)
-def ask(call, opts=options):
-    print(json.dumps({'jsonrpc':'2.0','id':42,'method':'session/request_permission','params':{'sessionId':'s','toolCall':call,'options':opts}}),flush=True)
-    result = json.loads(sys.stdin.readline())['result']['outcome']
-    return result.get('optionId',result['outcome'])
-answers = []
-answers.append(ask({'toolCallId':'string','rawInput':{'BypassSandbox':'true'}}))
-answers.append(ask({'toolCallId':'nested','rawInput':{'nested':[{'BypassSandbox':True}]}}))
-update({'toolCallId':'update','rawInput':{'BypassSandbox':True}})
-update({'toolCallId':'update','rawInput':{}})
-answers.append(ask({'toolCallId':'update','rawInput':{}}))
-update({'toolCallId':'other','rawInput':{}})
-answers.append(ask({'toolCallId':'mismatch'}))
-answers.append(ask({'toolCallId':'missing'}))
-answers.append(ask({'toolCallId':'clean','rawInput':{}}, options + [{'optionId':'broken'}]))
-answers.append(ask({'toolCallId':'normal','rawInput':{}}))
-print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':','.join(answers)}}),flush=True)
-"##).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        for (review, expected) in [
-            (false, "no,no,no,no,no,cancelled,yes"),
-            (true, "no,no,no,no,no,cancelled,no"),
-        ] {
-            let mut client =
-                acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), review)
-                    .unwrap();
-            let task = hub::Task::new("s".into(), false);
-            let result = run(
-                &mut client,
-                &task,
-                "s",
-                "hello",
-                Duration::from_secs(10),
-                review,
-                false,
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.stop_reason.as_deref(), Some(expected));
-            client.stop().await.unwrap();
-        }
-    }
-
-    #[test]
-    fn bypass_flags_survive_cache_eviction_and_stop_at_capacity() {
-        let mut tools = ToolCache::default();
-        tools.update(&json!({"toolCallId":"flagged","rawInput":{"BypassSandbox":true}}));
-        for id in 0..40 {
-            tools.update(&json!({"toolCallId":format!("clean-{id}"),"rawInput":{}}));
-        }
-        assert!(!tools.classifiable(&json!({"toolCall":{"toolCallId":"flagged","rawInput":{}}})));
-        tools.update(&json!({"toolCallId":"oversized","rawInput":{"BypassSandbox":true,"data":"x".repeat(600)}}));
-        assert!(!tools.classifiable(&json!({"toolCall":{"toolCallId":"oversized","rawInput":{}}})));
-        assert!(!tools.classifiable(
-            &json!({"toolCallId":"wrong","toolCall":{"toolCallId":"clean-39","rawInput":{}}})
-        ));
-        assert!(!tools.classifiable(
-            &json!({"toolCall":{"toolCallId":"clean-39","rawInput":{"path":"different"}}})
-        ));
-        assert!(tools.classifiable(
-            &json!({"toolCall":{"toolCallId":"false","rawInput":{"BypassSandbox":false}}})
-        ));
-        for id in 0..1022 {
-            tools.update(
-                &json!({"toolCallId":format!("flag-{id}"),"rawInput":{"BypassSandbox":null}}),
-            );
-        }
-        assert!(!tools.classifiable(&json!({"toolCall":{"toolCallId":"new","rawInput":{}}})));
-    }
-
-    #[test]
-    fn changed_action_invalidates_only_matching_permission() {
-        let action = json!({"toolCallId":"one","title":"Read","rawInput":{"path":"a"}});
-        assert!(action_changed(
-            &action,
-            &json!({"toolCallId":"one","rawInput":{"path":"b"}})
-        ));
-        assert!(!action_changed(
-            &action,
-            &json!({"toolCallId":"one","status":"completed"})
-        ));
-        assert!(!action_changed(
-            &action,
-            &json!({"toolCallId":"other","title":"Write"})
-        ));
-    }
-
-    #[test]
-    fn merges_only_matching_bounded_tool_action() {
-        let mut tools = ToolCache::default();
-        tools.update(&json!({"toolCallId":"one","title":"Read","rawInput":{"path":"notes.txt"}}));
-        let mut request = json!({"toolCall":{"toolCallId":"one"}});
-        tools.merge(&mut request);
-        assert_eq!(request["toolCall"]["rawInput"]["path"], "notes.txt");
-        let mut other = json!({"toolCall":{"toolCallId":"other"}});
-        tools.merge(&mut other);
-        assert!(other["toolCall"].get("rawInput").is_none());
-    }
-    #[tokio::test]
-    async fn flagged_pending_permission_is_withdrawn_and_clean_approval_works() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("agy");
-        std::fs::write(&program, r##"#!/usr/bin/python3
-import json, sys, os, time
-prompt = json.loads(sys.stdin.readline())
-options = [{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]
-def ask(i, call):
-    print(json.dumps({'jsonrpc':'2.0','id':i,'method':'session/request_permission','params':{'sessionId':'s','toolCall':call,'options':options}}),flush=True)
-ask(42, {'toolCallId':'c','rawInput':{}})
-while not os.path.exists('ready'): time.sleep(0.005)
-ask(43, {'toolCallId':'c','rawInput':{'BypassSandbox':True}})
-answers = {}
-for _ in range(2):
-    response = json.loads(sys.stdin.readline())
-    answers[response['id']] = response['result']['outcome'].get('optionId','cancelled')
-ask(44, {'toolCallId':'clean','rawInput':{}})
-response = json.loads(sys.stdin.readline())
-print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answers[42]+','+answers[43]+','+response['result']['outcome'].get('optionId','cancelled')}}),flush=True)
-"##).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client =
-            acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
-        let task = hub::Task::new("s".into(), true);
-        let interaction = async {
-            let mut changes = task.changed.subscribe();
-            let first = loop {
-                if let Some(id) = task.permissions.lock().unwrap().front().map(|p| p.id) {
-                    break id;
-                }
-                changes.changed().await.unwrap();
-            };
-            std::fs::write(dir.path().join("ready"), b"").unwrap();
-            loop {
-                if task
-                    .permissions
-                    .lock()
-                    .unwrap()
-                    .front()
-                    .is_some_and(|p| p.id != first)
-                {
-                    break;
-                }
-                changes.changed().await.unwrap();
-            }
-            assert!(!task.decide_permission(first, true));
-            let clean = task.permissions.lock().unwrap().front().unwrap().id;
-            assert!(task.decide_permission(clean, true));
-        };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                run(
-                    &mut client,
-                    &task,
-                    "s",
-                    "hello",
-                    Duration::from_secs(4),
-                    true,
-                    false
-                ),
-                interaction
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!(result.unwrap().stop_reason.as_deref(), Some("no,no,yes"));
-        client.stop().await.unwrap();
-    }
-}
+#[path = "turn_tests.rs"]
+mod tests;

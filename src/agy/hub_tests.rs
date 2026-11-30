@@ -74,7 +74,7 @@ for line in sys.stdin:
     if req['method'] == 'initialize':
         result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}}}}
     elif req['method'] == 'session/list':
-        result = {'sessions': [{'sessionId': 'listed', 'cwd': os.getcwd()}]}
+        result = {'sessions': [{'sessionId': 'listed', 'cwd': os.getcwd(), 'title': 'Listed title'}]}
     else:
         break
     print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
@@ -93,6 +93,11 @@ for line in sys.stdin:
     hub.remember("empty");
     hub.request(Request::List { cursor: None }).await.unwrap();
     assert_eq!(hub.records(), VecDeque::from(["empty".into()]));
+    hub.inner.state.lock().unwrap().tasks.insert(
+        Uuid::new_v4().to_string(),
+        Arc::new(Task::new("listed".into(), false)),
+    );
+    assert_eq!(hub.screen(None).1[0].title.as_deref(), Some("Listed title"));
     hub.shutdown().await;
 }
 
@@ -372,7 +377,12 @@ fn event_window_reports_truncation_and_permission_decisions_are_single_use() {
     let state = task.state.lock().unwrap();
     assert!(state.first_cursor > 0);
     drop(state);
-    let (id, receiver) = task.open_permission("action".into()).unwrap();
+    let (id, receiver) = task
+        .open_permission(
+            "action".into(),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        )
+        .unwrap();
     assert!(task.decide_permission(id, true));
     assert!(!task.decide_permission(id, true));
     assert_eq!(receiver.blocking_recv(), Ok(true));

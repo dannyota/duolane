@@ -14,19 +14,40 @@ use uuid::Uuid;
 
 const EVENT_LIMIT: usize = 256 * 1024;
 
+#[derive(Default)]
+pub(super) struct PermissionQueue {
+    pub(super) generation: u64,
+    pub(super) entries: VecDeque<PendingPermission>,
+}
+
+impl std::ops::Deref for PermissionQueue {
+    type Target = VecDeque<PendingPermission>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for PermissionQueue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
+
 pub(super) struct Permission {
     pub(super) id: Uuid,
     pub(super) sender: oneshot::Sender<bool>,
 }
 pub(super) struct TaskState {
     pub(super) status: String,
-    pub(super) events: VecDeque<(u64, Value, usize)>,
+    pub(super) events: VecDeque<(u64, Value, usize, std::time::Instant)>,
     pub(super) bytes: usize,
     pub(super) first_cursor: u64,
     pub(super) next_cursor: u64,
     pub(super) stop_reason: Option<String>,
     pub(super) model: Option<String>,
     pub(super) error: Option<String>,
+    pub(super) started: std::time::Instant,
+    pub(super) ended: Option<std::time::Instant>,
     pub(super) permission: Option<Permission>,
     result: String,
     result_truncated: bool,
@@ -34,11 +55,11 @@ pub(super) struct TaskState {
 
 pub(super) struct Task {
     pub(super) session_id: String,
-    pub(super) interactive: bool,
+    pub(super) interactive: Arc<std::sync::atomic::AtomicBool>,
     pub(super) cancel: watch::Sender<Option<Instant>>,
     pub(super) changed: watch::Sender<u64>,
     pub(super) state: Mutex<TaskState>,
-    pub(super) permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    pub(super) permissions: Arc<Mutex<PermissionQueue>>,
     pub(super) workspace: PathBuf,
 }
 impl Task {
@@ -47,14 +68,28 @@ impl Task {
         Self::new_shared(
             session_id,
             interactive,
-            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(PermissionQueue::default())),
             PathBuf::new(),
         )
     }
+    #[cfg(test)]
     pub(super) fn new_shared(
         session_id: String,
         interactive: bool,
-        permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+        permissions: Arc<Mutex<PermissionQueue>>,
+        workspace: PathBuf,
+    ) -> Self {
+        Self::new_shared_controlled(
+            session_id,
+            Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
+            permissions,
+            workspace,
+        )
+    }
+    pub(super) fn new_shared_controlled(
+        session_id: String,
+        interactive: Arc<std::sync::atomic::AtomicBool>,
+        permissions: Arc<Mutex<PermissionQueue>>,
         workspace: PathBuf,
     ) -> Self {
         let (cancel, _) = watch::channel(None);
@@ -74,6 +109,8 @@ impl Task {
                 stop_reason: None,
                 model: None,
                 error: None,
+                started: std::time::Instant::now(),
+                ended: None,
                 permission: None,
                 result: String::new(),
                 result_truncated: false,
@@ -83,7 +120,11 @@ impl Task {
     pub(super) fn cancel_receiver(&self) -> watch::Receiver<Option<Instant>> {
         self.cancel.subscribe()
     }
+    #[cfg(test)]
     pub(super) fn append_event(&self, kind: &str, fields: Value) {
+        self.append_event_at(kind, fields, std::time::Instant::now());
+    }
+    pub(super) fn append_event_at(&self, kind: &str, fields: Value, received: std::time::Instant) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if kind == "agent_message_chunk"
             && !state.result_truncated
@@ -126,7 +167,7 @@ impl Task {
             return;
         }
         while state.bytes.saturating_add(size) > EVENT_LIMIT {
-            if let Some((old, _, n)) = state.events.pop_front() {
+            if let Some((old, _, n, _)) = state.events.pop_front() {
                 state.bytes -= n;
                 state.first_cursor = old.saturating_add(1);
             } else {
@@ -134,13 +175,14 @@ impl Task {
             }
         }
         state.bytes += size;
-        state.events.push_back((cursor, event, size));
+        state.events.push_back((cursor, event, size, received));
     }
     pub(super) fn open_permission(
         &self,
         details: String,
+        deadline: Instant,
     ) -> Option<(Uuid, oneshot::Receiver<bool>)> {
-        if !self.interactive
+        if !self.interactive.load(std::sync::atomic::Ordering::Acquire)
             || self.cancel.borrow().is_some()
             || details.is_empty()
             || details.chars().count() > 512
@@ -154,14 +196,16 @@ impl Task {
         }
         let id = Uuid::new_v4();
         let (sender, receiver) = oneshot::channel();
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
-        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if queue.is_empty() {
+            queue.generation = queue.generation.wrapping_add(1);
+        }
         queue.push_back(PendingPermission {
             id,
-            sequence,
             details: details.clone(),
             workspace: self.workspace.clone(),
+            session_id: self.session_id.clone(),
+            deadline: deadline.into_std(),
         });
         state.permission = Some(Permission { id, sender });
         Some((id, receiver))
@@ -180,18 +224,42 @@ impl Task {
             .retain(|p| p.id != id);
     }
     pub(super) fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
+        self.decide_permission_checked(id, allow, None)
+    }
+    pub(super) fn decide_permission_checked(
+        &self,
+        id: Uuid,
+        allow: bool,
+        generation: Option<u64>,
+    ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if self.cancel.borrow().is_some() || !state.permission.as_ref().is_some_and(|p| p.id == id)
         {
             return false;
         }
-        self.remove_permission(id);
+        let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+        if generation.is_some_and(|expected| {
+            queue.generation != expected
+                || queue.front().is_none_or(|entry| {
+                    entry.id != id || entry.deadline <= std::time::Instant::now()
+                })
+        }) {
+            return false;
+        }
+        queue.retain(|entry| entry.id != id);
         state
             .permission
             .take()
             .is_some_and(|p| p.sender.send(allow).is_ok())
     }
     pub(super) fn cancel(&self) {
+        self.cancel_running();
+    }
+    pub(super) fn cancel_running(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.status != "running" {
+            return false;
+        }
         self.cancel.send_if_modified(|at| {
             if at.is_some() {
                 return false;
@@ -199,14 +267,15 @@ impl Task {
             *at = Some(Instant::now());
             true
         });
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = state.permission.take() {
             self.remove_permission(p.id);
         }
+        true
     }
     pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.status = status.into();
+        state.ended = Some(std::time::Instant::now());
         state.stop_reason = reason;
         state.error = error;
         if let Some(p) = state.permission.take() {
@@ -225,8 +294,19 @@ impl Task {
         let events: Vec<_> = state
             .events
             .iter()
-            .filter(|(n, _, _)| *n >= cursor)
-            .map(|(_, e, _)| e.clone())
+            .filter(|(n, _, _, _)| *n >= cursor)
+            .map(|(_, e, _, _)| {
+                let mut event = e.clone();
+                if event
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|title| title.chars().any(char::is_control))
+                    && let Some(object) = event.as_object_mut()
+                {
+                    object.remove("title");
+                }
+                event
+            })
             .collect();
         let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
         if state.status != "running" {
@@ -246,6 +326,18 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_permission_cannot_be_approved() {
+        let task = Task::new("session".into(), true);
+        let (id, _receiver) = task
+            .open_permission(
+                "action".into(),
+                Instant::now() - std::time::Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(!task.decide_permission_checked(id, true, Some(1)));
+    }
 
     #[test]
     fn finished_status_returns_joined_bounded_utf8_result() {

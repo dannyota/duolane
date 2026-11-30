@@ -5,7 +5,7 @@ use super::{
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -13,6 +13,13 @@ use std::{
     },
 };
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Requested,
+    AlreadyFinished,
+    NotFound,
+}
 
 pub struct ProjectActivity {
     pub workspace: PathBuf,
@@ -34,14 +41,16 @@ struct State {
 struct Inner {
     program: PathBuf,
     review: bool,
-    interactive: bool,
+    interactive: Arc<std::sync::atomic::AtomicBool>,
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
     shutdown_begun: std::sync::atomic::AtomicBool,
-    permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
+    permissions: Arc<Mutex<super::task::PermissionQueue>>,
     state: Mutex<State>,
     limit: usize,
     stopping: tokio::sync::watch::Sender<bool>,
+    started: std::time::Instant,
+    started_wall: std::time::SystemTime,
 }
 #[derive(Clone)]
 pub struct Bridge {
@@ -66,16 +75,25 @@ impl Drop for Operation {
     }
 }
 impl Bridge {
+    #[cfg(test)]
+    pub(super) fn interactive(&self) -> bool {
+        self.inner.interactive.load(Ordering::Acquire)
+    }
+    pub(super) fn set_interactive(&self, value: bool) {
+        self.inner.interactive.store(value, Ordering::Release);
+    }
     pub(super) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 program,
+                started: std::time::Instant::now(),
+                started_wall: std::time::SystemTime::now(),
                 review,
-                interactive,
+                interactive: Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
                 shutdown_begun: std::sync::atomic::AtomicBool::new(false),
-                permissions: Arc::new(Mutex::new(VecDeque::new())),
+                permissions: Arc::new(Mutex::new(super::task::PermissionQueue::default())),
                 state: Mutex::new(State {
                     stopping: false,
                     clock: 0,
@@ -196,7 +214,7 @@ impl Bridge {
                 self.inner.program.clone(),
                 workspace,
                 records,
-                self.inner.interactive,
+                self.inner.interactive.clone(),
                 self.inner.review,
                 (self.inner.processes.clone(), self.inner.children.clone()),
                 self.inner.permissions.clone(),
@@ -251,6 +269,54 @@ impl Bridge {
         };
         hub.request_with_operation(request, Some(_operation)).await
     }
+    pub fn screen(&self, selected: Option<Uuid>) -> super::Screen {
+        let (pending_count, pending, pending_generation) = {
+            let queue = self
+                .inner
+                .permissions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (queue.len(), queue.front().cloned(), queue.generation)
+        };
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut projects = Vec::new();
+        let mut tasks = Vec::new();
+        let mut selected_events = None;
+        for project in state.projects.values() {
+            let (row, mut rows, events) = project.hub.screen(selected);
+            projects.push(row);
+            tasks.append(&mut rows);
+            if events.is_some() {
+                selected_events = events;
+            }
+        }
+        super::Screen {
+            started: self.inner.started,
+            started_wall: self.inner.started_wall,
+            processes_in_use: self.inner.processes.load(Ordering::Acquire),
+            process_limit: 50,
+            projects,
+            tasks,
+            selected_events,
+            pending_count,
+            pending_generation,
+            pending,
+        }
+    }
+    pub fn cancel_task(&self, id: Uuid) -> CancelOutcome {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = id.to_string();
+        for project in state.projects.values() {
+            if let Ok(task) = project.hub.find_task(&id) {
+                return if task.cancel_running() {
+                    CancelOutcome::Requested
+                } else {
+                    CancelOutcome::AlreadyFinished
+                };
+            }
+        }
+        CancelOutcome::NotFound
+    }
     pub fn review(&self) -> bool {
         self.inner.review
     }
@@ -290,10 +356,7 @@ impl Bridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .front()
-            .map(|p| {
-                let _ = p.sequence;
-                p.clone()
-            })
+            .cloned()
     }
     pub fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
         let entry = self
@@ -316,6 +379,20 @@ impl Bridge {
             .get(&entry.workspace)
             .map(|p| p.hub.clone());
         hub.is_some_and(|hub| hub.decide_permission(id, allow))
+    }
+    pub fn decide_permission_at(&self, id: Uuid, generation: u64) -> bool {
+        let Some(entry) = self.pending_permission().filter(|entry| entry.id == id) else {
+            return false;
+        };
+        let hub = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .projects
+            .get(&entry.workspace)
+            .map(|project| project.hub.clone());
+        hub.is_some_and(|hub| hub.decide_permission_at(id, generation))
     }
     pub fn kill_children(&self) {
         self.inner.children.kill();
@@ -361,6 +438,10 @@ impl Bridge {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bridge_screen_tests.rs"]
+mod screen_tests;
 
 #[cfg(test)]
 #[path = "bridge_registry_tests.rs"]

@@ -7,12 +7,14 @@ mod local;
 mod mcp;
 mod permissions;
 mod registry;
+mod screen;
 mod session;
 mod task;
 mod turn;
 mod wire;
 
-pub use bridge::{Bridge, ProjectActivity};
+pub use bridge::{Bridge, CancelOutcome, ProjectActivity};
 pub use cli::{Args, run};
 pub use hub::{Activity, PendingPermission};
 pub use local::{Service, Workspace};
+pub use screen::{Screen, ScreenEvent, ScreenEvents, ScreenProject, ScreenTask};

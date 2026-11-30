@@ -95,6 +95,9 @@ impl super::hub::Hub {
 
     pub(super) fn observe_page(&self, page: &super::session::Page) {
         self.inner.records.observe(page);
+        for session in &page.sessions {
+            self.record_title(session);
+        }
     }
 
     pub(super) fn records(&self) -> VecDeque<String> {

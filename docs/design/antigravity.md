@@ -163,9 +163,10 @@ an agent knows which project's Antigravity sessions it is using.
   turn outcome as unconfirmed. On the normal path, close the session when
   supported, close stdin, and reap the process.
 - Forward selected text and tool status updates as untrusted MCP data. The
-  bridge's own screen shows the permission mode and the task counts of each
-  project. Only its approval dialog displays tool arguments or permission
-  details, and only while a decision is pending. The proxy's HTTP surface and
+  bridge's own [screen](agy-screen.md) shows the permission mode, each project's
+  counts, and each retained task with its events as plain text. Only its
+  approval dialog displays a pending request's tool arguments and permission
+  details, and only while the decision is pending. The proxy's HTTP surface and
   monitor carry no collaboration data or controls.
 - A bridge stops on its quit key or on an interrupt, terminate, or hangup
   signal. It first stops accepting requests and signals cancellation to every
@@ -233,23 +234,30 @@ keeps showing it until it is decided, cancelled, or expired; a newer request
 never replaces it. A request expires 60 seconds after the bridge received it,
 measured on a monotonic clock and including its time in the queue, and an
 expired request is rejected. A bridge reviews requests only when its standard
-input and output are the same terminal and the process has no other controlling
-terminal; otherwise it rejects every request. The dialog displays the whole
-project path and the complete bounded action from the current request and
+input and output are the same terminal, the process has no other controlling
+terminal, and the process is in that terminal's foreground process group when
+the screen starts; otherwise it rejects every request. The dialog displays the
+whole project path and the complete bounded action from the current request and
 matching tool updates, escapes control characters, and uses an `allow_once` or
 `reject_once` option offered by Antigravity. An approval is bound to one live
-task and permission request. An approval takes two different keys, `A` then
-`Enter`, so a held or repeating key cannot approve. When a request first
-appears, the screen discards keys typed before it. It accepts `A` only after the
-whole request has been drawn for 750 milliseconds, and `Enter` only after the
-screen has shown the first step and 300 milliseconds have passed. The screen
-turns on bracketed paste; a paste the terminal marks that way is ignored and
-clears the first step. A terminal without bracketed paste sends pasted text as
-keys, and the timing rules above apply to them. A new request, a request that no
-longer fits, or any other key also clears the first step. Rejecting is always
-immediate. The socket, MCP, and the proxy monitor cannot approve. Missing
-details, unavailable review, or expiry reject the request. In both modes DuoLane
-rejects requests to bypass the terminal sandbox.
+task and permission request. An approval requires typing a code that the screen
+shows with the request (owner, 2026-12-01): four characters drawn at random from
+an alphabet without look-alike characters, then `Enter`. Input typed before a
+code is drawn matches it only by chance, one in 234,256 per code, so no timing
+rule is needed. The code is drawn only in a frame that shows the whole request,
+and it allows only that request with the content it was drawn with; requests
+behind it in the queue do not change what it allows. Keys read before the frame
+that draws a code was written are discarded; bytes still waiting in the terminal
+at that moment look like new keys and match only by chance. At confirmation the
+terminal size must still be the size the code was drawn at. The code is
+cancelled and the input cleared when a different request is shown, the shown
+request's content changes, the terminal size changes or cannot be read, a frame
+cannot show the whole request, or a wrong or overlong code is entered; the next
+frame that shows the whole request draws a new code. The screen turns on
+bracketed paste; a paste the terminal marks is ignored and clears what was
+typed. Rejecting is always immediate. The socket, MCP, and the proxy monitor
+cannot approve. Missing details, unavailable review, or expiry reject the
+request. In both modes DuoLane rejects requests to bypass the terminal sandbox.
 
 In both modes DuoLane does not advertise ACP filesystem or terminal
 capabilities. Antigravity runs its tools under its settings and terminal

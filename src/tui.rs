@@ -4,7 +4,9 @@ mod actions;
 #[cfg(unix)]
 mod agy;
 #[cfg(unix)]
-mod agy_bridge;
+pub(crate) mod agy_bridge;
+#[cfg(unix)]
+mod agy_text;
 mod cells;
 mod chrome;
 mod detail;
@@ -29,7 +31,6 @@ mod subscription;
 mod summary;
 mod usage_limits;
 mod usage_stats;
-
 use cells::format_duration;
 #[cfg(test)]
 use chrome::render_header;
@@ -40,7 +41,6 @@ use overlay::{
     render_shutdown_overlay,
 };
 use requests::{render_active_at, render_events, render_recent};
-
 use std::{
     io::{self, Stdout},
     sync::mpsc,
@@ -120,8 +120,10 @@ pub fn run_monitor(
 pub fn run_agy_bridge(
     bridge: crate::agy::Bridge,
     stop: &std::sync::atomic::AtomicBool,
+    entered: &std::sync::atomic::AtomicBool,
+    reader_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), anyhow::Error> {
-    agy_bridge::run(bridge, stop)
+    agy_bridge::run(bridge, stop, entered, reader_stop)
 }
 
 pub fn run_attached_monitor(

@@ -1,0 +1,360 @@
+use super::*;
+use crate::agy::{Screen, ScreenProject, ScreenTask};
+use crate::tui::agy_text::{fit, fit_middle, screen_text};
+use ratatui::{
+    layout::Alignment,
+    text::Line,
+    widgets::{Cell, Row, Table},
+};
+use std::{
+    cmp::Reverse,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+use uuid::Uuid;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Projects,
+    Tasks,
+}
+#[derive(Clone)]
+enum Prompt {
+    Quit(Vec<Uuid>),
+    Cancel(Uuid, String, String),
+}
+pub(super) struct Dashboard {
+    home: Option<PathBuf>,
+    pub selected: Option<Uuid>,
+    project: Option<PathBuf>,
+    filter: Option<PathBuf>,
+    focus: Focus,
+    compact: bool,
+    pub help: bool,
+    details: Option<details::Details>,
+    prompt: Option<Prompt>,
+    prompt_running: Vec<Uuid>,
+    prompt_size: Option<(u16, u16)>,
+    drawer: Option<bool>,
+    note: Option<String>,
+}
+impl Default for Dashboard {
+    fn default() -> Self {
+        Self {
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            selected: None,
+            project: None,
+            filter: None,
+            focus: Focus::Tasks,
+            compact: false,
+            help: false,
+            details: None,
+            prompt: None,
+            prompt_running: Vec::new(),
+            prompt_size: None,
+            drawer: None,
+            note: None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    None,
+    Quit,
+    Cancel(Uuid),
+}
+
+fn projects(screen: &Screen) -> Vec<&ScreenProject> {
+    let mut rows: Vec<_> = screen.projects.iter().collect();
+    rows.sort_by(|a, b| {
+        Reverse(a.running)
+            .cmp(&Reverse(b.running))
+            .then_with(|| Reverse(a.failed).cmp(&Reverse(b.failed)))
+            .then_with(|| Reverse(a.last_activity).cmp(&Reverse(b.last_activity)))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    rows
+}
+fn tasks<'a>(screen: &'a Screen, filter: Option<&Path>) -> Vec<&'a ScreenTask> {
+    let mut rows: Vec<_> = screen
+        .tasks
+        .iter()
+        .filter(|t| filter.is_none_or(|p| t.project == p))
+        .collect();
+    rows.sort_by(|a, b| {
+        (
+            a.ended.is_some(),
+            Reverse(a.ended.unwrap_or(a.started)),
+            a.id,
+        )
+            .cmp(&(
+                b.ended.is_some(),
+                Reverse(b.ended.unwrap_or(b.started)),
+                b.id,
+            ))
+    });
+    rows
+}
+fn label(task: &ScreenTask) -> String {
+    task.title
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "(untitled · {})",
+                task.session_id.chars().take(8).collect::<String>()
+            )
+        })
+}
+pub(super) fn running_ids(screen: &Screen) -> Vec<Uuid> {
+    let mut ids: Vec<_> = screen
+        .tasks
+        .iter()
+        .filter(|task| task.status == "running")
+        .map(|task| task.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+impl Dashboard {
+    fn reconcile_quit(&mut self, screen: &Screen) -> bool {
+        let running = running_ids(screen);
+        if self.prompt.is_some() && self.prompt_running != running {
+            let finished =
+                matches!(&self.prompt, Some(Prompt::Cancel(id, _, _)) if !running.contains(id));
+            self.dismiss_prompt();
+            if finished {
+                self.note_finished();
+            }
+            return true;
+        }
+        false
+    }
+    pub(super) fn sync(&mut self, screen: &Screen) {
+        self.reconcile_quit(screen);
+        let ps = projects(screen);
+        if !ps.iter().any(|p| Some(&p.path) == self.project.as_ref()) {
+            self.project = ps.first().map(|p| p.path.clone());
+        }
+        let ts = tasks(screen, self.filter.as_deref());
+        if !ts.iter().any(|t| Some(t.id) == self.selected) {
+            self.selected = ts.first().map(|t| t.id);
+        }
+    }
+    pub(super) fn events_selection(
+        &self,
+        width: u16,
+        height: u16,
+        screen: &Screen,
+    ) -> Option<Uuid> {
+        if let Some(details) = &self.details {
+            return details::events_visible(screen, details.id, width, height)
+                .then_some(details.id);
+        }
+        (width >= 100 && height >= 30 && self.drawer.unwrap_or(true))
+            .then_some(self.selected)
+            .flatten()
+    }
+    pub(super) fn dismiss_prompt(&mut self) {
+        self.prompt = None;
+        self.prompt_running.clear();
+        self.prompt_size = None;
+    }
+    pub(super) fn visible_prompt_size(&self) -> Option<(u16, u16)> {
+        self.prompt_size
+    }
+    pub(super) fn validate_prompt_size(&mut self, size: std::io::Result<(u16, u16)>) {
+        if size.ok() != self.prompt_size {
+            self.prompt_size = None;
+        }
+    }
+    pub(super) fn confirm_tiny_stop(&mut self, screen: &Screen) -> bool {
+        !self.reconcile_quit(screen) && matches!(self.prompt, Some(Prompt::Quit(_)))
+    }
+    pub(super) fn note_finished(&mut self) {
+        self.note = Some("Task already finished".into());
+    }
+    pub(super) fn key(&mut self, key: KeyEvent, screen: &Screen, pending: bool) -> Action {
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if pending && !ctrl_c {
+            return Action::None;
+        }
+        if self.reconcile_quit(screen) {
+            return Action::None;
+        }
+        if let Some(prompt) = self.prompt.take() {
+            return if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
+                match prompt {
+                    Prompt::Quit(_) if self.prompt_size.take().is_some() => Action::Quit,
+                    Prompt::Quit(_) => Action::None,
+                    Prompt::Cancel(id, _, _) if self.prompt_size.take().is_some() => {
+                        Action::Cancel(id)
+                    }
+                    Prompt::Cancel(_, _, _) => Action::None,
+                }
+            } else {
+                Action::None
+            };
+        }
+        if ctrl_c
+            || !self.help && key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE
+        {
+            let running = running_ids(screen);
+            if running.is_empty() {
+                return Action::Quit;
+            }
+            self.prompt_running = running.clone();
+            self.prompt_size = None;
+            self.prompt = Some(Prompt::Quit(running));
+            return Action::None;
+        }
+        if self.help {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+                self.help = false;
+            }
+            return Action::None;
+        }
+        if key.modifiers != KeyModifiers::NONE
+            && !(key.code == KeyCode::Char('?') && key.modifiers == KeyModifiers::SHIFT)
+        {
+            return Action::None;
+        }
+        self.note = None;
+        if let Some(details) = &mut self.details {
+            match key.code {
+                KeyCode::Esc => {
+                    self.details = None;
+                    return Action::None;
+                }
+                KeyCode::Char('?') => {
+                    self.help = true;
+                    return Action::None;
+                }
+                KeyCode::Char('c') => {}
+                key => {
+                    details.key(key);
+                    return Action::None;
+                }
+            }
+        }
+        match key.code {
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('l') => self.drawer = Some(!self.drawer.unwrap_or(true)),
+            KeyCode::Tab if !self.compact => {
+                self.focus = if self.focus == Focus::Tasks {
+                    Focus::Projects
+                } else {
+                    Focus::Tasks
+                }
+            }
+            KeyCode::Esc => self.filter = None,
+            KeyCode::Enter if self.focus == Focus::Projects => {
+                self.filter = self.project.clone();
+                self.focus = Focus::Tasks;
+            }
+            KeyCode::Enter if self.focus == Focus::Tasks => {
+                if let Some(id) = self.selected {
+                    self.details = Some(details::Details::new(id));
+                }
+            }
+            KeyCode::Char('p') => {
+                let path = if self.focus == Focus::Projects {
+                    self.project.clone()
+                } else {
+                    screen
+                        .tasks
+                        .iter()
+                        .find(|t| Some(t.id) == self.selected)
+                        .map(|t| t.project.clone())
+                };
+                self.filter = if self.filter == path { None } else { path };
+            }
+            KeyCode::Char('c') => {
+                if let Some(t) = screen.tasks.iter().find(|t| {
+                    Some(t.id) == self.details.as_ref().map(|d| d.id).or(self.selected)
+                        && t.status == "running"
+                }) {
+                    let project = t
+                        .project
+                        .file_name()
+                        .unwrap_or(t.project.as_os_str())
+                        .to_string_lossy();
+                    self.prompt_size = None;
+                    self.prompt_running = running_ids(screen);
+                    self.prompt = Some(Prompt::Cancel(
+                        t.id,
+                        screen_text(&label(t)),
+                        screen_text(&project),
+                    ));
+                }
+            }
+            KeyCode::Up | KeyCode::Down => {
+                let down = key.code == KeyCode::Down;
+                if self.focus == Focus::Projects {
+                    let rows = projects(screen);
+                    let i = rows
+                        .iter()
+                        .position(|p| Some(&p.path) == self.project.as_ref())
+                        .unwrap_or(0);
+                    let n = if down {
+                        (i + 1).min(rows.len().saturating_sub(1))
+                    } else {
+                        i.saturating_sub(1)
+                    };
+                    self.project = rows.get(n).map(|p| p.path.clone());
+                } else {
+                    let rows = tasks(screen, self.filter.as_deref());
+                    let i = rows
+                        .iter()
+                        .position(|t| Some(t.id) == self.selected)
+                        .unwrap_or(0);
+                    let n = if down {
+                        (i + 1).min(rows.len().saturating_sub(1))
+                    } else {
+                        i.saturating_sub(1)
+                    };
+                    self.selected = rows.get(n).map(|t| t.id);
+                }
+            }
+            _ => {}
+        }
+        self.sync(screen);
+        Action::None
+    }
+}
+fn age(now: Instant, then: Instant) -> String {
+    format_duration(now.saturating_duration_since(then))
+}
+fn count(n: usize, failed: bool) -> Cell<'static> {
+    let text = if n == 0 {
+        "·".to_owned()
+    } else if failed {
+        format!("!{n}")
+    } else {
+        n.to_string()
+    };
+    let style = if n == 0 {
+        Style::default().fg(DIM)
+    } else if failed {
+        Style::default().fg(RED).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(DIM_WHITE)
+    };
+    Cell::from(Line::styled(text, style).alignment(Alignment::Right))
+}
+fn event_text(event: &crate::agy::ScreenEvent) -> String {
+    let e = &event.event;
+    ["kind", "title", "status", "text"]
+        .into_iter()
+        .filter_map(|k| e.get(k).and_then(|v| v.as_str()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+#[path = "agy_dashboard_view.rs"]
+mod view;
+pub(super) use view::render;
+
+#[cfg(test)]
+#[path = "agy_dashboard_tests.rs"]
+mod tests;

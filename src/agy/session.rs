@@ -61,7 +61,11 @@ fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
     let mut result = Session {
         session_id: id,
         workspace: cwd.to_path_buf(),
-        title: optional(value.get("title"), 1024),
+        title: value
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty() && v.len() <= 1024)
+            .map(str::to_owned),
         model: None,
         status: None,
         last_activity: optional(value.get("updatedAt"), 128),
