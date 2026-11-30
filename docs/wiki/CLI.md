@@ -136,13 +136,18 @@ The CLI reads the message from standard input. Without `--wait`, `send` returns
 a task ID immediately. `duolane agy status TASK_ID` retrieves updates and the
 stop reason. Pass `--cursor` to fetch updates from the previous `next_cursor`.
 `duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
-to select a model that `create` or `resume` shows in `model_options`.
+to select a model that `create` or `resume` shows in `model_options`. Pass the
+option on each turn where you want that model. Without it, Antigravity chooses
+which model to use when it opens the session.
 
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
-`agy_send_message` with the exact Antigravity session ID. Continue other work
-while the task runs. `agy_get_status` returns updates and a cursor for the next
-read. `agy_cancel` takes the task ID returned by `agy_send_message`. Switching
-Claude Code models keeps the same tools and Antigravity session ID.
+`agy_send_message` with the exact Antigravity session ID. Its optional `model`
+field takes an exact ID from `model_options`. Get the options from
+`agy_create_session` for a new session or `duolane agy resume SESSION_ID` for a
+saved session. Continue other work while the task runs. `agy_get_status` returns
+updates and a cursor for the next read. `agy_cancel` takes the task ID returned
+by `agy_send_message`. Switching Claude Code models keeps the same tools and
+Antigravity session ID.
 
 By default the bridge does not ask before Antigravity acts: Antigravity runs
 shell commands and edits files in a project without a permission request. Run

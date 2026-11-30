@@ -118,10 +118,13 @@ an agent knows which project's Antigravity sessions it is using.
   advertised `session/resume` or `session/load` with the same ID and workspace.
   An explicit `load` uses the replaying method and discards replayed content. To
   switch models, select one of the ACP session's advertised model options before
-  a turn and let Antigravity validate and apply it. Resume restores a saved
-  conversation. ACP does not promise a connection to an already running
-  Antigravity terminal or IDE. Close any other client running the conversation
-  before opening it here.
+  a turn and let Antigravity validate and apply it. The MCP schema and startup
+  instructions point to `model_options` from `agy_create_session` or
+  `duolane agy resume SESSION_ID`. An explicit model selection applies to that
+  turn. Without one, use the model Antigravity selects when opening the session.
+  Resume restores a saved conversation. ACP does not promise a connection to an
+  already running Antigravity terminal or IDE. Close any other client running
+  the conversation before opening it here.
 - One operation per selected session and at most 50 simultaneous `agy` processes
   across all projects (owner, 2026-11-30), including management operations. Each
   operation owns and reaps its process and holds its slot through cleanup. A
