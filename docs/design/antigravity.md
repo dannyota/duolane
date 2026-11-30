@@ -163,9 +163,10 @@ an agent knows which project's Antigravity sessions it is using.
   turn outcome as unconfirmed. On the normal path, close the session when
   supported, close stdin, and reap the process.
 - Forward selected text and tool status updates as untrusted MCP data. The
-  bridge's own screen shows the permission mode and the task counts of each
-  project. Only its approval dialog displays tool arguments or permission
-  details, and only while a decision is pending. The proxy's HTTP surface and
+  bridge's own [screen](agy-screen.md) shows the permission mode, each project's
+  counts, and each retained task with its events as plain text. Only its
+  approval dialog displays a pending request's tool arguments and permission
+  details, and only while the decision is pending. The proxy's HTTP surface and
   monitor carry no collaboration data or controls.
 - A bridge stops on its quit key or on an interrupt, terminate, or hangup
   signal. It first stops accepting requests and signals cancellation to every

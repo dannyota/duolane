@@ -16,4 +16,5 @@ These documents describe the intended product. Where the code differs, the
 | [Monitor accounts](monitor-accounts.md)     | Claude profiles, account details, and actions in Usage |
 | [Release publishing](release.md)            | GitHub Release and crates.io publishing gates          |
 | [Antigravity collaboration](antigravity.md) | The Antigravity bridge, its MCP tools, and approvals   |
+| [Antigravity bridge screen](agy-screen.md)  | What `duolane agy serve` shows and which keys act      |
 | [Claude Code plugin](claude-code-plugin.md) | The `duolane` plugin, its install, and version checks  |
