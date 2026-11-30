@@ -393,6 +393,7 @@ mod tests {
                 Request::Status {
                     task_id: "missing".into(),
                     cursor: None,
+                    wait_secs: None,
                 },
             ),
         )
@@ -472,7 +473,8 @@ mod tests {
                     second.ino,
                     Request::Status {
                         task_id: id.clone(),
-                        cursor: None
+                        cursor: None,
+                        wait_secs: None
                     }
                 )
                 .await
@@ -490,7 +492,8 @@ mod tests {
                     replacement.ino,
                     Request::Status {
                         task_id: id.clone(),
-                        cursor: None
+                        cursor: None,
+                        wait_secs: None
                     }
                 )
                 .await
@@ -520,7 +523,8 @@ mod tests {
                     replacement.ino,
                     Request::Status {
                         task_id: id,
-                        cursor: None
+                        cursor: None,
+                        wait_secs: None
                     }
                 )
                 .await
@@ -597,6 +601,7 @@ mod tests {
                 Request::Status {
                     task_id: "invalid".into(),
                     cursor: None,
+                    wait_secs: None,
                 },
             )
             .await;

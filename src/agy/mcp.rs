@@ -12,6 +12,7 @@ fn tool_request(name: &str, arguments: Value) -> Result<Request> {
     let op = match name {
         "agy_list_sessions" => "list",
         "agy_create_session" => "create",
+        "agy_get_session" => "resume",
         "agy_send_message" => "send",
         "agy_get_status" => "status",
         "agy_cancel" => "cancel",
@@ -21,7 +22,12 @@ fn tool_request(name: &str, arguments: Value) -> Result<Request> {
         .as_object()
         .cloned()
         .ok_or_else(|| anyhow!("invalid arguments"))?;
-    if args.contains_key("op") {
+    if args.contains_key("op")
+        || (name == "agy_get_status"
+            && args
+                .get("wait_secs")
+                .is_some_and(|v| v.as_u64().is_none_or(|n| n > 60)))
+    {
         return Err(anyhow!("invalid arguments"));
     }
     args.insert("op".to_owned(), json!(op));
@@ -32,8 +38,9 @@ fn tools() -> Value {
     json!([
         {"name":"agy_list_sessions","description":"List workspace sessions","inputSchema":{"type":"object","properties":{"cursor":{"type":"string"}},"additionalProperties":false}},
         {"name":"agy_create_session","description":"Create a workspace session and return model_options","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"agy_send_message","description":"Start a turn in a saved session","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options in agy_create_session, or run duolane agy resume SESSION_ID for a saved session from the MCP project directory, or pass --workspace PATH for that directory. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false}},
-        {"name":"agy_get_status","description":"Read task events and status","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"required":["task_id"],"additionalProperties":false}},
+        {"name":"agy_get_session","description":"Open a saved session of this project and return its current model and model_options","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}},
+        {"name":"agy_send_message","description":"Start a turn in a saved session","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false}},
+        {"name":"agy_get_status","description":"Read task events and status","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60}},"required":["task_id"],"additionalProperties":false}},
         {"name":"agy_cancel","description":"Cancel a task","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}}
     ])
 }
@@ -73,7 +80,7 @@ async fn dispatch(frame: Value, workspace: &Workspace) -> Option<Value> {
             };
             let path = crate::text::terminal_text(&workspace.path.to_string_lossy());
             let instructions = format!(
-                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message can take a model ID from model_options returned by agy_create_session or duolane agy resume SESSION_ID, run from the MCP project directory or with --workspace PATH for that directory."
+                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message can take a model ID from model_options returned by agy_create_session or agy_get_session. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking."
             );
             json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
@@ -118,6 +125,7 @@ pub fn run(workspace: Workspace) -> Result<()> {
         .enable_all()
         .build()?;
     let slots = Arc::new(Semaphore::new(16));
+    let long_polls = Arc::new(Semaphore::new(8));
     let (tx, mut rx) = mpsc::channel::<Value>(16);
     let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -168,7 +176,7 @@ pub fn run(workspace: Workspace) -> Result<()> {
                 .map_err(|_| anyhow!("MCP output closed"))?;
             break;
         }
-        let frame: Value = match serde_json::from_slice(&frame) {
+        let mut frame: Value = match serde_json::from_slice(&frame) {
             Ok(frame) => frame,
             Err(_) => {
                 runtime
@@ -184,27 +192,57 @@ pub fn run(workspace: Workspace) -> Result<()> {
                 continue;
             }
         };
-        let permit = runtime
-            .block_on(async {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(40),
-                    slots.clone().acquire_owned(),
-                )
-                .await
-            })
-            .map_err(|_| anyhow!("MCP requests stalled"))?
-            .map_err(|_| anyhow!("MCP stopped"))?;
+        let is_cancel = frame.get("method").and_then(Value::as_str) == Some("tools/call")
+            && frame.pointer("/params/name").and_then(Value::as_str) == Some("agy_cancel");
+        let permit = if !is_cancel && slots.available_permits() <= 1 {
+            None
+        } else {
+            slots.clone().try_acquire_owned().ok()
+        };
+        let Some(permit) = permit else {
+            if let Some(id) = frame.get("id").cloned() {
+                runtime
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            tx.send(error(id, -32000, "too many concurrent requests")),
+                        )
+                        .await
+                    })
+                    .map_err(|_| anyhow!("MCP output stalled"))?
+                    .map_err(|_| anyhow!("MCP output closed"))?;
+            }
+            continue;
+        };
+        let is_wait = frame.get("method").and_then(Value::as_str) == Some("tools/call")
+            && frame.pointer("/params/name").and_then(Value::as_str) == Some("agy_get_status")
+            && frame
+                .pointer("/params/arguments/wait_secs")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| (1..=60).contains(&n));
+        let wait_permit = if is_wait {
+            match long_polls.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    frame["params"]["arguments"]["wait_secs"] = json!(0);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let tx = tx.clone();
         let workspace = workspace.clone();
         runtime.spawn(async move {
             let _permit = permit;
+            let _wait_permit = wait_permit;
             if let Some(reply) = dispatch(frame, &workspace).await {
                 let _ = tx.send(reply).await;
             }
         });
     }
     let drained = runtime.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(40), slots.acquire_many(16)).await
+        tokio::time::timeout(std::time::Duration::from_secs(100), slots.acquire_many(16)).await
     });
     drop(tx);
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
@@ -241,6 +279,7 @@ mod tests {
             [
                 "agy_list_sessions",
                 "agy_create_session",
+                "agy_get_session",
                 "agy_send_message",
                 "agy_get_status",
                 "agy_cancel"
@@ -251,6 +290,19 @@ mod tests {
 
     #[test]
     fn tool_arguments_map_to_hub_requests_and_reject_extra_fields() {
+        let request = tool_request("agy_get_session", json!({"session_id":"session-1"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"op":"resume","session_id":"session-1"})
+        );
+        assert!(tool_request("agy_get_session", json!({})).is_err());
+        assert!(
+            tool_request(
+                "agy_get_session",
+                json!({"session_id":"session-1","extra":true})
+            )
+            .is_err()
+        );
         let request = tool_request(
             "agy_send_message",
             json!({"session_id":"session-1","message":"Review the workspace"}),
@@ -261,11 +313,15 @@ mod tests {
             json!({"op":"send","session_id":"session-1","message":"Review the workspace","model":null,"timeout_secs":null})
         );
         assert!(tool_request("agy_send_message", json!({"session_id":"session-1","message":"Review the workspace","cwd":"/elsewhere"})).is_err());
+        assert!(
+            tool_request("agy_get_status", json!({"task_id":"task-1","wait_secs":61})).is_err()
+        );
+        assert!(tool_request("agy_get_status", json!({"task_id":"task-1","wait_secs":1})).is_ok());
         let request =
             tool_request("agy_get_status", json!({"task_id":"task-1","cursor":3})).unwrap();
         assert_eq!(
             serde_json::to_value(request).unwrap(),
-            json!({"op":"status","task_id":"task-1","cursor":3})
+            json!({"op":"status","task_id":"task-1","cursor":3,"wait_secs":null})
         );
     }
 
@@ -274,6 +330,7 @@ mod tests {
         let workspace = Workspace::resolve(std::path::Path::new(".")).unwrap();
         let init = dispatch(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}), &workspace).await.unwrap();
         let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking."));
         assert!(
             instructions.contains("agy_send_message") && instructions.contains("model_options")
         );
@@ -294,6 +351,18 @@ mod tests {
                 .unwrap()
                 .contains("model_options")
         );
+        let get = tools
+            .iter()
+            .find(|tool| tool["name"] == "agy_get_session")
+            .unwrap();
+        assert_eq!(
+            get["description"],
+            "Open a saved session of this project and return its current model and model_options"
+        );
+        assert_eq!(
+            get["inputSchema"],
+            json!({"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false})
+        );
         let send = tools
             .iter()
             .find(|tool| tool["name"] == "agy_send_message")
@@ -309,13 +378,14 @@ mod tests {
             .as_str()
             .unwrap();
         for text in [instructions, guidance] {
-            assert!(text.contains("MCP project directory"));
-            assert!(text.contains("--workspace PATH"));
+            assert!(text.contains("agy_get_session"));
+            assert!(text.contains("agy_create_session"));
+            assert!(!text.contains("duolane agy resume"));
         }
         for phrase in [
             "model_options",
             "agy_create_session",
-            "duolane agy resume SESSION_ID",
+            "agy_get_session",
             "turn",
             "future turns",
             "Omit",

@@ -119,21 +119,30 @@ an agent knows which project's Antigravity sessions it is using.
   An explicit `load` uses the replaying method and discards replayed content. To
   switch models, select one of the ACP session's advertised model options before
   a turn and let Antigravity validate and apply it. The MCP schema and startup
-  instructions point to `model_options` from `agy_create_session` or
-  `duolane agy resume SESSION_ID` in the MCP project directory. An explicit
-  model selection applies to that turn. Without one, use the model Antigravity
-  selects when opening the session. Resume restores a saved conversation. ACP
-  does not promise a connection to an already running Antigravity terminal or
-  IDE. Close any other client running the conversation before opening it here.
+  instructions point to `model_options` from `agy_create_session` for a new
+  session and `agy_get_session`, which resumes a saved session of the project
+  and returns its current model and options. An explicit model selection applies
+  to that turn. Without one, use the model Antigravity selects when opening the
+  session. Resume restores a saved conversation. ACP does not promise a
+  connection to an already running Antigravity terminal or IDE. Close any other
+  client running the conversation before opening it here.
 - One operation per selected session and at most 50 simultaneous `agy` processes
   across all projects (owner, 2026-11-30), including management operations. Each
   operation owns and reaps its process and holds its slot through cleanup. A
   process whose start outlives its request keeps its slot, its session busy, and
   its project in use until it is reaped. Give each task a unique ID. `send`
   returns the task ID immediately. `status` reads a bounded event stream using a
-  cursor, and `send --wait` displays those events as they arrive. Cancel targets
-  the task ID. Recover the saved conversation on the next explicit prompt and
-  never retry an uncertain prompt.
+  cursor, and `send --wait` displays those events as they arrive. A status
+  request may wait up to 60 seconds for a new event or the end of the task,
+  without holding a process slot. Waiting never takes capacity that a cancel
+  needs: an MCP adapter runs at most 8 waiting requests and answers any further
+  one at once, a request on a connection reserved for status and cancel never
+  waits, and a wait ends when its client disconnects. A task releases its
+  session before it reports that it ended, so the next turn can start as soon as
+  a waiting client sees the end. Each task also keeps its agent text, up to 64
+  KiB, and a finished task's status returns it as its result with a flag when
+  the bound cut it. Cancel targets the task ID. Recover the saved conversation
+  on the next explicit prompt and never retry an uncertain prompt.
 - Stop before sending the prompt if cancellation arrives during setup. During a
   prompt, answer each outstanding or new permission request once with a
   `cancelled` outcome. Send `session/cancel` and retry the notification during
@@ -181,10 +190,16 @@ documents for ACP clients
 ([permissions](https://antigravity.google/docs/ide/extensions/acp/#permissions)),
 so Antigravity runs shell commands and edits files in a project without a
 permission request. If a request still arrives, the bridge selects its
-`allow_once` option, or answers `cancelled` when none is offered. Hostile text
-in a repository, a web page, or a tool result can steer those actions, so run
-the bridge only for projects and content the owner trusts. The terminal sandbox
-flag stays on in both modes.
+`allow_once` option, or answers `cancelled` when none is offered. A request to
+bypass the terminal sandbox is never allowed. For each turn the bridge remembers
+every tool call whose input, in any update, carries a `BypassSandbox` field with
+a value other than `false`, at any depth. A permission request is allowed only
+when it names a tool call, its input or the input received earlier for that call
+is present, and that call was never marked; every other request is answered with
+its `reject_once` option, or `cancelled` when the options are malformed or offer
+none. Hostile text in a repository, a web page, or a tool result can steer those
+actions, so run the bridge only for projects and content the owner trusts. The
+terminal sandbox flag stays on in both modes.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,
@@ -210,8 +225,8 @@ clears the first step. A terminal without bracketed paste sends pasted text as
 keys, and the timing rules above apply to them. A new request, a request that no
 longer fits, or any other key also clears the first step. Rejecting is always
 immediate. The socket, MCP, and the proxy monitor cannot approve. Missing
-details, unavailable review, or expiry reject the request. In review mode
-DuoLane rejects requests to bypass the terminal sandbox.
+details, unavailable review, or expiry reject the request. In both modes DuoLane
+rejects requests to bypass the terminal sandbox.
 
 In both modes DuoLane does not advertise ACP filesystem or terminal
 capabilities. Antigravity runs its tools under its settings and terminal

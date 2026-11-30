@@ -28,12 +28,15 @@ pub(super) struct TaskState {
     pub(super) model: Option<String>,
     pub(super) error: Option<String>,
     pub(super) permission: Option<Permission>,
+    result: String,
+    result_truncated: bool,
 }
 
 pub(super) struct Task {
     pub(super) session_id: String,
     pub(super) interactive: bool,
     pub(super) cancel: watch::Sender<Option<Instant>>,
+    pub(super) changed: watch::Sender<u64>,
     pub(super) state: Mutex<TaskState>,
     pub(super) permissions: Arc<Mutex<VecDeque<PendingPermission>>>,
     pub(super) workspace: PathBuf,
@@ -61,6 +64,7 @@ impl Task {
             permissions,
             workspace,
             cancel,
+            changed: watch::channel(0).0,
             state: Mutex::new(TaskState {
                 status: "running".into(),
                 events: VecDeque::new(),
@@ -71,6 +75,8 @@ impl Task {
                 model: None,
                 error: None,
                 permission: None,
+                result: String::new(),
+                result_truncated: false,
             }),
         }
     }
@@ -79,6 +85,18 @@ impl Task {
     }
     pub(super) fn append_event(&self, kind: &str, fields: Value) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if kind == "agent_message_chunk"
+            && !state.result_truncated
+            && let Some(text) = fields.get("text").and_then(Value::as_str)
+        {
+            let available = (64 * 1024usize).saturating_sub(state.result.len());
+            let mut end = text.len().min(available);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            state.result.push_str(&text[..end]);
+            state.result_truncated |= end < text.len();
+        }
         let mut event = serde_json::Map::new();
         event.insert("kind".into(), json!(kind));
         if let Some(fields) = fields.as_object() {
@@ -96,6 +114,8 @@ impl Task {
         }
         let cursor = state.next_cursor;
         state.next_cursor = state.next_cursor.saturating_add(1);
+        self.changed
+            .send_modify(|version| *version = version.wrapping_add(1));
         event.insert("cursor".into(), json!(cursor));
         let event = Value::Object(event);
         let size = serde_json::to_vec(&event).map_or(EVENT_LIMIT + 1, |v| v.len());
@@ -192,6 +212,9 @@ impl Task {
         if let Some(p) = state.permission.take() {
             self.remove_permission(p.id);
         }
+        drop(state);
+        self.changed
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
     pub(super) fn status(&self, id: &str, cursor: Option<u64>) -> Result<Value> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -206,6 +229,10 @@ impl Task {
             .map(|(_, e, _)| e.clone())
             .collect();
         let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
+        if state.status != "running" {
+            value["result"] = json!(state.result);
+            value["result_truncated"] = json!(state.result_truncated);
+        }
         if let Some(reason) = &state.stop_reason {
             value["stop_reason"] = json!(reason);
         }
@@ -213,5 +240,34 @@ impl Task {
             value["error"] = json!(error);
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_status_returns_joined_bounded_utf8_result() {
+        let task = Task::new("session".into(), false);
+        task.append_event("agent_message_chunk", json!({"text":"hello "}));
+        task.append_event("agent_message_chunk", json!({"text":"world"}));
+        let running = task.status("task", None).unwrap();
+        assert!(running.get("result").is_none());
+        assert!(running.get("result_truncated").is_none());
+        task.finish("completed", None, None);
+        let finished = task.status("task", None).unwrap();
+        assert_eq!(finished["result"], "hello world");
+        assert_eq!(finished["result_truncated"], false);
+
+        let long = Task::new("session".into(), false);
+        long.append_event("agent_message_chunk", json!({"text":"x"}));
+        for _ in 0..8 {
+            long.append_event("agent_message_chunk", json!({"text":"é".repeat(4097)}));
+        }
+        long.finish("completed", None, None);
+        let finished = long.status("task", None).unwrap();
+        assert_eq!(finished["result"].as_str().unwrap().len(), 65535);
+        assert_eq!(finished["result_truncated"], true);
     }
 }

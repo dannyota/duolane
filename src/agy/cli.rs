@@ -60,6 +60,8 @@ pub enum Command {
         task_id: String,
         #[arg(long, help = "Continue from an event cursor")]
         cursor: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(0..=60), help = "Wait for task progress in seconds")]
+        wait_secs: Option<u64>,
     },
     #[command(about = "Cancel a task")]
     Cancel { task_id: String },
@@ -86,6 +88,7 @@ async fn wait_for_task(workspace: &Workspace, task_id: String) -> Result<()> {
             Request::Status {
                 task_id: task_id.clone(),
                 cursor,
+                wait_secs: None,
             },
         )
         .await?;
@@ -175,7 +178,18 @@ pub fn run(args: Args) -> Result<()> {
                 wait,
             )
         }
-        Command::Status { task_id, cursor } => (Request::Status { task_id, cursor }, false),
+        Command::Status {
+            task_id,
+            cursor,
+            wait_secs,
+        } => (
+            Request::Status {
+                task_id,
+                cursor,
+                wait_secs,
+            },
+            false,
+        ),
         Command::Cancel { task_id } => (Request::Cancel { task_id }, false),
         Command::Mcp | Command::Serve { .. } => unreachable!(),
     };
