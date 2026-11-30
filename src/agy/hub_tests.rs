@@ -1,0 +1,359 @@
+use super::*;
+#[test]
+fn rejects_non_utf8_workspace_before_starting() {
+    use std::os::unix::ffi::OsStringExt;
+    let cwd = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]));
+    assert!(super::super::local::Workspace::resolve(&cwd).is_err());
+}
+#[test]
+fn registry_is_scoped_and_rejects_unsafe_file_modes() {
+    use super::super::registry::registry_path;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    write_records(
+        &std::fs::File::open(dir.path()).unwrap(),
+        &first,
+        &VecDeque::from(["one".into()]),
+    )
+    .unwrap();
+    write_records(
+        &std::fs::File::open(dir.path()).unwrap(),
+        &second,
+        &VecDeque::from(["two".into()]),
+    )
+    .unwrap();
+    assert_eq!(
+        read_records(&std::fs::File::open(dir.path()).unwrap(), &first).unwrap()[0],
+        "one"
+    );
+    assert_eq!(
+        read_records(&std::fs::File::open(dir.path()).unwrap(), &second).unwrap()[0],
+        "two"
+    );
+    std::fs::set_permissions(
+        registry_path(dir.path(), &first),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    assert!(read_records(&std::fs::File::open(dir.path()).unwrap(), &first).is_err());
+}
+#[tokio::test]
+async fn remembered_ids_cannot_override_foreign_inventory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("peer");
+    std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}}}
+    elif method == 'session/list':
+        result = {'sessions': [{'sessionId': 'collision', 'cwd': '/'}]}
+    elif method == 'session/resume':
+        result = {'sessionId': req['params']['sessionId']}
+    else:
+        break
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+"##).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    write_records(
+        &std::fs::File::open(dir.path()).unwrap(),
+        &cwd,
+        &VecDeque::from(["collision".into(), "empty".into()]),
+    )
+    .unwrap();
+    let hub = Hub::new(
+        program,
+        super::super::local::Workspace::resolve(&cwd).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let list = hub.request(Request::List { cursor: None }).await.unwrap();
+    assert!(
+        !list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session_id"] == "collision")
+    );
+    assert!(
+        hub.request(Request::Resume {
+            session_id: "collision".into()
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        hub.request(Request::Resume {
+            session_id: "empty".into()
+        })
+        .await
+        .is_ok()
+    );
+    hub.shutdown().await;
+}
+#[tokio::test]
+async fn workspace_replacement_is_rejected_before_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let hub = Hub::new(
+        PathBuf::from("/bin/true"),
+        super::super::local::Workspace::resolve(&workspace).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    assert!(hub.check_workspace().await.is_ok());
+    std::fs::rename(&workspace, dir.path().join("original")).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    assert!(hub.check_workspace().await.is_err());
+}
+#[tokio::test]
+async fn shutdown_cancels_tasks_and_rejects_new_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        dir.path().join("peer"),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        true,
+    )
+    .unwrap();
+    let reservation = hub.reserve(Some("session")).unwrap();
+    assert!(hub.reserve(Some("session")).is_err());
+    hub.begin_shutdown();
+    assert!(hub.reserve(None).is_err());
+    drop(reservation);
+    hub.shutdown().await;
+}
+#[tokio::test]
+async fn closed_waits_for_child_and_reservation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agy");
+    std::fs::write(&program, r##"#!/usr/bin/python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    if method == 'initialize':
+        result = {'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'list':{},'resume':{},'close':{}}}}
+    elif method == 'session/list':
+        result = {'sessions':[{'sessionId':'s','cwd':os.getcwd()}]}
+    elif method == 'session/resume':
+        result = {}
+    elif method == 'session/prompt':
+        with open('child-pid', 'w') as f: f.write(str(os.getpid()))
+        continue
+    elif method == 'session/cancel':
+        continue
+    elif method == 'session/close':
+        result = {}
+    else:
+        continue
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"##).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let hub = Hub::new(
+        program,
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    hub.request(Request::Send {
+        session_id: "s".into(),
+        message: "test".into(),
+        model: None,
+        timeout_secs: None,
+    })
+    .await
+    .unwrap();
+    let pid_path = dir.path().join("child-pid");
+    let pid = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|s| s.parse::<libc::pid_t>().ok())
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    hub.begin_shutdown();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), hub.closed())
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(12), hub.closed())
+        .await
+        .unwrap();
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+}
+#[test]
+fn event_window_reports_truncation_and_permission_decisions_are_single_use() {
+    let task = Task::new("session".into(), true);
+    for _ in 0..300 {
+        task.append_event("agent_message_chunk", json!({"text":"a".repeat(1024)}));
+    }
+    let state = task.state.lock().unwrap();
+    assert!(state.first_cursor > 0);
+    drop(state);
+    let (id, receiver) = task.open_permission("action".into()).unwrap();
+    assert!(task.decide_permission(id, true));
+    assert!(!task.decide_permission(id, true));
+    assert_eq!(receiver.blocking_recv(), Ok(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    *hub.inner.check_hook.lock().unwrap() = Some(Arc::new(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.lock().unwrap().recv();
+    }));
+    let request_hub = hub.clone();
+    let request =
+        tokio::spawn(async move { request_hub.request(Request::List { cursor: None }).await });
+    tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    hub.begin_shutdown();
+    assert_eq!(
+        request.await.unwrap().unwrap_err().to_string(),
+        "project directory is not responding"
+    );
+    tokio::time::timeout(Duration::from_secs(1), hub.closed())
+        .await
+        .unwrap();
+    release_tx.send(()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_first_workspace_check_marks_task_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    *hub.inner.check_hook.lock().unwrap() = Some(Arc::new(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.lock().unwrap().recv();
+    }));
+    let sent = hub
+        .request(Request::Send {
+            session_id: "s".into(),
+            message: "hello".into(),
+            model: None,
+            timeout_secs: None,
+        })
+        .await
+        .unwrap();
+    tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let id = sent["task_id"].as_str().unwrap().to_owned();
+    hub.request(Request::Cancel {
+        task_id: id.clone(),
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if hub.find_task(&id).unwrap().state.lock().unwrap().status != "running" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        hub.find_task(&id).unwrap().state.lock().unwrap().status,
+        "cancelled"
+    );
+    release_tx.send(()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_spawn_keeps_process_permit_after_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        std::fs::File::open(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    *hub.inner.spawn_hook.lock().unwrap() = Some(Arc::new(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.lock().unwrap().recv();
+    }));
+    let project_count = Arc::new(AtomicUsize::new(1));
+    let operation = Arc::new(super::super::bridge::Operation::for_test(
+        project_count.clone(),
+    ));
+    let reservation = hub
+        .reserve_with_operation(Some("session"), Some(operation))
+        .unwrap();
+    let cloned = hub.clone();
+    let worker = tokio::spawn(async move {
+        let result = cloned
+            .start_connection(
+                tokio::time::Instant::now() + Duration::from_millis(100),
+                reservation.permit.clone(),
+            )
+            .await;
+        drop(reservation);
+        result.is_err()
+    });
+    tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    assert!(worker.await.unwrap());
+    assert_eq!(hub.inner.processes.load(Ordering::Acquire), 1);
+    assert!(hub.reserve(Some("session")).is_err());
+    assert!(hub.busy());
+    assert_eq!(project_count.load(Ordering::Acquire), 1);
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while hub.inner.processes.load(Ordering::Acquire) != 0
+            || project_count.load(Ordering::Acquire) != 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(project_count.load(Ordering::Acquire), 0);
+    assert!(hub.reserve(Some("session")).is_ok());
+}

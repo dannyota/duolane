@@ -104,6 +104,14 @@ it; `serve` and intercept setup never write agents.
 - The agents reach Codex only when Claude Code routes through duolane, by
   `ANTHROPIC_BASE_URL` or intercept mode.
 
+## Antigravity collaboration
+
+[Antigravity collaboration](antigravity.md) is an opt-in MCP connection from
+Claude Code to saved sessions in the Antigravity CLI. The connection uses ACP
+locally and does not add a model to the HTTP routes or model catalog. Its bridge
+is one separate process for all projects, `duolane agy serve`, and the proxy is
+unchanged by it.
+
 ## Claude route
 
 duolane relays the original body and headers to `api.anthropic.com` and streams

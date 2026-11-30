@@ -68,6 +68,17 @@ Rejections use the Anthropic error shape and never echo request values:
 | Missing or wrong token                         | 401    |
 | Wrong content type                             | 415    |
 
+## Antigravity collaboration
+
+The opt-in [Antigravity bridge](antigravity.md) has one socket, local to the OS
+account, and serves every project directory the owner's clients name. By default
+it lets Antigravity act without permission requests (owner, 2026-11-30), so
+model output and tool results can drive shell commands and file edits in those
+projects; `duolane agy serve --review` brings the permission requests that
+Antigravity sends over ACP to the bridge's own terminal. The bridge bounds its
+processes, projects, messages, and retained events. Antigravity manages its own
+login, tool rules, and terminal sandbox.
+
 ## Credentials
 
 - The Claude login passes through in transit and is never stored or logged.

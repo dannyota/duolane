@@ -1,0 +1,299 @@
+use super::local::Workspace;
+use std::io::{self, BufRead, Read, Write};
+use std::sync::Arc;
+
+use anyhow::{Result, anyhow};
+use serde_json::{Value, json};
+use tokio::sync::{Semaphore, mpsc};
+
+use super::{hub::Request, local};
+
+fn tool_request(name: &str, arguments: Value) -> Result<Request> {
+    let op = match name {
+        "agy_list_sessions" => "list",
+        "agy_create_session" => "create",
+        "agy_send_message" => "send",
+        "agy_get_status" => "status",
+        "agy_cancel" => "cancel",
+        _ => return Err(anyhow!("unknown tool")),
+    };
+    let mut args = arguments
+        .as_object()
+        .cloned()
+        .ok_or_else(|| anyhow!("invalid arguments"))?;
+    if args.contains_key("op") {
+        return Err(anyhow!("invalid arguments"));
+    }
+    args.insert("op".to_owned(), json!(op));
+    serde_json::from_value(Value::Object(args)).map_err(|_| anyhow!("invalid arguments"))
+}
+
+fn tools() -> Value {
+    json!([
+        {"name":"agy_list_sessions","description":"List workspace sessions","inputSchema":{"type":"object","properties":{"cursor":{"type":"string"}},"additionalProperties":false}},
+        {"name":"agy_create_session","description":"Create a workspace session","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"agy_send_message","description":"Start a turn in a saved session","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string"},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false}},
+        {"name":"agy_get_status","description":"Read task events and status","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"required":["task_id"],"additionalProperties":false}},
+        {"name":"agy_cancel","description":"Cancel a task","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}}
+    ])
+}
+
+fn error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+async fn dispatch(frame: Value, workspace: &Workspace) -> Option<Value> {
+    let Some(obj) = frame.as_object() else {
+        return Some(error(Value::Null, -32600, "Invalid Request"));
+    };
+    let id = obj.get("id").cloned();
+    let valid_id = id
+        .as_ref()
+        .is_none_or(|id| id.is_string() || id.is_number() || id.is_null());
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return Some(error(Value::Null, -32600, "Invalid Request"));
+    };
+    if obj.get("jsonrpc") != Some(&json!("2.0"))
+        || !valid_id
+        || obj.get("params").is_some_and(|v| !v.is_object())
+    {
+        return Some(error(id.unwrap_or(Value::Null), -32600, "Invalid Request"));
+    }
+    let id = id?;
+    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let result = match method {
+        "initialize" => {
+            let Some(version) = params.get("protocolVersion").and_then(Value::as_str) else {
+                return Some(error(id, -32602, "Invalid params"));
+            };
+            let selected = if matches!(version, "2024-11-05" | "2025-03-26" | "2025-06-18") {
+                version
+            } else {
+                "2025-06-18"
+            };
+            let path = crate::text::terminal_text(&workspace.path.to_string_lossy());
+            let instructions = format!(
+                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task."
+            );
+            json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":tools()}),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Some(error(id, -32602, "Invalid params"));
+            };
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let request = match tool_request(name, args) {
+                Ok(request) => request,
+                Err(_) => return Some(error(id, -32602, "Invalid params")),
+            };
+            match local::request(workspace, request).await {
+                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
+                Err(error) => {
+                    json!({"content":[{"type":"text","text":error.to_string()}],"isError":true})
+                }
+            }
+        }
+        _ => return Some(error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+fn wait_writer(
+    done: &std::sync::mpsc::Receiver<io::Result<()>>,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    done.recv_timeout(timeout)
+        .map_err(|_| anyhow!("MCP output did not finish"))??;
+    Ok(())
+}
+
+pub fn run(workspace: Workspace) -> Result<()> {
+    let workspace = Arc::new(workspace);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let slots = Arc::new(Semaphore::new(16));
+    let (tx, mut rx) = mpsc::channel::<Value>(16);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = (|| -> io::Result<()> {
+            let stdout = io::stdout();
+            let mut output = stdout.lock();
+            while let Some(value) = rx.blocking_recv() {
+                let bytes = serde_json::to_vec(&value)?;
+                if bytes.len() > 1024 * 1024 {
+                    let id = value.get("id").cloned().unwrap_or(Value::Null);
+                    let fallback = error(id, -32603, "Response exceeds limit");
+                    let bytes = serde_json::to_vec(&fallback)?;
+                    if bytes.len() <= 1024 * 1024 {
+                        output.write_all(&bytes)?;
+                    } else {
+                        output.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Response exceeds limit\"}}")?;
+                    }
+                } else {
+                    output.write_all(&bytes)?;
+                }
+                output.write_all(b"\n")?;
+                output.flush()?;
+            }
+            Ok(())
+        })();
+        let _ = done_tx.send(result);
+    });
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    loop {
+        let mut frame = Vec::new();
+        let count = (&mut input)
+            .take(1024 * 1024 + 2)
+            .read_until(b'\n', &mut frame)?;
+        if count == 0 {
+            break;
+        }
+        if frame.len() > 1024 * 1024 + 1 || frame.last() != Some(&b'\n') {
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        tx.send(error(Value::Null, -32700, "Parse error")),
+                    )
+                    .await
+                })
+                .map_err(|_| anyhow!("MCP output stalled"))?
+                .map_err(|_| anyhow!("MCP output closed"))?;
+            break;
+        }
+        let frame: Value = match serde_json::from_slice(&frame) {
+            Ok(frame) => frame,
+            Err(_) => {
+                runtime
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            tx.send(error(Value::Null, -32700, "Parse error")),
+                        )
+                        .await
+                    })
+                    .map_err(|_| anyhow!("MCP output stalled"))?
+                    .map_err(|_| anyhow!("MCP output closed"))?;
+                continue;
+            }
+        };
+        let permit = runtime
+            .block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(40),
+                    slots.clone().acquire_owned(),
+                )
+                .await
+            })
+            .map_err(|_| anyhow!("MCP requests stalled"))?
+            .map_err(|_| anyhow!("MCP stopped"))?;
+        let tx = tx.clone();
+        let workspace = workspace.clone();
+        runtime.spawn(async move {
+            let _permit = permit;
+            if let Some(reply) = dispatch(frame, &workspace).await {
+                let _ = tx.send(reply).await;
+            }
+        });
+    }
+    let drained = runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(40), slots.acquire_many(16)).await
+    });
+    drop(tx);
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    let _permit = drained.map_err(|_| anyhow!("MCP requests did not finish"))??;
+    wait_writer(&done_rx, std::time::Duration::from_secs(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_completion_reports_errors_and_times_out() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(wait_writer(&rx, std::time::Duration::from_millis(5)).is_err());
+        tx.send(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")))
+            .unwrap();
+        assert!(wait_writer(&rx, std::time::Duration::from_secs(1)).is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(())).unwrap();
+        assert!(wait_writer(&rx, std::time::Duration::from_secs(1)).is_ok());
+    }
+
+    #[test]
+    fn advertised_tool_names_match_request_mapping() {
+        let names: Vec<_> = tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "agy_list_sessions",
+                "agy_create_session",
+                "agy_send_message",
+                "agy_get_status",
+                "agy_cancel"
+            ]
+        );
+        assert!(tool_request("send", json!({"session_id":"s", "message":"hello"})).is_err());
+    }
+
+    #[test]
+    fn tool_arguments_map_to_hub_requests_and_reject_extra_fields() {
+        let request = tool_request(
+            "agy_send_message",
+            json!({"session_id":"session-1","message":"Review the workspace"}),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"op":"send","session_id":"session-1","message":"Review the workspace","model":null,"timeout_secs":null})
+        );
+        assert!(tool_request("agy_send_message", json!({"session_id":"session-1","message":"Review the workspace","cwd":"/elsewhere"})).is_err());
+        let request =
+            tool_request("agy_get_status", json!({"task_id":"task-1","cursor":3})).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"op":"status","task_id":"task-1","cursor":3})
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_negotiates_and_unknown_methods_fail() {
+        let workspace = Workspace::resolve(std::path::Path::new(".")).unwrap();
+        let response = dispatch(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}), &workspace).await.unwrap();
+        assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
+        assert!(
+            response["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains(workspace.path.to_str().unwrap())
+        );
+        let response = dispatch(
+            json!({"jsonrpc":"2.0","id":2,"method":"unknown"}),
+            &workspace,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["error"]["code"], -32601);
+        assert!(
+            dispatch(
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                &workspace
+            )
+            .await
+            .is_none()
+        );
+    }
+}
