@@ -20,6 +20,10 @@ pub(super) struct Session {
     pub model_options: Vec<String>,
     #[serde(skip)]
     model_config_id: Option<String>,
+    #[serde(skip)]
+    mode_config_id: Option<String>,
+    #[serde(skip)]
+    mode_config_invalid: bool,
 }
 
 pub(super) struct Page {
@@ -63,12 +67,39 @@ fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
         last_activity: optional(value.get("updatedAt"), 128),
         model_options: Vec::new(),
         model_config_id: None,
+        mode_config_id: None,
+        mode_config_invalid: false,
     };
     if let Some(options) = value.get("configOptions").and_then(Value::as_array) {
         if options.len() > 128 {
             bail!("too many session options");
         }
         for option in options {
+            if (option.get("category").and_then(Value::as_str) == Some("mode")
+                || option.get("id").and_then(Value::as_str) == Some("mode"))
+                && option
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .is_some_and(|choices| {
+                        choices.iter().any(|choice| {
+                            choice.get("value").and_then(Value::as_str) == Some("default")
+                                || choice.get("options").and_then(Value::as_array).is_some_and(
+                                    |group| {
+                                        group.iter().any(|item| {
+                                            item.get("value").and_then(Value::as_str)
+                                                == Some("default")
+                                        })
+                                    },
+                                )
+                        })
+                    })
+            {
+                let config = optional(option.get("id"), 256);
+                if result.mode_config_id.is_some() || config.is_none() {
+                    result.mode_config_invalid = true;
+                }
+                result.mode_config_id = config;
+            }
             if option.get("category").and_then(Value::as_str) != Some("model") {
                 continue;
             }
@@ -387,6 +418,34 @@ impl Connection {
         Ok(())
     }
 
+    pub(super) async fn set_review_mode(&mut self, session: &Session) -> Result<()> {
+        if session.mode_config_invalid {
+            bail!("invalid mode configuration");
+        }
+        if let Some(config) = &session.mode_config_id {
+            let response = self
+                .client
+                .call(
+                    "session/set_config_option",
+                    json!({"sessionId":session.session_id,"configId":config,"value":"default"}),
+                )
+                .await?;
+            let matches: Vec<_> = response
+                .get("configOptions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| anyhow!("mode confirmation missing"))?
+                .iter()
+                .filter(|option| option.get("id").and_then(Value::as_str) == Some(config))
+                .collect();
+            if matches.len() != 1
+                || matches[0].get("currentValue").and_then(Value::as_str) != Some("default")
+            {
+                bail!("mode confirmation failed");
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn close(&mut self, session_id: &str) {
         if self.close_supported && checked(&json!(session_id), 256).is_some() {
             let _ = tokio::time::timeout(
@@ -446,6 +505,13 @@ impl super::hub::Hub {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn malformed_mode_does_not_break_regular_session_parsing() {
+        let data = json!({"configOptions":[{"category":"mode","options":[{"value":"default"}]}]});
+        let session = session("s".into(), Path::new("/project"), &data).unwrap();
+        assert!(session.mode_config_invalid);
+    }
 
     #[tokio::test]
     async fn inventory_fast_path_and_stalled_foreign_path() {

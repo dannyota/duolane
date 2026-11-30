@@ -212,6 +212,18 @@ none. Hostile text in a repository, a web page, or a tool result can steer those
 actions, so run the bridge only for projects and content the owner trusts. The
 terminal sandbox flag stays on in both modes.
 
+A client can send a review turn: the MCP tool `agy_send_review` or
+`duolane agy send --review-turn`. The bridge runs that turn's `agy` process
+without `--dangerously-skip-permissions` in either mode, sets the session's
+`mode` option to `default` (ask before edits and commands) before the prompt
+when the session advertises it, and answers every permission request of the turn
+with its `reject_once` option, or `cancelled`, without showing it for review
+(owner, 2026-11-30). A review turn therefore cannot change files or run commands
+through a permission request. It is not a sandbox: an action that the owner's
+Antigravity permission settings allow without asking still runs. A live check
+before the release that ships it confirms that reads and searches work in a
+review turn and that a file change is refused.
+
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,
 in the terminal of the process that runs the bridge, can approve an ACP

@@ -4,7 +4,9 @@ The tag-triggered Release workflow checks `duolane`, builds archives for macOS
 on Apple silicon, Linux on x86-64 and Arm64, and Windows on x86-64, and uploads
 each archive with its checksum. Other platforms build from source with Cargo.
 Publishing to crates.io is a separate owner decision because an uploaded version
-cannot be replaced.
+cannot be replaced. A version bump also sets the Claude Code plugin's version to
+the crate version, as the [plugin design](claude-code-plugin.md#checks)
+requires.
 
 ## Checked commits
 

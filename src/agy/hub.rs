@@ -55,6 +55,12 @@ pub enum Request {
         model: Option<String>,
         timeout_secs: Option<u64>,
     },
+    SendReview {
+        session_id: String,
+        message: String,
+        model: Option<String>,
+        timeout_secs: Option<u64>,
+    },
     Status {
         task_id: String,
         cursor: Option<u64>,
@@ -253,6 +259,7 @@ impl Hub {
         request: Request,
         operation: Option<Arc<super::bridge::Operation>>,
     ) -> Result<Value> {
+        let review_turn = matches!(&request, Request::SendReview { .. });
         match request {
             Request::Status {
                 task_id,
@@ -297,6 +304,12 @@ impl Hub {
                 Ok(json!({"task_id":task_id,"status":status}))
             }
             Request::Send {
+                session_id,
+                message,
+                model,
+                timeout_secs,
+            }
+            | Request::SendReview {
                 session_id,
                 message,
                 model,
@@ -350,6 +363,7 @@ impl Hub {
                                 message,
                                 model,
                                 Duration::from_secs(timeout_secs.unwrap_or(600)),
+                                review_turn,
                             ),
                         )
                         .await;
@@ -577,6 +591,7 @@ impl Hub {
         message: String,
         model: Option<String>,
         timeout: Duration,
+        review_turn: bool,
     ) {
         let result = async {
             if task.cancel.borrow().is_some() {
@@ -589,7 +604,7 @@ impl Hub {
                 _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
             }
         let mut conn = tokio::select! {
-            result = self.start_connection(deadline, reservation.permit.clone()) => result?,
+            result = self.start_connection_review(deadline, reservation.permit.clone(), review_turn) => result?,
             _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
         };
             let mut cancelled = task.cancel_receiver();
@@ -601,6 +616,7 @@ impl Hub {
                 self.check_workspace().await?;
                 if session.session_id != task.session_id || session.workspace != self.inner.cwd { bail!("invalid restored session"); }
                 if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
+                if review_turn { conn.set_review_mode(&session).await?; }
                 task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
                 self.check_workspace().await
             };
@@ -613,7 +629,7 @@ impl Hub {
                 Err(error) => Err(error),
                 Ok(()) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
                 Ok(()) => {
-                    match turn::run(&mut conn.client, &task, &task.session_id, &message, timeout, self.inner.review).await {
+                    match turn::run(&mut conn.client, &task, &task.session_id, &message, timeout, self.inner.review, review_turn).await {
                         Ok(outcome) => {
                             if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
                             Ok((outcome.status, outcome.stop_reason))

@@ -1,0 +1,13 @@
+{
+  "name": "duolane",
+  "owner": {
+    "name": "dannyota"
+  },
+  "plugins": [
+    {
+      "name": "duolane",
+      "source": "./plugin",
+      "description": "Antigravity tools and reviews for Claude Code through duolane"
+    }
+  ]
+}

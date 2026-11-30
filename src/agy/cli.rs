@@ -54,6 +54,8 @@ pub enum Command {
         timeout: Option<u64>,
         #[arg(long, help = "Display events until the turn finishes")]
         wait: bool,
+        #[arg(long, help = "Reject permission requests during this review turn")]
+        review_turn: bool,
     },
     #[command(about = "Read task events and status")]
     Status {
@@ -161,6 +163,7 @@ pub fn run(args: Args) -> Result<()> {
             model,
             timeout,
             wait,
+            review_turn,
         } => {
             let mut bytes = Vec::new();
             io::stdin().lock().take(65537).read_to_end(&mut bytes)?;
@@ -169,11 +172,20 @@ pub fn run(args: Args) -> Result<()> {
             }
             let message = String::from_utf8(bytes).map_err(|_| anyhow!("message must be UTF-8"))?;
             (
-                Request::Send {
-                    session_id,
-                    message,
-                    model,
-                    timeout_secs: timeout,
+                if review_turn {
+                    Request::SendReview {
+                        session_id,
+                        message,
+                        model,
+                        timeout_secs: timeout,
+                    }
+                } else {
+                    Request::Send {
+                        session_id,
+                        message,
+                        model,
+                        timeout_secs: timeout,
+                    }
                 },
                 wait,
             )

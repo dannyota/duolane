@@ -108,12 +108,25 @@ needs no proxy and no port, and it serves every project:
 duolane agy serve
 ```
 
-Register the MCP server once for all projects, then open Claude Code in any
-project:
+Install the `duolane` Claude Code plugin once, then open Claude Code in any
+project. The plugin needs duolane 0.15.0 or later, for this command and for the
+running bridge: after upgrading, restart `duolane agy serve`. In Claude Code,
+install for you (user scope) so every project has it:
 
-```bash
-claude mcp add --scope user --transport stdio agy -- duolane agy mcp
+```text
+/plugin marketplace add dannyota/duolane
+/plugin install duolane@duolane
 ```
+
+The plugin adds the `agy` MCP tools, the `agy-review` skill
+(`/duolane:agy-review`), and the `agy-reviewer` subagent, which runs a review in
+Antigravity and returns a short summary. If you registered `agy` by hand before,
+find its scope with `claude mcp get agy` in the same profile, remove it from
+that scope, for example `claude mcp remove agy --scope user`, and start a new
+session; `/mcp` then lists `plugin:duolane:agy`. A named Claude profile has its
+own plugins, so install the plugin once per profile. Without the plugin,
+register the server by hand with
+`claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
 Each Claude Code session works with the Antigravity sessions of the directory it
 was launched in, and the server tells its agents which project that is. Sessions
@@ -149,8 +162,11 @@ field takes an exact ID from `model_options`. Get the options from
 Continue other work while the task runs. `agy_get_status` returns updates and a
 cursor for the next read; pass `wait_secs` to wait for progress, and read
 `result` when the task finishes. `agy_cancel` takes the task ID returned by
-`agy_send_message`. Switching Claude Code models keeps the same tools and
-Antigravity session ID.
+`agy_send_message`. `agy_send_review`, and `duolane agy send --review-turn` in a
+terminal, send a review turn: Antigravity cannot change files or run commands
+through a permission request in that turn, but it is not a sandbox, and actions
+your Antigravity settings allow without asking still run. Switching Claude Code
+models keeps the same tools and Antigravity session ID.
 
 ### Working with Antigravity from Claude Code
 

@@ -13,6 +13,14 @@ impl Hub {
         deadline: tokio::time::Instant,
         permit: Arc<super::super::children::ProcessPermit>,
     ) -> Result<Connection> {
+        self.start_connection_review(deadline, permit, false).await
+    }
+    pub(super) async fn start_connection_review(
+        &self,
+        deadline: tokio::time::Instant,
+        permit: Arc<super::super::children::ProcessPermit>,
+        review_turn: bool,
+    ) -> Result<Connection> {
         tracked(async {
             let inner = self.inner.clone();
             let mut stopping = inner.stopping.subscribe();
@@ -20,7 +28,7 @@ impl Hub {
             tokio::task::spawn_blocking(move || {
                 #[cfg(test)]
                 if let Some(hook) = inner.spawn_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() { hook(); }
-                let result = Connection::start_shared(&inner.program, &inner.cwd, &inner.workspace, inner.review, inner.children.clone(), Some(permit));
+                let result = Connection::start_shared(&inner.program, &inner.cwd, &inner.workspace, inner.review || review_turn, inner.children.clone(), Some(permit));
                 if let Err(Ok(connection)) = sender.send(result) { connection.client.abandon(); }
             });
             tokio::select! {
