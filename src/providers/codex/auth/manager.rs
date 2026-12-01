@@ -19,6 +19,21 @@ pub enum AuthFailure {
     Other,
 }
 
+#[derive(Debug)]
+struct MissingAuth;
+
+impl std::fmt::Display for MissingAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json")
+    }
+}
+
+impl std::error::Error for MissingAuth {}
+
+pub(crate) fn is_missing_auth(error: &anyhow::Error) -> bool {
+    error.is::<MissingAuth>()
+}
+
 struct AuthFailureContext {
     kind: AuthFailure,
     message: String,
@@ -142,11 +157,10 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
     }
 
     pub async fn get_auth(&self) -> Result<StoredAuth, anyhow::Error> {
-        let stored = self.load_auth().await?.ok_or_else(|| {
-            anyhow::anyhow!(
-                "No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json"
-            )
-        })?;
+        let stored = self
+            .load_auth()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!(MissingAuth))?;
 
         if stored.expires > now_ms() + REFRESH_MARGIN_MS {
             return Ok(stored);

@@ -79,6 +79,7 @@ impl MonitorApp {
             KeyCode::Char('b') => self.show_setup = !self.show_setup,
             KeyCode::Char('1') => {
                 self.usage_open = false;
+                self.accounts.close();
                 self.accounts.cancel();
             }
             KeyCode::Char('2') => {

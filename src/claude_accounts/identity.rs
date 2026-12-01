@@ -19,3 +19,8 @@ pub(super) fn identity(dir: &File) -> Result<Option<String>> {
         birth.subsec_nanos()
     )))
 }
+
+pub(super) fn default_identity() -> Option<String> {
+    let path = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".claude");
+    identity(&File::open(path).ok()?).ok().flatten()
+}

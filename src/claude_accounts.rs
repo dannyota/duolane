@@ -4,6 +4,8 @@ mod auth_overrides;
 mod identity;
 pub(crate) mod limits;
 #[cfg(unix)]
+pub mod live_usage;
+#[cfg(unix)]
 mod picker;
 pub(crate) mod profile_state;
 #[cfg(unix)]
@@ -51,7 +53,7 @@ mod unix {
     use std::process::Command;
     pub(crate) struct Profile {
         path: PathBuf,
-        dir: File,
+        pub(super) dir: File,
         _lock: File,
         cwd: Option<PathBuf>,
     }
@@ -125,7 +127,7 @@ mod unix {
         ensure!(stat.mode() & 0o7777 == 0o700, "unsafe profile permissions");
         Ok(Some((path, dir)))
     }
-    fn profile_expected(
+    pub(super) fn profile_expected(
         name: &str,
         create: bool,
         expected: Option<&str>,
@@ -179,6 +181,7 @@ mod unix {
     pub(super) fn claude_command(config: Option<&Path>) -> Command {
         let mut command = Command::new("claude");
         command.env_remove("DUOLANE_OPENAI_API_KEY");
+        command.env_remove("CLAUDE_CONFIG_DIR");
         for name in AUTH_OVERRIDES.into_iter().chain(AUTH_OVERRIDE_PAIR) {
             command.env_remove(name);
         }
@@ -233,7 +236,6 @@ mod unix {
         result.and(unlock.map_err(Into::into))?;
         Ok(name)
     }
-
     pub(super) fn registered() -> Result<Vec<(String, PathBuf)>> {
         registered_with_warnings(true)
     }
@@ -271,14 +273,12 @@ mod unix {
         profiles.sort();
         Ok(profiles)
     }
-
     pub(crate) struct MonitorRoster {
         pub names: Vec<String>,
         pub identities: std::collections::BTreeMap<String, String>,
         pub selected: String,
         pub overridden: bool,
     }
-
     pub(crate) fn monitor_roster() -> Result<MonitorRoster> {
         let mut names = vec!["default".to_owned()];
         names.extend(
@@ -290,7 +290,7 @@ mod unix {
             .iter()
             .filter_map(|name| {
                 if name == "default" {
-                    return Some((name.clone(), "default".into()));
+                    return super::identity::default_identity().map(|id| (name.clone(), id));
                 }
                 profile_dir(name, false)
                     .ok()
@@ -306,14 +306,12 @@ mod unix {
             overridden: std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()),
         })
     }
-
     pub(crate) fn monitor_details(
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Option<super::profile_state::Roster> {
         let profiles = registered_with_warnings(false).ok()?;
         super::profile_state::Roster::check(&profiles, cancelled)
     }
-
     fn color() -> bool {
         std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
     }
@@ -505,7 +503,6 @@ mod unix {
     pub(crate) fn save_selection(name: &str, expected: Option<&str>) -> Result<()> {
         save_selection_identity(name, expected, None, false).map(|_| ())
     }
-
     pub(super) fn save_selection_identity(
         name: &str,
         expected: Option<&str>,
@@ -522,14 +519,16 @@ mod unix {
         };
         if name == "default" {
             ensure!(
-                identity_expected.is_none_or(|value| value == "default"),
+                identity_expected.is_none_or(|value| super::identity::default_identity()
+                    .as_deref()
+                    == Some(value)),
                 "profile changed or identity unknown; reload and retry"
             );
         }
         let id = if require_identity {
             match &profile {
                 Some(profile) => identity(&profile.dir)?,
-                None => Some("default".into()),
+                None => super::identity::default_identity(),
             }
         } else {
             None

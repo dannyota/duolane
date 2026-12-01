@@ -32,6 +32,7 @@ pub(super) const MAX_EMPTY_COMPLETION_RETRIES: u32 = 2;
 pub(super) const EMPTY_CODEX_COMPLETION_DETAIL: &str = "empty_codex_completion";
 mod live_echo;
 mod live_response;
+pub mod live_usage;
 pub mod native;
 #[cfg(test)]
 mod provider_test_support;
@@ -55,7 +56,6 @@ mod websocket_request;
 mod websocket_stream;
 #[cfg(test)]
 mod websocket_test_support;
-
 use self::auth::token_store::file_store;
 use self::client::CodexHttpClient;
 use self::compaction::{

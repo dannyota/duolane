@@ -185,13 +185,13 @@ session. The in-process monitor adds the
 
 - A limit window is a bar with its percent used and reset time. The bar is
   yellow from 50% and red from 80%.
-- The in-process monitor loads [plan usage](claude-accounts.md#plan-usage) by
-  profile name with the reader and rules of `accounts list`, so a Claude window
-  shows 0% once its reset has passed. It loads when the monitor starts, on `r`,
-  and every 30 seconds. The attached and demo monitors show `Unknown` for Claude
-  profiles, and no profile name or plan usage crosses the snapshot.
-- The stale rule of the [reported limits](#reported-limits) applies to the
-  ChatGPT subscription only.
+- The in-process monitor shows [live usage](live-usage.md) for the Claude
+  profiles and the ChatGPT subscription: it asks the providers when Usage opens,
+  on `r`, and every 5 minutes while Usage is open, and shows a number only while
+  it is fresh. The attached and demo monitors show `Unknown` for Claude
+  profiles, keep the [reported limits](#reported-limits) and their stale rule
+  for the ChatGPT subscription, and no profile name or plan usage crosses the
+  snapshot.
 - Speed by model groups the recent requests in the snapshot by provider, model,
   and effort. Each row shows the request count, the median Wait, the median
   generation time, the median output tokens, the pooled rate, and a bar of the

@@ -355,6 +355,7 @@ fn main() -> Result<()> {
                     let ui_result = tui::run_monitor(
                         monitor,
                         MonitorUiConfig {
+                            runtime: runtime.handle().clone(),
                             listen_url: monitor_listen_url,
                             port: effective_port,
                             registry: &registry,
