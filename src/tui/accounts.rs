@@ -1,14 +1,32 @@
 mod controls;
+#[cfg(unix)]
+mod live_usage;
+mod live_view;
 mod quick;
 
+pub(super) struct ChatContext {
+    pub(super) runtime: tokio::runtime::Handle,
+    pub(super) provider: std::sync::Arc<crate::providers::codex::CodexProvider>,
+    pub(super) sources: Vec<crate::config::codex_auth::AuthSource>,
+    pub(super) monitor: crate::monitor::MonitorHandle,
+    #[cfg(test)]
+    pub(super) endpoint: Option<String>,
+}
+
 pub(super) struct Accounts {
+    #[cfg(unix)]
+    chat_monitor: Option<crate::monitor::MonitorHandle>,
     controls: controls::Controls,
+    #[cfg(unix)]
+    live: Option<live_usage::LiveUsage>,
     pub(super) local: bool,
     pub(super) limits: std::collections::BTreeMap<String, crate::claude_accounts::limits::Limits>,
     details: super::account_details::Details,
     refreshed: Option<std::time::Instant>,
     names: Vec<String>,
     identities: std::collections::BTreeMap<String, String>,
+    #[cfg(unix)]
+    identity_checked: Option<std::time::Instant>,
     selected: String,
     focus: usize,
     overridden: bool,
@@ -24,13 +42,30 @@ pub(super) struct Accounts {
 impl Accounts {
     pub(super) fn new(local: bool) -> Self {
         Self {
+            #[cfg(unix)]
+            chat_monitor: None,
             local: local && cfg!(unix),
+            #[cfg(unix)]
+            live: local.then(|| {
+                live_usage::LiveUsage::new_with_start(
+                    crate::claude_accounts::live_usage::check_profile,
+                    crate::claude_accounts::live_usage::refresh_profile_for_with_start,
+                    |_| {
+                        Err(
+                            crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured
+                                .into(),
+                        )
+                    },
+                )
+            }),
             controls: Default::default(),
             limits: Default::default(),
             details: Default::default(),
             refreshed: None,
             names: Vec::new(),
             identities: Default::default(),
+            #[cfg(unix)]
+            identity_checked: None,
             selected: String::new(),
             focus: 0,
             overridden: false,
@@ -42,6 +77,32 @@ impl Accounts {
             first: 0,
             row_height: 3,
         }
+    }
+
+    pub(super) fn configure_chat(&mut self, chat: Option<ChatContext>) {
+        #[cfg(unix)]
+        if let Some(chat) = chat {
+            let monitor = chat.monitor.clone();
+            self.chat_monitor = Some(monitor.clone());
+            self.live = Some(live_usage::LiveUsage::new_with_start(
+                crate::claude_accounts::live_usage::check_profile,
+                crate::claude_accounts::live_usage::refresh_profile_for_with_start,
+                move |cancel| {
+                    #[cfg(test)]
+                    if let Some(endpoint) = &chat.endpoint {
+                        return chat.runtime.block_on(chat.provider.read_live_usage_at(
+                            &chat.sources,
+                            endpoint,
+                            cancel,
+                        ));
+                    }
+                    chat.runtime
+                        .block_on(chat.provider.read_live_usage(&chat.sources, cancel))
+                },
+            ));
+        }
+        #[cfg(not(unix))]
+        let _ = chat;
     }
 
     pub(super) fn count(&self) -> usize {
@@ -65,6 +126,10 @@ impl Accounts {
 
     pub(super) fn open(&mut self) {
         self.enter();
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.open(&self.names, &self.identities, std::time::SystemTime::now());
+        }
         if self.local {
             self.details.request(false);
         }
@@ -74,6 +139,10 @@ impl Accounts {
         self.controls.clear_message();
         self.enter();
         self.refresh_limits();
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.refresh(&self.names, &self.identities, std::time::SystemTime::now());
+        }
         if self.local {
             self.details.request(true);
         }
@@ -81,6 +150,22 @@ impl Accounts {
 
     pub(super) fn refresh_if_due(&mut self) {
         self.details.poll();
+        #[cfg(unix)]
+        {
+            self.poll_live();
+            if let (Some(live), Some(details)) = (
+                &mut self.live,
+                self.details.live_accounts(&self.names, &self.identities),
+            ) {
+                for (name, account) in details {
+                    live.reconcile_account(
+                        &name,
+                        account.as_ref(),
+                        self.details.sequence(&name).unwrap_or(0),
+                    );
+                }
+            }
+        }
         self.poll_action();
         if self.local
             && self
@@ -88,6 +173,20 @@ impl Accounts {
                 .is_none_or(|time| time.elapsed().as_secs() >= 30)
         {
             self.refresh_limits();
+        }
+    }
+
+    pub(super) fn close(&mut self) {
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.close();
+        }
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.shutdown();
         }
     }
 
@@ -104,6 +203,14 @@ impl Accounts {
         #[cfg(unix)]
         match crate::claude_accounts::monitor_roster() {
             Ok(roster) => {
+                if let Some(live) = &mut self.live {
+                    for (name, identity) in &self.identities {
+                        if roster.identities.get(name) != Some(identity) {
+                            live.discard(name);
+                        }
+                    }
+                }
+                self.identity_checked = Some(std::time::Instant::now());
                 self.names = roster.names;
                 self.identities = roster.identities;
                 self.selected = roster.selected;
@@ -112,6 +219,11 @@ impl Accounts {
                 self.status.clear();
             }
             Err(_) => {
+                if let Some(live) = &mut self.live {
+                    for name in self.identities.keys() {
+                        live.discard(name);
+                    }
+                }
                 self.names.clear();
                 self.identities.clear();
                 self.selected.clear();
@@ -334,7 +446,25 @@ impl Accounts {
             .unwrap_or_default()
             .as_secs();
         let roster = self.details.roster(&self.names, &self.identities);
+        #[cfg(unix)]
+        let usage = self.usage_limits(now);
+        #[cfg(unix)]
+        let states = if self.local {
+            roster.verified_states(&usage, seconds)
+        } else {
+            roster.states(&self.limits, seconds)
+        };
+        #[cfg(not(unix))]
         let states = roster.states(&self.limits, seconds);
+        #[cfg(unix)]
+        let total = if self.local {
+            roster.verified_total(&usage, seconds)
+        } else {
+            roster.total(&self.limits, seconds)
+        };
+        #[cfg(not(unix))]
+        let total = roster.total(&self.limits, seconds);
+        let labels = self.usage_labels(now);
         let mut block = Block::default()
             .title(" Claude profiles ")
             .borders(Borders::ALL)
@@ -356,8 +486,11 @@ impl Accounts {
         }
         if !self.names.is_empty() {
             block = block.title_bottom(
-                Line::from(format!(" {} ", roster.total(&self.limits, seconds)))
-                    .style(Style::default().fg(super::DIM_WHITE)),
+                Line::from(format!(
+                    " {} ",
+                    total.replace("seen by the proxy", "with fresh usage")
+                ))
+                .style(Style::default().fg(super::DIM_WHITE)),
             );
         }
         let inner = block.inner(panes[0]);
@@ -376,6 +509,7 @@ impl Accounts {
                     saved: *name == self.selected,
                     focused: index == self.focus,
                     state: states.get(index),
+                    label: labels.get(name),
                 })
                 .collect();
             let columns = super::profile_table::Columns::fit(&rows, usize::from(inner.width));
@@ -416,13 +550,17 @@ impl Accounts {
         }
         self.subscription = panes[1];
         self.confirmation_visible = false;
+        let (local_snapshot, live_status) = self.chatgpt_view(snapshot, now);
         super::subscription::render(
             frame,
             panes[1],
-            snapshot,
+            &local_snapshot,
             now,
             zone,
             super::subscription::Notes {
+                live_status: live_status
+                    .as_ref()
+                    .map(|(text, warning)| (text.as_str(), *warning)),
                 focused: self.focus == self.names.len(),
                 local: self.local,
                 saved: &self.selected,
@@ -439,3 +577,9 @@ mod tests;
 
 #[cfg(all(test, unix))]
 mod event_tests;
+
+#[cfg(all(test, unix))]
+mod live_view_tests;
+
+#[cfg(all(test, unix))]
+mod chatgpt_view_tests;

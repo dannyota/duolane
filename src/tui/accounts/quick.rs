@@ -1,9 +1,8 @@
 use super::Accounts;
 use crate::claude_accounts::profile_state::{ProfileState, Tone};
 
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+fn now(time: std::time::SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
@@ -76,10 +75,17 @@ impl Accounts {
         }
         let after = self.pending.take().map(|(name, _)| name);
         self.confirmation_visible = false;
+        let time = std::time::SystemTime::now();
+        #[cfg(unix)]
         let states = self
             .details
             .roster(&self.names, &self.identities)
-            .states(&self.limits, now());
+            .verified_states(&self.usage_limits(time), now(time));
+        #[cfg(not(unix))]
+        let states = self
+            .details
+            .roster(&self.names, &self.identities)
+            .states(&self.usage_limits(time), now(time));
         let index = target(&self.names, &states, &self.selected, after.as_deref()).or_else(|| {
             let after = after.as_deref()?;
             self.names.iter().position(|name| name == after)
@@ -97,10 +103,17 @@ impl Accounts {
     pub(super) fn pending_detail(&self) -> Option<String> {
         let (name, _) = self.pending.as_ref()?;
         let index = self.names.iter().position(|candidate| candidate == name)?;
+        let time = std::time::SystemTime::now();
+        #[cfg(unix)]
         let states = self
             .details
             .roster(&self.names, &self.identities)
-            .states(&self.limits, now());
+            .verified_states(&self.usage_limits(time), now(time));
+        #[cfg(not(unix))]
+        let states = self
+            .details
+            .roster(&self.names, &self.identities)
+            .states(&self.usage_limits(time), now(time));
         detail(states.get(index))
     }
 }
@@ -152,6 +165,20 @@ mod tests {
         states[1].same_as = Some("default".into());
         assert_eq!(target(&names, &states, "default", None), None);
         assert_eq!(target(&names[..1], &states[..1], "default", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_usage_does_not_offer_the_saved_account() {
+        let names = vec!["default".into(), "copy".into(), "other".into()];
+        let roster = crate::claude_accounts::profile_state::Roster::from_status(&[
+            ("default", r#"{"loggedIn":true,"email":"a","orgId":"org"}"#),
+            ("copy", r#"{"loggedIn":true,"email":"a","orgId":"org"}"#),
+            ("other", r#"{"loggedIn":true,"email":"b","orgId":"org"}"#),
+        ]);
+        let states = roster.verified_states(&Default::default(), 100);
+        assert_eq!(target(&names, &states, "default", None), Some(2));
+        assert_eq!(target(&names, &states, "default", Some("other")), None);
     }
 
     #[test]

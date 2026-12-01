@@ -52,11 +52,14 @@ is marked `Stale` after 15 minutes.
 
 In the local Unix monitor, the Claude profiles form a table with the columns of
 `duolane accounts list`: account email, plan, both limit windows, the time left
-on the login, status, and the age of the usage, which reads `stale` after 15
-minutes. A login under 3 days is yellow. `●` marks the profile saved for the
-next launch and `★` the available profile with the most room; duolane never
-switches on its own. The bottom border of the pane gives the total over all
-accounts.
+on the login, status, and the age of the usage. The local monitor asks Anthropic
+and OpenAI for the current usage when Usage opens, on `r`, and every 5 minutes
+while it is open, without spending tokens; a row shows `refreshing` meanwhile. A
+value older than 15 minutes or past its reset reads `stale` and shows no number.
+A login under 3 days is yellow. `●` marks the profile saved for the next launch
+and `★` the available profile with the most room; duolane never switches on its
+own. The bottom border of the pane gives the total over the accounts with fresh
+usage.
 
 Select a Claude profile with the arrow keys or a click, then press Enter to
 review and confirm the next-launch choice. Press `r` to reload the profile list,

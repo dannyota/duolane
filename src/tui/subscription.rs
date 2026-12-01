@@ -76,6 +76,7 @@ pub(super) fn quota_summary(
 }
 
 pub(super) struct Notes<'a> {
+    pub(super) live_status: Option<(&'a str, bool)>,
     pub(super) focused: bool,
     pub(super) local: bool,
     pub(super) saved: &'a str,
@@ -135,7 +136,16 @@ pub(super) fn render(
         }
     );
     let mut detail: Vec<Line<'_>> = Vec::new();
-    {
+    if let Some((text, warning)) = notes.live_status {
+        detail.push(Line::styled(
+            text.to_owned(),
+            Style::default().fg(if warning {
+                super::YELLOW
+            } else {
+                super::DIM_WHITE
+            }),
+        ));
+    } else {
         let quota = snapshot
             .codex_quota
             .as_ref()
@@ -213,6 +223,8 @@ pub(super) fn render(
                 ));
             }
         }
+    }
+    {
         if notes.local {
             detail.push(Line::from(saved));
             if notes.overridden {

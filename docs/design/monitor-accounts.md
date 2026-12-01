@@ -41,25 +41,29 @@ never starts a launch or changes a running session.
   the saved one, or a profile whose login is known to be signed out or expired.
   With no target the message line says so and nothing opens.
 - The confirmation names the profile, its account, and the percent used of both
-  windows when they are known. `Enter` and `Esc` keep the rules of the profile
-  confirmation.
+  windows when they are fresh live values. `Enter` and `Esc` keep the rules of
+  the profile confirmation.
 - The key does nothing in the attached and demo monitors, when
   `CLAUDE_CONFIG_DIR` overrides the selection, while a name is typed, and while
   an account action waits for confirmation.
 
 ## Profile state
 
-The table shows the state of each Claude profile from the plan usage the monitor
-already loads.
+The table shows the state of each Claude profile from its
+[live usage](live-usage.md).
 
 - The status follows the `STATUS` rules of
-  [plan usage](claude-accounts.md#plan-usage): `available` in green, `limited`
-  in red with the time until the reset, and `unknown` in dim text.
-- `SEEN` gives the age of the values. After 15 minutes it reads `stale` with the
-  age, in yellow, as the ChatGPT report is marked. A stale value is still shown,
-  because an idle account sends nothing new.
-- The bottom border of the pane gives the total over all accounts, with the text
-  and the rules of the `accounts list` total.
+  [plan usage](claude-accounts.md#plan-usage) applied to the fresh live values:
+  `available` in green, `limited` in red with the time until the reset, and
+  `unknown` in dim text.
+- `SEEN` gives the age of the live value, or `refreshing`. A value older than 15
+  minutes or past a reset reads `stale` with its age, in yellow, and the row
+  shows no percent or bar, by the
+  [live usage](live-usage.md#what-the-view-shows) rules.
+- The bottom border of the pane gives the total over the accounts with a fresh
+  value, each counted once, in the form of the `accounts list` total but
+  counting accounts with a fresh live value instead of accounts seen by the
+  proxy.
 - One profile is marked `★` as suggested: the available profile whose fuller
   window has the lowest percent used. An earlier row wins a tie. A profile is
   skipped when its status is not `available`, when it holds the same account as
@@ -83,8 +87,9 @@ the same account share the newest plan usage, as in `accounts list`.
   a check starts one more check when it ends. The last result stays on screen
   while a check runs.
 - The message line states the age of the details, such as
-  `Accounts checked 2m05s ago`, or `Accounts checking`, apart from the plan
-  usage, which reloads every 30 seconds. A profile with no details shows `-`.
+  `Accounts checked 2m05s ago`, or `Accounts checking`, apart from the
+  [live usage](live-usage.md#when-it-runs), which refreshes on its own schedule.
+  A profile with no details shows `-`.
 - The login time is yellow under 3 days and red when the login expired. A
   signed-out profile shows `not signed in` as its account.
 - The check installs no signal handler. Leaving the monitor cancels it, stops

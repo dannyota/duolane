@@ -101,7 +101,6 @@ fn compact_single_line_budgets_both_long_windows() {
 #[test]
 fn usage_size_sweep_preserves_names_windows_resets_and_staleness() {
     use crate::claude_accounts::limits::{Limits, Window};
-    use crate::tui::usage_limits::{QuotaLayout, quota_layout};
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     let seconds = 1_700_000_000;
     let mut accounts = Accounts::new(true);
@@ -140,6 +139,7 @@ fn usage_size_sweep_preserves_names_windows_resets_and_staleness() {
             reset_at: Some(seconds + 7200),
         }),
     });
+    super::use_live_limits(&mut accounts, now);
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     for (lengths, resets, percents) in [
         ([120, 240], [3600, 7200], [42.0, 12.0]),
@@ -190,99 +190,15 @@ fn usage_size_sweep_preserves_names_windows_resets_and_staleness() {
                     }
                 }
                 let pane = app.accounts.subscription;
-                let inner_width = pane.width.saturating_sub(2);
-                let inner_height = pane.height.saturating_sub(2);
-                let quota = state.codex_quota.as_ref().unwrap();
-                let full = [
-                    ratatui::text::Line::from(crate::tui::subscription::quota_summary(
-                        Some(quota),
-                        now,
-                    )),
-                    crate::tui::usage_limits::codex_in_zone(
-                        "Primary",
-                        quota.primary.as_ref(),
-                        now,
-                        jiff::tz::TimeZone::UTC,
-                    ),
-                    crate::tui::usage_limits::codex_in_zone(
-                        "Secondary",
-                        quota.secondary.as_ref(),
-                        now,
-                        jiff::tz::TimeZone::UTC,
-                    ),
-                ];
-                let layout = quota_layout(
-                    crate::tui::usage_limits::wrapped_height(&full, inner_width),
-                    inner_height,
-                );
-                let start = usize::from(pane.y) + 1;
-                let relative = if lengths[0] == 120 {
-                    ["1h0m", "2h0m"]
-                } else {
-                    ["1d12h", "2d12h"]
-                };
+                let pane_text = lines[usize::from(pane.y)..usize::from(pane.bottom())].join(" ");
                 assert!(
-                    lines[usize::from(pane.y)].contains("Stale"),
+                    !pane_text.contains(&format!("{:.1}%", percents[0])),
                     "{width}x{height}: {text}"
                 );
-                match layout {
-                    QuotaLayout::OneLine | QuotaLayout::TwoLines => {
-                        let offset =
-                            usize::from(layout == QuotaLayout::TwoLines && inner_height > 2);
-                        for i in 0..2 {
-                            let line = lines[start
-                                + offset
-                                + if layout == QuotaLayout::TwoLines {
-                                    i
-                                } else {
-                                    0
-                                }];
-                            assert!(
-                                line.contains(&format!(
-                                    "{}m {:.1}% {}",
-                                    lengths[i], percents[i], relative[i]
-                                )),
-                                "{width}x{height}: {text}"
-                            );
-                            assert!(
-                                !line.contains("2023-")
-                                    && !line.contains("23:13:20")
-                                    && !line.contains("00:13:20"),
-                                "{width}x{height}: {text}"
-                            );
-                        }
-                    }
-                    QuotaLayout::Full => {
-                        let content = lines[start..start + usize::from(inner_height)].join(" ");
-                        let mut offset = usize::from(crate::tui::usage_limits::wrapped_height(
-                            &full[..1],
-                            inner_width,
-                        ));
-                        for i in 0..2 {
-                            let count = usize::from(crate::tui::usage_limits::wrapped_height(
-                                &full[i + 1..i + 2],
-                                inner_width,
-                            ));
-                            let window = lines[start + offset..start + offset + count].join(" ");
-                            let reset = full[i + 1].to_string();
-                            let date = reset
-                                .split("reset ")
-                                .nth(1)
-                                .unwrap()
-                                .split(" (in ")
-                                .next()
-                                .unwrap();
-                            assert!(
-                                window.contains(&format!("{}m", lengths[i]))
-                                    && window.contains(&format!("{:.1}%", percents[i]))
-                                    && window.contains(date),
-                                "{width}x{height}: {text}"
-                            );
-                            offset += count;
-                        }
-                        assert!(content.contains("Stale"), "{width}x{height}: {text}");
-                    }
-                }
+                assert!(
+                    !pane_text.contains(&format!("{:.1}%", percents[1])),
+                    "{width}x{height}: {text}"
+                );
             }
         }
     }
@@ -391,4 +307,171 @@ fn confirmation_requires_full_prompt_after_resize() {
     });
     assert!(called);
     assert_eq!(accounts.selected, "backup");
+}
+
+#[cfg(unix)]
+fn live_monitor(
+    now: SystemTime,
+) -> (
+    crate::tui::MonitorApp,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mut accounts = Accounts::new(true);
+    let mut live = live_usage::LiveUsage::new(
+        |_, _| Err(crate::claude_accounts::live_usage::LiveFailure::SignedOut),
+        |_, _, _| Err(crate::claude_accounts::live_usage::LiveFailure::NotAvailable),
+        move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err(crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured.into())
+        },
+    );
+    live.open(&[], &Default::default(), now);
+    for _ in 0..1000 {
+        live.tick(now);
+        if calls.load(Ordering::SeqCst) == 1 {
+            std::thread::sleep(Duration::from_millis(5));
+            live.tick(now);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    accounts.live = Some(live);
+    let app = crate::tui::MonitorApp {
+        accounts,
+        active_resize: Default::default(),
+        usage_open: true,
+        listen_url: String::new(),
+        setup_text: String::new(),
+        show_setup: false,
+        show_help: false,
+        detail: None,
+        focus: crate::tui::FocusPane::Sessions,
+        selected: 0,
+        recent_selected: 0,
+        tick: 0,
+        phase: crate::tui::MonitorPhase::Running,
+        shutdown: None,
+        shutdown_complete: None,
+    };
+    (app, calls)
+}
+
+#[cfg(unix)]
+fn wait_for_live_calls(
+    app: &mut crate::tui::MonitorApp,
+    calls: &std::sync::atomic::AtomicUsize,
+    expected: usize,
+) {
+    for _ in 0..1000 {
+        app.accounts.refresh_if_due();
+        if calls.load(std::sync::atomic::Ordering::SeqCst) >= expected {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("live reader did not run");
+}
+
+#[cfg(unix)]
+#[test]
+fn monitor_r_key_starts_live_refresh() {
+    let (mut app, calls) = live_monitor(SystemTime::now() - Duration::from_secs(31));
+    let state = crate::monitor::mock_state().into();
+    app.handle_key(
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('r'),
+            crossterm::event::KeyModifiers::NONE,
+        ),
+        &state,
+    );
+    wait_for_live_calls(&mut app, &calls, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn monitor_tick_refreshes_after_five_minutes() {
+    use std::sync::atomic::Ordering;
+    let (mut app, calls) = live_monitor(SystemTime::now() - Duration::from_secs(298));
+    app.accounts.refresh_if_due();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(2100));
+    wait_for_live_calls(&mut app, &calls, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn monitor_thirty_second_limits_reload_does_not_start_live_refresh() {
+    use std::sync::atomic::Ordering;
+    let (mut app, calls) = live_monitor(SystemTime::now() - Duration::from_secs(31));
+    app.accounts.limits.insert(
+        "sentinel".into(),
+        crate::claude_accounts::limits::Limits {
+            five_hour: None,
+            seven_day: None,
+            observed_at: 0,
+        },
+    );
+    app.accounts.refreshed = Some(std::time::Instant::now() - Duration::from_secs(31));
+    app.accounts.refresh_if_due();
+    assert!(!app.accounts.limits.contains_key("sentinel"));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn monitor_shutdown_waits_for_usage_child() {
+    use std::sync::atomic::Ordering;
+    let (mut app, _) = live_monitor(SystemTime::now());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel();
+    let mut live = live_usage::LiveUsage::new(
+        |_, _| {
+            Ok(crate::claude_accounts::live_usage::LiveAccount {
+                email: "a@example.test".into(),
+                organization: "org".into(),
+            })
+        },
+        move |_, _, cancel| {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("10")
+                .env_clear()
+                .spawn()
+                .unwrap();
+            started_tx.send(()).unwrap();
+            while !cancel.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            child.kill().unwrap();
+            exited_tx.send(child.wait().unwrap()).unwrap();
+            Err(crate::claude_accounts::live_usage::LiveFailure::NotAvailable)
+        },
+        |_| Err(crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured.into()),
+    );
+    live.open(
+        &["one".into()],
+        &[("one".into(), "test".into())].into(),
+        SystemTime::now(),
+    );
+    app.accounts.live = Some(live);
+    app.accounts.identity_checked = Some(std::time::Instant::now());
+    let mut started = false;
+    for _ in 0..1000 {
+        app.accounts.refresh_if_due();
+        if started_rx.try_recv().is_ok() {
+            started = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(started);
+    app.begin_shutdown();
+    assert!(exited_rx.try_recv().is_ok());
 }

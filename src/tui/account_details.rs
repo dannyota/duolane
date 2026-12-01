@@ -5,15 +5,24 @@ use std::time::{Duration, Instant};
 
 const REUSE: Duration = Duration::from_secs(300);
 
+static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(super) fn next_sequence() -> u64 {
+    SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
 struct Job {
     receiver: mpsc::Receiver<Option<Roster>>,
+    sequence: u64,
     cancelled: Arc<AtomicBool>,
     handle: std::thread::JoinHandle<()>,
 }
 
 #[derive(Default)]
 pub(super) struct Details {
-    checked: Option<(Roster, Instant)>,
+    checked: Option<(Roster, Instant, u64)>,
+    #[cfg(unix)]
+    account_sequences: std::collections::BTreeMap<String, u64>,
     job: Option<Job>,
     again: bool,
 }
@@ -34,7 +43,7 @@ impl Details {
         let fresh = self
             .checked
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < REUSE);
+            .is_some_and(|(_, at, _)| at.elapsed() < REUSE);
         if self.job.is_some() {
             self.again |= force;
             return;
@@ -42,6 +51,7 @@ impl Details {
         if fresh && !force {
             return;
         }
+        let sequence = next_sequence();
         let (sender, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
@@ -53,6 +63,7 @@ impl Details {
         if let Ok(handle) = spawned {
             self.job = Some(Job {
                 receiver,
+                sequence,
                 cancelled,
                 handle,
             });
@@ -68,11 +79,24 @@ impl Details {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
-        if let Some(job) = self.job.take() {
-            let _ = job.handle.join();
-        }
+        let Some(job) = self.job.take() else { return };
+        let _ = job.handle.join();
         if let Some(roster) = result {
-            self.checked = Some((roster, Instant::now()));
+            #[cfg(unix)]
+            for name in roster.live_accounts().keys() {
+                self.account_sequences.insert(name.clone(), job.sequence);
+            }
+            #[cfg(unix)]
+            let roster = {
+                let mut roster = roster;
+                roster.retain_failed(
+                    self.checked
+                        .as_ref()
+                        .map_or(&Roster::default(), |(previous, _, _)| previous),
+                );
+                roster
+            };
+            self.checked = Some((roster, Instant::now(), job.sequence));
         }
         if std::mem::take(&mut self.again) {
             self.request(true);
@@ -89,15 +113,33 @@ impl Details {
         identities: &std::collections::BTreeMap<String, String>,
     ) -> Roster {
         match &self.checked {
-            Some((roster, _)) => roster.aligned_identities(names, identities),
+            Some((roster, _, _)) => roster.aligned_identities(names, identities),
             None => Roster::unknown(names),
         }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn live_accounts(
+        &self,
+        names: &[String],
+        identities: &std::collections::BTreeMap<String, String>,
+    ) -> Option<
+        std::collections::BTreeMap<String, Option<crate::claude_accounts::live_usage::LiveAccount>>,
+    > {
+        self.checked
+            .as_ref()
+            .map(|(roster, _, _)| roster.aligned_identities(names, identities).live_accounts())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn sequence(&self, name: &str) -> Option<u64> {
+        self.account_sequences.get(name).copied()
     }
 
     pub(super) fn summary(&self) -> String {
         match (&self.checked, self.checking()) {
             (_, true) => "Accounts checking".into(),
-            (Some((_, at)), false) => format!(
+            (Some((_, at, _)), false) => format!(
                 "Accounts checked {} ago",
                 super::cells::format_duration(at.elapsed())
             ),
@@ -154,6 +196,46 @@ mod tests {
         assert!(details.checking());
         wait(&mut details);
         assert!(details.summary().starts_with("Accounts checked "));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retained_failed_details_keep_their_original_sequence() {
+        let mut details = Details::default();
+        details.request_with(true, |_| {
+            Some(Roster::from_status(&[("backup", r#"{"loggedIn":false}"#)]))
+        });
+        wait(&mut details);
+        let old = details.sequence("backup").unwrap();
+        details.request_with(true, |_| Some(Roster::from_status(&[("backup", "{}")])));
+        wait(&mut details);
+        assert_eq!(details.sequence("backup"), Some(old));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_signed_in_details_keep_verified_account_and_sequence() {
+        let mut details = Details::default();
+        details.request_with(true, |_| {
+            Some(Roster::from_status(&[(
+                "backup",
+                r#"{"loggedIn":true,"email":"a@example.test","orgId":"org"}"#,
+            )]))
+        });
+        wait(&mut details);
+        let old = details.sequence("backup");
+        let names = vec!["backup".to_owned()];
+        let ids = [("backup".to_owned(), "test".to_owned())].into();
+        let account = details.live_accounts(&names, &ids);
+        details.request_with(true, |_| {
+            Some(Roster::from_status(&[(
+                "backup",
+                r#"{"loggedIn":true,"email":"a@example.test"}"#,
+            )]))
+        });
+        wait(&mut details);
+        assert_eq!(details.sequence("backup"), old);
+        assert_eq!(details.live_accounts(&names, &ids), account);
     }
 
     #[test]
