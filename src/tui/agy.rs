@@ -30,7 +30,7 @@ impl Rendered {
     }
 }
 
-fn escape_details(details: &str) -> String {
+pub(super) fn escape_details(details: &str) -> String {
     details
         .chars()
         .flat_map(|ch| {
@@ -97,10 +97,7 @@ pub(super) fn render_dialog(
         .unwrap_or("unknown");
     let mut body = vec![
         (project, Style::default().add_modifier(Modifier::BOLD)),
-        (
-            format!("Session: {}", escape_details(dialog.session)),
-            Style::default(),
-        ),
+        (format!("Session: {}", dialog.session), Style::default()),
         (format!("Tool: {}", escape_details(tool)), Style::default()),
     ];
     if let Some(cwd) = data

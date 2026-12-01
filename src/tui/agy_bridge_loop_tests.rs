@@ -18,6 +18,8 @@ struct State {
     now: Cell<Instant>,
     head: Cell<uuid::Uuid>,
     details: RefCell<String>,
+    title: RefCell<Option<String>>,
+    session_id: RefCell<String>,
     generation: Cell<u64>,
     size: Cell<(u16, u16)>,
     frame_size: Cell<Option<(u16, u16)>>,
@@ -37,6 +39,8 @@ impl Shared {
             now: Cell::new(start),
             head: Cell::new(uuid::Uuid::new_v4()),
             details: RefCell::new("{}".into()),
+            title: RefCell::new(None),
+            session_id: RefCell::new("session".into()),
             generation: Cell::new(1),
             size: Cell::new((100, 30)),
             frame_size: Cell::new(None),
@@ -169,8 +173,8 @@ impl ScreenBridge for Shared {
                 .map(|id| crate::agy::ScreenTask {
                     id: *id,
                     project: "/project".into(),
-                    session_id: "session".into(),
-                    title: None,
+                    session_id: self.0.session_id.borrow().clone(),
+                    title: self.0.title.borrow().clone(),
                     model: None,
                     status: "running".into(),
                     outcome_message: None,
@@ -186,7 +190,7 @@ impl ScreenBridge for Shared {
                 id: self.0.head.get(),
                 details: self.0.details.borrow().clone(),
                 workspace: "/project".into(),
-                session_id: "session".into(),
+                session_id: self.0.session_id.borrow().clone(),
                 deadline: self.at(60_000),
             }),
         }
@@ -384,6 +388,9 @@ fn run(state: &Shared, steps: Vec<Step>) -> Vec<(uuid::Uuid, bool, Option<u64>)>
     .unwrap();
     state.0.decisions.borrow().clone()
 }
+
+#[path = "agy_bridge_session_tests.rs"]
+mod session_tests;
 
 #[test]
 fn shown_code_allows_once_and_stale_code_does_not() {
@@ -666,30 +673,4 @@ fn second_ctrl_c_confirms_when_prompt_cannot_fit() {
         ],
     );
     assert_eq!(state.0.captures.borrow().len(), 1);
-}
-
-#[test]
-fn drain_stops_when_shutdown_is_requested() {
-    struct Flood<'a>(&'a AtomicBool);
-    impl Events for Flood<'_> {
-        fn try_recv(&mut self) -> std::io::Result<Option<(Event, Instant)>> {
-            self.0.store(true, Ordering::Release);
-            Ok(Some((key(KeyCode::Char('A')), Instant::now())))
-        }
-        fn recv_timeout(&mut self, _: Duration) -> std::io::Result<Option<(Event, Instant)>> {
-            Ok(None)
-        }
-    }
-    let state = Shared::new();
-    let mut terminal = Terminal::new(SharedBackend(state.0.backend.clone())).unwrap();
-    run_loop(
-        &state,
-        &state.0.stop,
-        &mut terminal,
-        &mut Flood(&state.0.stop),
-        &state,
-        &mut state.clone(),
-    )
-    .unwrap();
-    assert!(state.0.stop.load(Ordering::Acquire));
 }
