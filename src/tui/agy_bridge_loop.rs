@@ -163,11 +163,14 @@ where
                     .find(|task| {
                         task.project == pending.workspace && task.session_id == pending.session_id
                     })
-                    .and_then(|task| task.title.clone())
+                    .and_then(|task| task.title.as_deref())
+                    .map(agy::escape_details)
                     .unwrap_or_else(|| {
                         format!(
                             "(untitled · {})",
-                            pending.session_id.chars().take(8).collect::<String>()
+                            agy::escape_details(
+                                &pending.session_id.chars().take(8).collect::<String>()
+                            )
                         )
                     });
                 let previous_code = approval
