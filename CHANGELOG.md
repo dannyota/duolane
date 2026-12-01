@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.15.0
+
+### Added
+
+- A Claude Code plugin. Install it with
+  `/plugin marketplace add dannyota/duolane` and
+  `/plugin install duolane@duolane` at user scope. It provides the `agy` MCP
+  tools, an `agy-review` skill, and an `agy-reviewer` subagent that asks
+  Antigravity for a review turn. A review turn rejects every permission request,
+  so it cannot change files.
+- The `duolane agy serve` screen is now a dashboard with projects, tasks, and a
+  live event drawer, plus task details and help. It collapses on small
+  terminals.
+- `agy_get_session` reads one session. `agy_get_status` can wait up to 60
+  seconds with `wait_secs` and returns the final `result`.
+
+### Changed
+
+- With `--review`, allowing a permission request needs the random four-character
+  code shown with the whole request, followed by `Enter`. `Esc` rejects. The
+  screen starts only in the terminal's foreground process group.
+- Every `permission_resolved` event records an `outcome` and a `reason`, shown
+  on the bridge screen and in task status.
+
+### Fixed
+
+- Review mode rejected every file write without saying why, because the reviewed
+  action was capped at 512 characters. The bound is now 64 KiB, and a call whose
+  cached details were lost is rejected with a stated reason.
+- Requests to bypass the terminal sandbox are rejected in both modes.
+- Deleted Antigravity sessions no longer appear in lists, and their errors no
+  longer show JSON-RPC codes.
+
 ## 0.14.0
 
 ### Added
