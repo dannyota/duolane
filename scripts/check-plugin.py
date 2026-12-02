@@ -124,6 +124,8 @@ if not isinstance(servers, dict) or set(servers) != {'agy'} or not isinstance(se
     fail('plugin: expected only agy server running duolane agy mcp')
 frontmatter('plugin/skills/agy-review/SKILL.md')
 agent = frontmatter('plugin/agents/agy-reviewer.md')
+if agent.get('model') != 'sonnet':
+    fail('agent: model must be sonnet')
 tools = agent.get('tools', [])
 if isinstance(tools, str):
     tools = [item.strip() for item in tools.split(',')]

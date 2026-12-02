@@ -18,7 +18,7 @@ class PluginCheck(unittest.TestCase):
         self.write('plugin/.claude-plugin/plugin.json', json.dumps({'name': 'duolane', 'description': 'description', 'author': {'name': 'author'}, 'version': '1.2.3'}))
         self.write('plugin/.mcp.json', json.dumps({'mcpServers': {'agy': {'command': 'duolane', 'args': ['agy', 'mcp']}}}))
         self.write('plugin/skills/agy-review/SKILL.md', '---\nname: agy-review\ndescription:\n  A folded\n  description\n---\n')
-        self.write('plugin/agents/agy-reviewer.md', '---\nname: agy-reviewer\ndescription: Review\ntools: ' + ', '.join(TOOLS) + '\n---\n')
+        self.write('plugin/agents/agy-reviewer.md', '---\nname: agy-reviewer\ndescription: Review\nmodel: sonnet\ntools: ' + ', '.join(TOOLS) + '\n---\n')
         self.write('Cargo.toml', '[package]\nversion = "1.2.3"\n')
         self.write('src/agy/mcp.rs', 'const TOOLS: &[Tool] = &[\n' + '\n'.join('    Tool { name: "' + tool.split('__')[-1] + '", op: "x", schema: x },' for tool in TOOLS[3:]) + '\n];\n')
 
@@ -32,7 +32,19 @@ class PluginCheck(unittest.TestCase):
 
     def test_valid_and_yaml_list(self):
         self.assertEqual(self.run_check().returncode, 0)
-        self.write('plugin/agents/agy-reviewer.md', '---\nname: reviewer\ndescription: Review\ntools:\n' + ''.join('  - ' + tool + '\n' for tool in TOOLS) + '---\n')
+        self.write('plugin/agents/agy-reviewer.md', '---\nname: reviewer\ndescription: Review\nmodel: sonnet\ntools:\n' + ''.join('  - ' + tool + '\n' for tool in TOOLS) + '---\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_agent_model_must_be_sonnet(self):
+        agent = 'plugin/agents/agy-reviewer.md'
+        original = (self.root / agent).read_text()
+        for model in ('', 'model: opus\n'):
+            with self.subTest(model=model):
+                self.write(agent, original.replace('model: sonnet\n', model))
+                result = self.run_check()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('agent: model must be sonnet', result.stdout)
+        self.write(agent, original)
         self.assertEqual(self.run_check().returncode, 0)
 
     def test_invalid_rules(self):
@@ -49,7 +61,7 @@ class PluginCheck(unittest.TestCase):
             'invalid quoted scalar': ('plugin/skills/agy-review/SKILL.md', '---\nname: "unterminated\n---\n'),
             'empty front matter': ('plugin/skills/agy-review/SKILL.md', '---\n---\n'),
             'agent front matter': ('plugin/agents/agy-reviewer.md', '---\ninvalid\n---\n'),
-            'agent tools': ('plugin/agents/agy-reviewer.md', '---\nname: x\ntools: Read\n---\n'),
+            'agent tools': ('plugin/agents/agy-reviewer.md', '---\nname: x\nmodel: sonnet\ntools: Read\n---\n'),
             'adapter tools': ('src/agy/mcp.rs', ''),
             'crate version': ('Cargo.toml', '[package]\nname = "x"\n'),
         }
@@ -64,12 +76,12 @@ class PluginCheck(unittest.TestCase):
 
     def test_rejects_unsafe_frontmatter_and_json(self):
         agent = 'plugin/agents/agy-reviewer.md'
-        prefix = '---\nname: reviewer\ntools:\n'
+        prefix = '---\nname: reviewer\nmodel: sonnet\ntools:\n'
         valid = ''.join('  - ' + tool + '\n' for tool in TOOLS)
         for bad in [
             prefix + '  - Read, Grep\n' + ''.join('  - ' + t + '\n' for t in TOOLS[2:]) + '---\n',
             prefix + valid + 'description: "broken" trailing\n---\n',
-            '---\nname: reviewer\ntools: Read, "Grep", ' + ', '.join(TOOLS[2:]) + '\n---\n',
+            '---\nname: reviewer\nmodel: sonnet\ntools: Read, "Grep", ' + ', '.join(TOOLS[2:]) + '\n---\n',
             prefix + valid + 'description: trailing:\n---\n',
             prefix + valid + 'description: control\x01character\n---\n',
             prefix + valid + 'description: *missing\n---\n',
@@ -83,7 +95,7 @@ class PluginCheck(unittest.TestCase):
             with self.subTest(frontmatter=bad):
                 self.write(agent, bad)
                 self.assertNotEqual(self.run_check().returncode, 0)
-        self.write(agent, '---\nname: reviewer\ntools: ' + ', '.join(TOOLS) + '\n---\n')
+        self.write(agent, '---\nname: reviewer\nmodel: sonnet\ntools: ' + ', '.join(TOOLS) + '\n---\n')
         for path, data in [
             ('plugin/.mcp.json', '{"extra":NaN,"mcpServers":{"agy":{"command":"duolane","args":["agy","mcp"]}}}'),
             ('plugin/.mcp.json', '{"extra":Infinity,"mcpServers":{"agy":{"command":"duolane","args":["agy","mcp"]}}}'),
