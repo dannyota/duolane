@@ -23,6 +23,33 @@ fn claude_accounts_live_usage_parses_utc_windows() {
 }
 
 #[test]
+fn claude_accounts_live_usage_parses_a_session_reset_with_a_date() {
+    let observed = "2026-12-02T08:20:00Z".parse().unwrap();
+    let usage = parse_usage(
+        &report("Current session: 71% used · resets Dec 2 at 10:19am (UTC)\nCurrent week (all models): 12% used · resets Dec 9 at 2:59am (UTC)"),
+        observed,
+    )
+    .unwrap();
+    let five = usage.five_hour.unwrap();
+    assert_eq!(five.used_percent, 71);
+    assert_eq!(five.resets_at.unwrap().to_string(), "2026-12-02T10:19:00Z");
+    assert!(
+        parse_usage(
+            &report("Current session: 71% used · resets Dec 3 at 10:19am (UTC)"),
+            observed
+        )
+        .is_err()
+    );
+    assert!(
+        parse_usage(
+            &report("Current week (all models): 12% used · resets 2:59am (UTC)"),
+            observed
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn claude_accounts_live_usage_parses_session_without_reset() {
     let observed = "2026-12-01T12:00:00Z".parse().unwrap();
     let usage = parse_usage(&report("Current session: 0% used"), observed).unwrap();

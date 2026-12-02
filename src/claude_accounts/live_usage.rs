@@ -66,8 +66,7 @@ fn window(text: &str, observed: Timestamp, weekly: bool) -> Option<LiveWindow> {
         });
     }
     let reset = suffix.strip_prefix(" · resets ")?.strip_suffix(" (UTC)")?;
-    let (date, clock) = if weekly {
-        let (date, clock) = reset.split_once(" at ")?;
+    let (date, clock) = if let Some((date, clock)) = reset.split_once(" at ") {
         let (month, day) = date.split_once(' ')?;
         let month = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -79,6 +78,8 @@ fn window(text: &str, observed: Timestamp, weekly: bool) -> Option<LiveWindow> {
             return None;
         }
         (Some((month, day.parse::<i8>().ok()?)), clock)
+    } else if weekly {
+        return None;
     } else {
         (None, reset)
     };
