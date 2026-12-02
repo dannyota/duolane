@@ -52,8 +52,10 @@ the OAuth login.
   false, `num_turns` 0, and a string `result`, so text from a model turn is
   never read as a usage report. In that text duolane reads whole lines of the
   forms below; nothing else is parsed.
-  - `Current session: N% used · resets <time> (UTC)` for the five hour window,
-    or `Current session: N% used` when no window is open, which has no reset.
+  - `Current session: N% used · resets <time> (UTC)` or
+    `Current session: N% used · resets <date> at <time> (UTC)` for the five hour
+    window, or `Current session: N% used` when no window is open, which has no
+    reset.
   - `Current week (all models): N% used · resets <date> at <time> (UTC)` for the
     seven day window.
 
@@ -62,7 +64,9 @@ the OAuth login.
   is the first matching instant after the observation and within one window
   length of it. A line with any other form leaves its window unknown. These
   lines were observed on Claude Code 2.1.333; an idle five hour window printed
-  `Current session: 0% used` with no reset. They are not documented.
+  `Current session: 0% used` with no reset. On 2026-12-02 the same version
+  printed the five hour reset with a date, as `resets Dec 2 at 10:19am (UTC)`.
+  They are not documented.
 
 - A failed refresh has one fixed reason: `signed out` when the account details
   check for the same refresh reports the profile signed out, `timed out`, or
