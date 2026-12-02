@@ -11,6 +11,13 @@ pub(super) struct Row<'a> {
     pub(super) saved: bool,
     pub(super) focused: bool,
     pub(super) state: Option<&'a ProfileState>,
+    pub(super) label: Option<&'a RowLabel>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RowLabel {
+    pub(super) text: String,
+    pub(super) warning: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,11 +116,19 @@ impl Columns {
             bars: true,
             login: longest(rows, "LOGIN", |row| login(row.state).0),
             status: longest(rows, "STATUS", |row| {
-                row.state
-                    .map(|state| state.status.clone())
-                    .unwrap_or_default()
+                row.label.as_ref().map_or_else(
+                    || {
+                        row.state
+                            .map(|state| state.status.clone())
+                            .unwrap_or_default()
+                    },
+                    |label| label.text.clone(),
+                )
             }),
-            seen: longest(rows, "SEEN", |row| seen(row.state).0),
+            seen: longest(rows, "SEEN", |row| {
+                row.label
+                    .map_or_else(|| seen(row.state).0, |label| label.text.clone())
+            }),
             note: longest(rows, "", |row| note(row.state)),
         };
         let steps: [fn(&mut Self, usize); 8] = [
@@ -245,13 +260,23 @@ impl Columns {
                 base.fg(tone(login_tone))
             },
         );
+        let fallback = row.label.filter(|_| self.seen == 0);
+        let status = fallback.map_or_else(
+            || state.map_or("unknown", |state| state.status.as_str()),
+            |label| label.text.as_str(),
+        );
         Self::cell(
             &mut spans,
-            state.map_or("unknown", |state| state.status.as_str()),
+            status,
             self.status,
-            base.fg(tone(state.map_or(Tone::Dim, |state| state.status_tone))),
+            base.fg(fallback.map_or_else(
+                || tone(state.map_or(Tone::Dim, |state| state.status_tone)),
+                |label| if label.warning { YELLOW } else { DIM },
+            )),
         );
-        let (seen, stale) = seen(state);
+        let (seen, stale) = row
+            .label
+            .map_or_else(|| seen(state), |label| (label.text.clone(), label.warning));
         Self::cell(
             &mut spans,
             &seen,
@@ -335,12 +360,14 @@ mod tests {
                 saved: true,
                 focused: false,
                 state: Some(state),
+                label: None,
             },
             Row {
                 name: "new",
                 saved: false,
                 focused: true,
                 state: None,
+                label: None,
             },
         ]
     }

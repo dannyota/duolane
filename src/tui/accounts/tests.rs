@@ -4,6 +4,106 @@ use super::*;
 use crate::monitor::{CodexQuotaSnapshot, CodexQuotaWindow};
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
+fn use_live_limits(accounts: &mut Accounts, now: SystemTime) {
+    use crate::claude_accounts::live_usage::{
+        LiveAccount, LiveClaudeUsage, LiveFailure, LiveWindow,
+    };
+    for name in &accounts.names {
+        accounts.identities.entry(name.clone()).or_insert_with(|| {
+            if name == "default" {
+                "default".into()
+            } else {
+                "test".into()
+            }
+        });
+    }
+    if accounts
+        .details
+        .live_accounts(&accounts.names, &accounts.identities)
+        .is_none()
+    {
+        let statuses: Vec<(String, String)> = accounts
+            .names
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    format!(r#"{{"loggedIn":true,"email":"{name}","orgId":"org"}}"#),
+                )
+            })
+            .collect();
+        accounts.details.request_with(true, move |_| {
+            let refs: Vec<(&str, &str)> = statuses
+                .iter()
+                .map(|(name, status)| (name.as_str(), status.as_str()))
+                .collect();
+            Some(crate::claude_accounts::profile_state::Roster::from_status(
+                &refs,
+            ))
+        });
+        for _ in 0..500 {
+            accounts.details.poll();
+            if !accounts.details.checking() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let data = accounts.limits.clone();
+    let checked = accounts
+        .details
+        .live_accounts(&accounts.names, &accounts.identities);
+    let seconds = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    accounts.live = Some(live_usage::LiveUsage::new(
+        move |name, _| {
+            Ok(checked
+                .as_ref()
+                .and_then(|map| map.get(name))
+                .and_then(Clone::clone)
+                .unwrap_or_else(|| LiveAccount {
+                    email: name.into(),
+                    organization: "org".into(),
+                }))
+        },
+        move |name, _, _| {
+            let limits = data.get(name).ok_or(LiveFailure::NotAvailable)?;
+            let timestamp = |seconds| jiff::Timestamp::from_second(seconds as i64).unwrap();
+            let window = |window: crate::claude_accounts::limits::Window| LiveWindow {
+                used_percent: (window.used * 100.0).round() as u8,
+                resets_at: Some(timestamp(window.resets_at.unwrap_or(seconds + 604800))),
+            };
+            Ok(LiveClaudeUsage {
+                observed: timestamp(if limits.observed_at == 1 {
+                    seconds
+                } else {
+                    limits.observed_at
+                }),
+                five_hour: limits.five_hour.map(window),
+                seven_day: limits.seven_day.map(window),
+            })
+        },
+        |_| Err(crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured.into()),
+    ));
+    let live = accounts.live.as_mut().unwrap();
+    live.open(&accounts.names, &accounts.identities, now);
+    for _ in 0..1000 {
+        live.tick(now);
+        if accounts
+            .names
+            .iter()
+            .all(|name| !matches!(live.fresh(name, now), live_usage::Row::Refreshing))
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("scheduler did not finish");
+}
+
 #[test]
 fn attached_profiles_are_unknown_and_never_load_limits() {
     let mut accounts = Accounts::new(false);
@@ -136,6 +236,7 @@ fn compact_limits_show_both_windows_for_two_profiles_and_subscription() {
             reset_at: None,
         }),
     });
+    use_live_limits(&mut accounts, SystemTime::now());
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(80, 24, |f| {
         crate::tui::render(f, &mut app, &state)
@@ -146,7 +247,7 @@ fn compact_limits_show_both_windows_for_two_profiles_and_subscription() {
     );
     assert_eq!(text.matches("20%").count(), 3, "{text}");
     assert_eq!(text.matches("40%").count(), 3, "{text}");
-    assert!(text.contains("42.0%") && text.contains("12.0%"), "{text}");
+    assert!(!text.contains("42.0%") && !text.contains("12.0%"), "{text}");
     assert!(
         text.contains("all accounts: 5H 20% used, 7D 40% used"),
         "{text}"
@@ -196,7 +297,7 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
             &[
                 (
                     "default",
-                    r#"{"loggedIn":true,"email":"first@example.com","subscriptionType":"team"}"#,
+                    r#"{"loggedIn":true,"email":"first@example.com","orgId":"org","subscriptionType":"team"}"#,
                 ),
                 ("backup", r#"{"loggedIn":false}"#),
             ],
@@ -209,6 +310,7 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    use_live_limits(&mut accounts, time);
     let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 14, |f| {
         accounts.render_at(f, f.area(), &state, time, jiff::tz::TimeZone::UTC)
@@ -220,7 +322,10 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
     );
     assert!(text.contains("limited 29m  now"), "{text}");
     assert!(text.contains("   backup   not signed in"), "{text}");
-    assert!(text.contains("available    stale 2h"), "{text}");
+    assert!(
+        text.contains("unknown") && text.contains("stale 2h"),
+        "{text}"
+    );
     assert_eq!(text.matches('★').count(), 1, "{text}");
     assert!(
         text.contains("[Enter Use]  [L Sign in]  [D Remove]  [S Switch]  [A Add]  [R Refresh]"),
@@ -231,7 +336,7 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
         "{text}"
     );
     assert!(
-        text.contains("all accounts: 5H 60% used, 7D 10% used"),
+        text.contains("all accounts: 5H 100% used, 7D 10% used"),
         "{text}"
     );
 }
@@ -257,6 +362,7 @@ fn compact_profile_prioritizes_resets_over_bars() {
             observed_at: now,
         },
     );
+    use_live_limits(&mut accounts, time);
     let state = crate::monitor::mock_state().into();
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(100, 8, |f| {
         accounts.render_at(f, f.area(), &state, time, jiff::tz::TimeZone::UTC)
@@ -291,6 +397,7 @@ fn compact_profile_with_long_name_keeps_both_windows_visible() {
             observed_at: 1,
         },
     );
+    use_live_limits(&mut accounts, SystemTime::now());
     let state = crate::monitor::mock_state().into();
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(90, 8, |f| {
         accounts.render(f, f.area(), &state)

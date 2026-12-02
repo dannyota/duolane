@@ -12,8 +12,6 @@ use crate::provider::RequestContext;
 use crate::retry::{compute_backoff_delay, sleep};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
 impl CodexHttpClient {
     #[cfg(test)]
     async fn stream_codex_http_events(
@@ -772,27 +770,33 @@ mod tests {
             .unwrap();
         assert_eq!(error.status, 429);
         assert!(monitor.snapshot().codex_quota.is_none());
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tracked_live_http_startup_exhaustion_and_header_timeout() {
         use super::super::api::SendEvidence;
         use super::super::sources::{FailureKind, ReplayGate, SourceAttempt};
+        let _clock = hold_paused_clock();
         for timeout in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
+            let (release_tx, release) = tokio::sync::oneshot::channel::<()>();
+            let (received_tx, received) = tokio::sync::oneshot::channel::<()>();
             let server = tokio::spawn(async move {
+                let mut held = Vec::new();
+                let mut received_tx = Some(received_tx);
                 for _ in 0..if timeout { 1 } else { 4 } {
                     let (mut stream, _) = listener.accept().await.unwrap();
-                    let mut request = [0_u8; 16384];
-                    assert!(stream.read(&mut request).await.unwrap() > 0);
+                    read_http_request(&mut stream).await;
                     if timeout {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        held.push(stream);
+                        let _ = received_tx.take().unwrap().send(());
                     } else {
                         stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nretry-after: 0\r\nconnection: close\r\n\r\n").await.unwrap();
                     }
                 }
+                let _ = release.await;
             });
             let gate = ReplayGate::new(timeout);
             let attempt = SourceAttempt::new(
@@ -800,20 +804,32 @@ mod tests {
                 &http_test_context(),
                 gate.clone(),
             );
-            let mut client = http_test_client(format!("http://{addr}/responses"), 1_000);
+            let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
             client.header_timeout_ms = 50;
             let client = Arc::new(client);
-            client.auth_manager().set_test_auth(http_test_auth());
-            let error = client
-                .stream_codex_http_events_for_owner_tracked(
-                    &buffered_test_request(),
-                    &attempt.context,
-                    &Default::default(),
-                )
-                .await
-                .err()
-                .unwrap();
-            let failure = attempt.failure(error);
+            let expire_after_receipt = async {
+                if received.await.is_ok() {
+                    tokio::time::advance(Duration::from_millis(client.header_timeout_ms)).await;
+                }
+                std::future::pending::<()>().await;
+            };
+            let request = buffered_test_request();
+            let cache = CodexHttpBodyCache::new();
+            let (result, ()) = against_mock(server, async {
+                let result = tokio::select! {
+                    biased;
+                    result = client.stream_codex_http_events_for_owner_tracked(
+                        &request,
+                        &attempt.context,
+                        &cache,
+                    ) => result,
+                    () = expire_after_receipt => unreachable!(),
+                };
+                drop(release_tx);
+                result
+            })
+            .await;
+            let failure = attempt.failure(result.err().unwrap());
             assert!(
                 failure.kind
                     == if timeout {
@@ -826,7 +842,6 @@ mod tests {
             assert!(failure.credential.is_some());
             assert_eq!(gate.ambiguous_hosted(), timeout);
             assert_eq!(gate.may_switch(failure.kind, failure.send), !timeout);
-            server.await.unwrap();
         }
     }
 
@@ -864,7 +879,7 @@ mod tests {
         assert!(failure.kind == FailureKind::Final);
         let expected = CredentialId::for_chatgpt_auth(&http_test_auth());
         assert!(failure.credential == Some(expected));
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -899,7 +914,7 @@ mod tests {
         let item = events.recv().await.expect("terminal event");
         assert!(item.is_ok());
         assert!(attempt.context.recovery_budget.is_final_only());
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -938,7 +953,7 @@ mod tests {
         assert!(err.origin == CodexErrorOrigin::Http);
         assert_eq!(err.status, 401);
         assert!(attempt.context.recovery_budget.is_final_only());
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -980,7 +995,7 @@ mod tests {
                 &http_test_context(),
                 gate.clone(),
             );
-            let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
+            let client = Arc::new(http_test_client(format!("http://{addr}/responses")));
             client.auth_manager().set_test_auth(http_test_auth());
             let error = client
                 .stream_codex_http_events_for_owner_tracked(
@@ -1002,7 +1017,7 @@ mod tests {
                 assert!(failure.credential.is_some());
                 assert!(gate.may_switch(failure.kind, failure.send));
             }
-            server.await.unwrap();
+            join_mock(server).await;
         }
     }
 
@@ -1010,11 +1025,10 @@ mod tests {
         use super::super::sources::{FailureKind, ReplayGate, SourceAttempt};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let mut count = 0;
-            while let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(Duration::from_millis(600), listener.accept()).await
-            {
+            while let Some(mut stream) = accept_until_stopped(&listener, &mut stop).await {
                 count += 1;
                 let mut request = [0_u8; 16384];
                 assert!(stream.read(&mut request).await.unwrap() > 0);
@@ -1038,19 +1052,18 @@ mod tests {
             &http_test_context(),
             gate.clone(),
         );
-        let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
-        client.auth_manager().set_test_auth(http_test_auth());
-        let error = client
-            .stream_codex_http_events_for_owner_tracked(
-                &buffered_test_request(),
-                &attempt.context,
-                &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
-        let failure = attempt.failure(error);
-        let count = server.await.unwrap();
+        let client = Arc::new(authenticated_http_test_client(format!(
+            "http://{addr}/responses"
+        )));
+        let result = watchdog(client.stream_codex_http_events_for_owner_tracked(
+            &buffered_test_request(),
+            &attempt.context,
+            &Default::default(),
+        ))
+        .await;
+        drop(stop_tx);
+        let count = join_mock(server).await;
+        let failure = attempt.failure(result.err().unwrap());
         match case {
             0 => {
                 assert!(gate.hosted());
@@ -1089,11 +1102,10 @@ mod tests {
         use super::super::sources::{FailureKind, ReplayGate, SourceAttempt};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let mut count = 0;
-            while let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(Duration::from_millis(700), listener.accept()).await
-            {
+            while let Some(mut stream) = accept_until_stopped(&listener, &mut stop).await {
                 count += 1;
                 let mut request = [0_u8; 16384];
                 assert!(stream.read(&mut request).await.unwrap() > 0);
@@ -1116,23 +1128,29 @@ mod tests {
             &http_test_context(),
             gate.clone(),
         );
-        let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
-        client.auth_manager().set_test_auth(http_test_auth());
-        let mut events = client
-            .stream_codex_http_events_for_owner_tracked(
-                &buffered_test_request(),
-                &attempt.context,
-                &Default::default(),
-            )
-            .await
-            .unwrap();
-        let error = loop {
-            if let Some(Err(error)) = events.recv().await {
-                break error;
+        let client = Arc::new(authenticated_http_test_client(format!(
+            "http://{addr}/responses"
+        )));
+        let result = watchdog(async {
+            let mut events = client
+                .stream_codex_http_events_for_owner_tracked(
+                    &buffered_test_request(),
+                    &attempt.context,
+                    &Default::default(),
+                )
+                .await?;
+            loop {
+                match events.recv().await {
+                    Some(Err(error)) => return Ok::<_, CodexError>(error),
+                    Some(Ok(_)) => {}
+                    None => panic!("event stream ended without an error"),
+                }
             }
-        };
-        let failure = attempt.failure(error);
-        let count = server.await.unwrap();
+        })
+        .await;
+        drop(stop_tx);
+        let count = join_mock(server).await;
+        let failure = attempt.failure(result.unwrap());
         assert!(failure.send == SendEvidence::OutcomeUnknown);
         if hosted {
             assert!(gate.hosted());
@@ -1174,11 +1192,7 @@ mod tests {
                 };
                 stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(300), listener.accept())
-                        .await
-                        .is_err()
-                );
+                listener
             });
             let gate = ReplayGate::new(true);
             let attempt = SourceAttempt::new(
@@ -1186,21 +1200,27 @@ mod tests {
                 &http_test_context(),
                 gate.clone(),
             );
-            let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
+            let client = Arc::new(http_test_client(format!("http://{addr}/responses")));
             client.auth_manager().set_test_auth(http_test_auth());
-            let mut events = client
-                .stream_codex_http_events_for_owner_tracked(
-                    &buffered_test_request(),
-                    &attempt.context,
-                    &Default::default(),
-                )
-                .await
-                .unwrap();
-            let error = loop {
-                if let Some(Err(error)) = events.recv().await {
-                    break error;
+            let (error, listener) = against_mock(server, async {
+                let mut events = client
+                    .stream_codex_http_events_for_owner_tracked(
+                        &buffered_test_request(),
+                        &attempt.context,
+                        &Default::default(),
+                    )
+                    .await
+                    .unwrap();
+                loop {
+                    match events.recv().await {
+                        Some(Err(error)) => break error,
+                        Some(Ok(_)) => {}
+                        None => panic!("event stream ended without an error"),
+                    }
                 }
-            };
+            })
+            .await;
+            assert_no_queued_connection(&listener);
             let failure = attempt.failure(error);
             assert!(failure.send == SendEvidence::OutcomeUnknown);
             assert!(
@@ -1215,7 +1235,6 @@ mod tests {
             if case == 2 {
                 assert!(gate.hosted());
             }
-            server.await.unwrap();
         }
     }
 
@@ -1256,7 +1275,7 @@ mod tests {
             .await;
         });
 
-        let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
+        let client = Arc::new(http_test_client(format!("http://{addr}/responses")));
         client.auth_manager().set_test_auth(http_test_auth());
         let monitor = crate::monitor::MonitorHandle::default();
         let mut ctx = http_test_context();
@@ -1267,61 +1286,55 @@ mod tests {
             crate::monitor::EndpointKind::Messages,
         );
         ctx.monitor = Some(monitor.clone());
-        let mut events = client
-            .stream_codex_http_events(&buffered_test_request(), &ctx, &Default::default())
-            .await
-            .unwrap();
+        let ((), ()) = against_mock(server, async {
+            let mut events = client
+                .stream_codex_http_events(&buffered_test_request(), &ctx, &Default::default())
+                .await
+                .unwrap();
 
-        created_rx.await.unwrap();
-        tokio::time::timeout(Duration::from_millis(200), async {
-            while monitor.snapshot().active[0]
-                .first_upstream_event_at
-                .is_none()
-            {
-                tokio::task::yield_now().await;
-            }
+            created_rx.await.unwrap();
+            until(|| {
+                monitor.snapshot().active[0]
+                    .first_upstream_event_at
+                    .is_some()
+            })
+            .await;
+            let first = monitor.snapshot().active[0].first_upstream_event_at;
+            continue_tx.send(()).unwrap();
+            let synthetic = events.recv().await.unwrap().unwrap();
+            assert_eq!(
+                synthetic.get("type").and_then(|value| value.as_str()),
+                Some("keepalive")
+            );
+            let created = events.recv().await.unwrap().unwrap();
+            assert_eq!(created["type"], "response.created");
+            let quota_event = events.recv().await.unwrap().unwrap();
+            assert_eq!(quota_event["type"], "codex.rate_limits");
+            assert_eq!(
+                monitor
+                    .snapshot()
+                    .codex_quota
+                    .unwrap()
+                    .primary
+                    .unwrap()
+                    .used_percent,
+                Some(25.0)
+            );
+            let first_upstream = events.recv().await.unwrap().unwrap();
+            assert_eq!(
+                first_upstream.get("type").and_then(|value| value.as_str()),
+                Some("response.output_text.delta")
+            );
+
+            release_tx.send(()).unwrap();
+            assert_eq!(monitor.snapshot().active[0].first_upstream_event_at, first);
+            let terminal = events.recv().await.unwrap().unwrap();
+            assert_eq!(
+                terminal.get("type").and_then(|value| value.as_str()),
+                Some("response.completed")
+            );
         })
-        .await
-        .expect("held upstream event must be recorded");
-        let first = monitor.snapshot().active[0].first_upstream_event_at;
-        continue_tx.send(()).unwrap();
-        let synthetic = events.recv().await.unwrap().unwrap();
-        assert_eq!(
-            synthetic.get("type").and_then(|value| value.as_str()),
-            Some("keepalive")
-        );
-        let created = events.recv().await.unwrap().unwrap();
-        assert_eq!(created["type"], "response.created");
-        let quota_event = events.recv().await.unwrap().unwrap();
-        assert_eq!(quota_event["type"], "codex.rate_limits");
-        assert_eq!(
-            monitor
-                .snapshot()
-                .codex_quota
-                .unwrap()
-                .primary
-                .unwrap()
-                .used_percent,
-            Some(25.0)
-        );
-        let first_upstream = tokio::time::timeout(Duration::from_millis(200), events.recv())
-            .await
-            .expect("first upstream event must arrive before the response completes")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            first_upstream.get("type").and_then(|value| value.as_str()),
-            Some("response.output_text.delta")
-        );
-
-        release_tx.send(()).unwrap();
-        assert_eq!(monitor.snapshot().active[0].first_upstream_event_at, first);
-        let terminal = events.recv().await.unwrap().unwrap();
-        assert_eq!(
-            terminal.get("type").and_then(|value| value.as_str()),
-            Some("response.completed")
-        );
-        server.await.unwrap();
+        .await;
     }
 
     #[tokio::test]
@@ -1342,7 +1355,7 @@ mod tests {
             stream.write_all(body).await.unwrap();
         });
 
-        let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
+        let client = Arc::new(http_test_client(format!("http://{addr}/responses")));
         client.auth_manager().set_test_auth(http_test_auth());
         let mut events = client
             .stream_codex_http_events(
@@ -1363,7 +1376,7 @@ mod tests {
         assert_eq!(limit.message, "weekly \"limit\" reached");
         assert_eq!(limit.resets_at, Some(1789466238));
         assert_eq!(limit.window, Some(CodexLimitWindow::SevenDay));
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -1455,7 +1468,7 @@ mod tests {
         while let Some(event) = events.recv().await {
             event.unwrap();
         }
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::continuation::abort_continuation_for_owner(&reserved);
     }
 
@@ -1519,11 +1532,7 @@ mod tests {
                     assert_eq!(payload["input"].as_array().unwrap().len(), 2);
                     send_completed_websocket_response(&mut next_ws, "resp_full").await;
                 }
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
-                        .await
-                        .is_err()
-                );
+                listener
             });
             let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
             let ctx = http_test_context();
@@ -1654,7 +1663,7 @@ mod tests {
                 }
                 super::super::continuation::abort_continuation_for_owner(&continuation);
             }
-            server.await.unwrap();
+            assert_no_queued_connection(&join_mock(server).await);
             super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
         }
     }
@@ -1666,9 +1675,10 @@ mod tests {
         let request = buffered_test_request();
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(2);
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                assert_wire_json(&read_http_request(&mut stream).await, &expected, true);
+                requests.push(read_http_request(&mut stream).await);
                 let body = b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
                 let headers = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -1677,30 +1687,37 @@ mod tests {
                 stream.write_all(headers.as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
             }
+            requests
         });
-        let mut client = http_test_client(format!("http://{addr}/responses"), 1000);
+        let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
         client.auto_ws_max_bytes = 1;
-        client.auth_manager().set_test_auth(http_test_auth());
         let client = Arc::new(client);
         let cache = CodexHttpBodyCache::new();
-        for allow_size_routing in [true, false] {
-            let mut events = client
-                .stream_codex_auto_events_for_owner(
-                    &request,
-                    &http_test_context(),
-                    &cache,
-                    None,
-                    allow_size_routing,
-                )
-                .await
-                .unwrap();
-            assert!(events.is_http());
-            while let Some(event) = events.recv().await {
-                event.unwrap();
+        let (result, requests) = against_mock(server, async {
+            for allow_size_routing in [true, false] {
+                let mut events = client
+                    .stream_codex_auto_events_for_owner(
+                        &request,
+                        &http_test_context(),
+                        &cache,
+                        None,
+                        allow_size_routing,
+                    )
+                    .await?;
+                assert!(events.is_http());
+                while let Some(event) = events.recv().await {
+                    event?;
+                }
             }
+            Ok::<(), CodexError>(())
+        })
+        .await;
+        result.unwrap();
+        assert_eq!(requests.len(), 2);
+        for wire in &requests {
+            assert_wire_json(wire, &expected, true);
         }
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1712,11 +1729,7 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 assert!(read_http_request(&mut socket).await.starts_with(b"GET "));
                 socket.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(200), listener.accept())
-                        .await
-                        .is_err()
-                );
+                listener
             });
             let client = Arc::new(authenticated_http_test_client(format!(
                 "http://{addr}/responses"
@@ -1727,31 +1740,34 @@ mod tests {
             }
             let request = buffered_test_request();
             let cache = CodexHttpBodyCache::new();
-            let error = if live {
-                match client
-                    .stream_codex_auto_events_for_owner(&request, &ctx, &cache, None, true)
-                    .await
-                {
-                    Err(error) => error,
-                    Ok(_) => panic!("fallback must stop"),
+            let (error, listener) = against_mock(server, async {
+                if live {
+                    match client
+                        .stream_codex_auto_events_for_owner(&request, &ctx, &cache, None, true)
+                        .await
+                    {
+                        Err(error) => error,
+                        Ok(_) => panic!("fallback must stop"),
+                    }
+                } else {
+                    match client
+                        .post_codex_with_transport(
+                            &request,
+                            &ctx,
+                            None,
+                            crate::config::CodexTransport::Auto,
+                            &cache,
+                        )
+                        .await
+                    {
+                        Err(error) => error,
+                        Ok(_) => panic!("fallback must stop"),
+                    }
                 }
-            } else {
-                match client
-                    .post_codex_with_transport(
-                        &request,
-                        &ctx,
-                        None,
-                        crate::config::CodexTransport::Auto,
-                        &cache,
-                    )
-                    .await
-                {
-                    Err(error) => error,
-                    Ok(_) => panic!("fallback must stop"),
-                }
-            };
+            })
+            .await;
             assert!(error.is_recovery_exhausted());
-            server.await.unwrap();
+            assert_no_queued_connection(&listener);
         }
     }
 
@@ -1766,11 +1782,7 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let _ = read_http_request(&mut socket).await;
                 socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
-                        .await
-                        .unwrap()
-                        .unwrap();
+                let (mut socket, _) = listener.accept().await.unwrap();
                 let request = read_http_request(&mut socket).await;
                 assert!(request.starts_with(b"POST "));
                 let body = b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
@@ -1816,7 +1828,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(response.status, 200);
             }
-            server.await.unwrap();
+            join_mock(server).await;
             assert_eq!(
                 super::super::websocket::codex_connection_counters().http_fallbacks,
                 before + 1
@@ -1842,30 +1854,49 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(1200), listener.accept())
-                    .await
-                    .is_err()
-            );
+            listener
         });
         let client = Arc::new(authenticated_http_test_client(format!(
             "http://{addr}/responses"
         )));
         let request = buffered_test_request();
         let cache = CodexHttpBodyCache::new();
-        let mut first = client
-            .stream_codex_auto_events_for_owner(&request, &http_test_context(), &cache, None, true)
-            .await
-            .unwrap();
-        while let Some(event) = first.recv().await {
-            event.unwrap();
-        }
-        let mut retry = client
-            .stream_codex_auto_events_for_owner(&request, &http_test_context(), &cache, None, false)
-            .await
-            .unwrap();
-        assert!(retry.recv().await.unwrap().is_err());
-        server.await.unwrap();
+        let (error, listener) = against_mock(server, async {
+            let mut first = client
+                .stream_codex_auto_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    &cache,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+            while let Some(event) = first.recv().await {
+                event.unwrap();
+            }
+            let mut retry = client
+                .stream_codex_auto_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    &cache,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap();
+            let error = match retry.recv().await {
+                Some(Err(error)) => error,
+                Some(Ok(_)) => panic!("a sent WebSocket request must not fall back to HTTP"),
+                None => panic!("the retry ended without the handshake error"),
+            };
+            assert!(retry.recv().await.is_none());
+            error
+        })
+        .await;
+        assert_no_queued_connection(&listener);
+        assert_eq!(error.status, 400);
+        assert!(error.origin == CodexErrorOrigin::WebSocketHandshake);
     }
 
     #[tokio::test]
@@ -1875,9 +1906,10 @@ mod tests {
         let request = buffered_test_request();
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                assert_wire_json(&read_http_request(&mut stream).await, &expected, true);
+                requests.push(read_http_request(&mut stream).await);
                 let (body, headers) = if attempt == 0 {
                     (
                         br#"data: {"type":"response.failed","status_code":503,"error":{"message":"server error","retry_after":"0"}}
@@ -1900,22 +1932,28 @@ mod tests {
                 stream.write_all(head.as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
             }
+            requests
         });
 
-        let mut client = http_test_client(format!("http://{addr}/responses"), 1_000);
+        let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
         let client = Arc::new(client);
-        client.auth_manager().set_test_auth(http_test_auth());
-        let mut events = client
-            .stream_codex_http_events(&request, &http_test_context(), &Default::default())
-            .await
-            .unwrap();
-        let _ = events.recv().await.unwrap().unwrap();
-        let error = events.recv().await.unwrap().unwrap_err();
+        let (result, requests) = against_mock(server, async {
+            let mut events = client
+                .stream_codex_http_events(&request, &http_test_context(), &Default::default())
+                .await?;
+            events.recv().await.unwrap()?;
+            Ok::<_, CodexError>(events.recv().await.unwrap())
+        })
+        .await;
+        let error = result.unwrap().unwrap_err();
+        assert_eq!(requests.len(), 2);
+        for wire in &requests {
+            assert_wire_json(wire, &expected, true);
+        }
         let limit = error.usage_limit.expect("usage limit");
         assert_eq!(limit.resets_at, Some(1789466238));
         assert_eq!(limit.window, Some(CodexLimitWindow::SevenDay));
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1964,7 +2002,7 @@ mod tests {
         let terminal = events.recv().await.unwrap().unwrap();
         assert_eq!(terminal["type"], "response.completed");
         assert!(events.recv().await.is_none());
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2047,39 +2085,55 @@ mod tests {
         assert_eq!(sends.get(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn http_stream_does_not_resend_after_a_header_timeout() {
+        let clock = hold_paused_clock();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (received_tx, received) = tokio::sync::oneshot::channel::<()>();
+        let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let mut attempts = 0_u32;
             let mut held = Vec::new();
-            while let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(Duration::from_millis(400), listener.accept()).await
-            {
-                let mut request = [0_u8; 16 * 1024];
-                assert!(stream.read(&mut request).await.unwrap() > 0);
+            let mut received_tx = Some(received_tx);
+            while let Some(mut stream) = accept_until_stopped(&listener, &mut stop).await {
+                read_http_request(&mut stream).await;
                 attempts += 1;
                 held.push(stream);
+                if let Some(received_tx) = received_tx.take() {
+                    let _ = received_tx.send(());
+                }
             }
             attempts
         });
 
-        let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
-        client.auth_manager().set_test_auth(http_test_auth());
-        let started_at = Instant::now();
-        let error = match client
-            .stream_codex_http_events(
-                &buffered_test_request(),
-                &http_test_context(),
-                &Default::default(),
-            )
-            .await
-        {
+        let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
+        client.header_timeout_ms = 100;
+        let client = Arc::new(client);
+        let request = buffered_test_request();
+        let ctx = http_test_context();
+        let cache = CodexHttpBodyCache::new();
+        let started_at = tokio::time::Instant::now();
+        let release_clock_after_send = async {
+            let _ = received.await;
+            drop(clock);
+            std::future::pending::<()>().await;
+        };
+        let result = watchdog(async {
+            tokio::select! {
+                biased;
+                result = client.stream_codex_http_events(&request, &ctx, &cache) => result,
+                () = release_clock_after_send => unreachable!(),
+            }
+        })
+        .await;
+        let elapsed = started_at.elapsed();
+        drop(stop_tx);
+        let attempts = join_mock(server).await;
+        let error = match result {
             Ok(_) => panic!("a silent upstream must fail the request"),
             Err(error) => error,
         };
-        let elapsed = started_at.elapsed();
 
         assert_eq!(error.status, 0);
         assert!(
@@ -2098,24 +2152,18 @@ mod tests {
             elapsed < Duration::from_millis(crate::retry::RETRY_INITIAL_DELAY_MS),
             "the header timeout must fail before the first retry backoff, took {elapsed:?}"
         );
-        assert_eq!(
-            server.await.unwrap(),
-            1,
-            "a header timeout must not re-send the request"
-        );
+        assert_eq!(attempts, 1, "a header timeout must not re-send the request");
     }
 
     #[tokio::test]
     async fn http_stream_bounds_initial_status_retries() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let mut attempts = 0_u32;
-            while let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(Duration::from_millis(100), listener.accept()).await
-            {
-                let mut request = [0_u8; 16 * 1024];
-                assert!(stream.read(&mut request).await.unwrap() > 0);
+            while let Some(mut stream) = accept_until_stopped(&listener, &mut stop).await {
+                read_http_request(&mut stream).await;
                 attempts += 1;
                 stream
                     .write_all(
@@ -2127,24 +2175,25 @@ mod tests {
             attempts
         });
 
-        let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
-        client.auth_manager().set_test_auth(http_test_auth());
-        let error = match client
-            .stream_codex_http_events(
-                &buffered_test_request(),
-                &http_test_context(),
-                &Default::default(),
-            )
-            .await
-        {
+        let client = Arc::new(authenticated_http_test_client(format!(
+            "http://{addr}/responses"
+        )));
+        let result = watchdog(client.stream_codex_http_events(
+            &buffered_test_request(),
+            &http_test_context(),
+            &Default::default(),
+        ))
+        .await;
+        drop(stop_tx);
+        let attempts = join_mock(server).await;
+        let error = match result {
             Ok(_) => panic!("retryable status must exhaust with an error"),
             Err(error) => error,
         };
 
         assert_eq!(error.status, 503);
         assert_eq!(
-            server.await.unwrap(),
-            MAX_BUFFERED_TRANSPORT_ATTEMPTS,
+            attempts, MAX_BUFFERED_TRANSPORT_ATTEMPTS,
             "initial status failures must share the HTTP stream retry budget"
         );
     }

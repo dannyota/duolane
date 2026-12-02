@@ -474,6 +474,7 @@ pub(super) async fn connect_with_timeout(
 
 #[cfg(test)]
 mod tests {
+    use crate::providers::codex::client_test_support::join_mock;
     use std::sync::atomic::AtomicUsize;
 
     use super::super::websocket_test_support::*;
@@ -965,7 +966,7 @@ mod tests {
         let response = super::super::error_response::map_codex_error_to_response(&error);
         assert_eq!(response.status(), 403);
         assert!(!response.headers().contains_key("x-should-retry"));
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -1028,7 +1029,7 @@ mod tests {
             error.detail.as_deref(),
             Some(WEBSOCKET_PROXY_TUNNEL_REJECTED_DETAIL)
         );
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1216,12 +1217,16 @@ mod tests {
         assert_eq!(err.retry_after.as_deref(), Some("3"));
         assert_eq!(err.origin, CodexErrorOrigin::WebSocketHandshake);
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tracked_direct_quota_headers_survive_body_timeout_and_supply_reset() {
+        use super::super::client_test_support::{against_mock, hold_paused_clock, until};
         use super::super::sources::ReplayGate;
+        let _clock = hold_paused_clock();
+        let connect_timeout = Duration::from_millis(200);
         for complete in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
+            let (release_tx, release) = tokio::sync::oneshot::channel::<()>();
             let peer = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 2048];
@@ -1234,21 +1239,65 @@ mod tests {
                 socket.write_all(headers.as_bytes()).await.unwrap();
                 if complete {
                     socket.write_all(body).await.unwrap();
-                } else {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
                 }
+                let _ = release.await;
             });
             let budget = super::super::recovery::RecoveryBudget::with_gate(ReplayGate::new(false));
             budget.enable_typed_websocket();
-            let result = connect_with_timeout(
-                "",
-                &test_websocket_client(),
-                &WebSocketProxyConfig::direct(),
-                &format!("ws://{addr}/responses"),
-                &HeaderMap::new(),
-                200,
-                &budget,
-            )
+            let gate = WebSocketConnectGate::new(Duration::ZERO);
+            let client = test_websocket_client();
+            let proxy = WebSocketProxyConfig::direct();
+            let url = format!("ws://{addr}/responses");
+            let headers = HeaderMap::new();
+            let latch_slot = std::sync::Mutex::new(None::<Arc<OriginQuotaHeaders>>);
+            let latched = || {
+                latch_slot
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|latch| latch.read().is_some())
+            };
+            let (result, ()) = against_mock(peer, async {
+                let connect = connect_with_policy(
+                    "",
+                    &gate,
+                    connect_timeout,
+                    WEBSOCKET_CONNECT_FORBIDDEN_COOLDOWN,
+                    || async {},
+                    |seen, headers_latch| {
+                        *latch_slot.lock().unwrap() = Some(headers_latch.clone());
+                        connect_once_inner(
+                            &client,
+                            &proxy,
+                            &url,
+                            &headers,
+                            &gate,
+                            WEBSOCKET_CONNECT_FORBIDDEN_COOLDOWN,
+                            seen,
+                            true,
+                            headers_latch,
+                        )
+                    },
+                    &budget,
+                );
+                tokio::pin!(connect);
+                if complete {
+                    let result = (&mut connect).await;
+                    assert!(latched());
+                    drop(release_tx);
+                    return result;
+                }
+                tokio::select! {
+                    biased;
+                    _ = &mut connect => panic!("the request finished before its connect deadline"),
+                    () = until(latched) => {}
+                }
+                assert!(futures_util::poll!(&mut connect).is_pending());
+                tokio::time::advance(connect_timeout).await;
+                let result = connect.await;
+                drop(release_tx);
+                result
+            })
             .await;
             let error = match result {
                 Ok(_) => panic!("expected failure"),
@@ -1264,9 +1313,9 @@ mod tests {
             } else {
                 assert!(error.usage_limit.is_none());
             }
-            peer.await.unwrap();
         }
     }
+
     #[tokio::test]
     async fn tracked_origin_504_is_distinct_from_invalid_url() {
         use super::super::sources::ReplayGate;
@@ -1314,6 +1363,6 @@ mod tests {
             Err(error) => error,
         };
         assert_ne!(error.origin, CodexErrorOrigin::WebSocketTransient);
-        peer.await.unwrap();
+        join_mock(peer).await;
     }
 }

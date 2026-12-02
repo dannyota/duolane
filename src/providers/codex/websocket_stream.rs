@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 #[cfg(test)]
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 #[cfg(test)]
 use tokio::io::ReadBuf;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 #[cfg(test)]
@@ -674,6 +675,7 @@ pub(super) fn summarize_json_request_size(
 
 #[cfg(test)]
 mod tests {
+    use crate::providers::codex::client_test_support::{join_mock, watchdog};
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
@@ -1379,7 +1381,7 @@ mod tests {
                     FailureKind::Final
                 }
             );
-            peer.await.unwrap();
+            join_mock(peer).await;
         }
     }
 
@@ -1428,7 +1430,7 @@ mod tests {
             WebSocketRead::Frame(Some(Ok(Message::Text(text))))
                 if text.contains("response.created")
         ));
-        server_task.await.unwrap();
+        join_mock(server_task).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1459,7 +1461,7 @@ mod tests {
         assert!(error.message.contains("keepalive error"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn keepalive_pongs_do_not_extend_response_start_timeout() {
         let (client_io, server_io) = tokio::io::duplex(1024);
         let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
@@ -1477,7 +1479,8 @@ mod tests {
             }
         });
 
-        let error = match collect_ws_events_with_keepalive_interval(
+        let started = Instant::now();
+        let result = watchdog(collect_ws_events_with_keepalive_interval(
             &mut client,
             50,
             None,
@@ -1487,9 +1490,10 @@ mod tests {
             &Default::default(),
             false,
             None,
-        )
-        .await
-        {
+        ))
+        .await;
+        let elapsed = started.elapsed();
+        let error = match result {
             Ok(_) => panic!("expected response start timeout"),
             Err(error) => error,
         };
@@ -1498,7 +1502,9 @@ mod tests {
             error.detail.as_deref(),
             Some(WEBSOCKET_RESPONSE_START_TIMEOUT_DETAIL)
         );
-        assert!(ping_count.load(Ordering::SeqCst) >= 2);
-        server_task.abort();
+        assert_eq!(elapsed, Duration::from_millis(50));
+        assert_eq!(ping_count.load(Ordering::SeqCst), 4);
+        drop(client);
+        join_mock(server_task).await;
     }
 }

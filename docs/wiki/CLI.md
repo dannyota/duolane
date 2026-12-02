@@ -15,6 +15,7 @@
 | `duolane accounts switch [name]` | Select another profile and resume the latest session under it         |
 | `duolane agents setup`           | Install the Codex-family Claude Code subagents                        |
 | `duolane agents remove`          | Remove only the unchanged agents installed by setup                   |
+| `duolane agy serve`              | Run the Antigravity bridge for every project                          |
 | `duolane intercept setup`        | Opt in to persistent intercept settings                               |
 | `duolane intercept cleanup`      | Remove the settings and files setup installed                         |
 | `duolane intercept renew`        | Replace the intercept certificate while the proxy is stopped          |
@@ -51,11 +52,14 @@ is marked `Stale` after 15 minutes.
 
 In the local Unix monitor, the Claude profiles form a table with the columns of
 `duolane accounts list`: account email, plan, both limit windows, the time left
-on the login, status, and the age of the usage, which reads `stale` after 15
-minutes. A login under 3 days is yellow. `●` marks the profile saved for the
-next launch and `★` the available profile with the most room; duolane never
-switches on its own. The bottom border of the pane gives the total over all
-accounts.
+on the login, status, and the age of the usage. The local monitor asks Anthropic
+and OpenAI for the current usage when Usage opens, on `r`, and every 5 minutes
+while it is open, without spending tokens; a row shows `refreshing` meanwhile. A
+value older than 15 minutes or past its reset reads `stale` and shows no number.
+A login under 3 days is yellow. `●` marks the profile saved for the next launch
+and `★` the available profile with the most room; duolane never switches on its
+own. The bottom border of the pane gives the total over the accounts with fresh
+usage.
 
 Select a Claude profile with the arrow keys or a click, then press Enter to
 review and confirm the next-launch choice. Press `r` to reload the profile list,
@@ -96,6 +100,121 @@ to the agent definition.
 
 See [Connections](Connections.md) for launcher setup and
 [Configuration](Configuration.md) for provider settings.
+
+## Antigravity collaboration
+
+Install [Antigravity CLI](https://antigravity.google/docs/cli/acp/) on macOS or
+Linux and sign in with `agy acp --login`. Run one bridge, from any directory. It
+needs no proxy and no port, and it serves every project:
+
+```bash
+duolane agy serve
+```
+
+Install the `duolane` Claude Code plugin once, then open Claude Code in any
+project. The plugin needs duolane 0.15.0 or later, for this command and for the
+running bridge: after upgrading, restart `duolane agy serve`. In Claude Code,
+install for you (user scope) so every project has it:
+
+```text
+/plugin marketplace add dannyota/duolane
+/plugin install duolane@duolane
+```
+
+The plugin adds the `agy` MCP tools, the `agy-review` skill
+(`/duolane:agy-review`), and the `agy-reviewer` subagent, which runs a review in
+Antigravity and returns a short summary. If you registered `agy` by hand before,
+find its scope with `claude mcp get agy` in the same profile, remove it from
+that scope, for example `claude mcp remove agy --scope user`, and start a new
+session; `/mcp` then lists `plugin:duolane:agy`. A named Claude profile has its
+own plugins, so install the plugin once per profile. Without the plugin,
+register the server by hand with
+`claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
+
+Each Claude Code session works with the Antigravity sessions of the directory it
+was launched in, and the server tells its agents which project that is. Sessions
+and tasks of other projects stay out of reach. Every `duolane agy` command works
+the same way from the current directory; pass `--workspace PATH` to name another
+directory. The directory must match exactly; a subdirectory is its own project.
+The bridge is separate from `duolane serve`; run either one without the other.
+
+Use `duolane agy list` to find a session whose workspace matches the bridge. Use
+`duolane agy create` to start a new session. To reopen a saved session, use
+`duolane agy resume SESSION_ID` or `duolane agy load SESSION_ID` to ask
+Antigravity to replay its history. Close any terminal or IDE using that
+Antigravity session first. ACP does not attach to the running interface.
+
+```bash
+duolane agy send SESSION_ID --wait
+```
+
+The CLI reads the message from standard input. Without `--wait`, `send` returns
+a task ID immediately. `duolane agy status TASK_ID` retrieves updates and the
+stop reason, and once the task finishes, its `result`: the agent's whole reply,
+up to 64 KiB. Pass `--cursor` to fetch updates from the previous `next_cursor`,
+and `--wait-secs N` to wait up to 60 seconds for the next update instead of
+asking again. `duolane agy cancel TASK_ID` requests cancellation. Use
+`send --model MODEL_ID` to select a model that `create` or `resume` shows in
+`model_options`. Pass the option on each turn where you want that model. Without
+it, Antigravity chooses which model to use when it opens the session.
+
+In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
+`agy_send_message` with the exact Antigravity session ID. Its optional `model`
+field takes an exact ID from `model_options`. Get the options from
+`agy_create_session` for a new session or `agy_get_session` for a saved one.
+Continue other work while the task runs. `agy_get_status` returns updates and a
+cursor for the next read; pass `wait_secs` to wait for progress, and read
+`result` when the task finishes. `agy_cancel` takes the task ID returned by
+`agy_send_message`. `agy_send_review`, and `duolane agy send --review-turn` in a
+terminal, send a review turn: Antigravity cannot change files or run commands
+through a permission request in that turn, but it is not a sandbox, and actions
+your Antigravity settings allow without asking still run. Switching Claude Code
+models keeps the same tools and Antigravity session ID.
+
+### Working with Antigravity from Claude Code
+
+Ask in plain words; the agent picks the tools. Some requests that work well:
+
+- Review: "Ask Antigravity with gemini-4-carbon to review docs/design for gaps.
+  Tell it not to change any file." The agent creates a session, sends the
+  request, and waits on `agy_get_status` until `result` arrives.
+- Parallel work: "Start two Antigravity tasks, one to write tests for
+  src/parser.rs and one to update the README, and report when both finish." Each
+  task needs its own session, because a session runs one task at a time.
+- A second opinion with another model: "Send the same question to
+  claude-sonnet-5-5 in a new Antigravity session and compare the answers."
+- Continuing earlier work: "List the Antigravity sessions of this project and
+  continue the one about the checkout form." Titles come from each session's
+  first message, so a clear first message makes the session easy to find later.
+
+Pass the same model on every turn that needs it; a turn without one uses the
+model Antigravity picks when it opens the session. To work on another directory,
+open Claude Code there, or use `duolane agy` with `--workspace PATH` from a
+terminal.
+
+By default the bridge does not ask before Antigravity acts: Antigravity runs
+shell commands and edits files in a project without a permission request.
+Requests to leave Antigravity's terminal sandbox are always rejected. Run the
+bridge only for projects and content you trust, because text in a repository, a
+web page, or a tool result can steer those actions. Start it with
+`duolane agy serve --review` to review each permission request that Antigravity
+sends on the bridge's screen instead: type the four-character code it shows and
+press `Enter` to allow once, or `Esc` to reject. In that mode unreviewed
+requests are denied, and a bridge without a terminal denies every request. The
+bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
+stop the bridge. If tasks are running it asks for `y` first, then cancels them.
+Antigravity applies its own permission rules, sandbox availability, and
+[plan limits](https://antigravity.google/docs/plans/).
+[Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
+available on Google AI Ultra, eligible Google AI Pro plans and trials, and
+Gemini Enterprise. Model availability, rate limits, and overage credits follow
+the Antigravity account and CLI settings. The bridge reuses Antigravity's cached
+login and passes Google ADC settings for configured enterprise accounts. API
+keys in the parent environment are excluded. Google documents ACP for editors
+and [limits third-party service access](https://antigravity.google/terms/). Use
+DuoLane only where your account terms permit this integration. Enterprise
+accounts follow their administrator's terms. Windows does not include the
+bridge.
 
 ## Codex API key
 

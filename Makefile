@@ -1,4 +1,4 @@
-.PHONY: help check fmt lint test script-tests deny lengths comments pins docs crate-age tools-outdated hooks-install
+.PHONY: help check fmt lint test script-tests deny lengths comments pins docs plugin crate-age tools-outdated hooks-install
 
 SHELL := bash
 .SHELLFLAGS := -Eeuo pipefail -c
@@ -12,7 +12,11 @@ BIN := node_modules/.bin
 help: ## Show the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-z-]+):.*## /\1\t/'
 
-check: lengths comments pins docs fmt lint test script-tests ## Run every check that works offline
+check: lengths comments pins docs plugin fmt lint test script-tests ## Run every check that works offline
+
+plugin: ## Test and check the plugin contract
+	python3 -I scripts/test/check-plugin-test.py
+	python3 -I scripts/check-plugin.py
 
 script-tests:
 	python3 -I scripts/test/check-tested-tree-test.py
@@ -29,9 +33,9 @@ test: ## Run tests with nextest and an empty home under target/
 	mkdir -p "$(TEST_HOME)"
 	env -u CODEX_HOME CARGO_HOME="$(REAL_CARGO_HOME)" RUSTUP_HOME="$(REAL_RUSTUP_HOME)" \
 		HOME="$(TEST_HOME)" XDG_CONFIG_HOME="$(TEST_HOME)" XDG_STATE_HOME="$(TEST_HOME)" XDG_DATA_HOME="$(TEST_HOME)" \
-		bash -c 'if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked; \
-		else echo "cargo-nextest is missing, so tests run single-threaded and slowly; install it with: cargo install --locked cargo-nextest" >&2; \
-		cargo test --locked -- --test-threads=1; fi'
+		bash -c 'if ! cargo nextest --version >/dev/null 2>&1; then \
+		echo "cargo-nextest is required to run tests; install it with: cargo install --locked cargo-nextest" >&2; exit 1; fi; \
+		cargo nextest run --locked'
 	@if [[ -n "$$(ls -A "$(TEST_HOME)")" ]]; then echo "tests wrote under $(TEST_HOME):" >&2; find "$(TEST_HOME)" >&2; exit 1; fi
 
 deny: ## Check advisories, licenses, bans, and sources

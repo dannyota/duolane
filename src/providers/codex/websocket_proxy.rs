@@ -426,6 +426,7 @@ pub(super) fn websocket_destination(url: &str) -> Result<(String, String), Codex
 mod tests {
     use super::super::websocket_test_support::*;
     use super::*;
+    use crate::providers::codex::client_test_support::join_mock;
 
     #[tokio::test]
     async fn explicit_proxy_connect_403_has_private_tunnel_provenance() {
@@ -475,7 +476,7 @@ mod tests {
             }
             ConnectAttemptError::Origin(_) => panic!("proxy rejection was classified as origin"),
         }
-        proxy.await.unwrap();
+        join_mock(proxy).await;
     }
 
     #[test]
@@ -567,7 +568,7 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("proxy-authorization: basic ")
         );
-        proxy.await.unwrap();
+        join_mock(proxy).await;
     }
 
     #[tokio::test]
@@ -597,7 +598,7 @@ mod tests {
         let mut prefix = [0_u8; 8];
         stream.read_exact(&mut prefix).await.unwrap();
         assert_eq!(&prefix, b"prefixed");
-        proxy_task.await.unwrap();
+        join_mock(proxy_task).await;
     }
 
     #[tokio::test]
@@ -724,6 +725,6 @@ mod tests {
                 .unwrap_or_default()
                 .contains("secret")
         );
-        proxy.await.unwrap();
+        join_mock(proxy).await;
     }
 }

@@ -377,6 +377,7 @@ pub fn validate_image_base_url(raw: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::codex::client_test_support::join_mock;
     use serde_json::Value;
 
     #[tokio::test]
@@ -451,7 +452,7 @@ mod tests {
                 },
             )
             .await;
-        server.await.unwrap();
+        join_mock(server).await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     }
 
@@ -511,7 +512,7 @@ mod tests {
                 },
             )
             .await;
-        server.await.unwrap();
+        join_mock(server).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[http::header::CACHE_CONTROL], "no-store");

@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -57,9 +58,27 @@ impl<S: AuthStorage<StoredAuth>> CodexTokenStore<S> {
     }
 }
 
+pub(crate) trait LockClock: Send + Sync {
+    fn now(&self) -> Duration;
+    fn sleep(&self, period: Duration);
+}
+
+struct SystemLockClock(Instant);
+
+impl LockClock for SystemLockClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn sleep(&self, period: Duration) {
+        std::thread::sleep(period);
+    }
+}
+
 pub struct CodexCliAuthStore {
     path: PathBuf,
     lock_timeout: Duration,
+    lock_clock: Arc<dyn LockClock>,
 }
 
 impl CodexCliAuthStore {
@@ -67,12 +86,19 @@ impl CodexCliAuthStore {
         Self {
             path,
             lock_timeout: REFRESH_LOCK_TIMEOUT,
+            lock_clock: Arc::new(SystemLockClock(Instant::now())),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_lock_timeout(mut self, lock_timeout: Duration) -> Self {
         self.lock_timeout = lock_timeout;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_lock_clock(mut self, lock_clock: Arc<dyn LockClock>) -> Self {
+        self.lock_clock = lock_clock;
         self
     }
 
@@ -203,15 +229,15 @@ impl AuthStorage<StoredAuth> for CodexCliAuthStore {
                 ));
             }
         };
-        let deadline = Instant::now() + self.lock_timeout;
+        let deadline = self.lock_clock.now() + self.lock_timeout;
         loop {
             match file.try_lock() {
                 Ok(()) => {
                     remove_stale_temp_files(&path);
                     return Ok(Some(file));
                 }
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(REFRESH_LOCK_POLL);
+                Err(TryLockError::WouldBlock) if self.lock_clock.now() < deadline => {
+                    self.lock_clock.sleep(REFRESH_LOCK_POLL);
                 }
                 Err(TryLockError::WouldBlock) => {
                     anyhow::bail!(

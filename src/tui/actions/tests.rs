@@ -132,7 +132,10 @@ fn capture_rejects_excess_output_from_exited_child() {
 fn stopping_runner_stops_and_reaps_child() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pid");
-    let script = format!("printf '%s' $$ > '{}'; exec sleep 30", path.display());
+    let script = format!(
+        "printf '%s' $$ > '{0}.tmp' && /bin/mv '{0}.tmp' '{0}' && exec sleep 30",
+        path.display()
+    );
     let mut runner = Runner::default();
     assert!(runner.start("sleep".into(), move |cancel| capture(
         Path::new("/bin/sh"),

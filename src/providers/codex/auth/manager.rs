@@ -19,6 +19,21 @@ pub enum AuthFailure {
     Other,
 }
 
+#[derive(Debug)]
+struct MissingAuth;
+
+impl std::fmt::Display for MissingAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json")
+    }
+}
+
+impl std::error::Error for MissingAuth {}
+
+pub(crate) fn is_missing_auth(error: &anyhow::Error) -> bool {
+    error.is::<MissingAuth>()
+}
+
 struct AuthFailureContext {
     kind: AuthFailure,
     message: String,
@@ -142,11 +157,10 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
     }
 
     pub async fn get_auth(&self) -> Result<StoredAuth, anyhow::Error> {
-        let stored = self.load_auth().await?.ok_or_else(|| {
-            anyhow::anyhow!(
-                "No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json"
-            )
-        })?;
+        let stored = self
+            .load_auth()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!(MissingAuth))?;
 
         if stored.expires > now_ms() + REFRESH_MARGIN_MS {
             return Ok(stored);
@@ -377,14 +391,26 @@ async fn read_refresh_body(mut resp: reqwest::Response) -> Result<Vec<u8>, anyho
 
 #[cfg(test)]
 mod tests {
-    use super::super::token_store::CodexCliAuthStore;
+    use super::super::token_store::{CodexCliAuthStore, LockClock};
     use super::*;
     use crate::auth::InMemoryAuthStore;
-    use std::io::{Read, Write};
+    use crate::providers::codex::client_test_support::{against_mock, read_http_request, watchdog};
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
+    use tokio::io::AsyncWriteExt;
+
+    async fn token_endpoint() -> (tokio::net::TcpListener, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    async fn accept_refresh(listener: tokio::net::TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut stream).await;
+        (stream, request)
+    }
 
     fn test_store() -> CodexTokenStore<InMemoryAuthStore<StoredAuth>> {
         CodexTokenStore::new(InMemoryAuthStore::new())
@@ -542,31 +568,29 @@ mod tests {
     #[tokio::test]
     async fn transient_status_keeps_classification_when_reread_fails() {
         for status in [408, 429, 400] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let server = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                assert!(stream.read(&mut request).unwrap() > 0);
-                write!(
-                    stream,
+            let (listener, url) = token_endpoint().await;
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = accept_refresh(listener).await;
+                let head = format!(
                     "HTTP/1.1 {status} Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                )
-                .unwrap();
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
             });
-            let result = exchange_refresh_token(
-                crate::tls::client_builder().build().unwrap(),
-                format!("http://{addr}/oauth/token"),
-                Arc::new(CodexTokenStore::new(FailingReadStore)),
-                StoredAuth {
-                    access: "toy-access".into(),
-                    refresh: "toy-refresh".into(),
-                    expires: 0,
-                    account_id: None,
-                },
+            let (result, ()) = against_mock(
+                server,
+                exchange_refresh_token(
+                    crate::tls::client_builder().build().unwrap(),
+                    url,
+                    Arc::new(CodexTokenStore::new(FailingReadStore)),
+                    StoredAuth {
+                        access: "toy-access".into(),
+                        refresh: "toy-refresh".into(),
+                        expires: 0,
+                        account_id: None,
+                    },
+                ),
             )
             .await;
-            server.join().unwrap();
             let Err(error) = result else {
                 panic!("expected refresh failure")
             };
@@ -583,18 +607,14 @@ mod tests {
     #[tokio::test]
     async fn refresh_failures_are_classified_at_the_origin() {
         for status in [Some(400), Some(401), Some(408), Some(429), Some(500), None] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let server = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                assert!(stream.read(&mut request).unwrap() > 0);
+            let (listener, url) = token_endpoint().await;
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = accept_refresh(listener).await;
                 if let Some(status) = status {
-                    write!(
-                        stream,
+                    let head = format!(
                         "HTTP/1.1 {status} Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                    )
-                    .unwrap();
+                    );
+                    stream.write_all(head.as_bytes()).await.unwrap();
                 }
             });
             let store = test_store();
@@ -606,12 +626,8 @@ mod tests {
                     account_id: None,
                 })
                 .unwrap();
-            let manager = CodexAuthManager::new_with_token_endpoint(
-                store,
-                format!("http://{addr}/oauth/token"),
-            );
-            let result = manager.get_auth().await;
-            server.join().unwrap();
+            let manager = CodexAuthManager::new_with_token_endpoint(store, url);
+            let (result, ()) = against_mock(server, manager.get_auth()).await;
             let Err(error) = result else {
                 panic!("expected refresh failure");
             };
@@ -673,16 +689,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_expired_auth_refreshes_once() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let (listener, url) = token_endpoint().await;
         let refreshes = Arc::new(AtomicUsize::new(0));
         let server_refreshes = refreshes.clone();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0u8; 4096];
-            let read = stream.read(&mut request).unwrap();
-            assert!(read > 0);
-            assert!(String::from_utf8_lossy(&request[..read]).contains("refresh_token=stale"));
+        let server = tokio::spawn(async move {
+            let (mut stream, request) = accept_refresh(listener).await;
+            assert!(String::from_utf8_lossy(&request).contains("refresh_token=stale"));
             server_refreshes.fetch_add(1, Ordering::SeqCst);
 
             let body = br#"{"access_token":"rotated","refresh_token":"rotated-refresh","expires_in":3600}"#;
@@ -690,8 +702,8 @@ mod tests {
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
             );
-            stream.write_all(response.as_bytes()).unwrap();
-            stream.write_all(body).unwrap();
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
         });
 
         let store = test_store();
@@ -703,13 +715,12 @@ mod tests {
                 account_id: Some("acct_1".into()),
             })
             .unwrap();
-        let manager = Arc::new(CodexAuthManager::new_with_token_endpoint(
-            store,
-            format!("http://{addr}/oauth/token"),
-        ));
-        let (first, second) = tokio::join!(manager.get_auth(), manager.get_auth());
+        let manager = Arc::new(CodexAuthManager::new_with_token_endpoint(store, url));
+        let ((first, second), ()) = against_mock(server, async {
+            tokio::join!(manager.get_auth(), manager.get_auth())
+        })
+        .await;
         let results = [first.unwrap(), second.unwrap()];
-        server.join().unwrap();
 
         assert_eq!(refreshes.load(Ordering::SeqCst), 1);
         assert!(results.iter().all(|auth| auth.access == "rotated"));
@@ -740,14 +751,11 @@ mod tests {
     #[tokio::test]
     async fn rejected_refresh_uses_changed_tokens_and_otherwise_errors_without_clearing() {
         for codex_cli_rotated in [true, false] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
+            let (listener, url) = token_endpoint().await;
             let backing = InMemoryAuthStore::new();
             let server_backing = backing.clone();
-            let server = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                assert!(stream.read(&mut request).unwrap() > 0);
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = accept_refresh(listener).await;
                 if codex_cli_rotated {
                     server_backing
                         .save(StoredAuth {
@@ -763,8 +771,8 @@ mod tests {
                     "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
-                stream.write_all(response.as_bytes()).unwrap();
-                stream.write_all(body).unwrap();
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.write_all(body).await.unwrap();
             });
 
             let rejected = StoredAuth {
@@ -775,13 +783,9 @@ mod tests {
             };
             let store = CodexTokenStore::new(backing);
             store.save_auth(rejected.clone()).unwrap();
-            let manager = CodexAuthManager::new_with_token_endpoint(
-                store,
-                format!("http://{addr}/oauth/token"),
-            );
+            let manager = CodexAuthManager::new_with_token_endpoint(store, url);
 
-            let result = manager.get_auth().await;
-            server.join().unwrap();
+            let (result, ()) = against_mock(server, manager.get_auth()).await;
             if codex_cli_rotated {
                 let auth = result.unwrap();
                 assert_eq!(auth.access, "same-access");
@@ -798,8 +802,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_keeps_a_login_the_codex_cli_rotated_during_the_exchange() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let (listener, url) = token_endpoint().await;
         let backing = InMemoryAuthStore::new();
         let server_backing = backing.clone();
         let rotated_by_cli = StoredAuth {
@@ -809,18 +812,16 @@ mod tests {
             account_id: Some("acct_1".into()),
         };
         let server_rotated = rotated_by_cli.clone();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0u8; 4096];
-            assert!(stream.read(&mut request).unwrap() > 0);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = accept_refresh(listener).await;
             server_backing.save(server_rotated).unwrap();
             let body = br#"{"access_token":"duolane-access","refresh_token":"duolane-refresh","expires_in":3600}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
             );
-            stream.write_all(response.as_bytes()).unwrap();
-            stream.write_all(body).unwrap();
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
         });
 
         let store = CodexTokenStore::new(backing);
@@ -832,17 +833,40 @@ mod tests {
                 account_id: Some("acct_1".into()),
             })
             .unwrap();
-        let manager =
-            CodexAuthManager::new_with_token_endpoint(store, format!("http://{addr}/oauth/token"));
+        let manager = CodexAuthManager::new_with_token_endpoint(store, url);
 
-        let auth = manager.get_auth().await.unwrap();
-        server.join().unwrap();
+        let (auth, ()) = against_mock(server, manager.get_auth()).await;
+        let auth = auth.unwrap();
         assert_eq!(auth, rotated_by_cli);
         assert_eq!(manager.store.load_auth().unwrap(), Some(rotated_by_cli));
     }
 
+    #[derive(Default)]
+    struct ManualLockClock {
+        elapsed: std::sync::Mutex<Duration>,
+        gate: Option<(
+            tokio::sync::mpsc::UnboundedSender<()>,
+            std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        )>,
+    }
+
+    impl LockClock for ManualLockClock {
+        fn now(&self) -> Duration {
+            *self.elapsed.lock().unwrap()
+        }
+
+        fn sleep(&self, period: Duration) {
+            if let Some((blocked, resume)) = &self.gate {
+                let _ = blocked.send(());
+                let _ = resume.lock().unwrap().recv();
+            }
+            *self.elapsed.lock().unwrap() += period;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn refresh_lock_times_out_and_rereads_the_file_once_acquired() {
+        use crate::providers::codex::client_test_support::join_mock;
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("auth.json");
         let write_access = |access: &str| {
@@ -863,30 +887,44 @@ mod tests {
         held.lock().unwrap();
         let unreachable = "http://127.0.0.1:1/oauth/token".to_string();
 
+        let lock_timeout = Duration::from_millis(200);
+        let virtual_clock = Arc::new(ManualLockClock::default());
         let impatient = CodexAuthManager::new_with_token_endpoint(
             CodexTokenStore::new(
-                CodexCliAuthStore::new(path.clone()).with_lock_timeout(Duration::from_millis(200)),
+                CodexCliAuthStore::new(path.clone())
+                    .with_lock_timeout(lock_timeout)
+                    .with_lock_clock(virtual_clock.clone()),
             ),
             unreachable.clone(),
         );
-        let error = impatient.force_refresh("stale-access").await.unwrap_err();
+        let error = watchdog(impatient.force_refresh("stale-access"))
+            .await
+            .unwrap_err();
         assert!(classify_auth_failure(&error) == AuthFailure::Transient);
         assert!(error.to_string().contains("timed out"));
+        assert_eq!(virtual_clock.now(), lock_timeout);
 
+        let (blocked_tx, mut blocked) = tokio::sync::mpsc::unbounded_channel();
+        let (resume, resume_rx) = std::sync::mpsc::channel();
+        let gated_clock = Arc::new(ManualLockClock {
+            elapsed: Default::default(),
+            gate: Some((blocked_tx, std::sync::Mutex::new(resume_rx))),
+        });
         let manager = Arc::new(CodexAuthManager::new_with_token_endpoint(
-            CodexTokenStore::new(CodexCliAuthStore::new(path.clone())),
+            CodexTokenStore::new(CodexCliAuthStore::new(path.clone()).with_lock_clock(gated_clock)),
             unreachable,
         ));
         let waiting = tokio::spawn({
             let manager = manager.clone();
             async move { manager.force_refresh("stale-access").await }
         });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        watchdog(blocked.recv()).await.unwrap();
         assert!(!waiting.is_finished());
         write_access("rotated-by-another-process");
         drop(held);
+        resume.send(()).unwrap();
 
-        let auth = waiting.await.unwrap().unwrap();
+        let auth = join_mock(waiting).await.unwrap();
         assert_eq!(auth.access, "rotated-by-another-process");
         assert_eq!(auth.refresh, "toy-refresh");
     }

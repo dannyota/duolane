@@ -1,6 +1,7 @@
 use super::sources::{CredentialId, FailureKind, ReplayGate, SourceAttempt};
 use super::*;
 use crate::config::codex_auth::AuthSource;
+use crate::providers::codex::client_test_support::join_mock;
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test]
@@ -73,5 +74,5 @@ async fn tracked_buffered_quota_preserves_response_and_credential_proof() {
             .and_then(|v| v.to_str().ok()),
         Some("2000000000")
     );
-    server.await.unwrap();
+    join_mock(server).await;
 }

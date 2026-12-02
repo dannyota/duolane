@@ -1,6 +1,6 @@
 # ADR 0004: Intercept mode keeps Claude Code on its first-party endpoint
 
-Status: accepted 2026-11-19 by the owner. The mode is not built yet.
+Status: accepted 2026-11-19 by the owner. Shipped in 0.1.0 on 2026-11-20.
 
 ## Context
 
@@ -63,3 +63,4 @@ command, and trust limited to the Claude Code API host.
 - 2026-11-19: the spike showed that Remote Control mirrors thinking signatures.
   The owner accepted that and narrowed architecture invariant 3 to the Messages
   API.
+- 2026-11-30: the status now records that the mode shipped in 0.1.0.

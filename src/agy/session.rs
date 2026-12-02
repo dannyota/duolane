@@ -1,0 +1,694 @@
+use super::acp;
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+pub(super) const DELETED_SESSION: &str = "session no longer exists in Antigravity; it may have been deleted. List sessions or create a new one.";
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Session {
+    pub session_id: String,
+    pub workspace: PathBuf,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub status: Option<String>,
+    pub last_activity: Option<String>,
+    pub model_options: Vec<String>,
+    #[serde(skip)]
+    model_config_id: Option<String>,
+    #[serde(skip)]
+    mode_config_id: Option<String>,
+    #[serde(skip)]
+    mode_config_invalid: bool,
+}
+
+pub(super) struct Page {
+    pub sessions: Vec<Session>,
+    pub next_cursor: Option<String>,
+    pub foreign_ids: Vec<String>,
+}
+
+pub(super) struct Connection {
+    pub(super) client: acp::Client,
+    cwd: PathBuf,
+    list_supported: bool,
+    resume_supported: bool,
+    load_supported: bool,
+    close_supported: bool,
+}
+
+fn checked(value: &Value, max: usize) -> Option<String> {
+    let value = value.as_str()?;
+    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn optional(value: Option<&Value>, max: usize) -> Option<String> {
+    value.and_then(|v| checked(v, max))
+}
+
+fn capability(value: Option<&Value>) -> bool {
+    value.is_some_and(|v| v.is_object())
+}
+
+fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
+    let mut result = Session {
+        session_id: id,
+        workspace: cwd.to_path_buf(),
+        title: value
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty() && v.len() <= 1024)
+            .map(str::to_owned),
+        model: None,
+        status: None,
+        last_activity: optional(value.get("updatedAt"), 128),
+        model_options: Vec::new(),
+        model_config_id: None,
+        mode_config_id: None,
+        mode_config_invalid: false,
+    };
+    if let Some(options) = value.get("configOptions").and_then(Value::as_array) {
+        if options.len() > 128 {
+            bail!("too many session options");
+        }
+        for option in options {
+            if (option.get("category").and_then(Value::as_str) == Some("mode")
+                || option.get("id").and_then(Value::as_str) == Some("mode"))
+                && option
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .is_some_and(|choices| {
+                        choices.iter().any(|choice| {
+                            choice.get("value").and_then(Value::as_str) == Some("default")
+                                || choice.get("options").and_then(Value::as_array).is_some_and(
+                                    |group| {
+                                        group.iter().any(|item| {
+                                            item.get("value").and_then(Value::as_str)
+                                                == Some("default")
+                                        })
+                                    },
+                                )
+                        })
+                    })
+            {
+                let config = optional(option.get("id"), 256);
+                if result.mode_config_id.is_some() || config.is_none() {
+                    result.mode_config_invalid = true;
+                }
+                result.mode_config_id = config;
+            }
+            if option.get("category").and_then(Value::as_str) != Some("model") {
+                continue;
+            }
+            if result.model_config_id.is_some() {
+                bail!("ambiguous model configuration");
+            }
+            result.model_config_id = Some(
+                optional(option.get("id"), 256)
+                    .ok_or_else(|| anyhow!("invalid model configuration"))?,
+            );
+            result.model = optional(option.get("currentValue"), 256);
+            if let Some(choices) = option.get("options").and_then(Value::as_array) {
+                if choices.len() > 256 {
+                    bail!("too many model options");
+                }
+                for choice in choices {
+                    if let Some(value) = optional(choice.get("value"), 256) {
+                        result.model_options.push(value);
+                    } else if let Some(group) = choice.get("options").and_then(Value::as_array) {
+                        if result.model_options.len() + group.len() > 256 {
+                            bail!("too many model options");
+                        }
+                        for item in group {
+                            if let Some(value) = optional(item.get("value"), 256) {
+                                result.model_options.push(value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if result.model.is_none() {
+        result.model = optional(value.pointer("/models/currentModelId"), 256);
+    }
+    Ok(result)
+}
+
+type ResolutionValue = Option<Result<PathBuf, ()>>;
+type Resolutions =
+    std::collections::HashMap<PathBuf, tokio::sync::watch::Receiver<ResolutionValue>>;
+fn in_flight() -> &'static std::sync::Mutex<Resolutions> {
+    static PATHS: std::sync::OnceLock<std::sync::Mutex<Resolutions>> = std::sync::OnceLock::new();
+    PATHS.get_or_init(Default::default)
+}
+struct Resolution(PathBuf);
+impl Drop for Resolution {
+    fn drop(&mut self) {
+        in_flight()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+async fn inventory_entries<F>(
+    entries: &[Value],
+    cwd: &Path,
+    resolve: F,
+) -> Result<(Vec<Session>, Vec<String>)>
+where
+    F: Fn(PathBuf) -> std::io::Result<PathBuf> + Clone + Send + 'static,
+{
+    let mut paths = std::collections::HashSet::new();
+    for entry in entries {
+        if let Some(path) = optional(entry.get("cwd"), 4096).map(PathBuf::from)
+            && path.is_absolute()
+            && path.as_os_str() != cwd.as_os_str()
+        {
+            paths.insert(path);
+        }
+    }
+    let mut jobs = tokio::task::JoinSet::new();
+    for path in paths {
+        let mut active = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        let mut receiver = if let Some(existing) = active.get(&path) {
+            existing.clone()
+        } else {
+            if active.len() >= 1024 {
+                continue;
+            }
+            let (sender, receiver) = tokio::sync::watch::channel(None);
+            active.insert(path.clone(), receiver.clone());
+            let guard = Resolution(path.clone());
+            let resolver = resolve.clone();
+            let worker_path = path.clone();
+            tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                let result = resolver(worker_path).map_err(|_| ());
+                sender.send_replace(Some(result));
+            });
+            receiver
+        };
+        drop(active);
+        jobs.spawn(async move {
+            let result = receiver
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|value| value.clone());
+            (path, result)
+        });
+    }
+    let mut resolved = std::collections::HashMap::new();
+    super::hub::tracked(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while !jobs.is_empty() {
+            match tokio::time::timeout_at(deadline, jobs.join_next()).await {
+                Ok(Some(Ok((path, Some(Ok(actual)))))) => {
+                    resolved.insert(path, actual);
+                }
+                Ok(Some(_)) => (),
+                _ => break,
+            }
+        }
+    })
+    .await;
+    let mut sessions = Vec::new();
+    let mut foreign_ids = Vec::new();
+    for entry in entries {
+        let Some(id) = optional(entry.get("sessionId"), 256) else {
+            continue;
+        };
+        let Some(workspace) = optional(entry.get("cwd"), 4096) else {
+            foreign_ids.push(id);
+            continue;
+        };
+        let path = Path::new(&workspace);
+        if path.as_os_str() != cwd.as_os_str()
+            && resolved.get(path).is_none_or(|actual| actual != cwd)
+        {
+            foreign_ids.push(id);
+            continue;
+        }
+        sessions.push(session(id, cwd, entry)?);
+    }
+    Ok((sessions, foreign_ids))
+}
+
+impl Connection {
+    #[cfg(test)]
+    pub(super) fn start(
+        program: &Path,
+        cwd: &Path,
+        workspace: &std::fs::File,
+        review: bool,
+    ) -> Result<Self> {
+        Self::start_shared(
+            program,
+            cwd,
+            workspace,
+            review,
+            std::sync::Arc::new(super::children::Children::new()),
+            None,
+        )
+    }
+    pub(super) fn start_shared(
+        program: &Path,
+        cwd: &Path,
+        workspace: &std::fs::File,
+        review: bool,
+        children: std::sync::Arc<super::children::Children>,
+        permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
+    ) -> Result<Self> {
+        if cwd.to_str().is_none() {
+            bail!("workspace must be UTF-8");
+        }
+        let client = acp::Client::start_shared(program, workspace, review, children, permit)?;
+        Ok(Self {
+            client,
+            cwd: cwd.to_path_buf(),
+            list_supported: false,
+            resume_supported: false,
+            load_supported: false,
+            close_supported: false,
+        })
+    }
+
+    pub(super) async fn initialize(&mut self) -> Result<()> {
+        let canonical = super::hub::tracked(tokio::fs::canonicalize(&self.cwd))
+            .await
+            .map_err(|_| anyhow!("invalid workspace"))?;
+        if canonical != self.cwd {
+            bail!("workspace changed; restart the service");
+        }
+        if self.cwd.to_str().is_none() {
+            bail!("workspace must be UTF-8");
+        }
+        let initialized = self
+            .client
+            .call(
+                "initialize",
+                json!({"protocolVersion": 1, "clientCapabilities": {}}),
+            )
+            .await?;
+        if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
+            bail!("unsupported ACP version");
+        }
+        let capabilities = initialized.get("agentCapabilities").unwrap_or(&Value::Null);
+        let sessions = capabilities.get("sessionCapabilities");
+        self.list_supported = capability(sessions.and_then(|v| v.get("list")));
+        self.resume_supported = capability(sessions.and_then(|v| v.get("resume")));
+        self.load_supported =
+            capabilities.get("loadSession").and_then(Value::as_bool) == Some(true);
+        self.close_supported = capability(sessions.and_then(|v| v.get("close")));
+        Ok(())
+    }
+
+    pub(super) async fn list(&mut self, cursor: Option<&str>) -> Result<Page> {
+        if !self.list_supported {
+            bail!("session list unsupported");
+        }
+        if cursor.is_some_and(|s| checked(&json!(s), 1024).is_none()) {
+            bail!("invalid cursor");
+        }
+        let mut params = json!({"cwd": self.cwd});
+        if let Some(cursor) = cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let response = self.client.call("session/list", params).await?;
+        let entries = response
+            .get("sessions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("invalid session list"))?;
+        if entries.len() > 1024 {
+            bail!("session list exceeds limit");
+        }
+        let (sessions, foreign_ids) =
+            inventory_entries(entries, &self.cwd, std::fs::canonicalize).await?;
+        let next_cursor = match response.get("nextCursor") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                Some(checked(value, 1024).ok_or_else(|| anyhow!("invalid session cursor"))?)
+            }
+        };
+        Ok(Page {
+            sessions,
+            next_cursor,
+            foreign_ids,
+        })
+    }
+
+    pub(super) async fn create(&mut self) -> Result<Session> {
+        let response = self
+            .client
+            .call("session/new", json!({"cwd": self.cwd, "mcpServers": []}))
+            .await?;
+        let id = optional(response.get("sessionId"), 256)
+            .ok_or_else(|| anyhow!("invalid session id"))?;
+        session(id, &self.cwd, &response)
+    }
+
+    pub(super) async fn restore(&mut self, session_id: &str, replay: bool) -> Result<Session> {
+        if checked(&json!(session_id), 256).is_none() {
+            bail!("invalid session id");
+        }
+        let method = if replay {
+            if !self.load_supported {
+                bail!("session load unsupported");
+            }
+            "session/load"
+        } else {
+            if !self.resume_supported {
+                bail!("session resume unsupported");
+            }
+            "session/resume"
+        };
+        let response = self
+            .client
+            .call(
+                method,
+                json!({"sessionId": session_id, "cwd": self.cwd, "mcpServers": []}),
+            )
+            .await
+            .map_err(|error| {
+                if replay
+                    && error
+                        .downcast_ref::<acp::AcpError>()
+                        .is_some_and(|e| e.code == -32002)
+                {
+                    anyhow!(DELETED_SESSION)
+                } else {
+                    error
+                }
+            })?;
+        if response
+            .get("sessionId")
+            .is_some_and(|v| v.as_str() != Some(session_id))
+        {
+            bail!("session id mismatch");
+        }
+        session(session_id.to_owned(), &self.cwd, &response)
+    }
+
+    pub(super) fn can_load(&self) -> bool {
+        self.load_supported
+    }
+
+    pub(super) async fn set_model(&mut self, session: &mut Session, model: &str) -> Result<()> {
+        if session.workspace != self.cwd
+            || !session.model_options.iter().any(|option| option == model)
+        {
+            bail!("model not advertised");
+        }
+        let config = session
+            .model_config_id
+            .as_deref()
+            .ok_or_else(|| anyhow!("model configuration unavailable"))?;
+        self.client
+            .call(
+                "session/set_config_option",
+                json!({"sessionId": session.session_id, "configId": config, "value": model}),
+            )
+            .await?;
+        session.model = Some(model.to_owned());
+        Ok(())
+    }
+
+    pub(super) async fn set_review_mode(&mut self, session: &Session) -> Result<()> {
+        if session.mode_config_invalid {
+            bail!("invalid mode configuration");
+        }
+        if let Some(config) = &session.mode_config_id {
+            let response = self
+                .client
+                .call(
+                    "session/set_config_option",
+                    json!({"sessionId":session.session_id,"configId":config,"value":"default"}),
+                )
+                .await?;
+            let matches: Vec<_> = response
+                .get("configOptions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| anyhow!("mode confirmation missing"))?
+                .iter()
+                .filter(|option| option.get("id").and_then(Value::as_str) == Some(config))
+                .collect();
+            if matches.len() != 1
+                || matches[0].get("currentValue").and_then(Value::as_str) != Some("default")
+            {
+                bail!("mode confirmation failed");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn close(&mut self, session_id: &str) {
+        if self.close_supported && checked(&json!(session_id), 256).is_some() {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.client
+                    .call("session/close", json!({"sessionId": session_id})),
+            )
+            .await;
+        }
+    }
+}
+
+impl super::hub::Hub {
+    pub(super) async fn restore_checked(
+        &self,
+        conn: &mut Connection,
+        id: &str,
+        replay: bool,
+        remembered: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<Session> {
+        if remembered && !self.is_remembered(id) {
+            bail!("session not found");
+        }
+        let result = conn.restore(id, replay).await;
+        let result = match result {
+            Err(error) if remembered && conn.can_load() && error.to_string() != DELETED_SESSION => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                let probe = tokio::time::timeout_at(deadline, async {
+                    self.check_workspace().await?;
+                    if !self.is_remembered(id) || tokio::time::Instant::now() >= deadline {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    Ok(Some(conn.restore(id, true).await))
+                })
+                .await;
+                match probe {
+                    Ok(Ok(Some(Err(probe)))) if probe.to_string() == DELETED_SESSION => Err(probe),
+                    _ => Err(error),
+                }
+            }
+            other => other,
+        };
+        if result
+            .as_ref()
+            .is_err_and(|e| e.to_string() == DELETED_SESSION)
+        {
+            self.forget(id);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn malformed_mode_does_not_break_regular_session_parsing() {
+        let data = json!({"configOptions":[{"category":"mode","options":[{"value":"default"}]}]});
+        let session = session("s".into(), Path::new("/project"), &data).unwrap();
+        assert!(session.mode_config_invalid);
+    }
+
+    #[tokio::test]
+    async fn inventory_fast_path_and_stalled_foreign_path() {
+        let cwd = Path::new("/healthy");
+        let exact = vec![json!({"sessionId":"exact", "cwd":"/healthy"})];
+        assert_eq!(
+            inventory_entries(&exact, cwd, |_| panic!("must not resolve exact path"))
+                .await
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let started = tokio::time::Instant::now();
+        let entries = vec![
+            json!({"sessionId":"foreign", "cwd":"/stalled"}),
+            json!({"sessionId":"local", "cwd":"/healthy"}),
+        ];
+        let (sessions, foreign) = inventory_entries(&entries, cwd, move |_| {
+            let _ = rx.lock().unwrap().recv();
+            Ok("/healthy".into())
+        })
+        .await
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(foreign, ["foreign"]);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "local");
+        tx.send(()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_stalled_paths_share_one_bounded_resolution() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let cwd = Path::new("/healthy");
+        let mut entries = (0..20)
+            .map(|n| json!({"sessionId":format!("foreign{n}"), "cwd":"/stall-round4"}))
+            .collect::<Vec<_>>();
+        entries.push(json!({"sessionId":"local", "cwd":"/healthy"}));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver = {
+            let calls = calls.clone();
+            let release_rx = release_rx.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::AcqRel);
+                let _ = release_rx.lock().unwrap().recv();
+                Ok("/healthy".into())
+            }
+        };
+        let first = tokio::time::timeout(
+            Duration::from_millis(1500),
+            inventory_entries(&entries, cwd, resolver.clone()),
+        )
+        .await;
+        if first.is_err() {
+            drop(release_tx);
+        } else {
+            let (sessions, foreign) = first.unwrap().unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(foreign.len(), 20);
+            let (_, foreign) = inventory_entries(&entries, cwd, resolver).await.unwrap();
+            assert_eq!(foreign.len(), 20);
+            assert_eq!(calls.load(Ordering::Acquire), 1);
+            drop(release_tx);
+            return;
+        }
+        panic!("inventory exceeded deadline");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_inventory_waits_for_shared_resolution() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let entries = vec![json!({"sessionId":"local", "cwd":"/shared-resolver-round5"})];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let resolver = {
+            let calls = calls.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::AcqRel);
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok("/healthy".into())
+            }
+        };
+        let first_entries = entries.clone();
+        let first_resolver = resolver.clone();
+        let first = tokio::spawn(async move {
+            inventory_entries(&first_entries, Path::new("/healthy"), first_resolver)
+                .await
+                .unwrap()
+        });
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+            .await
+            .unwrap();
+        let second = tokio::spawn(async move {
+            inventory_entries(&entries, Path::new("/healthy"), resolver)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        release_tx.send(()).unwrap();
+        let first = first.await.unwrap();
+        let second = second.await.unwrap();
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(first.0.len(), 1);
+        assert_eq!(second.0.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn connection_filters_workspaces_and_applies_advertised_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("peer");
+        std::fs::write(&program, r##"#!/usr/bin/python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    params = req.get('params', {})
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'sessionCapabilities': {'list': {}, 'resume': {}, 'close': {}}}}
+    elif method == 'session/list':
+        result = {'sessions': [{'sessionId': 'local', 'cwd': os.getcwd(), 'title': 'Notes'}, {'sessionId': 'other', 'cwd': '/'}], 'nextCursor': 'next'}
+    elif method in ('session/new', 'session/resume', 'session/load'):
+        result = {'sessionId': params.get('sessionId', 'new'), 'configOptions': [{'id': 'model', 'category': 'model', 'currentValue': 'small', 'options': [{'value': 'small', 'name': 'Small'}, {'value': 'large', 'name': 'Large'}]}]}
+    elif method == 'session/set_config_option':
+        if params != {'sessionId': 'new', 'configId': 'model', 'value': 'large'}:
+            sys.exit(1)
+        result = {}
+    elif method == 'session/close':
+        result = {}
+    else:
+        sys.exit(1)
+    if 'id' in req:
+        print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let mut conn =
+            Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), true).unwrap();
+        conn.initialize().await.unwrap();
+        let page = conn.list(None).await.unwrap();
+        assert_eq!(page.sessions.len(), 1);
+        assert_eq!(page.sessions[0].session_id, "local");
+        assert_eq!(page.foreign_ids, ["other"]);
+        assert_eq!(page.next_cursor.as_deref(), Some("next"));
+        let restored = conn.restore("local", false).await.unwrap();
+        assert_eq!(restored.session_id, "local");
+        assert_eq!(
+            conn.restore("local", true).await.unwrap().session_id,
+            "local"
+        );
+        let mut session = conn.create().await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("small"));
+        assert!(
+            conn.set_model(&mut session, "not-advertised")
+                .await
+                .is_err()
+        );
+        conn.set_model(&mut session, "large").await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("large"));
+        conn.close("new").await;
+        conn.client.stop().await.unwrap();
+    }
+}

@@ -36,6 +36,16 @@ pub(crate) struct CodexQuotaObserver {
 }
 
 impl MonitorHandle {
+    pub fn codex_quota_account_tag(&self) -> Option<String> {
+        self.store
+            .lock()
+            .ok()?
+            .quota
+            .account
+            .tag()
+            .map(str::to_owned)
+    }
+
     pub(crate) fn bind_codex_quota(
         &self,
         request_id: &str,

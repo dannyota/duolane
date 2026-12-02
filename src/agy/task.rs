@@ -1,0 +1,398 @@
+use super::hub::PendingPermission;
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{oneshot, watch},
+    time::Instant,
+};
+use uuid::Uuid;
+
+const EVENT_LIMIT: usize = 256 * 1024;
+
+#[cfg(test)]
+thread_local! { static BEFORE_PERMISSION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None); }
+
+#[derive(Default)]
+pub(super) struct PermissionQueue {
+    pub(super) generation: u64,
+    pub(super) entries: VecDeque<PendingPermission>,
+}
+
+impl std::ops::Deref for PermissionQueue {
+    type Target = VecDeque<PendingPermission>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for PermissionQueue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
+
+pub(super) struct Permission {
+    pub(super) id: Uuid,
+    pub(super) sender: oneshot::Sender<bool>,
+}
+pub(super) struct TaskState {
+    pub(super) status: String,
+    pub(super) events: VecDeque<(u64, Value, usize, std::time::Instant)>,
+    pub(super) bytes: usize,
+    pub(super) first_cursor: u64,
+    pub(super) next_cursor: u64,
+    pub(super) stop_reason: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) started: std::time::Instant,
+    pub(super) ended: Option<std::time::Instant>,
+    pub(super) permission: Option<Permission>,
+    result: String,
+    result_truncated: bool,
+}
+
+pub(super) struct Task {
+    pub(super) session_id: String,
+    pub(super) interactive: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) cancel: watch::Sender<Option<Instant>>,
+    pub(super) changed: watch::Sender<u64>,
+    pub(super) state: Mutex<TaskState>,
+    pub(super) permissions: Arc<Mutex<PermissionQueue>>,
+    pub(super) workspace: PathBuf,
+}
+impl Task {
+    #[cfg(test)]
+    pub(super) fn new(session_id: String, interactive: bool) -> Self {
+        Self::new_shared(
+            session_id,
+            interactive,
+            Arc::new(Mutex::new(PermissionQueue::default())),
+            PathBuf::new(),
+        )
+    }
+    #[cfg(test)]
+    pub(super) fn new_shared(
+        session_id: String,
+        interactive: bool,
+        permissions: Arc<Mutex<PermissionQueue>>,
+        workspace: PathBuf,
+    ) -> Self {
+        Self::new_shared_controlled(
+            session_id,
+            Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
+            permissions,
+            workspace,
+        )
+    }
+    pub(super) fn new_shared_controlled(
+        session_id: String,
+        interactive: Arc<std::sync::atomic::AtomicBool>,
+        permissions: Arc<Mutex<PermissionQueue>>,
+        workspace: PathBuf,
+    ) -> Self {
+        let (cancel, _) = watch::channel(None);
+        Self {
+            session_id,
+            interactive,
+            permissions,
+            workspace,
+            cancel,
+            changed: watch::channel(0).0,
+            state: Mutex::new(TaskState {
+                status: "running".into(),
+                events: VecDeque::new(),
+                bytes: 0,
+                first_cursor: 0,
+                next_cursor: 0,
+                stop_reason: None,
+                model: None,
+                error: None,
+                started: std::time::Instant::now(),
+                ended: None,
+                permission: None,
+                result: String::new(),
+                result_truncated: false,
+            }),
+        }
+    }
+    pub(super) fn cancel_receiver(&self) -> watch::Receiver<Option<Instant>> {
+        self.cancel.subscribe()
+    }
+    #[cfg(test)]
+    pub(super) fn append_event(&self, kind: &str, fields: Value) {
+        self.append_event_at(kind, fields, std::time::Instant::now());
+    }
+    pub(super) fn append_event_at(&self, kind: &str, fields: Value, received: std::time::Instant) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if kind == "agent_message_chunk"
+            && !state.result_truncated
+            && let Some(text) = fields.get("text").and_then(Value::as_str)
+        {
+            let available = (64 * 1024usize).saturating_sub(state.result.len());
+            let mut end = text.len().min(available);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            state.result.push_str(&text[..end]);
+            state.result_truncated |= end < text.len();
+        }
+        let mut event = serde_json::Map::new();
+        event.insert("kind".into(), json!(kind));
+        if let Some(fields) = fields.as_object() {
+            for key in match kind {
+                "agent_message_chunk" => &["text"][..],
+                "tool_call" | "tool_call_update" => &["title", "status", "tool_call_id"][..],
+                "permission_resolved" => &["outcome", "reason"][..],
+                _ => &[][..],
+            } {
+                if let Some(Value::String(value)) = fields.get(*key)
+                    && value.len() <= EVENT_LIMIT / 2
+                {
+                    event.insert((*key).into(), json!(value));
+                }
+            }
+        }
+        let cursor = state.next_cursor;
+        state.next_cursor = state.next_cursor.saturating_add(1);
+        self.changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+        event.insert("cursor".into(), json!(cursor));
+        let event = Value::Object(event);
+        let size = serde_json::to_vec(&event).map_or(EVENT_LIMIT + 1, |v| v.len());
+        if size > EVENT_LIMIT {
+            state.first_cursor = state.next_cursor;
+            state.events.clear();
+            state.bytes = 0;
+            return;
+        }
+        while state.bytes.saturating_add(size) > EVENT_LIMIT {
+            if let Some((old, _, n, _)) = state.events.pop_front() {
+                state.bytes -= n;
+                state.first_cursor = old.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        state.bytes += size;
+        state.events.push_back((cursor, event, size, received));
+    }
+    pub(super) fn open_permission(
+        &self,
+        details: String,
+        deadline: Instant,
+    ) -> std::result::Result<(Uuid, oneshot::Receiver<bool>), super::permissions::Reason> {
+        if details.is_empty() {
+            return Err(super::permissions::Reason::MissingDetails);
+        }
+        if serde_json::from_str::<Value>(&details)
+            .ok()
+            .and_then(|action| super::permissions::display_action(&action))
+            .map_or(details.len(), |(display, _)| display.len())
+            > super::permissions::MAX_ACTION_BYTES
+        {
+            return Err(super::permissions::Reason::TooLarge);
+        }
+        #[cfg(test)]
+        BEFORE_PERMISSION_LOCK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancel.borrow().is_some() {
+            return Err(super::permissions::Reason::Cancelled);
+        }
+        if state.permission.is_some() {
+            return Err(super::permissions::Reason::Busy);
+        }
+        if !self.interactive.load(std::sync::atomic::Ordering::Acquire) || state.status != "running"
+        {
+            return Err(super::permissions::Reason::ReviewUnavailable);
+        }
+        let id = Uuid::new_v4();
+        let (sender, receiver) = oneshot::channel();
+        let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.is_empty() {
+            queue.generation = queue.generation.wrapping_add(1);
+        }
+        queue.push_back(PendingPermission {
+            id,
+            details: details.clone(),
+            workspace: self.workspace.clone(),
+            session_id: self.session_id.clone(),
+            deadline: deadline.into_std(),
+        });
+        state.permission = Some(Permission { id, sender });
+        Ok((id, receiver))
+    }
+    pub(super) fn clear_permission(&self, id: Uuid) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.permission.as_ref().is_some_and(|p| p.id == id) {
+            state.permission = None;
+            self.remove_permission(id);
+        }
+    }
+    fn remove_permission(&self, id: Uuid) {
+        self.permissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p.id != id);
+    }
+    pub(super) fn decide_permission(&self, id: Uuid, allow: bool) -> bool {
+        self.decide_permission_checked(id, allow, None)
+    }
+    pub(super) fn decide_permission_checked(
+        &self,
+        id: Uuid,
+        allow: bool,
+        generation: Option<u64>,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancel.borrow().is_some() || !state.permission.as_ref().is_some_and(|p| p.id == id)
+        {
+            return false;
+        }
+        let mut queue = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+        if generation.is_some_and(|expected| {
+            queue.generation != expected
+                || queue.front().is_none_or(|entry| {
+                    entry.id != id || entry.deadline <= std::time::Instant::now()
+                })
+        }) {
+            return false;
+        }
+        queue.retain(|entry| entry.id != id);
+        state
+            .permission
+            .take()
+            .is_some_and(|p| p.sender.send(allow).is_ok())
+    }
+    pub(super) fn cancel(&self) {
+        self.cancel_running();
+    }
+    pub(super) fn cancel_running(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.status != "running" {
+            return false;
+        }
+        self.cancel.send_if_modified(|at| {
+            if at.is_some() {
+                return false;
+            }
+            *at = Some(Instant::now());
+            true
+        });
+        if let Some(p) = state.permission.take() {
+            self.remove_permission(p.id);
+        }
+        true
+    }
+    pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.status = status.into();
+        state.ended = Some(std::time::Instant::now());
+        state.stop_reason = reason;
+        state.error = error;
+        if let Some(p) = state.permission.take() {
+            self.remove_permission(p.id);
+        }
+        drop(state);
+        self.changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+    pub(super) fn status(&self, id: &str, cursor: Option<u64>) -> Result<Value> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cursor = cursor.unwrap_or(0);
+        if cursor > state.next_cursor {
+            bail!("invalid cursor");
+        }
+        let events: Vec<_> = state
+            .events
+            .iter()
+            .filter(|(n, _, _, _)| *n >= cursor)
+            .map(|(_, e, _, _)| {
+                let mut event = e.clone();
+                if event
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|title| title.chars().any(char::is_control))
+                    && let Some(object) = event.as_object_mut()
+                {
+                    object.remove("title");
+                }
+                event
+            })
+            .collect();
+        let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
+        if state.status != "running" {
+            value["result"] = json!(state.result);
+            value["result_truncated"] = json!(state.result_truncated);
+        }
+        if let Some(reason) = &state.stop_reason {
+            value["stop_reason"] = json!(reason);
+        }
+        if let Some(error) = &state.error {
+            value["error"] = json!(error);
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_between_validation_and_lock_rejects_open() {
+        let task = Arc::new(Task::new("session".into(), true));
+        let cancelling = task.clone();
+        BEFORE_PERMISSION_LOCK
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || cancelling.cancel())));
+        assert!(matches!(
+            task.open_permission("action".into(), Instant::now()),
+            Err(super::super::permissions::Reason::Cancelled)
+        ));
+        assert!(task.permissions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn expired_permission_cannot_be_approved() {
+        let task = Task::new("session".into(), true);
+        let (id, _receiver) = task
+            .open_permission(
+                "action".into(),
+                Instant::now() - std::time::Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(!task.decide_permission_checked(id, true, Some(1)));
+    }
+
+    #[test]
+    fn finished_status_returns_joined_bounded_utf8_result() {
+        let task = Task::new("session".into(), false);
+        task.append_event("agent_message_chunk", json!({"text":"hello "}));
+        task.append_event("agent_message_chunk", json!({"text":"world"}));
+        let running = task.status("task", None).unwrap();
+        assert!(running.get("result").is_none());
+        assert!(running.get("result_truncated").is_none());
+        task.finish("completed", None, None);
+        let finished = task.status("task", None).unwrap();
+        assert_eq!(finished["result"], "hello world");
+        assert_eq!(finished["result_truncated"], false);
+
+        let long = Task::new("session".into(), false);
+        long.append_event("agent_message_chunk", json!({"text":"x"}));
+        for _ in 0..8 {
+            long.append_event("agent_message_chunk", json!({"text":"é".repeat(4097)}));
+        }
+        long.finish("completed", None, None);
+        let finished = long.status("task", None).unwrap();
+        assert_eq!(finished["result"].as_str().unwrap().len(), 65535);
+        assert_eq!(finished["result_truncated"], true);
+    }
+}

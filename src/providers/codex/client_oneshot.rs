@@ -612,7 +612,7 @@ mod tests {
                 gate.may_switch(failure.kind, failure.send),
                 first_status.is_none()
             );
-            server.await.unwrap();
+            join_mock(server).await;
         }
     }
 
@@ -639,11 +639,7 @@ mod tests {
                 };
                 stream.write_all(response).await.unwrap();
             }
-            assert!(
-                tokio::time::timeout(Duration::from_millis(200), listener.accept())
-                    .await
-                    .is_err()
-            );
+            listener
         });
         let request = super::super::search::SearchRequest {
             id: "session".into(),
@@ -660,12 +656,10 @@ mod tests {
             },
             max_output_tokens: 2500,
         };
-        let error = client
-            .post_search(&request, &http_test_context())
-            .await
-            .unwrap_err();
-        assert!(error.is_recovery_exhausted());
-        server.await.unwrap();
+        let (result, listener) =
+            against_mock(server, client.post_search(&request, &http_test_context())).await;
+        assert_no_queued_connection(&listener);
+        assert!(result.unwrap_err().is_recovery_exhausted());
     }
 
     #[tokio::test]
@@ -718,7 +712,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -734,25 +728,25 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(50), listener.accept())
-                    .await
-                    .is_err()
-            );
+            listener
         });
 
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let response = client
-            .post_image_json(
+        let (response, listener) = against_mock(
+            server,
+            client.post_image_json(
                 &format!("http://{addr}"),
                 super::super::images::ImageOperation::Generation,
                 &serde_json::json!({"model":"gpt-image-2","prompt":"draw"}),
                 &http_test_context(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        server.await.unwrap();
+            ),
+        )
+        .await;
+        assert_no_queued_connection(&listener);
+        assert_eq!(
+            response.unwrap().status(),
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[tokio::test]
@@ -794,7 +788,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -835,7 +829,7 @@ mod tests {
             response.bytes().await.unwrap(),
             br#"{"id":"resp_native","object":"response"}"#.as_slice()
         );
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -887,7 +881,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         assert_eq!(response.bytes().await.unwrap(), b"{}".as_slice());
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -914,20 +908,17 @@ mod tests {
                 .await
                 .unwrap();
             drop(stream);
-            tokio::time::timeout(Duration::from_millis(200), listener.accept())
-                .await
-                .is_ok()
+            listener
         });
 
         let payload =
             serde_json::json!({"model":"gpt-5.4","previous_response_id":"resp_first_account"});
-        let result = client
-            .post_native_responses(&payload, &http_test_context(), false, false)
-            .await;
-        assert!(
-            !server.await.unwrap(),
-            "native Responses tried another account"
-        );
+        let (result, listener) = against_mock(
+            server,
+            client.post_native_responses(&payload, &http_test_context(), false, false),
+        )
+        .await;
+        assert_no_queued_connection(&listener);
         let error = result.unwrap_err();
         assert_eq!(error.status, 409);
         assert_eq!(error.detail.as_deref(), Some(CODEX_ACCOUNT_CHANGED_DETAIL));
@@ -950,22 +941,18 @@ mod tests {
         });
 
         let client = authenticated_http_test_client(format!("http://{source_addr}/v1/responses"));
-        let response = client
-            .post_native_responses(
+        let (response, ()) = against_mock(
+            source_server,
+            client.post_native_responses(
                 &serde_json::json!({"model":"gpt-5.4","input":"hello"}),
                 &http_test_context(),
                 false,
                 false,
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
-        source_server.await.unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), target.accept())
-                .await
-                .is_err()
-        );
+            ),
+        )
+        .await;
+        assert_eq!(response.unwrap().status(), reqwest::StatusCode::FOUND);
+        assert_no_queued_connection(&target);
     }
 
     #[tokio::test]
@@ -1038,7 +1025,7 @@ mod tests {
             .post_search(&request, &http_test_context())
             .await
             .unwrap();
-        server.await.unwrap();
+        join_mock(server).await;
         assert_eq!(response.output, "search output");
         assert_eq!(response.results.unwrap().len(), 1);
     }

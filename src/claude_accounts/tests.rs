@@ -2,11 +2,56 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
+fn fake_claude_fixture() -> bool {
+    let Some(dir) = std::env::var_os("TEST_FAKE_CLAUDE_DIR") else {
+        return false;
+    };
+    std::env::var_os("PATH").as_ref() == Some(&dir)
+        && std::path::Path::new(&dir).join("claude").is_file()
+}
+
+#[test]
+#[ignore]
+fn claude_default_config_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
+    let status = claude_command(None).status().unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn claude_default_config_ignores_inherited_override() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = root.path().join("claude");
+    std::fs::write(&fake, "#!/bin/sh\n[ -z \"${CLAUDE_CONFIG_DIR+x}\" ]\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", root.path())
+            .env("PATH", root.path())
+            .env("TEST_FAKE_CLAUDE_DIR", root.path())
+            .env("CLAUDE_CONFIG_DIR", root.path().join("other"))
+            .args([
+                "--exact",
+                "--ignored",
+                "claude_accounts::unix::tests::claude_default_config_probe"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[test]
 #[ignore]
 fn claude_accounts_selector_compare_probe() {
     unsafe {
-        std::env::set_var("DUOLANE_CONFIG_DIR", std::env::var_os("TEST_CONFIG").unwrap());
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
     }
     select(Some("backup".into())).unwrap();
     let roster = monitor_roster().unwrap();
@@ -27,14 +72,20 @@ fn claude_accounts_selector_compare_preserves_external_choice() {
         .unwrap()
         .unwrap();
     store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
-    assert!(Command::new(std::env::current_exe().unwrap())
-        .env_clear()
-        .env("HOME", root.path())
-        .env("TEST_CONFIG", &config)
-        .args(["--exact", "--ignored", "claude_accounts::unix::tests::claude_accounts_selector_compare_probe"])
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", root.path())
+            .env("TEST_CONFIG", &config)
+            .args([
+                "--exact",
+                "--ignored",
+                "claude_accounts::unix::tests::claude_accounts_selector_compare_probe"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 #[test]
 fn claude_accounts_cwd_changes_are_refused() {
@@ -126,13 +177,19 @@ fn claude_accounts_login_child_retains_lock() {
 #[test]
 #[ignore]
 fn claude_accounts_login_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
     unsafe {
         std::env::set_var(
             "DUOLANE_CONFIG_DIR",
             std::env::var_os("TEST_CONFIG").unwrap(),
         );
     }
-    assert_eq!(login(None, None, false).is_ok(), std::env::var("SUCCESS").unwrap() == "1");
+    assert_eq!(
+        login(None, None, false).is_ok(),
+        std::env::var("SUCCESS").unwrap() == "1"
+    );
 }
 #[test]
 fn claude_accounts_login_unlocks_after_descendant_survives() {
@@ -150,6 +207,7 @@ fn claude_accounts_login_unlocks_after_descendant_survives() {
             .env_clear()
             .env("HOME", root.path())
             .env("PATH", &bin)
+            .env("TEST_FAKE_CLAUDE_DIR", &bin)
             .env("TEST_CONFIG", &config)
             .env("PID_FILE", &pid_file)
             .env("EXIT_CODE", if success { "0" } else { "1" })
@@ -292,7 +350,12 @@ fn claude_accounts_launch_probe() {
         .collect();
     let expected_profile = std::env::var("EXPECTED_PROFILE").ok();
     let expected_identity = std::env::var("EXPECTED_IDENTITY").ok();
-    let result = prepare_launch(&args, expected_profile.as_deref().map(|name| (name, expected_identity.as_deref())));
+    let result = prepare_launch(
+        &args,
+        expected_profile
+            .as_deref()
+            .map(|name| (name, expected_identity.as_deref())),
+    );
     match std::env::var("EXPECTED").unwrap().as_str() {
         "none" => assert!(matches!(result, Ok(None))),
         "some" => assert!(matches!(result, Ok(Some(_)))),
@@ -353,9 +416,21 @@ fn claude_accounts_launch_precedence_and_rejections() {
         "authentication override set: ANTHROPIC_API_KEY",
         &[("ANTHROPIC_API_KEY", "toy")],
     );
-    run("selection changed; expected copy, nothing was launched", &[("EXPECTED_PROFILE", "copy")]);
-    run("profile changed or identity unknown; reload and retry", &[("EXPECTED_PROFILE", "backup"), ("EXPECTED_IDENTITY", "stale")]);
-    run("project sharing requires terminal confirmation", &[("EXPECTED_PROFILE", "backup")]);
+    run(
+        "selection changed; expected copy, nothing was launched",
+        &[("EXPECTED_PROFILE", "copy")],
+    );
+    run(
+        "profile changed or identity unknown; reload and retry",
+        &[
+            ("EXPECTED_PROFILE", "backup"),
+            ("EXPECTED_IDENTITY", "stale"),
+        ],
+    );
+    run(
+        "project sharing requires terminal confirmation",
+        &[("EXPECTED_PROFILE", "backup")],
+    );
     assert!(!path.join("projects").exists());
     transcripts::link_project(&dir, &root.join(".claude"), &root, |_| Ok(true)).unwrap();
     run("some", &[]);
@@ -464,10 +539,19 @@ fn claude_accounts_resolution_precedence_and_lock() {
 #[ignore]
 fn claude_accounts_expect_absent_probe() {
     unsafe {
-        std::env::set_var("DUOLANE_CONFIG_DIR", std::env::var_os("TEST_CONFIG").unwrap());
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
     }
-    drop(profile_expected("leftover", true, None, true).unwrap().unwrap());
-    let profile = profile_expected("leftover", true, None, true).unwrap().unwrap();
+    drop(
+        profile_expected("leftover", true, None, true)
+            .unwrap()
+            .unwrap(),
+    );
+    let profile = profile_expected("leftover", true, None, true)
+        .unwrap()
+        .unwrap();
     store::private_replace(&profile.dir, ".duolane-ready", b"ready\n").unwrap();
     drop(profile);
     assert!(profile_expected("leftover", true, None, true).is_err());
@@ -475,11 +559,86 @@ fn claude_accounts_expect_absent_probe() {
 #[test]
 fn claude_accounts_expect_absent_reuses_only_a_profile_that_never_became_ready() {
     let root = tempfile::tempdir().unwrap();
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("TEST_CONFIG", root.path().join("config"))
+            .args([
+                "--exact",
+                "--ignored",
+                "claude_accounts::unix::tests::claude_accounts_expect_absent_probe"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+#[ignore]
+fn claude_auth_status_descendant_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
+    assert!(super::super::roster::query_timed(
+        None,
+        &std::sync::atomic::AtomicBool::new(false),
+        &std::sync::atomic::AtomicBool::new(false),
+    ).is_some());
+}
+
+#[test]
+fn claude_auth_status_kills_descendant_after_success() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = root.path().join("claude");
+    std::fs::write(&fake, "#!/bin/sh\nprintf '%s' $$ > \"$GROUP_FILE\"\n( /bin/sleep 2; /usr/bin/touch \"$ALIVE_FILE\" ) >/dev/null 2>&1 &\nprintf '%s' $! > \"$PID_FILE\"\nprintf '%s' '{\"loggedIn\":true}'\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let alive = root.path().join("alive");
+    let pid_file = root.path().join("pid");
+    let group_file = root.path().join("group");
     assert!(Command::new(std::env::current_exe().unwrap())
         .env_clear()
-        .env("TEST_CONFIG", root.path().join("config"))
-        .args(["--exact", "--ignored", "claude_accounts::unix::tests::claude_accounts_expect_absent_probe"])
-        .status()
-        .unwrap()
-        .success());
+        .env("HOME", root.path())
+        .env("PATH", root.path())
+        .env("TEST_FAKE_CLAUDE_DIR", root.path())
+        .env("ALIVE_FILE", &alive)
+        .env("PID_FILE", &pid_file)
+        .env("GROUP_FILE", &group_file)
+        .args(["--exact", "--ignored", "claude_accounts::unix::tests::claude_auth_status_descendant_probe"])
+        .status().unwrap().success());
+    let pid: i32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let running = unsafe { libc::kill(pid, 0) == 0 };
+    if running {
+        let group: i32 = std::fs::read_to_string(group_file).unwrap().parse().unwrap();
+        unsafe { libc::kill(-group, libc::SIGKILL); }
+    }
+    assert!(!running);
+    assert!(!alive.exists());
+}
+
+#[test]
+#[ignore]
+fn default_roster_directory_identity_probe() {
+    let Some(home) = std::env::var_os("TEST_HOME") else { return };
+    unsafe { std::env::set_var("HOME", &home); }
+    let before = monitor_roster().unwrap().identities["default"].clone();
+    let path = std::path::PathBuf::from(home).join(".claude");
+    std::fs::rename(&path, path.with_extension("old")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let after = monitor_roster().unwrap().identities["default"].clone();
+    assert_ne!(before, after);
+}
+
+#[test]
+fn default_roster_identity_changes_after_directory_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join(".claude")).unwrap();
+    assert!(Command::new(std::env::current_exe().unwrap())
+        .env_clear()
+        .env("HOME", root.path())
+        .env("TEST_HOME", root.path())
+        .env("DUOLANE_CONFIG_DIR", root.path().join("config"))
+        .args(["--exact", "--ignored", "claude_accounts::unix::tests::default_roster_directory_identity_probe"])
+        .status().unwrap().success());
 }

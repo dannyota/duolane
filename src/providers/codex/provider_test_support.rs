@@ -11,7 +11,7 @@ use super::translate::reasoning_signature::ReasoningAccount;
 use super::*;
 
 impl CodexProvider {
-    pub(super) fn with_client(client: Arc<CodexHttpClient>) -> Self {
+    pub(crate) fn with_client(client: Arc<CodexHttpClient>) -> Self {
         Self {
             client,
             first_source: Some(config::codex_auth::AuthSource::ChatGpt),

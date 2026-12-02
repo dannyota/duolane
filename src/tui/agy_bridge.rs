@@ -1,0 +1,353 @@
+use super::*;
+#[path = "agy_code.rs"]
+mod code;
+#[path = "agy_dashboard.rs"]
+mod dashboard;
+#[path = "agy_details.rs"]
+mod details;
+#[path = "agy_bridge_input.rs"]
+mod input;
+#[path = "agy_bridge_loop.rs"]
+pub(super) mod screen_loop;
+use crossterm::event::KeyEvent;
+use ratatui::text::Span;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+fn path_text(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    if let Some(rest) = home.and_then(|home| path.strip_prefix(home).ok()) {
+        return format!("~/{}", rest.to_string_lossy());
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn cancel_prompt(id: uuid::Uuid, session: &str, project: &str, width: usize) -> Option<String> {
+    let suffix = format!(" · {}? y/N", &id.to_string()[..8]);
+    let fixed = cells::display_width("Cancel  · ") + cells::display_width(&suffix);
+    let available = width.checked_sub(fixed)?;
+    let session_width = cells::display_width(session).min(available.div_ceil(2));
+    let project_width = cells::display_width(project).min(available - session_width);
+    Some(format!(
+        "Cancel {} · {}{}",
+        agy_text::fit(session, session_width),
+        agy_text::fit(project, project_width),
+        suffix
+    ))
+}
+
+struct SigttouGuard(libc::sigset_t);
+
+impl SigttouGuard {
+    fn new() -> Option<Self> {
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            let mut previous = std::mem::zeroed();
+            if libc::sigemptyset(&mut signals) != 0
+                || libc::sigaddset(&mut signals, libc::SIGTTOU) != 0
+                || libc::pthread_sigmask(libc::SIG_BLOCK, &signals, &mut previous) != 0
+            {
+                return None;
+            }
+            Some(Self(previous))
+        }
+    }
+}
+
+impl Drop for SigttouGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
+}
+
+struct BridgeTerminalGuard<'a> {
+    hub: &'a crate::agy::Bridge,
+    terminal: Option<std::mem::ManuallyDrop<Terminal<CrosstermBackend<Stdout>>>>,
+    source: Option<input::EventSource>,
+    entered: &'a AtomicBool,
+}
+
+fn restore_once(entered: &AtomicBool, restore: impl FnOnce()) {
+    if entered.swap(false, Ordering::AcqRel) {
+        restore();
+    }
+}
+
+pub(crate) fn restore_terminal(entered: &AtomicBool) {
+    restore_once(entered, || {
+        let Some(_signal_guard) = SigttouGuard::new() else {
+            return;
+        };
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), event::DisableBracketedPaste);
+        let _ = execute!(io::stdout(), crossterm::cursor::Show);
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    });
+}
+
+impl Drop for BridgeTerminalGuard<'_> {
+    fn drop(&mut self) {
+        self.hub.begin_shutdown();
+        stop_input_and_restore(self.source.take(), || restore_terminal(self.entered));
+    }
+}
+
+fn stop_input_and_restore(source: Option<input::EventSource>, restore: impl FnOnce()) {
+    drop(source);
+    restore();
+}
+
+fn quit_hint(running: u64, width: u16) -> String {
+    let full = format!("{} tasks running. Stop the bridge? y/N", running);
+    if cells::display_width(&full) <= usize::from(width) {
+        full
+    } else {
+        "Stop? y/N".to_owned()
+    }
+}
+
+#[derive(Default)]
+struct QuitPrompt(
+    Option<Option<uuid::Uuid>>,
+    Vec<uuid::Uuid>,
+    Option<((u16, u16), std::time::Instant)>,
+);
+
+impl QuitPrompt {
+    fn open(&mut self, request: Option<uuid::Uuid>) {
+        self.0 = Some(request);
+        self.2 = None;
+    }
+    fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+    fn valid(&self, request: Option<uuid::Uuid>) -> bool {
+        self.0 == Some(request)
+    }
+    fn reconcile(&mut self, request: Option<uuid::Uuid>) {
+        if self.is_open() && !self.valid(request) {
+            self.0 = None;
+        }
+    }
+    fn bind_running(&mut self, ids: Vec<uuid::Uuid>) {
+        self.1 = ids;
+    }
+    fn reconcile_running(&mut self, ids: &[uuid::Uuid]) {
+        if self.is_open() && self.1 != ids {
+            self.clear();
+        }
+    }
+    fn mark_drawn(&mut self, size: (u16, u16), at: std::time::Instant, visible: bool) {
+        if !visible || !self.is_open() {
+            self.2 = None;
+        } else if !self.2.is_some_and(|(old, _)| old == size) {
+            self.2 = Some((size, at));
+        }
+    }
+    fn can_confirm(&self, size: Option<(u16, u16)>, at: std::time::Instant) -> bool {
+        self.2
+            .is_some_and(|(drawn, stamp)| Some(drawn) == size && at >= stamp)
+    }
+    fn clear(&mut self) {
+        self.0 = None;
+        self.1.clear();
+        self.2 = None;
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum KeyAction {
+    Quit,
+    ShowPrompt,
+    ClearPrompt,
+    Reject,
+    Review,
+    None,
+}
+
+fn key_action(
+    key: KeyEvent,
+    pending: bool,
+    review: bool,
+    confirming: bool,
+    running: u64,
+) -> KeyAction {
+    if key.kind == KeyEventKind::Release {
+        return KeyAction::None;
+    }
+    let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+    let quit = ctrl_c || key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE;
+    if pending && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+        return KeyAction::Reject;
+    }
+    if confirming {
+        return if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
+            KeyAction::Quit
+        } else {
+            KeyAction::ClearPrompt
+        };
+    }
+    if pending && !ctrl_c {
+        return if !review && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+            KeyAction::Reject
+        } else {
+            KeyAction::Review
+        };
+    }
+    if quit {
+        if running == 0 {
+            KeyAction::Quit
+        } else {
+            KeyAction::ShowPrompt
+        }
+    } else {
+        KeyAction::None
+    }
+}
+
+#[derive(Default)]
+struct ApprovalState {
+    id: Option<uuid::Uuid>,
+    generation: Option<u64>,
+    size: Option<(u16, u16)>,
+    code: Option<code::ApprovalCode>,
+    typed: String,
+    drawn: Option<std::time::Instant>,
+}
+
+impl ApprovalState {
+    fn reset(&mut self) {
+        self.typed.clear();
+        self.drawn = None;
+    }
+
+    fn prepare_code(&mut self) {
+        if self.drawn.is_none() {
+            loop {
+                let next = code::ApprovalCode::new();
+                if !self
+                    .code
+                    .as_ref()
+                    .is_some_and(|old| old.matches(next.as_str()))
+                {
+                    self.code = Some(next);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn reconcile(&mut self, id: Option<uuid::Uuid>, generation: u64, size: (u16, u16)) {
+        if self.id != id || self.generation != Some(generation) || self.size != Some(size) {
+            self.id = id;
+            self.generation = Some(generation);
+            self.size = Some(size);
+            self.reset();
+        }
+    }
+
+    fn event(&mut self, event: &Event) {
+        if matches!(event, Event::Resize(_, _) | Event::Paste(_)) {
+            self.reset();
+        } else if matches!(event, Event::Key(key) if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+        {
+            self.typed.clear();
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent, stamp: std::time::Instant) -> bool {
+        if key.kind == KeyEventKind::Release || !self.drawn.is_some_and(|at| stamp >= at) {
+            return false;
+        }
+        match (key.code, key.modifiers) {
+            (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                if code::valid(ch) && self.typed.len() < 4 =>
+            {
+                self.typed.push(ch.to_ascii_uppercase())
+            }
+            (KeyCode::Backspace, KeyModifiers::NONE) => {
+                self.typed.pop();
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let matches = self
+                    .code
+                    .as_ref()
+                    .is_some_and(|code| code.matches(&self.typed));
+                self.reset();
+                return matches;
+            }
+            _ => self.reset(),
+        }
+        false
+    }
+}
+
+fn track_request(
+    shown: &mut Option<(uuid::Uuid, std::time::Instant)>,
+    current: Option<uuid::Uuid>,
+    now: std::time::Instant,
+) -> bool {
+    if shown.as_ref().map(|(id, _)| *id) == current {
+        return false;
+    }
+    *shown = current.map(|id| (id, now));
+    current.is_some()
+}
+
+fn reconcile_prompts(
+    dashboard: &mut dashboard::Dashboard,
+    confirming: &mut QuitPrompt,
+    screen: &crate::agy::Screen,
+    pending: Option<uuid::Uuid>,
+) {
+    confirming.reconcile(pending);
+    confirming.reconcile_running(&dashboard::running_ids(screen));
+    if pending.is_some() {
+        dashboard.dismiss_prompt();
+    }
+}
+
+pub(super) fn run(
+    hub: crate::agy::Bridge,
+    stop: &AtomicBool,
+    entered: &AtomicBool,
+    reader_stop: std::sync::Arc<AtomicBool>,
+) -> Result<(), anyhow::Error> {
+    let mut guard = BridgeTerminalGuard {
+        hub: &hub,
+        terminal: None,
+        source: None,
+        entered,
+    };
+    enable_raw_mode()?;
+    entered.store(true, Ordering::Release);
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        event::EnableBracketedPaste
+    )?;
+    guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
+        CrosstermBackend::new(io::stdout()),
+    )?));
+    guard.source = Some(input::EventSource::terminal(reader_stop));
+    let terminal = guard
+        .terminal
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
+    let source = guard
+        .source
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
+    screen_loop::run_loop(
+        &hub,
+        stop,
+        terminal,
+        source,
+        &screen_loop::RealClock,
+        &mut screen_loop::RealSize(std::io::stdin()),
+    )
+}
+
+#[cfg(test)]
+#[path = "agy_bridge_tests.rs"]
+mod tests;

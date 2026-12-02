@@ -1,6 +1,6 @@
 [package]
 name = "duolane"
-version = "0.13.1"
+version = "0.16.0"
 description = "Run Claude Code on your Claude and ChatGPT subscriptions at once, routed per model"
 edition = "2024"
 authors = ["Danny"]
@@ -16,7 +16,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 anyhow = "1.0"
 axum = { version = "0.8", features = ["macros", "multipart"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "fs"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "fs", "io-util", "process"] }
 tower = { version = "0.5", features = ["util"] }
 http = "1"
 http-body-util = "0.1"
@@ -42,6 +42,7 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["client-proxy", "http1", "server-auto", "server-graceful", "service", "tokio"] }
 url = "2"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+unicode-segmentation = "1.13.3"
 crossterm = "0.29"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tiktoken-rs = { version = "0.12", default-features = false }

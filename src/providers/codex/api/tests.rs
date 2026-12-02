@@ -224,14 +224,18 @@ async fn codex_api_catalog_retains_failed_refresh_then_accepts_empty() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn codex_api_redacts_verification_bounds_redirect_and_timeout() {
+    use crate::providers::codex::client_test_support::{hold_paused_clock, watchdog};
     use axum::{
         body::Body,
         http::{HeaderMap, Response},
     };
     use std::time::Duration;
+    let _clock = hold_paused_clock();
     let count = Arc::new(AtomicUsize::new(0));
+    let timed_out_request = Arc::new(tokio::sync::Notify::new());
+    let received = timed_out_request.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = Url::parse(&format!(
         "http://{}/nested/v1",
@@ -243,6 +247,7 @@ async fn codex_api_redacts_verification_bounds_redirect_and_timeout() {
         "/nested/v1/models",
         get(move |headers: HeaderMap| {
             let counter = counter.clone();
+            let received = received.clone();
             async move {
                 assert!(
                     headers
@@ -267,8 +272,8 @@ async fn codex_api_redacts_verification_bounds_redirect_and_timeout() {
                         .body(Body::from(vec![b'x'; 1024 * 1024 + 1]))
                         .unwrap(),
                     _ => {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        Response::builder().status(200).body(Body::empty()).unwrap()
+                        received.notify_one();
+                        std::future::pending::<Response<Body>>().await
                     }
                 }
             }
@@ -276,12 +281,24 @@ async fn codex_api_redacts_verification_bounds_redirect_and_timeout() {
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut client = ApiClient::new(base, OpenAiKey::parse(b"toy-key").unwrap()).unwrap();
-    assert!(client.verify().await.is_ok());
-    for _ in 0..3 {
-        assert!(client.verify().await.is_err());
-    }
-    client.header_timeout = Duration::from_millis(10);
-    let failure = match client.verify().await {
+    let result = watchdog(async {
+        for call in 0..4 {
+            assert_eq!(client.verify().await.is_ok(), call == 0);
+        }
+        client.header_timeout = Duration::from_millis(10);
+        let expire_after_receipt = async {
+            timed_out_request.notified().await;
+            tokio::time::advance(client.header_timeout).await;
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            biased;
+            result = client.verify() => result,
+            () = expire_after_receipt => unreachable!(),
+        }
+    })
+    .await;
+    let failure = match result {
         Err(failure) => failure,
         Ok(()) => panic!("expected timeout"),
     };
@@ -328,15 +345,18 @@ async fn codex_api_redacts_stream_truncation_and_keeps_hosted_evidence() {
 
 #[tokio::test]
 async fn codex_api_redacts_oversized_error_and_body_read_failure() {
+    use crate::providers::codex::client_test_support::watchdog;
     use axum::{body::Body, http::Response, routing::post};
     use bytes::Bytes;
     use futures_util::{StreamExt, stream};
-    use std::{io, time::Duration};
+    use std::io;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = Url::parse(&format!("http://{}/v1", listener.local_addr().unwrap())).unwrap();
+    let read_first = Arc::new(tokio::sync::Notify::new());
+    let fail_body = read_first.clone();
     let app = Router::new().route(
         "/v1/responses",
-        post(|Json(body): Json<serde_json::Value>| async move {
+        post(move |Json(body): Json<serde_json::Value>| async move {
             if body["case"] == "large" {
                 Response::builder()
                     .status(429)
@@ -348,8 +368,8 @@ async fn codex_api_redacts_oversized_error_and_body_read_failure() {
                         b"data: {\"type\":\"response.web_search_call.completed\"}\n\n",
                     ))
                 });
-                let second = stream::once(async {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                let second = stream::once(async move {
+                    fail_body.notified().await;
                     Err::<Bytes, _>(io::Error::other("private upstream error"))
                 });
                 let chunks = first.chain(second);
@@ -363,20 +383,24 @@ async fn codex_api_redacts_oversized_error_and_body_read_failure() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = ApiClient::new(base, OpenAiKey::parse(b"toy-key").unwrap()).unwrap();
     assert!(client.authorization.is_sensitive());
-    let failure = match client.responses(&json!({"case":"large"})).await {
-        Err(failure) => failure,
-        Ok(_) => panic!("expected failure"),
-    };
-    assert_eq!(failure.kind, ApiFailureKind::Transient);
-    let mut stream = match client.responses(&json!({"case":"read"})).await {
-        Ok(stream) => stream,
-        Err(_) => panic!("expected stream"),
-    };
-    assert!(matches!(stream.next().await, Some(Ok(_))));
-    let failure = match stream.next().await {
-        Some(Err(failure)) => failure,
-        _ => panic!("expected body failure"),
-    };
+    let failure = watchdog(async {
+        let failure = match client.responses(&json!({"case":"large"})).await {
+            Err(failure) => failure,
+            Ok(_) => panic!("expected failure"),
+        };
+        assert_eq!(failure.kind, ApiFailureKind::Transient);
+        let mut stream = match client.responses(&json!({"case":"read"})).await {
+            Ok(stream) => stream,
+            Err(_) => panic!("expected stream"),
+        };
+        assert!(matches!(stream.next().await, Some(Ok(_))));
+        read_first.notify_one();
+        match stream.next().await {
+            Some(Err(failure)) => failure,
+            _ => panic!("expected body failure"),
+        }
+    })
+    .await;
     assert!(failure.hosted_executed);
     assert_eq!(failure.send, SendEvidence::OutcomeUnknown);
     assert!(!format!("{:?}", failure).contains("private upstream error"));

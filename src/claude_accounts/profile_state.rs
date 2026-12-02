@@ -2,6 +2,7 @@ use super::limits::Limits;
 use std::collections::BTreeMap;
 
 pub(crate) const STALE_SECONDS: u64 = 900;
+pub(crate) const NEAR_LIMIT_PERCENT: u64 = 80;
 pub(crate) const LOGIN_WARNING_SECONDS: i64 = 3 * 86_400;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,6 +103,22 @@ mod unix {
         })
     }
 
+    fn status_view(status: Status, limits: Option<&Limits>, now: u64) -> (String, Tone) {
+        let fresh = limits.filter(|limits| now.saturating_sub(limits.observed_at) < STALE_SECONDS);
+        match status {
+            Status::Available
+                if fresh
+                    .and_then(|limits| fuller_window(limits, now))
+                    .is_some_and(|used| used >= NEAR_LIMIT_PERCENT) =>
+            {
+                ("near limit".into(), Tone::Warn)
+            }
+            Status::Available => (roster::status_cell(status, now), Tone::Good),
+            Status::Limited(_) => (roster::status_cell(status, now), Tone::Bad),
+            Status::Unknown => (roster::status_cell(status, now), Tone::Dim),
+        }
+    }
+
     fn fuller_window(limits: &Limits, now: u64) -> Option<u64> {
         [
             (limits.five_hour.as_ref(), 18_000),
@@ -153,7 +170,10 @@ mod unix {
             cancelled: &std::sync::atomic::AtomicBool,
         ) -> Option<Self> {
             let read_ids = || {
-                let mut ids = BTreeMap::from([("default".to_owned(), "default".to_owned())]);
+                let mut ids = BTreeMap::new();
+                if let Some(id) = super::super::identity::default_identity() {
+                    ids.insert("default".to_owned(), id);
+                }
                 for (name, path) in profiles {
                     if let Ok(Some(dir)) = super::super::store::checked_dir(path, false)
                         && let Ok(Some(id)) = super::super::identity::identity(&dir)
@@ -171,6 +191,23 @@ mod unix {
                 entries,
                 identities,
             })
+        }
+
+        pub(crate) fn retain_failed(&mut self, previous: &Self) {
+            for entry in &mut self.entries {
+                if entry.account.as_ref().is_none_or(|account| {
+                    account.signed_in
+                        && roster::identity(account).is_none_or(|(_, org)| org.is_none())
+                }) {
+                    entry.account = self
+                        .identities
+                        .get(&entry.name)
+                        .filter(|id| previous.identities.get(&entry.name) == Some(*id))
+                        .and_then(|_| previous.entries.iter().find(|old| old.name == entry.name))
+                        .and_then(|old| old.account.clone());
+                }
+            }
+            roster::mark_duplicates(&mut self.entries);
         }
 
         pub(crate) fn aligned(&self, names: &[String]) -> Self {
@@ -315,17 +352,14 @@ mod unix {
                             )
                         }
                     };
+                    let (status, status_tone) = status_view(status, usage, now);
                     ProfileState {
                         five_hour: window_view(usage, |l| l.five_hour.as_ref(), 18_000, now),
                         seven_day: window_view(usage, |l| l.seven_day.as_ref(), 604_800, now),
                         email,
                         plan,
-                        status: roster::status_cell(status, now),
-                        status_tone: match status {
-                            Status::Available => Tone::Good,
-                            Status::Limited(_) => Tone::Bad,
-                            Status::Unknown => Tone::Dim,
-                        },
+                        status,
+                        status_tone,
                         seen: usage.map(|limits| roster::seen_cell(limits, now)),
                         stale: usage.is_some_and(|limits| {
                             now.saturating_sub(limits.observed_at) >= STALE_SECONDS
@@ -338,6 +372,107 @@ mod unix {
                     }
                 })
                 .collect()
+        }
+
+        pub(crate) fn live_accounts(
+            &self,
+        ) -> BTreeMap<String, Option<super::super::live_usage::LiveAccount>> {
+            self.entries
+                .iter()
+                .filter_map(|entry| {
+                    let account = entry.account.as_ref()?;
+                    let identity = if account.signed_in {
+                        let (email, organization) = roster::identity(account)?;
+                        Some(super::super::live_usage::LiveAccount {
+                            email,
+                            organization: organization?.to_owned(),
+                        })
+                    } else {
+                        None
+                    };
+                    Some((entry.name.clone(), identity))
+                })
+                .collect()
+        }
+
+        pub(crate) fn verified_states(
+            &self,
+            values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+            now: u64,
+        ) -> Vec<ProfileState> {
+            let mut states = self.states(&BTreeMap::new(), now);
+            let mut suggestion = None;
+            for (entry, state) in self.entries.iter().zip(&mut states) {
+                state.suggested = false;
+                let Some((_, limits)) = values.get(&entry.name) else {
+                    continue;
+                };
+                let status = roster::live_status(Some(limits), now);
+                state.five_hour = window_view(Some(limits), |l| l.five_hour.as_ref(), 18_000, now);
+                state.seven_day = window_view(Some(limits), |l| l.seven_day.as_ref(), 604_800, now);
+                (state.status, state.status_tone) = status_view(status, Some(limits), now);
+                state.seen = Some(roster::seen_cell(limits, now));
+                state.stale = now.saturating_sub(limits.observed_at) >= STALE_SECONDS;
+                state.limits = Some(*limits);
+                if state.same_as.is_none()
+                    && status == Status::Available
+                    && login_usable(entry, timestamp(now))
+                    && let Some(used) = fuller_window(limits, now)
+                    && suggestion.as_ref().is_none_or(|(best, _)| used < *best)
+                {
+                    suggestion = Some((used, entry.name.as_str()));
+                }
+            }
+            if self.entries.len() >= 2
+                && let Some((_, name)) = suggestion
+                && let Some(index) = self.entries.iter().position(|entry| entry.name == name)
+            {
+                states[index].suggested = true;
+            }
+            states
+        }
+
+        pub(crate) fn verified_total(
+            &self,
+            values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+            now: u64,
+        ) -> String {
+            let mut distinct: Vec<(&super::super::live_usage::LiveAccount, &Limits)> = Vec::new();
+            for entry in &self.entries {
+                if let Some((account, limits)) = values.get(&entry.name) {
+                    if let Some((_, existing)) =
+                        distinct.iter_mut().find(|(other, _)| *other == account)
+                    {
+                        if limits.observed_at > existing.observed_at {
+                            *existing = limits;
+                        }
+                    } else {
+                        distinct.push((account, limits));
+                    }
+                }
+            }
+            let average = |pick: fn(&Limits) -> Option<&super::super::limits::Window>, length| {
+                let used: Vec<u64> = distinct
+                    .iter()
+                    .filter_map(|(_, limits)| {
+                        pick(limits)
+                            .map(|window| roster::percent(window, limits.observed_at, length, now))
+                    })
+                    .collect();
+                if used.is_empty() {
+                    "-".to_owned()
+                } else {
+                    format!("{}%", used.iter().sum::<u64>() / used.len() as u64)
+                }
+            };
+            let count = self.entries.len() - values.len() + distinct.len();
+            format!(
+                "all accounts: 5H {} used, 7D {} used ({} of {} with fresh usage)",
+                average(|l| l.five_hour.as_ref(), 18_000),
+                average(|l| l.seven_day.as_ref(), 604_800),
+                distinct.len(),
+                count
+            )
         }
 
         pub(crate) fn total(&self, limits: &BTreeMap<String, Limits>, now: u64) -> String {
@@ -391,6 +526,28 @@ mod unix {
             assert_eq!(states[3].seen, None);
             assert!(!states[3].stale);
             assert!(roster.total(&usage, now).starts_with("all accounts: 5H "));
+        }
+
+        #[test]
+        fn a_fresh_window_at_eighty_percent_reads_near_limit() {
+            let roster = Roster::unknown(&names(&["below", "at", "full", "stale"]));
+            let now = 1_000_000;
+            let usage = BTreeMap::from([
+                ("below".to_owned(), limits(0.79, 0.1, now)),
+                ("at".to_owned(), limits(0.1, 0.8, now)),
+                ("full".to_owned(), limits(1.0, 0.1, now)),
+                ("stale".to_owned(), limits(0.9, 0.1, now - STALE_SECONDS)),
+            ]);
+            let states = roster.states(&usage, now);
+            let views: Vec<(&str, Tone)> = states
+                .iter()
+                .map(|state| (state.status.as_str(), state.status_tone))
+                .collect();
+            assert_eq!(views[0], ("available", Tone::Good));
+            assert_eq!(views[1], ("near limit", Tone::Warn));
+            assert!(views[2].0.starts_with("limited") && views[2].1 == Tone::Bad);
+            assert_eq!(views[3], ("available", Tone::Good));
+            assert!(states[0].suggested);
         }
 
         #[test]

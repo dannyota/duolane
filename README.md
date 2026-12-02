@@ -47,6 +47,18 @@ Control can stay on. The wrapper does not install a system CA or edit Claude
 Code proxy settings. For gateway mode or background agents, see
 [Connections][connections].
 
+## Antigravity collaboration
+
+With Antigravity CLI installed and signed in, run `duolane agy serve` once. It
+needs no proxy and serves every project. Install the Claude Code plugin once
+with `/plugin marketplace add dannyota/duolane` and
+`/plugin install duolane@duolane`, choosing user scope; it adds the `agy` tools
+and an Antigravity review skill, and needs duolane 0.15.0 or later for the
+bridge too. Each Claude Code session then works with the Antigravity sessions of
+its own project directory, and either Claude Code model can delegate to the same
+session. By default Antigravity acts without asking for permission. See the [CLI
+guide][agy-cli] for session selection, permissions, and live output.
+
 ## Everyday commands
 
 | Command                          | Purpose                                                 |
@@ -82,6 +94,8 @@ Licensed under [MIT](LICENSE).
 [start]: https://github.com/dannyota/duolane/wiki/Getting-Started
 [connections]: https://github.com/dannyota/duolane/wiki/Connections
 [cli]: https://github.com/dannyota/duolane/wiki/CLI
+[agy-cli]:
+  https://github.com/dannyota/duolane/wiki/CLI#antigravity-collaboration
 [accounts]: https://github.com/dannyota/duolane/wiki/Claude-Accounts
 [configuration]: https://github.com/dannyota/duolane/wiki/Configuration
 [troubleshooting]: https://github.com/dannyota/duolane/wiki/Troubleshooting

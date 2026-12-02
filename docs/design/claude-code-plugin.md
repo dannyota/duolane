@@ -1,0 +1,104 @@
+# Claude Code plugin
+
+The `duolane` Claude Code plugin gives every Claude Code session on a machine
+the Antigravity tools and the know-how to use them, from one install. It
+replaces the manual `claude mcp add` step and the usage notes that otherwise
+travel by hand. The [Antigravity design](antigravity.md) owns the bridge and its
+tools; this document owns what the plugin ships and how it stays in step with
+the `duolane` binary.
+
+## Approaches
+
+The owner chose a plugin in this repository (owner, 2026-11-30).
+
+- Plugin in this repository, chosen: the repository is its own marketplace, so
+  one repository, one review, and one version cover the binary and the plugin.
+- Separate plugin repository, rejected: a second place to review and release,
+  and versions drift apart.
+- Instructions only, replaced: the MCP server instructions and the wiki stay,
+  but they cannot register the server, give a reusable review flow, or keep a
+  long review out of the main conversation.
+
+## Contents
+
+The plugin lives in `plugin/`, and `.claude-plugin/marketplace.json` at the
+repository root lists it with the source `./plugin`. Both the marketplace and
+the plugin are named `duolane`. The plugin holds:
+
+- `.claude-plugin/plugin.json`: name, description, author, and a `version` equal
+  to the crate version in `Cargo.toml`.
+- `.mcp.json`: one stdio server, `agy`, that runs `duolane agy mcp`. It takes
+  the project from `CLAUDE_PROJECT_DIR` as the adapter already does. Its tools
+  appear as `mcp__plugin_duolane_agy__<tool>`.
+- `skills/agy-review/SKILL.md`: how to get an independent review or a second
+  opinion from Antigravity. Claude loads it when a request asks for one, and
+  `/duolane:agy-review` runs it on demand. The skill hands the review to the
+  `duolane:agy-reviewer` subagent, so a long reply stays out of the main
+  conversation. It covers which model fits which review, a prompt template, one
+  session per parallel review, and checking every finding against the code
+  before acting on it.
+- `agents/agy-reviewer.md`: a subagent that runs one review and returns a short
+  ranked summary with what it checked. Its tools are exactly `Read`, `Grep`,
+  `Glob`, and the plugin's `agy_create_session`, `agy_get_session`,
+  `agy_send_review`, `agy_get_status`, and `agy_cancel`; it has no
+  `agy_send_message`. `agy_send_review` makes every turn a review turn on the
+  server side (see the
+  [Antigravity design](antigravity.md#permissions-and-limits)), so the reviewer
+  cannot start a turn that changes files through a permission request. The skill
+  and the subagent say that a review turn is not a sandbox: actions the owner's
+  Antigravity settings allow without asking still run. When a request requires a
+  guarantee that the workspace stays unchanged, they stop before sending the
+  turn and say why. It picks the model from `model_options` and passes it on
+  every turn, waits with `wait_secs` and the previous `next_cursor` as `cursor`,
+  and reports the review as incomplete when `result_truncated` is true or the
+  task did not complete. It defaults to `model: sonnet` instead of the session
+  model, because it relays the brief, spot-checks findings, and summarizes; the
+  review itself is done by the Antigravity model. `make plugin` checks the
+  field.
+
+The plugin needs a `duolane` adapter and a running bridge of 0.15.0 or later, on
+macOS or Linux; an older bridge rejects the fields the reviewer sends, and the
+skill then says to upgrade `duolane` and restart `duolane agy serve`. Updating
+the plugin does not update the binary. Nothing in the plugin starts the bridge.
+
+## Install and update
+
+```text
+/plugin marketplace add dannyota/duolane
+/plugin install duolane@duolane
+```
+
+Claude Code treats a server registered in any scope that runs the same command
+as a duplicate and keeps the registered one, whatever its name. After installing
+the plugin, find the hand-made registration's scope with `claude mcp get <name>`
+and remove it from that scope, for example `claude mcp remove agy --scope user`,
+open a new session, and check that `/mcp` lists `plugin:duolane:agy`; the
+plugin's subagent names only the plugin's tools. Each `CLAUDE_CONFIG_DIR` keeps
+its own plugins, so a named Claude profile installs the plugin once in that
+profile. Updates follow the plugin version: a release bumps it with the crate
+version, and `/plugin` or `claude plugin update duolane@duolane` fetches it; an
+open session takes it after `/reload-plugins` or a restart.
+
+## Checks
+
+An offline check runs in `make check` and in the CI `gates` job. It fails unless
+the marketplace is named `duolane`, has `owner.name`, and lists one plugin named
+`duolane` with `source` `./plugin`; the plugin manifest is named `duolane` and
+has `description`, `author.name`, and a `version` present and equal to the crate
+version; `.mcp.json` declares exactly the `agy` server with `command` `duolane`
+and `args` `agy`, `mcp`; the skill and the subagent exist at their default paths
+with valid front matter; and the subagent's `tools` are exactly the set above,
+each MCP name one of the adapter's tools. The release checklist bumps the plugin
+version with the crate version.
+
+## Unverified
+
+Claude Code's documentation does not say whether a plugin's MCP `command` is
+resolved on `PATH` or which directory the server starts in; the adapter takes
+its project from `CLAUDE_PROJECT_DIR`, not from its working directory. A live
+install before the release that first ships the plugin checks that `/mcp` shows
+the server connected; that the reviewer, run in a known project, creates a
+session there and asks Antigravity to return the content of a marker file only
+that project has, and the result matches the file, so the adapter serves the
+right project; and that a review turn whose request to change a file is refused
+leaves the files unchanged.

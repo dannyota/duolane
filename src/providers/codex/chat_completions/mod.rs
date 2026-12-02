@@ -339,6 +339,7 @@ impl ChatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::codex::client_test_support::join_mock;
     use crate::{
         monitor::{EndpointKind, MonitorHandle},
         providers::codex::auth::token_store::StoredAuth,
@@ -437,7 +438,7 @@ mod tests {
         .unwrap();
         let monitor = MonitorHandle::new(10);
         let _response = backend.handle(request, context(monitor.clone())).await;
-        server.await.unwrap();
+        join_mock(server).await;
         assert!(
             monitor.snapshot().active[0]
                 .first_upstream_event_at
@@ -472,7 +473,7 @@ mod tests {
         );
         assert_eq!(value["usage"]["total_tokens"], 12);
 
-        let upstream = server.await.unwrap();
+        let upstream = join_mock(server).await;
         assert_eq!(upstream["store"], false);
         assert_eq!(upstream["stream"], true);
         assert_eq!(upstream["input"][0]["role"], "developer");
@@ -512,7 +513,7 @@ mod tests {
         assert!(body.contains(r#""finish_reason":"stop""#));
         assert!(body.contains(r#""prompt_tokens":3"#));
         assert!(body.ends_with("data: [DONE]\n\n"));
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[test]

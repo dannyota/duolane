@@ -368,6 +368,7 @@ pub fn transcription_error_response(error: TranscriptionRequestError) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::codex::client_test_support::join_mock;
 
     fn context() -> crate::provider::RequestContext {
         crate::provider::RequestContext {
@@ -487,7 +488,7 @@ mod tests {
                 context(),
             )
             .await;
-        server.await.unwrap();
+        join_mock(server).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-request-id"], "upstream-transcribe");

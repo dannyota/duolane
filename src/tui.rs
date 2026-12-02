@@ -1,6 +1,12 @@
 mod account_details;
 mod accounts;
 mod actions;
+#[cfg(unix)]
+mod agy;
+#[cfg(unix)]
+pub(crate) mod agy_bridge;
+#[cfg(unix)]
+mod agy_text;
 mod cells;
 mod chrome;
 mod detail;
@@ -20,12 +26,12 @@ mod pointer_tests;
 mod profile_table;
 mod request_phases;
 mod requests;
+mod session_config;
 mod sessions;
 mod subscription;
 mod summary;
 mod usage_limits;
 mod usage_stats;
-
 use cells::format_duration;
 #[cfg(test)]
 use chrome::render_header;
@@ -36,7 +42,6 @@ use overlay::{
     render_shutdown_overlay,
 };
 use requests::{render_active_at, render_events, render_recent};
-
 use std::{
     io::{self, Stdout},
     sync::mpsc,
@@ -87,6 +92,7 @@ const SESSION_SPARKLINE_MIN_WIDTH: u16 = 170;
 const SESSION_SPARKLINE_MAX_TOKENS: u64 = 4_000;
 
 pub struct MonitorUiConfig<'a> {
+    pub runtime: tokio::runtime::Handle,
     pub listen_url: String,
     pub port: u16,
     pub registry: &'a Registry,
@@ -108,8 +114,18 @@ pub fn run_monitor(
 ) -> Result<MonitorExit, anyhow::Error> {
     run_monitor_loop(
         || SnapshotUpdate::Live(handle.snapshot().into()),
-        UiSession::from(config),
+        UiSession::local(config, handle.clone()),
     )
+}
+
+#[cfg(unix)]
+pub fn run_agy_bridge(
+    bridge: crate::agy::Bridge,
+    stop: &std::sync::atomic::AtomicBool,
+    entered: &std::sync::atomic::AtomicBool,
+    reader_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), anyhow::Error> {
+    agy_bridge::run(bridge, stop, entered, reader_stop)
 }
 
 pub fn run_attached_monitor(
@@ -122,6 +138,7 @@ pub fn run_attached_monitor(
     run_monitor_loop(
         snapshot,
         UiSession {
+            chat: None,
             local_accounts: false,
             listen_url,
             setup_text,
@@ -137,6 +154,7 @@ pub fn run_mock_monitor(port: u16, registry: &Registry) -> Result<(), anyhow::Er
     run_monitor_loop(
         move || SnapshotUpdate::Live(monitor.snapshot().into()),
         UiSession {
+            chat: None,
             local_accounts: false,
             listen_url: "mock://tui-demo".to_string(),
             setup_text: mock_setup_text(port, registry),
@@ -149,6 +167,7 @@ pub fn run_mock_monitor(port: u16, registry: &Registry) -> Result<(), anyhow::Er
 }
 
 struct UiSession {
+    chat: Option<accounts::ChatContext>,
     local_accounts: bool,
     listen_url: String,
     setup_text: String,
@@ -157,27 +176,16 @@ struct UiSession {
     shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl From<MonitorUiConfig<'_>> for UiSession {
-    fn from(config: MonitorUiConfig<'_>) -> Self {
-        Self {
-            local_accounts: true,
-            setup_text: setup_text(config.port, config.registry),
-            listen_url: config.listen_url,
-            shutdown: config.shutdown,
-            shutdown_complete: config.shutdown_complete,
-            shutdown_signal: config.shutdown_signal,
-        }
-    }
-}
-
 fn run_monitor_loop(
     mut snapshot: impl FnMut() -> SnapshotUpdate,
     config: UiSession,
 ) -> Result<MonitorExit, anyhow::Error> {
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
     let (mut guard, mut terminal) = setup_terminal(pointer_supported)?;
+    let mut accounts = accounts::Accounts::new(config.local_accounts);
+    accounts.configure_chat(config.chat);
     let mut app = MonitorApp {
-        accounts: accounts::Accounts::new(config.local_accounts),
+        accounts,
         usage_open: false,
         listen_url: config.listen_url,
         setup_text: config.setup_text,
@@ -203,6 +211,7 @@ fn run_monitor_loop(
         &mut guard.pointer,
         &config.shutdown_signal,
     );
+    app.accounts.shutdown();
     if run_result
         .as_ref()
         .is_err_and(actions::terminal_handoff_error)
@@ -379,6 +388,7 @@ impl MonitorApp {
             return;
         }
         self.phase = MonitorPhase::ShuttingDown;
+        self.accounts.shutdown();
         self.accounts.stop_action();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
