@@ -56,6 +56,11 @@ The table shows the state of each Claude profile from its
   [plan usage](claude-accounts.md#plan-usage) applied to the fresh live values:
   `available` in green, `limited` in red with the time until the reset, and
   `unknown` in dim text.
+- An available profile whose fuller fresh window is at 80% or more reads
+  `near limit` in yellow instead, so the user can switch before the limit. It
+  stays available for the `★` suggestion, which still prefers the emptiest
+  fuller window, and a stale value never reads `near limit`. `accounts list`
+  keeps the plain `STATUS` rules.
 - `SEEN` gives the age of the live value, or `refreshing`. A value older than 15
   minutes or past a reset reads `stale` with its age, in yellow, and the row
   shows no percent or bar, by the
