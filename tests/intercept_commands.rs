@@ -357,7 +357,9 @@ async fn claude_starts_with_the_intercept_environment_and_the_lineup_before_the_
         .skip_while(|line| *line != "env:")
         .filter_map(|line| line.split_once('='))
         .collect();
-    let proxy = format!("http://duolane:{password}@127.0.0.1:{port}");
+    let launch = env["DUOLANE_LAUNCH"];
+    assert!(launch.len() == 32 && launch.bytes().all(|b| b.is_ascii_hexdigit()));
+    let proxy = format!("http://duolane+{launch}:{password}@127.0.0.1:{port}");
     assert!(env.get("HTTPS_PROXY") == Some(&proxy.as_str()));
     assert!(env.get("https_proxy") == Some(&proxy.as_str()));
     let ca = intercept_dir().join("ca.pem");

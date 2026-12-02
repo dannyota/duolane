@@ -6,9 +6,16 @@ use hyper::body::Incoming;
 use tower::ServiceExt;
 
 use super::INTERCEPTED_HOST;
+use super::launch::LaunchId;
 use super::relay::Relay;
 use crate::anthropic::json_error;
 use crate::claude_accounts::limits::LaunchProfile;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Caller {
+    pub(super) profile: Option<LaunchProfile>,
+    pub(super) launch: Option<LaunchId>,
+}
 
 const MESSAGE_PATHS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
 
@@ -16,7 +23,7 @@ pub(super) async fn dispatch(
     mut request: Request<Incoming>,
     app: &Router,
     relay: &Relay,
-    profile: Option<LaunchProfile>,
+    caller: Caller,
 ) -> Response {
     if !host_allowed(request.headers()) {
         return json_error(
@@ -58,8 +65,11 @@ pub(super) async fn dispatch(
     if !message_path || request.method() != Method::POST {
         return relay.forward(request).await;
     }
-    if let Some(profile) = profile {
+    if let Some(profile) = caller.profile {
         request.extensions_mut().insert(profile);
+    }
+    if let Some(launch) = caller.launch {
+        request.extensions_mut().insert(launch);
     }
     match app.clone().oneshot(request.map(Body::new)).await {
         Ok(response) => response,

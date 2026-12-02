@@ -5,6 +5,7 @@ use std::time::Duration;
 mod certs;
 mod dispatch;
 mod files;
+mod launch;
 mod listener;
 mod lock;
 mod manifest;
@@ -12,9 +13,12 @@ mod picker;
 mod relay;
 mod renewal;
 mod settings;
+#[cfg(unix)]
+mod supervisor;
 mod tunnel;
 mod wrapper;
 
+pub(crate) use launch::{LaunchId, record_session, request_here as request_switch};
 pub use listener::InterceptListener;
 pub use renewal::renew;
 pub use settings::{cleanup, setup};

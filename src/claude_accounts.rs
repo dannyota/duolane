@@ -685,7 +685,7 @@ mod unix {
 }
 
 #[cfg(unix)]
-pub use switch::switch;
+pub use switch::{in_place_target, switch, switch_here};
 #[cfg(unix)]
 use unix::claude_command;
 #[cfg(unix)]

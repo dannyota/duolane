@@ -160,6 +160,8 @@ bypass that sandbox, in both modes.
 | Error captures kept                 | Newest 200, up to 7 days  |
 | Claude plan usage profiles          | 64                        |
 | Claude plan usage file              | 64 KiB                    |
+| Launch session and request files    | 64 and 512 bytes          |
+| Launches with a remembered session  | 64                        |
 
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged
@@ -189,6 +191,9 @@ per slot of its pools. Sockets in use are not counted.
 - Under a credential key name, the whole value is replaced whatever its type.
   Header names, body keys, and query parameters share one matcher, which also
   covers names ending in `token`, `secret`, or `password`.
+- A launch directory holds the session id and the switch request of one
+  `duolane claude`, is owner only, and is removed when that launch exits; see
+  [switch in place](switch-in-place.md#trust).
 
 ## Terminal output
 

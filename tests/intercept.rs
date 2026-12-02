@@ -326,6 +326,53 @@ async fn tagged_connection_records_plan_usage_for_its_profile() {
     assert_eq!(profiles.as_object().unwrap().len(), 2);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn launch_tagged_connection_records_its_session_only_for_a_live_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let (proxy, _) = start().await;
+    let state = std::path::PathBuf::from(std::env::var_os("DUOLANE_STATE_DIR").unwrap());
+    let live = "0123456789abcdef0123456789abcdef";
+    let gone = "fedcba9876543210fedcba9876543210";
+    let launches = state.join("launches");
+    std::fs::create_dir_all(launches.join(live)).unwrap();
+    for dir in [launches.clone(), launches.join(live)] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let message = json!({
+        "model": "claude-haiku-5-5",
+        "max_tokens": 8,
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+    .to_string();
+    for (user, session) in [
+        (format!("duolane+{live}"), "session-live"),
+        (format!("duolane.backup+{gone}"), "session-gone"),
+    ] {
+        let headers = [
+            ("content-type", "application/json"),
+            ("authorization", LOGIN),
+            ("x-claude-code-session-id", session),
+        ];
+        let mut sender = open_as(&proxy, &user).await;
+        let response = tokio::time::timeout(
+            WAIT,
+            sender.send_request(request("POST", "/v1/messages", &headers, &message)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let file = launches.join(live).join("session");
+    let deadline = Instant::now() + WAIT;
+    while std::fs::read_to_string(&file).ok().as_deref() != Some("session-live") {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!launches.join(gone).exists());
+}
+
 #[tokio::test]
 async fn connect_refusal_closes_the_connection() {
     let (proxy, _) = start().await;

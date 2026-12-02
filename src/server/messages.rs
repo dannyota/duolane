@@ -80,6 +80,12 @@ async fn dispatch_request(
         .get("x-claude-code-session-id")
         .and_then(|value| value.to_str().ok())
         .map(std::string::ToString::to_string);
+    if let (Some(launch), Some(session)) = (
+        req.extensions().get::<crate::intercept::LaunchId>(),
+        session_id.as_deref(),
+    ) {
+        crate::intercept::record_session(launch, session);
+    }
     if let Some(monitor) = state.monitor.as_ref() {
         monitor.request_started(&req_id, session_id.clone(), None, endpoint);
     }
