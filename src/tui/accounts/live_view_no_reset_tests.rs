@@ -9,7 +9,7 @@ fn full_window_without_reset_remains_available_for_suggestion() {
         .lines()
         .find(|line| line.contains("fresh") && line.contains("100%"))
         .unwrap();
-    assert!(line.contains("available"));
+    assert!(line.contains("near limit"));
     assert!(!line.contains("limited"));
     accounts.quick_switch();
     assert_eq!(

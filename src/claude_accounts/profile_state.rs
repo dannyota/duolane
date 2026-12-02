@@ -2,6 +2,7 @@ use super::limits::Limits;
 use std::collections::BTreeMap;
 
 pub(crate) const STALE_SECONDS: u64 = 900;
+pub(crate) const NEAR_LIMIT_PERCENT: u64 = 80;
 pub(crate) const LOGIN_WARNING_SECONDS: i64 = 3 * 86_400;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +101,22 @@ mod unix {
                 .filter(|reset| *reset > now)
                 .map(|reset| roster::span(reset - now)),
         })
+    }
+
+    fn status_view(status: Status, limits: Option<&Limits>, now: u64) -> (String, Tone) {
+        let fresh = limits.filter(|limits| now.saturating_sub(limits.observed_at) < STALE_SECONDS);
+        match status {
+            Status::Available
+                if fresh
+                    .and_then(|limits| fuller_window(limits, now))
+                    .is_some_and(|used| used >= NEAR_LIMIT_PERCENT) =>
+            {
+                ("near limit".into(), Tone::Warn)
+            }
+            Status::Available => (roster::status_cell(status, now), Tone::Good),
+            Status::Limited(_) => (roster::status_cell(status, now), Tone::Bad),
+            Status::Unknown => (roster::status_cell(status, now), Tone::Dim),
+        }
     }
 
     fn fuller_window(limits: &Limits, now: u64) -> Option<u64> {
@@ -335,17 +352,14 @@ mod unix {
                             )
                         }
                     };
+                    let (status, status_tone) = status_view(status, usage, now);
                     ProfileState {
                         five_hour: window_view(usage, |l| l.five_hour.as_ref(), 18_000, now),
                         seven_day: window_view(usage, |l| l.seven_day.as_ref(), 604_800, now),
                         email,
                         plan,
-                        status: roster::status_cell(status, now),
-                        status_tone: match status {
-                            Status::Available => Tone::Good,
-                            Status::Limited(_) => Tone::Bad,
-                            Status::Unknown => Tone::Dim,
-                        },
+                        status,
+                        status_tone,
                         seen: usage.map(|limits| roster::seen_cell(limits, now)),
                         stale: usage.is_some_and(|limits| {
                             now.saturating_sub(limits.observed_at) >= STALE_SECONDS
@@ -396,12 +410,7 @@ mod unix {
                 let status = roster::live_status(Some(limits), now);
                 state.five_hour = window_view(Some(limits), |l| l.five_hour.as_ref(), 18_000, now);
                 state.seven_day = window_view(Some(limits), |l| l.seven_day.as_ref(), 604_800, now);
-                state.status = roster::status_cell(status, now);
-                state.status_tone = match status {
-                    Status::Available => Tone::Good,
-                    Status::Limited(_) => Tone::Bad,
-                    Status::Unknown => Tone::Dim,
-                };
+                (state.status, state.status_tone) = status_view(status, Some(limits), now);
                 state.seen = Some(roster::seen_cell(limits, now));
                 state.stale = now.saturating_sub(limits.observed_at) >= STALE_SECONDS;
                 state.limits = Some(*limits);
@@ -517,6 +526,28 @@ mod unix {
             assert_eq!(states[3].seen, None);
             assert!(!states[3].stale);
             assert!(roster.total(&usage, now).starts_with("all accounts: 5H "));
+        }
+
+        #[test]
+        fn a_fresh_window_at_eighty_percent_reads_near_limit() {
+            let roster = Roster::unknown(&names(&["below", "at", "full", "stale"]));
+            let now = 1_000_000;
+            let usage = BTreeMap::from([
+                ("below".to_owned(), limits(0.79, 0.1, now)),
+                ("at".to_owned(), limits(0.1, 0.8, now)),
+                ("full".to_owned(), limits(1.0, 0.1, now)),
+                ("stale".to_owned(), limits(0.9, 0.1, now - STALE_SECONDS)),
+            ]);
+            let states = roster.states(&usage, now);
+            let views: Vec<(&str, Tone)> = states
+                .iter()
+                .map(|state| (state.status.as_str(), state.status_tone))
+                .collect();
+            assert_eq!(views[0], ("available", Tone::Good));
+            assert_eq!(views[1], ("near limit", Tone::Warn));
+            assert!(views[2].0.starts_with("limited") && views[2].1 == Tone::Bad);
+            assert_eq!(views[3], ("available", Tone::Good));
+            assert!(states[0].suggested);
         }
 
         #[test]
