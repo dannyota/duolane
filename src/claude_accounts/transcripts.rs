@@ -32,7 +32,12 @@ fn source_dirs(default_dir: &Path, key: &str) -> Result<[Option<File>; 3]> {
         None => None,
     };
     let source = match &projects {
-        Some(dir) => store::checked_child(dir, key, false)?,
+        Some(dir) => store::checked_child(dir, key, false).with_context(|| {
+            format!(
+                "{} must be a real directory, not a symlink or file",
+                default_dir.join("projects").join(key).display()
+            )
+        })?,
         None => None,
     };
     Ok([default, projects, source])
@@ -338,6 +343,30 @@ mod tests {
         symlink(&root, default.join("projects")).unwrap();
         let dir = File::open(&profile).unwrap();
         assert!(link_project(&dir, &default, &root, |_| Ok(true)).is_err());
+        assert!(!profile.join("projects").exists());
+    }
+
+    #[test]
+    fn claude_accounts_names_a_symlinked_project_source() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        let default = root.join("default");
+        let work = root.join("work");
+        fs::create_dir(&profile).unwrap();
+        fs::create_dir_all(default.join("projects/elsewhere")).unwrap();
+        fs::create_dir(&work).unwrap();
+        let source = default.join("projects").join(key(&work));
+        symlink("elsewhere", &source).unwrap();
+        let dir = File::open(&profile).unwrap();
+        let error = link_project(&dir, &default, &work, |_| Ok(true)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{} must be a real directory, not a symlink or file",
+                source.display()
+            )
+        );
         assert!(!profile.join("projects").exists());
     }
 }
