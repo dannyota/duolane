@@ -105,6 +105,19 @@ impl Accounts {
         let _ = chat;
     }
 
+    pub(super) fn note_display(&mut self, saved: bool) {
+        let shown = if super::usage_limits::display::left() {
+            "left"
+        } else {
+            "used"
+        };
+        self.status = if saved {
+            format!("Usage shows % {shown}")
+        } else {
+            format!("Usage shows % {shown} until the monitor stops; not saved")
+        };
+    }
+
     pub(super) fn count(&self) -> usize {
         self.names.len()
     }

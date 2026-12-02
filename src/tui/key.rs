@@ -74,6 +74,10 @@ impl MonitorApp {
             {
                 self.accounts.type_key(key.code)
             }
+            KeyCode::Char('%') if !self.show_help && !self.show_setup => {
+                let saved = super::usage_limits::display::toggle();
+                self.accounts.note_display(saved);
+            }
             KeyCode::Char('q') => self.request_shutdown_confirmation(),
             KeyCode::Char('?') => self.show_help = !self.show_help,
             KeyCode::Char('b') => self.show_setup = !self.show_setup,

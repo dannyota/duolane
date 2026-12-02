@@ -149,7 +149,9 @@ CLI: `codex-rs/codex-backend-openapi-models` (`rate_limit_window_snapshot.rs`,
 
 ## What the view shows
 
-- A row being refreshed shows `refreshing` in place of its numbers.
+- A row being refreshed shows `refreshing` in place of its numbers. It does not
+  keep its previous numbers, dimmed or otherwise, because they may no longer be
+  current.
 - A value shows its numbers and bars while it is fresh: observed less than 15
   minutes ago and with no reset passed. A value checked each frame that is no
   longer fresh shows `stale` with its age in yellow, and no percent or bar.

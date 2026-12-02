@@ -160,10 +160,16 @@ impl Columns {
         spans.push(Span::styled(format!("  {text}{}", " ".repeat(pad)), style));
     }
 
-    fn window(&self, spans: &mut Vec<Span<'static>>, view: Option<&WindowView>, base: Style) {
+    fn window(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        view: Option<&WindowView>,
+        base: Style,
+        empty: &str,
+    ) {
         let Some(view) = view else {
             let width = if self.bars { WINDOW + BAR + 1 } else { WINDOW };
-            return Self::cell(spans, "-", width, base.fg(DIM));
+            return Self::cell(spans, empty, width, base.fg(DIM));
         };
         spans.push(Span::styled("  ", base));
         if self.bars {
@@ -172,7 +178,8 @@ impl Columns {
                 50.. => YELLOW,
                 _ => PURPLE,
             };
-            let filled = ((view.percent.min(100) as usize * BAR) + 50) / 100;
+            let shown = super::usage_limits::display::shown(view.percent);
+            let filled = ((shown as usize * BAR) + 50) / 100;
             spans.push(Span::styled("█".repeat(filled), base.fg(color)));
             spans.push(Span::styled("░".repeat(BAR - filled), base.fg(DIM)));
             spans.push(Span::styled(" ", base));
@@ -180,7 +187,7 @@ impl Columns {
         spans.push(Span::styled(
             format!(
                 "{:>4} {:<6}",
-                format!("{}%", view.percent),
+                format!("{}%", super::usage_limits::display::shown(view.percent)),
                 view.reset.as_deref().unwrap_or("")
             ),
             base,
@@ -203,8 +210,14 @@ impl Columns {
         for (title, width) in [
             ("ACCOUNT", self.account),
             ("PLAN", self.plan),
-            ("5H", window),
-            ("WEEK", window),
+            (
+                &*format!("5H{}", super::usage_limits::display::suffix()),
+                window,
+            ),
+            (
+                &*format!("WEEK{}", super::usage_limits::display::suffix()),
+                window,
+            ),
             ("LOGIN", self.login),
             ("STATUS", self.status),
             ("SEEN", self.seen),
@@ -247,8 +260,15 @@ impl Columns {
             self.plan,
             text,
         );
-        self.window(&mut spans, state.and_then(|s| s.five_hour.as_ref()), text);
-        self.window(&mut spans, state.and_then(|s| s.seven_day.as_ref()), text);
+        let unchecked = row.label.is_none()
+            && state.is_some_and(|state| {
+                state.seen.is_none() && state.five_hour.is_none() && state.seven_day.is_none()
+            });
+        let first = if unchecked { "not checked" } else { "-" };
+        let five = state.and_then(|s| s.five_hour.as_ref());
+        self.window(&mut spans, five, text, first);
+        let week = state.and_then(|s| s.seven_day.as_ref());
+        self.window(&mut spans, week, text, "-");
         let (login, login_tone) = login(state);
         Self::cell(
             &mut spans,
@@ -417,6 +437,53 @@ mod tests {
             );
         }
         assert!(Columns::fit(&rows, 78).account == 0 || !Columns::fit(&rows, 78).bars);
+    }
+
+    #[test]
+    fn a_row_never_read_says_not_checked_and_a_failed_one_a_dash() {
+        let unread = ProfileState {
+            email: Some("second@example.com".into()),
+            status: "unknown".into(),
+            ..Default::default()
+        };
+        let failed = RowLabel {
+            text: "unknown · timed out".into(),
+            warning: false,
+        };
+        let row = |label| Row {
+            name: "unread",
+            saved: false,
+            focused: false,
+            state: Some(&unread),
+            label,
+        };
+        let columns = Columns::fit(&[row(None)], 140);
+        let line = columns.line(&row(None));
+        let cell = line
+            .spans
+            .iter()
+            .find(|span| span.content.contains("not checked"))
+            .unwrap();
+        assert_eq!(cell.style.fg, Some(DIM));
+        assert!(
+            !columns
+                .line(&row(Some(&failed)))
+                .to_string()
+                .contains("not checked")
+        );
+    }
+
+    #[test]
+    fn percent_left_flips_numbers_bars_and_headers() {
+        let state = state();
+        let rows = rows(&state);
+        super::super::usage_limits::display::toggle();
+        let columns = Columns::fit(&rows, 140);
+        let header = columns.header().to_string();
+        assert!(header.contains("5H LEFT") && header.contains("WEEK LEFT"));
+        let line = columns.line(&rows[0]).to_string();
+        super::super::usage_limits::display::toggle();
+        assert!(line.contains("█████░  77% 1h42m") && line.contains("░░░░░░   0%"));
     }
 
     #[test]
