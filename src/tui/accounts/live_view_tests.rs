@@ -114,12 +114,10 @@ fn rows_and_confirmation_use_only_fresh_live_values() {
     );
     assert!(!text.contains("99%"), "{text}");
     assert!(text.contains("1 of 3 with fresh usage"), "{text}");
-    accounts.quick_switch();
-    assert_eq!(
-        accounts.pending.as_ref().map(|p| p.0.as_str()),
-        Some("fresh")
-    );
-    assert!(accounts.pending_detail().unwrap().contains("20%"));
+    accounts.open_picker();
+    assert_eq!(accounts.picker_focus_name(), Some("fresh"));
+    assert!(accounts.picker_text(100).contains("20%"));
+    accounts.picker = None;
     let stale = render(&mut accounts, now + Duration::from_secs(901));
     let line = stale
         .lines()
@@ -198,10 +196,11 @@ fn open_reload_and_close_drive_the_scheduler() {
 }
 
 #[test]
-fn stale_usage_is_absent_from_quick_switch_confirmation() {
+fn stale_usage_is_absent_from_the_profile_switcher() {
     let (mut accounts, gate) = fixture(SystemTime::now() - Duration::from_secs(901), 20, true);
-    accounts.quick_switch();
-    assert!(!accounts.pending_detail().unwrap_or_default().contains('%'));
+    accounts.open_picker();
+    assert!(accounts.picker_open());
+    assert!(!accounts.picker_text(100).contains('%'));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }

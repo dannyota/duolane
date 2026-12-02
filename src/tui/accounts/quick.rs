@@ -64,42 +64,6 @@ pub(super) fn detail(state: Option<&ProfileState>) -> Option<String> {
 }
 
 impl Accounts {
-    pub(in crate::tui) fn quick_switch(&mut self) {
-        if !self.local || self.controls.active() {
-            return;
-        }
-        self.controls.clear_message();
-        if self.overridden {
-            self.pending = None;
-            return;
-        }
-        let after = self.pending.take().map(|(name, _)| name);
-        self.confirmation_visible = false;
-        let time = std::time::SystemTime::now();
-        #[cfg(unix)]
-        let states = self
-            .details
-            .roster(&self.names, &self.identities)
-            .verified_states(&self.usage_limits(time), now(time));
-        #[cfg(not(unix))]
-        let states = self
-            .details
-            .roster(&self.names, &self.identities)
-            .states(&self.usage_limits(time), now(time));
-        let index = target(&self.names, &states, &self.selected, after.as_deref()).or_else(|| {
-            let after = after.as_deref()?;
-            self.names.iter().position(|name| name == after)
-        });
-        match index {
-            Some(index) => {
-                self.focus = index;
-                self.status.clear();
-                self.pending = Some((self.names[index].clone(), self.selected.clone()));
-            }
-            None => self.status = "No other profile to switch to".into(),
-        }
-    }
-
     pub(super) fn pending_detail(&self) -> Option<String> {
         let (name, _) = self.pending.as_ref()?;
         let index = self.names.iter().position(|candidate| candidate == name)?;
@@ -201,62 +165,5 @@ mod tests {
             Some("work@example.com (max) · 5h 23% · week 41%")
         );
         assert_eq!(detail(Some(&ProfileState::default())), None);
-    }
-
-    fn accounts() -> Accounts {
-        let mut accounts = Accounts::new(true);
-        accounts.names = vec!["default".into(), "backup".into(), "work".into()];
-        accounts.selected = "work".into();
-        accounts
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_key_opens_the_confirmation_and_cycles_without_saving() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
-        let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts());
-        let press = |app: &mut crate::tui::MonitorApp| {
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
-                &state,
-            );
-            app.accounts.pending.clone().map(|(name, _)| name)
-        };
-        assert_eq!(press(&mut app).as_deref(), Some("default"));
-        assert_eq!(app.accounts.focus, 0);
-        assert_eq!(press(&mut app).as_deref(), Some("backup"));
-        assert_eq!(press(&mut app).as_deref(), Some("default"));
-        assert_eq!(app.accounts.selected, "work");
-        let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(80, 24, |frame| {
-            app.accounts.render_confirmation(frame, frame.area())
-        }));
-        assert!(text.contains("Next launch") && text.contains("default"));
-        assert!(text.contains("Enter save  Esc cancel  n next"));
-        assert!(app.accounts.confirmation_visible());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_key_does_nothing_when_read_only_overridden_or_busy_with_an_action() {
-        let mut read_only = Accounts::new(false);
-        read_only.names = vec!["default".into(), "backup".into()];
-        read_only.quick_switch();
-        assert!(!read_only.confirming());
-        let mut overridden = accounts();
-        overridden.overridden = true;
-        overridden.quick_switch();
-        assert!(!overridden.confirming());
-        let mut acting = accounts();
-        acting.focus = 1;
-        acting.action_key('d');
-        acting.quick_switch();
-        assert!(acting.pending.is_none() && acting.confirming());
-        let mut alone = accounts();
-        alone.names.truncate(1);
-        alone.selected = "default".into();
-        alone.quick_switch();
-        assert!(!alone.confirming());
-        assert_eq!(alone.status, "No other profile to switch to");
     }
 }

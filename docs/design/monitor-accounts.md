@@ -41,22 +41,40 @@ every value has a labeled column and nothing needs a key to appear.
 
 ## Quick switch
 
-`n` picks another Claude profile for the next launch from either view. It is a
-shortcut for focusing a row and pressing `Enter`, so it saves a selection and
-never starts a launch or changes a running session.
+The in-process monitor shows the saved Claude profile in a chip in the header of
+both views, and `n` or a click on the chip opens a profile switcher over the
+open view. Like `Enter` in the table, the switcher only saves a selection for
+the next launch; it never starts a launch or changes a running session.
 
-- `n` opens Usage and the profile confirmation for a target. The first press
-  takes the suggested profile, or without one the profile after the saved one in
-  table order. Each further press moves to the next target and wraps around.
-- A target is never the saved profile, a profile that holds the same account as
-  the saved one, or a profile whose login is known to be signed out or expired.
-  With no target the message line says so and nothing opens.
-- The confirmation names the profile, its account, and the percent used of both
-  windows when they are fresh live values. `Enter` and `Esc` keep the rules of
-  the profile confirmation.
-- The key does nothing in the attached and demo monitors, when
-  `CLAUDE_CONFIG_DIR` overrides the selection, while a name is typed, and while
-  an account action waits for confirmation.
+- The chip follows the view tabs: `●`, the saved profile, and its fuller fresh
+  window as a label, a bar of 6 cells, and the percent in the chosen
+  [display](#profile-table). The dot is red when the profile is limited, yellow
+  when it is near its limit, and teal otherwise. The chip is hidden in the
+  attached and demo monitors and when `CLAUDE_CONFIG_DIR` overrides the
+  selection; the server information on the right gives way to it.
+- The switcher lists every profile on one row each: `✓` for the saved profile or
+  `★` for the suggested one, the name, the account in dim text, and the `5H` and
+  `WEEK` windows as bars with percents. The saved name is teal and bold, a
+  limited one red, and one near its limit yellow; colour never stands alone,
+  because the windows and marks carry the same meaning. A profile never read
+  shows `not checked`. Signed-out profiles follow under a `Signed out` heading
+  and show `not signed in`.
+- When the switcher is narrow, the account column goes first, then the `WEEK`
+  window. The mark, the name, and the `5H` window always show.
+- The focus starts on the suggested profile, or on the profile after the saved
+  one in table order, skipping the saved profile, profiles with the same
+  account, and signed-out ones. Arrows, `j`, and `k` move through the rows; `n`
+  moves to the next such target.
+- `Enter` or a click on a row saves that profile through the checked selector,
+  closes the switcher, and reports the result on the Usage message line. `Esc`
+  or `q` closes without saving.
+- The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
+  and `A` open Usage and start [sign in](#account-actions) for the focused
+  profile or [add](#account-actions); `M` opens Usage.
+- With one profile, the switcher says so and offers `A` instead of a list.
+- The switcher does not open in the attached and demo monitors, when
+  `CLAUDE_CONFIG_DIR` overrides the selection (the message line says so), or
+  while an account action waits for confirmation.
 
 ## Profile state
 

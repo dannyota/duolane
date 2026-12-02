@@ -185,6 +185,21 @@ impl super::MonitorApp {
         ) {
             self.active_resize.dragging = false;
         }
+        if self.accounts.picker_open() && !self.show_help && self.phase == MonitorPhase::Running {
+            self.active_resize.dragging = false;
+            return match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => self
+                    .accounts
+                    .picker_click(mouse.column, mouse.row)
+                    .and_then(|code| {
+                        self.handle_key(
+                            crossterm::event::KeyEvent::new(code, KeyModifiers::NONE),
+                            state,
+                        )
+                    }),
+                _ => None,
+            };
+        }
         if self.show_help
             || self.accounts.confirming()
             || self.show_setup

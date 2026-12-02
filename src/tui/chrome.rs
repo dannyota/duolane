@@ -1,4 +1,5 @@
 use super::*;
+use ratatui::text::{Line, Span};
 
 #[cfg(test)]
 pub(super) fn render_header(
@@ -53,6 +54,39 @@ pub(super) fn render_chrome_header(
         targets.keys.push((rect, key));
         x += width;
     }
+    if let Some(chip) = app.accounts.chip() {
+        let tone = match chip.tone {
+            crate::claude_accounts::profile_state::Tone::Bad => RED,
+            crate::claude_accounts::profile_state::Tone::Warn => YELLOW,
+            _ => TEAL,
+        };
+        let mut spans = vec![
+            Span::styled("  ● ", Style::default().fg(tone).bg(PANEL_BG)),
+            Span::styled(
+                cells::ellipsize(&chip.name, 16),
+                Style::default()
+                    .fg(WHITE)
+                    .bg(PANEL_BG)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some((label, percent)) = chip.window {
+            spans.push(Span::styled(
+                format!("  {label} "),
+                Style::default().fg(DIM_WHITE).bg(PANEL_BG),
+            ));
+            spans.extend(accounts::picker_bar(percent));
+        }
+        let line = Line::from(spans);
+        let width = (line.width() as u16).min(right.saturating_sub(x));
+        let rect = Rect::new(x, area.y, width, area.height);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
+            rect,
+        );
+        targets.keys.push((rect, KeyCode::Char('n')));
+        x += width;
+    }
     let info = [
         format!("  {}", app.listen_url),
         format!("  uptime {}", format_duration(state.uptime)),
@@ -104,7 +138,7 @@ pub(super) fn render_chrome_footer(
         usage.then_some(("r", " refresh  ", KeyCode::Char('r'))),
         app.accounts
             .local
-            .then_some(("n", " next profile  ", KeyCode::Char('n'))),
+            .then_some(("n", " switch profile  ", KeyCode::Char('n'))),
         Some(("1", " overview  ", KeyCode::Char('1'))),
         Some(("2", " usage  ", KeyCode::Char('2'))),
     ];

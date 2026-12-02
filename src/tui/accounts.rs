@@ -2,7 +2,14 @@ mod controls;
 #[cfg(unix)]
 mod live_usage;
 mod live_view;
+mod picker;
 mod quick;
+
+pub(super) use picker::PickerAction;
+
+pub(super) fn picker_bar(percent: u64) -> Vec<ratatui::text::Span<'static>> {
+    picker::bar(percent, 6)
+}
 
 pub(super) struct ChatContext {
     pub(super) runtime: tokio::runtime::Handle,
@@ -31,6 +38,7 @@ pub(super) struct Accounts {
     focus: usize,
     overridden: bool,
     pending: Option<(String, String)>,
+    picker: Option<picker::Picker>,
     confirmation_visible: bool,
     status: String,
     rows: ratatui::layout::Rect,
@@ -70,6 +78,7 @@ impl Accounts {
             focus: 0,
             overridden: false,
             pending: None,
+            picker: None,
             confirmation_visible: false,
             status: String::new(),
             rows: ratatui::layout::Rect::default(),
