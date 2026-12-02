@@ -1,3 +1,6 @@
+use crate::providers::codex::client_test_support::{
+    against_mock, assert_no_queued_connection, join_mock,
+};
 use std::sync::Arc;
 
 use http_body_util::BodyExt;
@@ -64,17 +67,20 @@ fn summary_transport_preserves_normal_and_explicit_websocket() {
                         let _ = next_live_websocket_request(&mut ws).await;
                         for event in events { emit_live_event(&mut ws, &event).await; }
                     }
-                    assert!(tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await.is_err());
+                    listener
                 });
                 let mut client = super::client_test_support::authenticated_http_test_client(format!("http://{addr}/responses"));
                 if gzip { client.request_compression = config::CodexRequestCompression::Gzip; }
                 let provider = CodexProvider::with_client(Arc::new(client));
                 let text = if summary { "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools. Your task is to create a detailed summary of the conversation so far" } else { "hello" };
                 let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol", "max_tokens":32, "stream":streaming, "messages":[{"role":"user", "content":text}, {"role":"system", "content":"context"}]})).unwrap();
-                let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, live_test_context("summary-transport"), None)).await.unwrap();
-                assert_eq!(response.status(), StatusCode::OK);
-                assert!(response.into_body().collect().await.is_ok());
-                server.await.unwrap();
+                let ((), listener) = against_mock(server, async {
+                    let response = provider.handle_messages_inner(body, live_test_context("summary-transport"), None).await;
+                    assert_eq!(response.status(), StatusCode::OK);
+                    assert!(response.into_body().collect().await.is_ok());
+                })
+                .await;
+                assert_no_queued_connection(&listener);
             }
         }
     });
@@ -158,7 +164,7 @@ fn summary_http_resets_same_owner_websocket_continuation() {
             let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, context, Some(owner.clone()))).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert!(response.into_body().collect().await.is_ok());
-            server.await.unwrap();
+            join_mock(server).await;
             websocket::invalidate_codex_websocket_pool_owner(&owner);
             continuation::clear_continuation_for_owner(Some(&owner));
         }
@@ -227,7 +233,7 @@ fn full_context_reuses_socket_after_unrecordable_and_buffered_responses() {
                 assert_eq!(response.status(), StatusCode::OK);
                 assert!(response.into_body().collect().await.is_ok());
             }
-            server.await.unwrap();
+            join_mock(server).await;
             websocket::invalidate_codex_websocket_pool_owner(&owner);
             continuation::clear_continuation_for_owner(Some(&owner));
         }
@@ -275,7 +281,7 @@ fn empty_full_context_retry_opens_new_connection() {
         let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, live_test_context("empty-full-context"), Some(owner.clone()))).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.into_body().collect().await.is_ok());
-        server.await.unwrap();
+        join_mock(server).await;
         websocket::invalidate_codex_websocket_pool_owner(&owner);
         continuation::clear_continuation_for_owner(Some(&owner));
     });
@@ -330,7 +336,7 @@ fn summary_http_with_continuation_off_opens_new_connection() {
             assert!(response.into_body().collect().await.is_ok());
             if index == 1 { assert!(websocket::pooled_socket_id_for_tests(&owner).is_none()); }
         }
-        server.await.unwrap();
+        join_mock(server).await;
         websocket::invalidate_codex_websocket_pool_owner(&owner);
     });
 }

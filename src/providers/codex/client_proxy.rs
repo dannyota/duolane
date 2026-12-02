@@ -252,25 +252,21 @@ mod tests {
         );
         client.auth_manager().set_test_auth(http_test_auth());
 
-        let result = client
-            .post_codex_with_transport(
+        let (result, ()) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &http_test_context(),
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await;
-        server.await.unwrap();
+            ),
+        )
+        .await;
         let Err(error) = result else {
             panic!("a redirect must not be followed");
         };
         assert_eq!(error.status, 307);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), target.accept())
-                .await
-                .is_err(),
-            "the redirect target must not be contacted"
-        );
+        assert_no_queued_connection(&target);
     }
 }

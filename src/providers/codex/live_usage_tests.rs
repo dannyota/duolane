@@ -2,6 +2,9 @@ use super::*;
 use crate::auth::InMemoryAuthStore;
 use crate::monitor::MonitorHandle;
 use crate::providers::codex::auth::token_store::{CodexTokenStore, StoredAuth};
+use crate::providers::codex::client_test_support::{
+    against_mock, assert_no_queued_connection, hold_paused_clock, join_mock,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -96,7 +99,7 @@ async fn live_call_preserves_proxy_binding_and_quota() {
             .used_percent,
         Some(42.0)
     );
-    server.await.unwrap();
+    join_mock(server).await;
 }
 
 fn client() -> reqwest::Client {
@@ -140,25 +143,19 @@ async fn fetch_test(
 async fn rejects_non_success_and_oversized_response() {
     let (endpoint, task) =
         serve(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_vec()).await;
+    let (result, ()) = against_mock(task, fetch_test(&endpoint, Duration::from_secs(2))).await;
     assert_eq!(
-        fetch_test(&endpoint, Duration::from_secs(2))
-            .await
-            .unwrap_err()
-            .failure,
+        result.unwrap_err().failure,
         LiveChatGptFailure::NotAvailable
     );
-    task.await.unwrap();
     let mut response = b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n".to_vec();
     response.extend(vec![b' '; 65537]);
     let (endpoint, task) = serve(response).await;
+    let (result, ()) = against_mock(task, fetch_test(&endpoint, Duration::from_secs(2))).await;
     assert_eq!(
-        fetch_test(&endpoint, Duration::from_secs(2))
-            .await
-            .unwrap_err()
-            .failure,
+        result.unwrap_err().failure,
         LiveChatGptFailure::NotAvailable
     );
-    task.await.unwrap();
 }
 
 #[tokio::test]
@@ -169,19 +166,12 @@ async fn does_not_follow_redirects() {
         target.local_addr().unwrap()
     );
     let (endpoint, task) = serve(response.into_bytes()).await;
+    let (result, ()) = against_mock(task, fetch_test(&endpoint, Duration::from_secs(2))).await;
     assert_eq!(
-        fetch_test(&endpoint, Duration::from_secs(2))
-            .await
-            .unwrap_err()
-            .failure,
+        result.unwrap_err().failure,
         LiveChatGptFailure::NotAvailable
     );
-    task.await.unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), target.accept())
-            .await
-            .is_err()
-    );
+    assert_no_queued_connection(&target);
 }
 
 #[tokio::test]
@@ -215,11 +205,7 @@ async fn disabled_and_custom_base_do_not_read_auth_or_call_http() {
             LiveChatGptFailure::NotConfigured
         );
     }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), listener.accept())
-            .await
-            .is_err()
-    );
+    assert_no_queued_connection(&listener);
 }
 
 #[test]
@@ -236,24 +222,42 @@ fn invalid_window_fields_are_unknown() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn times_out_while_waiting_for_response() {
+    let _clock = hold_paused_clock();
+    let deadline = Duration::from_millis(50);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/wham/usage", listener.local_addr().unwrap());
+    let (received_tx, received) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
-        let (_socket, _) = listener.accept().await.unwrap();
-        std::future::pending::<()>().await;
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        received_tx.send(()).unwrap();
+        let _ = release.await;
     });
-    let error = fetch_test(&endpoint, Duration::from_millis(50))
-        .await
-        .unwrap_err();
+    let (error, ()) = against_mock(task, async {
+        let expire_after_receipt = async {
+            received.await.unwrap();
+            tokio::time::advance(deadline).await;
+            std::future::pending::<()>().await;
+        };
+        let result = tokio::select! {
+            biased;
+            result = fetch_test(&endpoint, deadline) => result,
+            () = expire_after_receipt => unreachable!(),
+        };
+        drop(release_tx);
+        result
+    })
+    .await;
+    let error = error.unwrap_err();
     assert_eq!(error.failure, LiveChatGptFailure::TimedOut);
     assert_eq!(
         error.account_tag.as_deref(),
         ReasoningAccount::new(Some("toy-account")).tag()
     );
-    task.abort();
-    let _ = task.await;
 }
 
 #[tokio::test]
@@ -285,11 +289,7 @@ async fn missing_account_identity_is_unavailable_without_http() {
         result.unwrap_err().failure,
         LiveChatGptFailure::NotAvailable
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), listener.accept())
-            .await
-            .is_err()
-    );
+    assert_no_queued_connection(&listener);
 }
 
 #[tokio::test]

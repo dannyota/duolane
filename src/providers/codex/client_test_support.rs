@@ -49,13 +49,120 @@ pub(super) fn http_test_context() -> RequestContext {
     }
 }
 
-pub(super) fn http_test_client(base_url: String, body_idle_timeout_ms: u64) -> CodexHttpClient {
+pub(super) const TEST_TIMEOUT_MS: u64 = 5_000;
+const TEST_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(super) fn http_test_client(base_url: String) -> CodexHttpClient {
     CodexHttpClient::new_for_test(
         crate::tls::client_builder().no_proxy().build().unwrap(),
         base_url,
-        100,
-        body_idle_timeout_ms,
+        TEST_TIMEOUT_MS,
+        TEST_TIMEOUT_MS,
     )
+}
+
+async fn within_wall_time<F: std::future::Future>(
+    limit: std::time::Duration,
+    future: F,
+) -> Option<F::Output> {
+    let (_finished, finished) = std::sync::mpsc::channel::<()>();
+    let (expire, expired) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = finished.recv_timeout(limit) {
+            let _ = expire.send(());
+        }
+    });
+    tokio::select! {
+        biased;
+        output = future => Some(output),
+        Ok(()) = expired => None,
+    }
+}
+
+pub(super) async fn watchdog<F: std::future::Future>(future: F) -> F::Output {
+    within_wall_time(TEST_WATCHDOG, future)
+        .await
+        .expect("test step did not finish before the watchdog")
+}
+
+fn mock_output<T>(joined: Result<T, tokio::task::JoinError>) -> T {
+    match joined {
+        Ok(output) => output,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(error) => panic!("mock task was cancelled: {error}"),
+    }
+}
+
+pub(super) async fn join_mock<T>(mut mock: tokio::task::JoinHandle<T>) -> T {
+    match within_wall_time(TEST_WATCHDOG, &mut mock).await {
+        Some(joined) => mock_output(joined),
+        None => {
+            mock.abort();
+            panic!("mock did not finish before the watchdog");
+        }
+    }
+}
+
+pub(super) async fn against_mock<T, O>(
+    mut mock: tokio::task::JoinHandle<T>,
+    client: impl std::future::Future<Output = O>,
+) -> (O, T) {
+    let abort = mock.abort_handle();
+    let exchange = async move {
+        let mut client = std::pin::pin!(client);
+        tokio::select! {
+            biased;
+            joined = &mut mock => {
+                let output = mock_output(joined);
+                (client.await, output)
+            }
+            result = &mut client => (result, mock_output(mock.await)),
+        }
+    };
+    match within_wall_time(TEST_WATCHDOG, exchange).await {
+        Some(pair) => pair,
+        None => {
+            abort.abort();
+            panic!("client and mock exchange did not finish before the watchdog");
+        }
+    }
+}
+
+pub(super) fn assert_no_queued_connection(listener: &tokio::net::TcpListener) {
+    match socket2::SockRef::from(listener).accept() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok(_) => panic!("the client opened an unexpected connection"),
+        Err(error) => panic!("listener check failed: {error}"),
+    }
+}
+
+pub(super) async fn until(mut ready: impl FnMut() -> bool) {
+    while !ready() {
+        tokio::task::yield_now().await;
+    }
+}
+
+pub(super) struct PausedClockHold {
+    _release: std::sync::mpsc::Sender<()>,
+}
+
+pub(super) fn hold_paused_clock() -> PausedClockHold {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    }));
+    PausedClockHold { _release: release }
+}
+
+pub(super) async fn accept_until_stopped(
+    listener: &tokio::net::TcpListener,
+    stop: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Option<tokio::net::TcpStream> {
+    tokio::select! {
+        biased;
+        accepted = listener.accept() => Some(accepted.unwrap().0),
+        _ = stop => None,
+    }
 }
 
 pub(super) fn buffered_test_request() -> ResponsesRequest {
@@ -158,7 +265,7 @@ pub(super) async fn send_nested_previous_response_missing(
 }
 
 pub(super) fn authenticated_http_test_client(base_url: String) -> CodexHttpClient {
-    let client = http_test_client(base_url, 100);
+    let client = http_test_client(base_url);
     client.auth_manager().set_test_auth(http_test_auth());
     client
 }
@@ -229,7 +336,7 @@ pub(super) fn assert_wire_json(request: &[u8], expected: &[u8], gzip: bool) -> V
     assert_eq!(encoding, gzip.then_some("gzip"));
     let body = &request[header_end + 4..];
     if gzip {
-        let mut decoded = Vec::new();
+        let mut decoded = Vec::with_capacity(expected.len());
         flate2::read::GzDecoder::new(body)
             .read_to_end(&mut decoded)
             .unwrap();

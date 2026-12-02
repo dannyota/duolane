@@ -433,6 +433,8 @@ impl CodexHttpClient {
                                     return;
                                 }
                             }
+                            #[cfg(test)]
+                            tests::terminal_send_starting(continuation.as_ref(), &tx);
                             if tx.send(Ok(payload)).await.is_err() {
                                 cleanup_failed_live_forward(
                                     continuation.as_ref(),
@@ -608,7 +610,22 @@ pub(crate) mod tests {
     pub(crate) static AUTO_FORWARD_DONE: Semaphore = Semaphore::const_new(0);
     pub(crate) static AUTO_RACE_FORWARD_DONE: Semaphore = Semaphore::const_new(0);
     static AUTO_RACE_DROP_REACHED: Semaphore = Semaphore::const_new(0);
-    static AUTO_RACE_DROP_RELEASE: std::sync::Barrier = std::sync::Barrier::new(2);
+    static AUTO_RACE_DROP_RELEASE: Mutex<Option<std::sync::mpsc::Receiver<()>>> = Mutex::new(None);
+    static TERMINAL_SEND_BLOCKED: Semaphore = Semaphore::const_new(0);
+
+    pub(super) fn terminal_send_starting<T>(
+        reservation: Option<&super::super::continuation::ContinuationReservation>,
+        tx: &tokio::sync::mpsc::Sender<T>,
+    ) {
+        if tx.capacity() == 0
+            && reservation.and_then(|r| r.owner())
+                == Some(&super::ConversationIdentity::Main(
+                    "terminal-return-race".into(),
+                ))
+        {
+            TERMINAL_SEND_BLOCKED.add_permits(1);
+        }
+    }
 
     pub(crate) fn is_auto_drop_race(
         reservation: Option<&super::super::continuation::ContinuationReservation>,
@@ -623,8 +640,11 @@ pub(crate) mod tests {
         reservation: &super::super::continuation::ContinuationReservation,
     ) {
         if is_auto_drop_race(Some(reservation)) {
+            let release = AUTO_RACE_DROP_RELEASE.lock().unwrap().take();
             AUTO_RACE_DROP_REACHED.add_permits(1);
-            AUTO_RACE_DROP_RELEASE.wait();
+            if let Some(release) = release {
+                let _ = release.recv();
+            }
         }
     }
 
@@ -718,7 +738,7 @@ pub(crate) mod tests {
             hook.worker_release.add_permits(1);
             hook.worker_done.acquire().await.unwrap().forget();
             hook.coordinator_release.add_permits(1);
-            server.await.unwrap();
+            join_mock(server).await;
             assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_none());
         })
         .await
@@ -786,7 +806,7 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -847,7 +867,7 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -879,32 +899,34 @@ pub(crate) mod tests {
             super::super::client_test_support::send_completed_websocket_response(&mut ws, "first")
                 .await;
         });
+        let (drop_release, drop_held) = std::sync::mpsc::channel::<()>();
+        *AUTO_RACE_DROP_RELEASE.lock().unwrap() = Some(drop_held);
         let client = Arc::new(authenticated_http_test_client(format!(
             "http://{addr}/responses"
         )));
-        let events = client
-            .stream_codex_auto_events_for_owner(
-                &request,
-                &http_test_context(),
-                &super::super::client_body::CodexHttpBodyCache::new(),
-                Some(&reservation),
-                false,
-            )
-            .await
-            .unwrap();
-        assert!(events.return_id().is_none());
-        let dropping = tokio::task::spawn_blocking(move || drop(events));
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let (pooled, ()) = against_mock(server, async {
+            let events = client
+                .stream_codex_auto_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    &super::super::client_body::CodexHttpBodyCache::new(),
+                    Some(&reservation),
+                    false,
+                )
+                .await
+                .unwrap();
+            let return_id = events.return_id();
+            let dropping = tokio::task::spawn_blocking(move || drop(events));
+            assert!(return_id.is_none());
             AUTO_RACE_DROP_REACHED.acquire().await.unwrap().forget();
             release_tx.send(()).unwrap();
             AUTO_RACE_FORWARD_DONE.acquire().await.unwrap().forget();
+            let pooled = super::super::websocket::pooled_socket_id_for_tests(&owner).is_some();
+            drop(drop_release);
+            dropping.await.unwrap();
+            pooled
         })
-        .await
-        .unwrap();
-        let pooled = super::super::websocket::pooled_socket_id_for_tests(&owner).is_some();
-        AUTO_RACE_DROP_RELEASE.wait();
-        dropping.await.unwrap();
-        server.await.unwrap();
+        .await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
         assert!(!pooled);
     }
@@ -931,31 +953,29 @@ pub(crate) mod tests {
         let client = Arc::new(authenticated_http_test_client(format!(
             "http://{addr}/responses"
         )));
-        let mut events = client
-            .stream_codex_auto_events_for_owner(
-                &request,
-                &http_test_context(),
-                &super::super::client_body::CodexHttpBodyCache::new(),
-                Some(&reservation),
-                false,
-            )
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let ((), ()) = against_mock(server, async {
+            let mut events = client
+                .stream_codex_auto_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    &super::super::client_body::CodexHttpBodyCache::new(),
+                    Some(&reservation),
+                    false,
+                )
+                .await
+                .unwrap();
             loop {
                 let event = events.recv().await.unwrap().unwrap();
                 if super::super::websocket::is_terminal_event(&event) {
                     break;
                 }
             }
+            AUTO_FORWARD_TERMINAL.acquire().await.unwrap().forget();
+            drop(events);
+            AUTO_FORWARD_RELEASE.add_permits(1);
+            AUTO_FORWARD_DONE.acquire().await.unwrap().forget();
         })
-        .await
-        .unwrap();
-        AUTO_FORWARD_TERMINAL.acquire().await.unwrap().forget();
-        drop(events);
-        AUTO_FORWARD_RELEASE.add_permits(1);
-        AUTO_FORWARD_DONE.acquire().await.unwrap().forget();
-        server.await.unwrap();
+        .await;
         assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_some());
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
@@ -1000,51 +1020,46 @@ pub(crate) mod tests {
             send_completed_websocket_response(&mut ws, "second").await;
             let _ = done_rx.await;
         });
-        let client = Arc::new(authenticated_http_test_client(format!(
+        let first_client = Arc::new(authenticated_http_test_client(format!(
             "http://{addr}/responses"
         )));
-        let first = client
-            .stream_codex_websocket_events_for_owner(
-                &request,
-                &http_test_context(),
-                Some(&reservation),
-            )
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while first.socket_id().is_none() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let socket_id = first.socket_id().unwrap();
-        let mut second = client
-            .stream_codex_websocket_events_for_owner(
-                &request,
-                &http_test_context(),
-                Some(&reservation),
-            )
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let second_client = Arc::new(authenticated_http_test_client(format!(
+            "http://{addr}/responses"
+        )));
+        let ((), ()) = against_mock(server, async {
+            let first = first_client
+                .stream_codex_websocket_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    Some(&reservation),
+                )
+                .await
+                .unwrap();
+            TERMINAL_SEND_BLOCKED.acquire().await.unwrap().forget();
+            let socket_id = first.socket_id().unwrap();
+            let mut second = second_client
+                .stream_codex_websocket_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    Some(&reservation),
+                )
+                .await
+                .unwrap();
             while let Some(item) = second.recv().await {
                 if super::super::websocket::is_terminal_event(&item.unwrap()) {
                     break;
                 }
             }
+            assert_eq!(second.socket_id(), Some(socket_id));
+            drop(first);
+            until(|| Arc::strong_count(&first_client) == 1).await;
+            assert_eq!(
+                super::super::websocket::pooled_socket_id_for_tests(&owner),
+                Some(socket_id)
+            );
+            let _ = done_tx.send(());
         })
-        .await
-        .unwrap();
-        assert_eq!(second.socket_id(), Some(socket_id));
-        drop(first);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(
-            super::super::websocket::pooled_socket_id_for_tests(&owner),
-            Some(socket_id)
-        );
-        let _ = done_tx.send(());
-        server.await.unwrap();
+        .await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1110,12 +1125,7 @@ pub(crate) mod tests {
                 .send(next_websocket_json(&mut retry_websocket).await)
                 .unwrap();
             send_nested_previous_response_missing(&mut retry_websocket).await;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(1_200), listener.accept())
-                    .await
-                    .is_err(),
-                "live nested missing-response recovery must not open a third socket"
-            );
+            listener
         });
 
         let client = Arc::new(authenticated_http_test_client(format!(
@@ -1183,7 +1193,7 @@ pub(crate) mod tests {
         assert!(retry_payload.get("previous_response_id").is_none());
         assert_eq!(retry_payload["input"].as_array().unwrap().len(), 2);
         assert!(request_rx.try_recv().is_err());
-        server.await.unwrap();
+        assert_no_queued_connection(&join_mock(server).await);
         let counters_after = super::super::websocket::codex_connection_counters();
         assert_eq!(
             counters_after.websocket_new,
@@ -1234,11 +1244,7 @@ pub(crate) mod tests {
                 .send(next_websocket_json(&mut websocket).await)
                 .unwrap();
             send_completed_websocket_response(&mut websocket, "resp_live_retry").await;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(100), listener.accept())
-                    .await
-                    .is_err()
-            );
+            listener
         });
 
         let client = Arc::new(authenticated_http_test_client(format!(
@@ -1263,7 +1269,7 @@ pub(crate) mod tests {
         let payload = payload_rx.await.unwrap();
         assert!(payload.get("previous_response_id").is_none());
         assert_eq!(payload["input"].as_array().unwrap().len(), 2);
-        server.await.unwrap();
+        assert_no_queued_connection(&join_mock(server).await);
         assert_eq!(
             super::super::websocket::pooled_socket_id_for_tests(&owner),
             Some(socket_id)
@@ -1296,12 +1302,7 @@ pub(crate) mod tests {
                 .send(next_websocket_json(&mut websocket).await)
                 .unwrap();
             send_completed_websocket_response(&mut websocket, "resp_public_full_context").await;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(100), listener.accept())
-                    .await
-                    .is_err(),
-                "an ownerless stale candidate must use one full-context socket"
-            );
+            listener
         });
 
         let client = Arc::new(authenticated_http_test_client(format!(
@@ -1321,7 +1322,7 @@ pub(crate) mod tests {
         let payload = payload_rx.await.unwrap();
         assert!(payload.get("previous_response_id").is_none());
         assert_eq!(payload["input"].as_array().unwrap().len(), 2);
-        server.await.unwrap();
+        assert_no_queued_connection(&join_mock(server).await);
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1361,11 +1362,7 @@ pub(crate) mod tests {
                 .send(next_websocket_json(&mut websocket).await)
                 .unwrap();
             websocket.close(None).await.unwrap();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(150), listener.accept())
-                    .await
-                    .is_err()
-            );
+            listener
         });
 
         let client = Arc::new(authenticated_http_test_client(format!(
@@ -1389,7 +1386,7 @@ pub(crate) mod tests {
         let payload = payload_rx.await.unwrap();
         assert!(payload.get("previous_response_id").is_none());
         assert_eq!(payload["input"].as_array().unwrap().len(), 2);
-        server.await.unwrap();
+        assert_no_queued_connection(&join_mock(server).await);
 
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
         super::super::continuation::abort_continuation_for_owner(&reserved);
@@ -1413,36 +1410,34 @@ pub(crate) mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (request_seen_tx, request_seen_rx) = tokio::sync::oneshot::channel();
+        let (close_tx, close) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
             let _ = next_websocket_json(&mut websocket).await;
             request_seen_tx.send(()).unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = close.await;
             let _ = websocket.close(None).await;
         });
 
-        let events = Arc::new(authenticated_http_test_client(format!(
+        let client = Arc::new(authenticated_http_test_client(format!(
             "http://{addr}/responses"
-        )))
-        .stream_codex_websocket_events_for_owner(
-            &request,
-            &http_test_context(),
-            Some(&continuation),
-        )
-        .await
-        .unwrap();
-        request_seen_rx.await.unwrap();
-        drop(events);
-
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while super::super::continuation::is_current_turn_for_owner(&continuation) {
-                tokio::task::yield_now().await;
-            }
+        )));
+        let ((), ()) = against_mock(server, async {
+            let events = client
+                .stream_codex_websocket_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    Some(&continuation),
+                )
+                .await
+                .unwrap();
+            request_seen_rx.await.unwrap();
+            drop(events);
+            until(|| !super::super::continuation::is_current_turn_for_owner(&continuation)).await;
+            drop(close_tx);
         })
-        .await
-        .expect("dropping the live receiver must clear its reserved turn");
-        server.await.unwrap();
+        .await;
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
     }
 
@@ -1474,28 +1469,29 @@ pub(crate) mod tests {
             socket_closed_tx.send(()).unwrap();
         });
 
-        let events = Arc::new(authenticated_http_test_client(format!(
+        let client = Arc::new(authenticated_http_test_client(format!(
             "http://{addr}/responses"
-        )))
-        .stream_codex_websocket_events_for_owner(
-            &request,
-            &http_test_context(),
-            Some(&continuation),
-        )
-        .await
-        .unwrap();
-        request_seen_rx.await.unwrap();
-        events.mark_provider_retry_handoff();
-        drop(events);
-
-        tokio::time::timeout(Duration::from_secs(1), socket_closed_rx)
-            .await
-            .expect("marked receiver drop must close only the abandoned attempt socket")
-            .expect("socket-close acknowledgement sender dropped");
+        )));
+        let ((), ()) = against_mock(server, async {
+            let events = client
+                .stream_codex_websocket_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    Some(&continuation),
+                )
+                .await
+                .unwrap();
+            request_seen_rx.await.unwrap();
+            events.mark_provider_retry_handoff();
+            drop(events);
+            socket_closed_rx
+                .await
+                .expect("socket-close acknowledgement sender dropped");
+        })
+        .await;
         assert!(super::super::continuation::is_current_turn_for_owner(
             &continuation
         ));
-        server.await.unwrap();
         super::super::continuation::abort_continuation_for_owner(&continuation);
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
     }
@@ -1537,78 +1533,80 @@ pub(crate) mod tests {
             "http://{addr}/responses"
         )));
 
-        let mut attempt_a = client
-            .stream_codex_websocket_events_for_owner(
-                &request,
-                &http_test_context(),
-                Some(&continuation),
-            )
-            .await
-            .unwrap();
-        let created_a = attempt_a.recv().await.unwrap().unwrap();
-        assert_eq!(created_a["type"], "response.created");
-        let terminal_a = attempt_a.recv().await.unwrap().unwrap();
-        assert_eq!(terminal_a["response"]["id"], "resp_attempt_a");
-        let socket_a = attempt_a.socket_id().expect("attempt A socket ID");
-        let return_a = attempt_a.return_id().expect("attempt A return ID");
-        super::super::websocket::invalidate_codex_websocket_pool_return(
-            &continuation,
-            Some(return_a),
-        );
-        assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_none());
-
-        let mut attempt_b = client
-            .stream_codex_websocket_events_for_owner(
-                &request,
-                &http_test_context(),
-                Some(&continuation),
-            )
-            .await
-            .unwrap();
-        let created_b = attempt_b.recv().await.unwrap().unwrap();
-        assert_eq!(created_b["type"], "response.created");
-        let terminal_b = attempt_b.recv().await.unwrap().unwrap();
-        assert_eq!(terminal_b["response"]["id"], "resp_attempt_b");
-        let socket_b = attempt_b.socket_id().expect("attempt B socket ID");
-        assert_ne!(socket_a, socket_b);
-        super::super::continuation::record_continuation_for_owner(
-            &continuation,
-            &request,
-            Some("resp_attempt_b"),
-            Some(socket_b),
-            &[],
-        );
-
-        let (_handoff_tx, handoff_rx) =
-            tokio::sync::mpsc::channel::<Result<serde_json::Value, CodexError>>(1);
-        let (handoff_stream, handoff_publisher) =
-            super::super::websocket::CodexWebSocketEventStream::pending(handoff_rx);
-        handoff_stream.mark_provider_retry_handoff();
-        let cleanup_barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let cleanup_task_barrier = cleanup_barrier.clone();
-        let cleanup_continuation = continuation.clone();
-        let cleanup = tokio::spawn(async move {
-            cleanup_task_barrier.wait().await;
+        let ((), ()) = against_mock(server, async {
+            let mut attempt_a = client
+                .stream_codex_websocket_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    Some(&continuation),
+                )
+                .await
+                .unwrap();
+            let created_a = attempt_a.recv().await.unwrap().unwrap();
+            assert_eq!(created_a["type"], "response.created");
+            let terminal_a = attempt_a.recv().await.unwrap().unwrap();
+            assert_eq!(terminal_a["response"]["id"], "resp_attempt_a");
+            let socket_a = attempt_a.socket_id().expect("attempt A socket ID");
+            let return_a = attempt_a.return_id().expect("attempt A return ID");
             super::super::websocket::invalidate_codex_websocket_pool_return(
-                &cleanup_continuation,
+                &continuation,
                 Some(return_a),
             );
-            abort_abandoned_live_continuation(Some(&cleanup_continuation), &handoff_publisher);
-        });
+            assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_none());
 
-        cleanup_barrier.wait().await;
-        cleanup.await.unwrap();
-        assert!(super::super::continuation::is_current_turn_for_owner(
-            &continuation
-        ));
-        assert!(super::super::continuation::has_continuation_for_owner_for_tests(&owner));
-        assert_eq!(
-            super::super::websocket::pooled_socket_id_for_tests(&owner),
-            Some(socket_b)
-        );
+            let mut attempt_b = client
+                .stream_codex_websocket_events_for_owner(
+                    &request,
+                    &http_test_context(),
+                    Some(&continuation),
+                )
+                .await
+                .unwrap();
+            let created_b = attempt_b.recv().await.unwrap().unwrap();
+            assert_eq!(created_b["type"], "response.created");
+            let terminal_b = attempt_b.recv().await.unwrap().unwrap();
+            assert_eq!(terminal_b["response"]["id"], "resp_attempt_b");
+            let socket_b = attempt_b.socket_id().expect("attempt B socket ID");
+            assert_ne!(socket_a, socket_b);
+            super::super::continuation::record_continuation_for_owner(
+                &continuation,
+                &request,
+                Some("resp_attempt_b"),
+                Some(socket_b),
+                &[],
+            );
 
-        let _ = release_replacement_tx.send(());
-        server.await.unwrap();
+            let (_handoff_tx, handoff_rx) =
+                tokio::sync::mpsc::channel::<Result<serde_json::Value, CodexError>>(1);
+            let (handoff_stream, handoff_publisher) =
+                super::super::websocket::CodexWebSocketEventStream::pending(handoff_rx);
+            handoff_stream.mark_provider_retry_handoff();
+            let cleanup_barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let cleanup_task_barrier = cleanup_barrier.clone();
+            let cleanup_continuation = continuation.clone();
+            let cleanup = tokio::spawn(async move {
+                cleanup_task_barrier.wait().await;
+                super::super::websocket::invalidate_codex_websocket_pool_return(
+                    &cleanup_continuation,
+                    Some(return_a),
+                );
+                abort_abandoned_live_continuation(Some(&cleanup_continuation), &handoff_publisher);
+            });
+
+            cleanup_barrier.wait().await;
+            cleanup.await.unwrap();
+            assert!(super::super::continuation::is_current_turn_for_owner(
+                &continuation
+            ));
+            assert!(super::super::continuation::has_continuation_for_owner_for_tests(&owner));
+            assert_eq!(
+                super::super::websocket::pooled_socket_id_for_tests(&owner),
+                Some(socket_b)
+            );
+
+            let _ = release_replacement_tx.send(());
+        })
+        .await;
         super::super::continuation::abort_continuation_for_owner(&continuation);
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
     }

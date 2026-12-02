@@ -6,6 +6,8 @@
 - A process test sets the environment of its child explicitly.
 - When you set `HOME` for a test run from a shell, set it for the test command only, never for Git commands, because Git reads the commit identity and signing key from it. Tests must not spawn Git.
 - Name a test after the behavior it proves.
+- Tests run under nextest, one process per test, through `make test`. Plain parallel `cargo test` is not supported, because the Codex connect gate, connection counters, and refresh lock are process-wide; `make test` fails when cargo-nextest is not installed.
+- A test never depends on wall-clock margins or sleeps for ordering: use a paused tokio clock and explicit signals, bound every wait on a mock with the shared watchdog, and prove that no extra connection was opened by checking the listener queue after the operation ends. `.config/nextest.toml` stops any test that runs past 3 minutes.
 - Keep tests minimal (owner): one test per rule, with a hostile and a legitimate case. No exhaustive variants.
 - Security fixes include the hostile case and the legitimate case that must keep working.
 - Live checks against real Claude or ChatGPT accounts run only with the owner's approval for that run. Mocks do not prove upstream behavior, so state which claims stay unverified.
