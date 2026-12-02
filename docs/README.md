@@ -19,3 +19,4 @@ An accepted ADR wins over design text. Design wins over a plan.
 | `adr/`       | One decision per topic            | Updated with owner approval            |
 | `plans/`     | Remaining work and its order      | A plan is deleted when its work lands  |
 | `standards/` | Writing and comment rules         | Living repository policy               |
+| `changelog/` | Release notes before 0.10.0       | Frozen                                 |

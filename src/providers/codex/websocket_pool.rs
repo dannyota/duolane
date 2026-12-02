@@ -700,6 +700,7 @@ impl WebSocketConnectGate {
 
 #[cfg(test)]
 mod tests {
+    use crate::providers::codex::client_test_support::{hold_paused_clock, join_mock, watchdog};
     use std::sync::atomic::AtomicBool;
 
     use super::super::websocket_test_support::*;
@@ -1359,7 +1360,7 @@ mod tests {
     async fn pool_checkout_is_exclusive_and_removal_is_identity_safe() {
         let _pool_test_guard = lock_codex_websocket_pool_for_tests().await;
         clear_codex_websocket_pool_for_tests();
-        let first = Arc::new(PoolEntry::new(create_dummy_stream_async().await));
+        let first = Arc::new(PoolEntry::new(raw_test_stream(None).await));
         let owner = main_owner("exclusive");
         pool_insert(owner.clone(), first.clone());
         assert!(Arc::ptr_eq(
@@ -1378,7 +1379,7 @@ mod tests {
                 .is_none()
         );
 
-        let replacement = Arc::new(PoolEntry::new(create_dummy_stream_async().await));
+        let replacement = Arc::new(PoolEntry::new(raw_test_stream(None).await));
         pool_insert(owner.clone(), replacement.clone());
         pool_remove_entry(&pool_key_for(&owner), &first);
         let reservation = test_continuation(Some(owner.clone()), None, None, None);
@@ -1638,7 +1639,7 @@ mod tests {
             .cloned()
             .expect("origin must be reusable before terminal publication");
         assert_eq!(events.socket_id(), Some(pooled.socket_id));
-        server.await.unwrap();
+        join_mock(server).await;
 
         invalidate_codex_websocket_pool_owner(&owner);
         super::super::continuation::abort_continuation_for_owner(&continuation);
@@ -1725,7 +1726,7 @@ mod tests {
         );
         drop(events);
         release_response_tx.send(()).unwrap();
-        server.await.unwrap();
+        join_mock(server).await;
         tokio::time::timeout(Duration::from_secs(1), async {
             while Arc::strong_count(&exact) != 1 {
                 tokio::task::yield_now().await;
@@ -1749,8 +1750,8 @@ mod tests {
     async fn pool_invalidation() {
         let _pool_test_guard = lock_codex_websocket_pool_for_tests().await;
         clear_codex_websocket_pool_for_tests();
-        let first_stream = create_dummy_stream_async().await;
-        let second_stream = create_dummy_stream_async().await;
+        let first_stream = raw_test_stream(None).await;
+        let second_stream = raw_test_stream(None).await;
         let first_owner = agent_owner("test-session", "first-agent");
         let sibling_owner = agent_owner("test-session", "sibling-agent");
         {
@@ -1809,10 +1810,7 @@ mod tests {
             second_agent.clone(),
             other_session.clone(),
         ] {
-            pool_insert(
-                owner,
-                Arc::new(PoolEntry::new(create_dummy_stream_async().await)),
-            );
+            pool_insert(owner, Arc::new(PoolEntry::new(raw_test_stream(None).await)));
         }
 
         invalidate_codex_websocket_pool_key(session_id);
@@ -1840,7 +1838,7 @@ mod tests {
             &request,
             true,
         );
-        let pooled = Arc::new(PoolEntry::new(create_dummy_stream_async().await));
+        let pooled = Arc::new(PoolEntry::new(raw_test_stream(None).await));
         pool_insert(owner.clone(), pooled.clone());
         let missing_owner = test_continuation(None, current.turn_id(), None, None);
         let missing_turn = test_continuation(Some(owner.clone()), None, None, None);
@@ -1849,11 +1847,11 @@ mod tests {
         assert!(pool_take_for_turn(&missing_turn).is_none());
         assert!(!pool_insert_for_turn(
             &missing_owner,
-            Arc::new(PoolEntry::new(create_dummy_stream_async().await)),
+            Arc::new(PoolEntry::new(raw_test_stream(None).await)),
         ));
         assert!(!pool_insert_for_turn(
             &missing_turn,
-            Arc::new(PoolEntry::new(create_dummy_stream_async().await)),
+            Arc::new(PoolEntry::new(raw_test_stream(None).await)),
         ));
         invalidate_codex_websocket_pool_turn_for_owner(&owner, None);
         invalidate_codex_websocket_pool_socket(&missing_owner, Some(pooled.socket_id));
@@ -1870,7 +1868,7 @@ mod tests {
     async fn binary_frame_invalidates_pool_owner() {
         let _pool_test_guard = lock_codex_websocket_pool_for_tests().await;
         clear_codex_websocket_pool_for_tests();
-        let pooled_stream = create_dummy_stream_async().await;
+        let pooled_stream = raw_test_stream(None).await;
         let owner = agent_owner("binary-session", "binary-agent");
         {
             let mut guard = WS_POOL.lock().unwrap();
@@ -1904,122 +1902,95 @@ mod tests {
         assert!(!WS_POOL.lock().unwrap().contains_key(&pool_key_for(&owner)));
     }
 
-    #[tokio::test]
-    async fn response_start_timeout_ignores_rate_limits_and_pings() {
-        let _pool_test_guard = lock_codex_websocket_pool_for_tests().await;
-        clear_codex_websocket_pool_for_tests();
-        let pooled_stream = create_dummy_stream_async().await;
-        let owner = main_owner("start-timeout-session");
-        {
-            let mut guard = WS_POOL.lock().unwrap();
-            guard.insert(
-                pool_key_for(&owner),
-                Arc::new(PoolEntry::new(pooled_stream)),
-            );
-        }
+    async fn timeout_ignoring_peer_pings(
+        owner: &ConversationIdentity,
+        first: &'static str,
+    ) -> CodexError {
+        let _clock = hold_paused_clock();
+        let pooled_stream = raw_test_stream(None).await;
+        WS_POOL
+            .lock()
+            .unwrap()
+            .insert(pool_key_for(owner), Arc::new(PoolEntry::new(pooled_stream)));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        let (ping_tx, mut ping_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (pong_tx, mut pong_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let peer = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            ws.send(Message::text(
-                r#"{"type":"codex.rate_limits","rate_limits":{"allowed":true}}"#,
-            ))
-            .await
-            .unwrap();
-            loop {
-                if ws.send(Message::Ping(Default::default())).await.is_err() {
-                    break;
+            ws.send(Message::text(first)).await.unwrap();
+            while ping_rx.recv().await.is_some() {
+                ws.send(Message::Ping(Default::default())).await.unwrap();
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Pong(_))) => break,
+                        Some(Ok(Message::Ping(_))) => {}
+                        other => panic!("unexpected client frame: {other:?}"),
+                    }
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                pong_tx.send(()).unwrap();
             }
         });
 
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
             .await
             .unwrap();
-        let err =
-            match collect_ws_events(&mut ws, 50, Some(&pool_key_for(&owner)), None, None).await {
-                Ok(_) => panic!("expected response start timeout"),
-                Err(err) => err,
-            };
+        let key = pool_key_for(owner);
+        let started = tokio::time::Instant::now();
+        let half = Duration::from_millis(25);
+        let drive = async {
+            for _ in 0..2 {
+                ping_tx.send(()).unwrap();
+                pong_rx.recv().await.unwrap();
+                tokio::time::advance(half).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let result = watchdog(async {
+            tokio::select! {
+                biased;
+                result = collect_ws_events(&mut ws, 50, Some(&key), None, None) => result,
+                () = drive => unreachable!(),
+            }
+        })
+        .await;
+        assert_eq!(started.elapsed(), half * 2);
+        drop(ping_tx);
+        join_mock(peer).await;
+        assert!(!WS_POOL.lock().unwrap().contains_key(&pool_key_for(owner)));
+        match result {
+            Ok(_) => panic!("expected a response timeout"),
+            Err(err) => err,
+        }
+    }
 
+    #[tokio::test(start_paused = true)]
+    async fn response_start_timeout_ignores_rate_limits_and_pings() {
+        let _pool_test_guard = lock_codex_websocket_pool_for_tests().await;
+        clear_codex_websocket_pool_for_tests();
+        let err = timeout_ignoring_peer_pings(
+            &main_owner("start-timeout-session"),
+            r#"{"type":"codex.rate_limits","rate_limits":{"allowed":true}}"#,
+        )
+        .await;
         assert_eq!(
             err.detail.as_deref(),
             Some(WEBSOCKET_RESPONSE_START_TIMEOUT_DETAIL)
         );
-        assert!(!WS_POOL.lock().unwrap().contains_key(&pool_key_for(&owner)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn response_idle_timeout_ignores_pings_after_response_event() {
         let _pool_test_guard = lock_codex_websocket_pool_for_tests().await;
         clear_codex_websocket_pool_for_tests();
-        let pooled_stream = create_dummy_stream_async().await;
-        let owner = main_owner("response-idle-session");
-        {
-            let mut guard = WS_POOL.lock().unwrap();
-            guard.insert(
-                pool_key_for(&owner),
-                Arc::new(PoolEntry::new(pooled_stream)),
-            );
-        }
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            ws.send(Message::text(
-                r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message"}}"#,
-            ))
-            .await
-            .unwrap();
-            loop {
-                if ws.send(Message::Ping(Default::default())).await.is_err() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        });
-
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
-            .await
-            .unwrap();
-        let err =
-            match collect_ws_events(&mut ws, 50, Some(&pool_key_for(&owner)), None, None).await {
-                Ok(_) => panic!("expected response idle timeout"),
-                Err(err) => err,
-            };
-
+        let err = timeout_ignoring_peer_pings(
+            &main_owner("response-idle-session"),
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message"}}"#,
+        )
+        .await;
         assert!(err.message.contains("idle timeout"));
         assert_eq!(err.detail, None);
-        assert!(!WS_POOL.lock().unwrap().contains_key(&pool_key_for(&owner)));
-    }
-
-    async fn create_dummy_stream_async() -> CodexWebSocketStream {
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let _ = tokio_tungstenite::accept_async(socket).await;
-            futures_util::future::pending::<()>().await;
-        });
-        let url = format!("ws://{addr}/");
-        let client = test_websocket_client();
-        connect_with_timeout(
-            "",
-            &client,
-            &WebSocketProxyConfig::direct(),
-            &url,
-            &HeaderMap::new(),
-            1_000,
-            &super::super::recovery::RecoveryBudget::default(),
-        )
-        .await
-        .unwrap()
     }
 }

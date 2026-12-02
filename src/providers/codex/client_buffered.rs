@@ -1042,7 +1042,7 @@ mod tests {
         }
         assert_eq!(socket_ids[0], socket_ids[1]);
         assert_ne!(socket_ids[1], socket_ids[2]);
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1101,7 +1101,7 @@ mod tests {
             .unwrap();
         assert!(!String::from_utf8_lossy(&response.body).contains("stale-marker"));
         assert!(String::from_utf8_lossy(&response.body).contains("retry"));
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1174,7 +1174,7 @@ mod tests {
             )
             .await
             .unwrap();
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1236,7 +1236,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1299,7 +1299,7 @@ mod tests {
             assert_eq!(response.status, 200);
             assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_none());
         }
-        server.await.unwrap();
+        join_mock(server).await;
         super::super::websocket::clear_codex_websocket_pool_for_tests();
     }
 
@@ -1438,7 +1438,7 @@ mod tests {
         assert_eq!(retry_payload["input"].as_array().unwrap().len(), 2);
         assert_eq!(continued_payload["previous_response_id"], "resp_b");
         assert_eq!(continued_payload["input"].as_array().unwrap().len(), 1);
-        server.await.unwrap();
+        join_mock(server).await;
 
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
         super::super::continuation::abort_continuation_for_owner(&third_candidate);
@@ -1474,12 +1474,7 @@ mod tests {
                 .send(next_websocket_json(&mut retry_websocket).await)
                 .unwrap();
             send_nested_previous_response_missing(&mut retry_websocket).await;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(1_200), listener.accept())
-                    .await
-                    .is_err(),
-                "nested missing-response recovery must not open a third socket"
-            );
+            listener
         });
 
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
@@ -1549,7 +1544,7 @@ mod tests {
         assert!(retry_payload.get("previous_response_id").is_none());
         assert_eq!(retry_payload["input"].as_array().unwrap().len(), 2);
         assert!(request_rx.try_recv().is_err());
-        server.await.unwrap();
+        assert_no_queued_connection(&join_mock(server).await);
 
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
         super::super::continuation::abort_continuation_for_owner(&second_candidate);
@@ -1631,7 +1626,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.transport, ActualTransport::Http);
         assert_eq!(response.socket_id, None);
-        server.await.unwrap();
+        join_mock(server).await;
 
         super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
         super::super::continuation::abort_continuation_for_owner(&reserved);
@@ -1770,7 +1765,7 @@ mod tests {
                 assert!(failure.kind == FailureKind::Final);
                 assert!(failure.error.usage_limit.is_none());
             }
-            server.await.unwrap();
+            join_mock(server).await;
         }
     }
 
@@ -1821,7 +1816,7 @@ mod tests {
         assert!(failure.credential == Some(CredentialId::for_chatgpt_auth(&http_test_auth())));
         assert!(gate.ambiguous_hosted());
         assert!(!gate.may_switch(failure.kind, failure.send));
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -1862,7 +1857,7 @@ mod tests {
         assert!(failure.kind == FailureKind::Final);
         assert!(failure.error.usage_limit.is_none());
         assert_eq!(failure.error.status, 400);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -1897,7 +1892,7 @@ mod tests {
             .await;
         assert!(result.is_err());
         assert!(gate.hosted());
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2033,7 +2028,7 @@ mod tests {
             attempt.context.recovery_budget.send()
                 == super::super::api::SendEvidence::OutcomeUnknown
         );
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2080,7 +2075,7 @@ mod tests {
             Ok(_) => panic!("expected failure"),
         };
         assert!(attempt.failure(error).kind == FailureKind::Final);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2283,7 +2278,7 @@ mod tests {
             .await
             .unwrap();
         assert!(response.hosted_tool_executed);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2304,18 +2299,18 @@ mod tests {
             }
         });
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let response = client
-            .post_codex_with_transport(
+        let (result, ()) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &http_test_context(),
                 None,
                 crate::config::CodexTransport::Http,
                 &CodexHttpBodyCache::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status, 200);
-        server.await.unwrap();
+            ),
+        )
+        .await;
+        assert_eq!(result.unwrap().status, 200);
     }
 
     #[tokio::test]
@@ -2431,7 +2426,7 @@ mod tests {
         } else {
             assert!(gate.ambiguous_hosted());
         }
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2489,7 +2484,7 @@ mod tests {
         } else {
             assert!(gate.ambiguous_hosted());
         }
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -2507,9 +2502,7 @@ mod tests {
             );
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
-            tokio::time::timeout(Duration::from_millis(500), listener.accept())
-                .await
-                .is_err()
+            listener
         });
         let attempt = SourceAttempt::new(
             crate::config::codex_auth::AuthSource::ChatGpt,
@@ -2517,19 +2510,20 @@ mod tests {
             ReplayGate::new(false),
         );
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let error = client
-            .post_codex_with_transport(
+        let (error, listener) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &attempt.context,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
+            ),
+        )
+        .await;
+        assert_no_queued_connection(&listener);
+        let error = error.err().unwrap();
         assert!(attempt.failure(error).kind == FailureKind::Final);
-        assert!(server.await.unwrap());
     }
 
     #[tokio::test]
@@ -2547,9 +2541,7 @@ mod tests {
             );
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
-            tokio::time::timeout(Duration::from_millis(500), listener.accept())
-                .await
-                .is_err()
+            listener
         });
         let gate = ReplayGate::new(false);
         let attempt = SourceAttempt::new(
@@ -2558,22 +2550,23 @@ mod tests {
             gate.clone(),
         );
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let error = client
-            .post_codex_with_transport(
+        let (error, listener) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &attempt.context,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
+            ),
+        )
+        .await;
+        assert_no_queued_connection(&listener);
+        let error = error.err().unwrap();
         let failure = attempt.failure(error);
         assert!(failure.kind == FailureKind::Final);
         assert_eq!(failure.error.status, 400);
         assert!(!gate.may_switch(failure.kind, failure.send));
-        assert!(server.await.unwrap());
     }
 
     #[tokio::test]
@@ -2591,9 +2584,7 @@ mod tests {
             );
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
-            tokio::time::timeout(Duration::from_millis(500), listener.accept())
-                .await
-                .is_err()
+            listener
         });
         let attempt = SourceAttempt::new(
             crate::config::codex_auth::AuthSource::ChatGpt,
@@ -2601,19 +2592,20 @@ mod tests {
             ReplayGate::new(false),
         );
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let error = client
-            .post_codex_with_transport(
+        let (error, listener) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &attempt.context,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
+            ),
+        )
+        .await;
+        assert_no_queued_connection(&listener);
+        let error = error.err().unwrap();
         assert!(attempt.failure(error).kind == FailureKind::Final);
-        assert!(server.await.unwrap());
     }
 
     #[tokio::test]
@@ -2631,9 +2623,7 @@ mod tests {
             );
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
-            tokio::time::timeout(Duration::from_millis(500), listener.accept())
-                .await
-                .is_err()
+            listener
         });
         let gate = ReplayGate::new(true);
         let attempt = SourceAttempt::new(
@@ -2643,20 +2633,21 @@ mod tests {
         );
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.buffered_response_limit = body.len() - 1;
-        let error = client
-            .post_codex_with_transport(
+        let (error, listener) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &attempt.context,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
+            ),
+        )
+        .await;
+        assert_no_queued_connection(&listener);
+        let error = error.err().unwrap();
         assert!(attempt.failure(error).kind == super::super::sources::FailureKind::Final);
         assert!(gate.hosted());
-        assert!(server.await.unwrap());
     }
 
     #[tokio::test]
@@ -2692,18 +2683,18 @@ mod tests {
             gate.clone(),
         );
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let error = client
-            .post_codex_with_transport(
+        let (result, ()) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &attempt.context,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
-        let failure = attempt.failure(error);
+            ),
+        )
+        .await;
+        let failure = attempt.failure(result.err().unwrap());
         assert!(failure.kind == FailureKind::UsageLimit);
         assert!(failure.send == SendEvidence::DeniedBeforeExecution);
         assert!(
@@ -2714,7 +2705,6 @@ mod tests {
         );
         assert!(gate.ambiguous_hosted());
         assert!(!gate.may_switch(failure.kind, failure.send));
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2737,23 +2727,22 @@ mod tests {
             gate.clone(),
         );
         let client = authenticated_http_test_client(format!("http://{addr}/responses"));
-        let error = client
-            .post_codex_with_transport(
+        let (result, ()) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &buffered_test_request(),
                 &attempt.context,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .err()
-            .unwrap();
-        let failure = attempt.failure(error);
+            ),
+        )
+        .await;
+        let failure = attempt.failure(result.err().unwrap());
         assert!(failure.kind == FailureKind::TransientExhausted);
         assert!(failure.send == SendEvidence::OutcomeUnknown);
         assert!(failure.credential.is_some());
         assert!(gate.may_switch(failure.kind, failure.send));
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2772,16 +2761,10 @@ mod tests {
         let request = buffered_request_with_texts(&[&"long conversation ".repeat(500)]);
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
-            let mut first = None;
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let request = read_http_request(&mut stream).await;
-                let body = assert_wire_json(&request, &expected, true);
-                if let Some(first) = &first {
-                    assert!(first == &body, "retry changed gzip bytes");
-                } else {
-                    first = Some(body);
-                }
+                requests.push(read_http_request(&mut stream).await);
                 let (status, body): (&str, &[u8]) = if attempt == 0 {
                     ("503 Service Unavailable", b"retry")
                 } else {
@@ -2794,6 +2777,7 @@ mod tests {
                 stream.write_all(response.as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
             }
+            requests
         });
 
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
@@ -2803,17 +2787,28 @@ mod tests {
         ctx.traffic = Some(std::sync::Arc::new(crate::traffic::test_capture(
             capture_dir.path().to_path_buf(),
         )));
-        let response = client
-            .post_codex_with_transport(
+        let (result, requests) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &request,
                 &ctx,
                 None,
                 crate::config::CodexTransport::Http,
                 &Default::default(),
-            )
-            .await
-            .unwrap();
-        server.await.unwrap();
+            ),
+        )
+        .await;
+        let response = result.unwrap();
+        assert_eq!(requests.len(), 2);
+        let mut first = None;
+        for wire in &requests {
+            let body = assert_wire_json(wire, &expected, true);
+            if let Some(first) = &first {
+                assert!(first == &body, "retry changed gzip bytes");
+            } else {
+                first = Some(body);
+            }
+        }
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"data: keep\n\n");
         let capture: serde_json::Value = serde_json::from_slice(
@@ -2842,31 +2837,38 @@ mod tests {
         let request = buffered_request_with_texts(&[&"x".repeat(4 * 1024 * 1024)]);
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let wire = read_http_request(&mut stream).await;
-                assert_wire_json(&wire, &expected, true);
+                requests.push(read_http_request(&mut stream).await);
                 if attempt == 0 {
                     stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nretry-after: 0\r\nconnection: close\r\n\r\n").await.unwrap();
                 } else {
                     stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 12\r\nconnection: close\r\n\r\ndata: keep\n\n").await.unwrap();
                 }
             }
+            requests
         });
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
         let cache = CodexHttpBodyCache::new();
-        let response = client
-            .post_codex_with_transport(
+        let (result, requests) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &request,
                 &http_test_context(),
                 None,
                 crate::config::CodexTransport::Auto,
                 &cache,
-            )
-            .await;
-        server.await.unwrap();
-        assert_eq!(response.unwrap().transport, ActualTransport::Http);
+            ),
+        )
+        .await;
+        let response = result.unwrap();
+        assert_eq!(requests.len(), 2);
+        for wire in &requests {
+            assert_wire_json(wire, &expected, true);
+        }
+        assert_eq!(response.transport, ActualTransport::Http);
         assert!(
             cache
                 .size_http_selected
@@ -2887,6 +2889,7 @@ mod tests {
         let request = buffered_test_request();
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut ws, _) = listener.accept().await.unwrap();
                 let handshake = read_http_request(&mut ws).await;
@@ -2897,7 +2900,7 @@ mod tests {
                 .await
                 .unwrap();
                 let (mut http, _) = listener.accept().await.unwrap();
-                assert_wire_json(&read_http_request(&mut http).await, &expected, true);
+                requests.push(read_http_request(&mut http).await);
                 let response = if attempt == 0 {
                     b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nretry-after: 0\r\nconnection: close\r\n\r\n".as_slice()
                 } else {
@@ -2905,21 +2908,24 @@ mod tests {
                 };
                 http.write_all(response).await.unwrap();
             }
+            requests
         });
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
         client.auto_ws_max_bytes = 100_000;
         let cache = CodexHttpBodyCache::new();
-        let response = client
-            .post_codex_with_transport(
+        let (result, requests) = against_mock(
+            server,
+            client.post_codex_with_transport(
                 &request,
                 &http_test_context(),
                 None,
                 crate::config::CodexTransport::Auto,
                 &cache,
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await;
+        let response = result.unwrap();
         assert_eq!(response.transport, ActualTransport::Http);
         assert_eq!(
             cache
@@ -2927,7 +2933,10 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
-        server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for wire in &requests {
+            assert_wire_json(wire, &expected, true);
+        }
     }
 
     #[tokio::test]
@@ -2960,7 +2969,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.transport, ActualTransport::WebSocket);
-            server.await.unwrap();
+            join_mock(server).await;
         }
     }
 
@@ -2981,7 +2990,7 @@ mod tests {
             let _ = next_websocket_json(&mut ws).await;
             send_completed_websocket_response(&mut ws, "resp_old").await;
             let (mut stream, _) = listener.accept().await.unwrap();
-            assert_wire_json(&read_http_request(&mut stream).await, &expected, true);
+            let wire = read_http_request(&mut stream).await;
             let body = b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_http\",\"status\":\"completed\"}}\n\n";
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -2989,6 +2998,7 @@ mod tests {
             );
             stream.write_all(head.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
+            wire
         });
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         let mut ctx = http_test_context();
@@ -3080,7 +3090,8 @@ mod tests {
             next.candidate().previous_response_id.as_deref(),
             Some("resp_old")
         );
-        server.await.unwrap();
+        let wire = join_mock(server).await;
+        assert_wire_json(&wire, &expected, true);
         super::super::continuation::abort_continuation_for_owner(&next);
     }
 
@@ -3137,7 +3148,7 @@ mod tests {
                     .load(std::sync::atomic::Ordering::Acquire),
                 prior_send || output
             );
-            server.await.unwrap();
+            join_mock(server).await;
         }
     }
 
@@ -3167,17 +3178,13 @@ mod tests {
                     let handshake = read_http_request(&mut socket).await;
                     assert!(handshake.starts_with(b"GET "));
                     socket.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
-                    assert!(
-                        tokio::time::timeout(Duration::from_millis(1200), listener.accept())
-                            .await
-                            .is_err()
-                    );
                 } else {
                     let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
                     let full = next_websocket_json(&mut ws).await;
                     assert!(full.get("previous_response_id").is_none());
                     send_completed_websocket_response(&mut ws, "resp_retry").await;
                 }
+                listener
             });
             let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
             let ctx = http_test_context();
@@ -3225,7 +3232,9 @@ mod tests {
                 )
                 .await;
             if missing_response {
-                assert!(result.is_err());
+                let error = result.err().unwrap();
+                assert_eq!(error.status, 400);
+                assert!(error.origin == CodexErrorOrigin::WebSocketHandshake);
             } else {
                 assert_eq!(result.unwrap().transport, ActualTransport::WebSocket);
                 let full = candidate.full_context_retry();
@@ -3241,7 +3250,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(retry.transport, ActualTransport::WebSocket);
             }
-            server.await.unwrap();
+            assert_no_queued_connection(&join_mock(server).await);
             super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
             super::super::continuation::abort_continuation_for_owner(&candidate);
         }
@@ -3298,7 +3307,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(second.transport, ActualTransport::WebSocket);
-            server.await.unwrap();
+            join_mock(server).await;
         });
     }
 
@@ -3347,7 +3356,7 @@ mod tests {
             )
             .await
             .unwrap();
-        server.await.unwrap();
+        join_mock(server).await;
 
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"data: keep\n\n");
@@ -3382,7 +3391,7 @@ mod tests {
             Ok(_) => panic!("over-budget Retry-After should propagate"),
             Err(error) => error,
         };
-        server.await.unwrap();
+        join_mock(server).await;
         assert_eq!(error.status, 503);
         assert_eq!(error.retry_after.as_deref(), Some("120"));
     }
@@ -3413,7 +3422,7 @@ mod tests {
                 &Default::default(),
             )
             .await;
-        server.await.unwrap();
+        join_mock(server).await;
         let error = match result {
             Ok(_) => panic!("non-success HTTP status must not reach the SSE reducer"),
             Err(error) => error,
@@ -3431,76 +3440,128 @@ mod tests {
             .unwrap()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn active_http_body_can_exceed_header_timeout() {
+        let _clock = hold_paused_clock();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let chunks: [&[u8]; 3] = [
+            b": a\n\n",
+            b"data: {\"type\":\"response.in_progress\"}\n\n",
+            b": c\n\n",
+        ];
+        let (next_tx, mut next) = tokio::sync::mpsc::unbounded_channel::<()>();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 4096];
-            assert!(stream.read(&mut request).await.unwrap() > 0);
+            read_http_request(&mut stream).await;
             stream
                 .write_all(
                     b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
                 )
                 .await
                 .unwrap();
-            for chunk in [b"a".as_slice(), b"b", b"c"] {
-                stream.write_all(b"1\r\n").await.unwrap();
+            for (index, chunk) in chunks.into_iter().enumerate() {
+                if index > 0 && next.recv().await.is_none() {
+                    return;
+                }
+                let frame = format!("{:x}\r\n", chunk.len());
+                stream.write_all(frame.as_bytes()).await.unwrap();
                 stream.write_all(chunk).await.unwrap();
                 stream.write_all(b"\r\n").await.unwrap();
-                tokio::time::sleep(Duration::from_millis(45)).await;
             }
             stream.write_all(b"0\r\n\r\n").await.unwrap();
         });
 
-        let client = http_test_client(format!("http://{addr}/responses"), 80);
+        let mut client = http_test_client(format!("http://{addr}/responses"));
+        client.header_timeout_ms = 100;
+        client.body_idle_timeout_ms = 80;
+        let monitor = crate::monitor::MonitorHandle::default();
+        let mut ctx = http_test_context();
+        monitor.request_started(
+            &ctx.req_id,
+            None,
+            None,
+            crate::monitor::EndpointKind::Messages,
+        );
+        ctx.monitor = Some(monitor.clone());
         let body = empty_http_body(&client).await;
-        let response = client
-            .attempt_post_http(
-                &http_test_auth(),
-                &body,
-                &http_test_context(),
-                false,
-                &mut false,
-                false,
-            )
-            .await
-            .expect("active body should not hit a whole-request timeout");
-        server.await.unwrap();
+        let auth = http_test_auth();
+        let mut hosted = false;
+        let started = tokio::time::Instant::now();
+        let pacing = async {
+            until(|| monitor.snapshot().active[0].generation_started_at.is_some()).await;
+            tokio::time::advance(Duration::from_millis(60)).await;
+            next_tx.send(()).unwrap();
+            until(|| {
+                monitor.snapshot().active[0]
+                    .first_upstream_event_at
+                    .is_some()
+            })
+            .await;
+            tokio::time::advance(Duration::from_millis(60)).await;
+            next_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        };
+        let result = watchdog(async {
+            tokio::select! {
+                biased;
+                result = client.attempt_post_http(
+                    &auth,
+                    &body,
+                    &ctx,
+                    false,
+                    &mut hosted,
+                    false,
+                ) => result,
+                () = pacing => unreachable!(),
+            }
+        })
+        .await;
+        drop(next_tx);
+        join_mock(server).await;
+        let response = result.expect("active body should not hit a whole-request timeout");
 
-        assert_eq!(response.body, b"abc");
+        assert_eq!(response.body, chunks.concat());
+        assert_eq!(started.elapsed(), Duration::from_millis(120));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stalled_http_body_hits_idle_timeout() {
+        let clock = hold_paused_clock();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (release_tx, release) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 4096];
-            assert!(stream.read(&mut request).await.unwrap() > 0);
+            read_http_request(&mut stream).await;
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\n")
                 .await
                 .unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = release.await;
         });
 
-        let client = http_test_client(format!("http://{addr}/responses"), 30);
+        let mut client = http_test_client(format!("http://{addr}/responses"));
+        client.body_idle_timeout_ms = 30;
         let body = empty_http_body(&client).await;
-        let result = client
-            .attempt_post_http(
-                &http_test_auth(),
-                &body,
-                &http_test_context(),
-                false,
-                &mut false,
-                false,
-            )
-            .await;
-        server.await.unwrap();
+        let ctx = http_test_context();
+        let ((result, stalled_for), ()) = against_mock(server, async {
+            let (response, started_at) = client
+                .start_post_http_inner(&http_test_auth(), &body, &ctx, false, false)
+                .await
+                .unwrap();
+            let headers_at = tokio::time::Instant::now();
+            drop(clock);
+            let result = client
+                .collect_http_response_inner(response, started_at, &ctx, &mut false, false)
+                .await;
+            let stalled_for = headers_at.elapsed();
+            drop(release_tx);
+            (result, stalled_for)
+        })
+        .await;
         let error = result.err().expect("stalled body should time out");
+        assert_eq!(stalled_for, Duration::from_millis(30));
 
         assert!(error.message.contains("next Codex response body chunk"));
         assert_eq!(error.detail.as_deref(), Some("http_response_body"));
@@ -3520,7 +3581,7 @@ mod tests {
                 .unwrap();
         });
 
-        let client = http_test_client(format!("http://{addr}/responses"), 100);
+        let client = http_test_client(format!("http://{addr}/responses"));
         let body = empty_http_body(&client).await;
         let result = client
             .attempt_post_http(
@@ -3532,7 +3593,7 @@ mod tests {
                 false,
             )
             .await;
-        server.await.unwrap();
+        join_mock(server).await;
         let error = result.err().expect("truncated body should fail");
 
         assert!(

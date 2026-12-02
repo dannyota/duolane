@@ -694,70 +694,118 @@ mod tests {
         assert!(!captured.contains("agent-secret"));
     }
 
+    #[derive(Default)]
+    struct StallProbe {
+        write_pending: std::sync::atomic::AtomicBool,
+        closed: std::sync::atomic::AtomicBool,
+    }
+
+    struct StalledWriteIo(Arc<StallProbe>);
+
+    impl Drop for StalledWriteIo {
+        fn drop(&mut self) {
+            self.0
+                .closed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    impl AsyncRead for StalledWriteIo {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for StalledWriteIo {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0
+                .write_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+            std::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn stalled_ready_websocket(
+        reservation: Option<&ContinuationReservation>,
+        send_timeout_ms: u64,
+    ) -> (ReadyWebSocket, Arc<StallProbe>) {
+        let probe = Arc::new(StallProbe::default());
+        let io: BoxedWebSocketIo = Box::new(StalledWriteIo(probe.clone()));
+        let stream = WebSocketStream::from_raw_socket(
+            io,
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None,
+        )
+        .await;
+        let entry = Arc::new(super::super::websocket_pool::PoolEntry::new(stream));
+        let guard = entry.ws.clone().lock_owned().await;
+        let ready = ReadyWebSocket {
+            ws_url: "ws://stalled.invalid/responses".into(),
+            guard,
+            entry,
+            used_pooled: false,
+            reservation: reservation.cloned(),
+            traffic: None,
+            idle_timeout_ms: 10_000,
+            send_timeout_ms,
+            budget: Default::default(),
+        };
+        (ready, probe)
+    }
+
     #[tokio::test]
     async fn disconnect_during_stalled_send_releases_and_closes_socket() {
-        use tokio::io::AsyncReadExt;
+        use super::super::client_test_support::{until, watchdog};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (drain_tx, drain_rx) = tokio::sync::oneshot::channel();
-        let peer = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            drain_rx.await.unwrap();
-            let mut buffer = [0_u8; 65536];
-            loop {
-                match websocket.get_mut().read(&mut buffer).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-        });
-        let ready = prepare_codex_websocket(
-            "",
-            &test_websocket_client(),
-            &WebSocketProxyConfig::direct(),
-            &format!("http://{addr}/responses"),
-            &HeaderMap::new(),
-            None,
-            None,
-            None,
-            10_000,
-            10_000,
-            &super::super::recovery::RecoveryBudget::default(),
-        )
-        .await
-        .unwrap();
+        let (ready, probe) = stalled_ready_websocket(None, 10_000).await;
         let weak_entry = Arc::downgrade(&ready.entry);
         let events = start_codex_websocket_events(
             ready,
             &serde_json::Value::Null,
-            "x".repeat(32 * 1024 * 1024),
+            "x".repeat(1024),
             &HeaderMap::new(),
             None,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             None,
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        watchdog(until(|| {
+            probe
+                .write_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+        }))
+        .await;
         assert!(weak_entry.upgrade().is_some());
+        assert!(!probe.closed.load(std::sync::atomic::Ordering::Acquire));
         drop(events);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while weak_entry.upgrade().is_some() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        drain_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), peer)
-            .await
-            .unwrap()
-            .unwrap();
+        watchdog(until(|| weak_entry.upgrade().is_none())).await;
+        assert!(probe.closed.load(std::sync::atomic::Ordering::Acquire));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stalled_send_hits_deadline_and_closes_unpooled_socket() {
-        use tokio::io::AsyncReadExt;
+        use super::super::client_test_support::{until, watchdog};
 
         let _registry_guard =
             super::super::continuation::lock_continuation_registry_for_async_tests().await;
@@ -770,72 +818,38 @@ mod tests {
             &request,
             true,
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (drain_tx, drain_rx) = tokio::sync::oneshot::channel();
-        let peer = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            drain_rx.await.unwrap();
-            let mut buffer = [0_u8; 65536];
-            loop {
-                match websocket.get_mut().read(&mut buffer).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-        });
-        let mut ready = prepare_codex_websocket(
-            "",
-            &test_websocket_client(),
-            &WebSocketProxyConfig::direct(),
-            &format!("http://{addr}/responses"),
-            &HeaderMap::new(),
-            None,
-            None,
-            Some(&reservation),
-            1_000,
-            10_000,
-            &super::super::recovery::RecoveryBudget::default(),
-        )
-        .await
-        .unwrap();
-        ready.send_timeout_ms = 200;
+        let send_timeout = Duration::from_millis(200);
+        let (ready, probe) =
+            stalled_ready_websocket(Some(&reservation), send_timeout.as_millis() as u64).await;
         let weak_entry = Arc::downgrade(&ready.entry);
+        let started = tokio::time::Instant::now();
         let mut events = start_codex_websocket_events(
             ready,
             &serde_json::Value::Null,
-            "x".repeat(32 * 1024 * 1024),
+            "x".repeat(1024),
             &HeaderMap::new(),
             Some(&reservation),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             None,
         );
-        let error = tokio::time::timeout(Duration::from_secs(2), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap_err();
+        let error = watchdog(events.recv()).await.unwrap().unwrap_err();
+        assert!(
+            probe
+                .write_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert_eq!(started.elapsed(), send_timeout);
         assert_eq!(error.message, "WebSocket send timed out");
         assert_eq!(events.socket_id(), None);
         assert_eq!(pooled_socket_id_for_tests(&owner), None);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while weak_entry.upgrade().is_some() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        drain_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), peer)
-            .await
-            .unwrap()
-            .unwrap();
+        watchdog(until(|| weak_entry.upgrade().is_none())).await;
+        assert!(probe.closed.load(std::sync::atomic::Ordering::Acquire));
         super::super::continuation::clear_continuation_for_owner(Some(&owner));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pooled_validation_uses_unique_nonce_and_rejects_stale_pong() {
+        let _clock = super::super::client_test_support::hold_paused_clock();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (queue_stale_tx, queue_stale_rx) = tokio::sync::oneshot::channel();
@@ -870,21 +884,22 @@ mod tests {
             assert_ne!(current_nonce[..], 0_u64.to_be_bytes());
             release_peer_rx.await.unwrap();
         });
-        let (mut websocket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
-            .await
-            .unwrap();
-
-        validate_pooled_websocket(&mut websocket, 1_000)
-            .await
-            .unwrap();
-        queue_stale_tx.send(()).unwrap();
-        stale_queued_rx.await.unwrap();
-        let error = validate_pooled_websocket(&mut websocket, 100)
-            .await
-            .unwrap_err();
+        let (error, ()) = super::super::client_test_support::against_mock(peer, async {
+            let (mut websocket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+                .await
+                .unwrap();
+            validate_pooled_websocket(&mut websocket, 1_000)
+                .await
+                .unwrap();
+            queue_stale_tx.send(()).unwrap();
+            stale_queued_rx.await.unwrap();
+            let error = validate_pooled_websocket(&mut websocket, 100)
+                .await
+                .unwrap_err();
+            release_peer_tx.send(()).unwrap();
+            error
+        })
+        .await;
         assert_eq!(error, "unexpected Pong during pooled validation");
-
-        release_peer_tx.send(()).unwrap();
-        peer.await.unwrap();
     }
 }

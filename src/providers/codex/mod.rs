@@ -689,6 +689,9 @@ fn codex_generation_event(payload: &serde_json::Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::providers::codex::client_test_support::{
+        against_mock, assert_no_queued_connection, hold_paused_clock, join_mock,
+    };
     use http_body_util::BodyExt;
     use tokio::net::TcpListener;
 
@@ -754,7 +757,7 @@ mod tests {
                 assert!(gate.may_switch(failure.kind, failure.send));
                 assert!(!gate.committed());
             }
-            server.await.unwrap();
+            join_mock(server).await;
         }
     }
 
@@ -787,11 +790,7 @@ mod tests {
             old.into_body().collect().await.unwrap().to_bytes()
                 == response.into_body().collect().await.unwrap().to_bytes()
         );
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
-                .await
-                .is_err()
-        );
+        assert_no_queued_connection(&listener);
     }
 
     #[tokio::test]
@@ -820,9 +819,7 @@ mod tests {
                 );
                 stream.write_all(header.as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
-                tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
-                    .await
-                    .is_err()
+                listener
             });
             let client = Arc::new(super::client_test_support::authenticated_http_test_client(
                 format!("http://{addr}/responses"),
@@ -834,13 +831,15 @@ mod tests {
                 &live_test_context("permanent-search"),
                 ReplayGate::new(true),
             );
-            let response = provider
-                .handle_messages_inner(body, attempt.context, None)
-                .await;
+            let (response, listener) = against_mock(
+                server,
+                provider.handle_messages_inner(body, attempt.context, None),
+            )
+            .await;
+            assert_no_queued_connection(&listener);
             let failure = response.extensions().get::<Arc<SourceFailure>>().unwrap();
             assert!(failure.kind == FailureKind::Final);
             assert_eq!(failure.error.status, status);
-            assert!(server.await.unwrap());
         }
     }
 
@@ -873,9 +872,7 @@ mod tests {
                 );
                 stream.write_all(header.as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
-                tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
-                    .await
-                    .is_err()
+                listener
             });
             let provider = CodexProvider::with_client(client);
             let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol", "max_tokens":64, "messages":[{"role":"user","content":"Perform a web search for the query: hello"}], "tools":[{"type":"web_search_20250305","name":"web_search"}], "tool_choice":{"type":"tool","name":"web_search"}})).unwrap();
@@ -885,9 +882,12 @@ mod tests {
                 &live_test_context("search-error"),
                 gate.clone(),
             );
-            let response = provider
-                .handle_messages_inner(body, attempt.context, None)
-                .await;
+            let (response, listener) = against_mock(
+                server,
+                provider.handle_messages_inner(body, attempt.context, None),
+            )
+            .await;
+            assert_no_queued_connection(&listener);
             let failure = response.extensions().get::<Arc<SourceFailure>>().unwrap();
             assert!(failure.kind == FailureKind::Final);
             assert!(failure.error.usage_limit.is_none());
@@ -906,7 +906,6 @@ mod tests {
                         .contains("prompt is too long")
                 );
             }
-            assert!(server.await.unwrap());
         }
     }
 
@@ -923,12 +922,7 @@ mod tests {
                     ("acct", "other-account", "other-test-token"),
                     ("other-account", "third-account", "third-test-token"),
                 ] {
-                    let Ok(Ok((socket, _))) =
-                        tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
-                            .await
-                    else {
-                        return false;
-                    };
+                    let (socket, _) = listener.accept().await.unwrap();
                     let mut ws = tokio_tungstenite::accept_hdr_async(socket, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response: tokio_tungstenite::tungstenite::handshake::server::Response| {
                         assert!(request.headers().get("chatgpt-account-id").is_some_and(|value| value == expected_account));
                         Ok(response)
@@ -941,20 +935,17 @@ mod tests {
                     server_client.auth_manager().set_test_auth(auth);
                     emit_live_event(&mut ws, &serde_json::json!({"type":"error", "status":401, "error":{"message":"unauthorized"}})).await;
                 }
-                tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept())
-                    .await
-                    .is_err()
+                listener
             });
             let provider = CodexProvider::with_client(client);
             let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol", "max_tokens":32, "stream":streaming, "messages":[{"role":"user", "content":"hello"}]})).unwrap();
-            let response = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
+            let (response, listener) = against_mock(
+                server,
                 provider.handle_messages_inner(body, live_test_context("account-change"), None),
             )
-            .await
-            .unwrap();
+            .await;
+            assert_no_queued_connection(&listener);
             assert_eq!(response.status(), StatusCode::CONFLICT);
-            assert!(server.await.unwrap());
         }
     }
 
@@ -1045,7 +1036,7 @@ mod tests {
             .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             response.into_body().collect().await.unwrap();
-            server.await.unwrap();
+            join_mock(server).await;
             websocket::invalidate_codex_websocket_pool_owner(&owner);
             continuation::clear_continuation_for_owner(Some(&owner));
         }
@@ -1056,9 +1047,21 @@ mod tests {
     fn compaction_websocket_does_not_prevent_large_summary_http() {
         const CHILD: &str = "TEST_COMPACTION_TRANSPORT_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "providers::codex::tests::compaction_websocket_does_not_prevent_large_summary_http"])
-                .env(CHILD, "1").status().unwrap();
+                .env(CHILD, "1").spawn().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("compaction child test did not finish before the deadline");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
             assert!(status.success());
             return;
         }
@@ -1104,10 +1107,8 @@ mod tests {
             let provider = CodexProvider::with_client(Arc::new(client));
             let system = format!("You are a helpful AI assistant tasked with summarizing conversations. {}", "x".repeat(5000));
             let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol", "max_tokens":32, "system":system, "messages":[{"role":"user", "content":"hello"}]})).unwrap();
-            let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, live_test_context("compact-route"), None)).await;
-            let result = server.await;
-            assert!(result.is_ok());
-            assert_eq!(response.unwrap().status(), StatusCode::OK);
+            let (response, ()) = against_mock(server, provider.handle_messages_inner(body, live_test_context("compact-route"), None)).await;
+            assert_eq!(response.status(), StatusCode::OK);
         });
     }
 
@@ -1207,8 +1208,8 @@ mod tests {
             }
         });
         let client = authenticated_live_test_client(format!("http://{addr}/responses"));
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+        let (response, ()) = against_mock(
+            server,
             live_stream_response(
                 client,
                 "message".to_string(),
@@ -1228,12 +1229,7 @@ mod tests {
                 Arc::default(),
             ),
         )
-        .await
-        .expect("live failure case timed out");
-        tokio::time::timeout(std::time::Duration::from_secs(5), server)
-            .await
-            .expect("live failure server timed out")
-            .expect("live failure server failed");
+        .await;
 
         assert!(!continuation::is_current_turn_for_owner(&continuation));
         assert!(!store_compaction(
@@ -1327,8 +1323,9 @@ mod tests {
         assert_eq!(response.headers()["x-should-retry"], "false");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn recovery_deadline_refuses_backoff_and_returns_exhausted_response() {
+        let _clock = hold_paused_clock();
         let _registry_guard = continuation::lock_continuation_registry_for_async_tests().await;
         let _pool_guard = websocket::lock_codex_websocket_pool_for_tests().await;
         let response = run_live_failure_case_with_budget(
@@ -1342,15 +1339,17 @@ mod tests {
         assert_eq!(response.headers()["x-should-retry"], "false");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_first_live_attempt_is_not_limited_by_recovery_window() {
+        let _clock = hold_paused_clock();
+        let window = std::time::Duration::from_secs(1);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
             let _ = next_live_websocket_request(&mut websocket).await;
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            tokio::time::advance(window * 2).await;
             emit_live_event(&mut websocket, &serde_json::json!({
                 "type":"response.failed", "response":{"status":"failed", "error":{
                     "status":429, "code":"rate_limit_exceeded", "message":"retry", "retry_after_seconds":0
@@ -1370,26 +1369,27 @@ mod tests {
         });
         let request = live_test_request("one");
         let mut ctx = live_test_context("slow-first-live");
-        ctx.recovery_budget =
-            recovery::RecoveryBudget::with_window(std::time::Duration::from_secs(1));
-        let response = live_stream_response(
-            authenticated_live_test_client(format!("http://{addr}/responses")),
-            "message".to_string(),
-            &request.model,
-            ctx,
-            request.clone(),
-            continuation::ContinuationReservation::for_owner_turn(None, None),
-            LiveStreamCompaction {
-                compact_boundary: false,
-                attempt: None,
-            },
-            config::CodexTransport::WebSocket,
-            false,
-            Arc::default(),
+        ctx.recovery_budget = recovery::RecoveryBudget::with_window(window);
+        let (response, ()) = against_mock(
+            server,
+            live_stream_response(
+                authenticated_live_test_client(format!("http://{addr}/responses")),
+                "message".to_string(),
+                &request.model,
+                ctx,
+                request.clone(),
+                continuation::ContinuationReservation::for_owner_turn(None, None),
+                LiveStreamCompaction {
+                    compact_boundary: false,
+                    attempt: None,
+                },
+                config::CodexTransport::WebSocket,
+                false,
+                Arc::default(),
+            ),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        server.await.unwrap();
     }
 
     #[tokio::test]
