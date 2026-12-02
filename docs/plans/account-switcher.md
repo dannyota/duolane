@@ -29,6 +29,54 @@
 - Narrow and short panes keep the profile name, the fullest window, and the status visible.
 - The session reminder never names a session on a profile it cannot prove, and nothing new reaches the monitor snapshot that the attached monitor must not show.
 
+## Look and feel
+
+The switcher is judged first on how it looks and reads. A slice that changes
+what the user sees is not done until its screens match this section.
+
+- Use the existing palette in `src/tui.rs` and nothing else: `TEAL` for the
+  active profile and focus, `GREEN`, `YELLOW`, and `RED` only for status,
+  `DIM` for secondary text, `SELECTED_BG` for the focused row, and rounded
+  borders as the other overlays use.
+- One row per profile. Columns line up across rows. Bars use the table's
+  `█` and `░` cells, so the overlay and the Usage table read as one system.
+- The fullest window decides the row's colour; the other window stays dim.
+  Text never carries the meaning alone: every colour has a mark or a word
+  beside it, so the screen still reads without colour.
+- Empty and edge states are designed, not left blank: one profile, every
+  profile signed out, every profile limited, no fresh value, and a
+  `CLAUDE_CONFIG_DIR` override.
+- The header chip, in the top bar after the view tabs:
+
+  ```text
+   duolane  1 Overview  2 Usage   ● work  5h ███░░░ 58%        127.0.0.1:8787  uptime 2h
+  ```
+
+- The switcher overlay, opened by `n` or a click on the chip:
+
+  ```text
+  ╭─ Claude profile ──────────────────────────────────────────╮
+  │   PROFILE    ACCOUNT              5H           WEEK       │
+  │ ✓ work       first@example.com    ███░░░ 58%   ██░░░░ 41% │
+  │ ★ personal   second@example.com   █░░░░░ 12%   █░░░░░ 20% │
+  │   team       third@example.com    █████░ 86%   ███░░░ 52% │
+  │   backup     fourth@example.com   ██████ 100%  resets 29m │
+  │  Signed out                                               │
+  │   old        not signed in                    [L Sign in] │
+  ├───────────────────────────────────────────────────────────┤
+  │ ↑↓ move  Enter use  L sign in  A add  M manage  Esc close │
+  ╰───────────────────────────────────────────────────────────╯
+  ```
+
+  `work` is `TEAL` with `✓`, `team` is `YELLOW`, and `backup` is `RED`. The
+  focused row has the `SELECTED_BG` fill.
+
+- Narrow panes drop the account column first, then the week window. The name,
+  the fullest window, and the mark always show.
+- Every slice that changes the screen adds buffer snapshot tests from the
+  ratatui test backend at 120, 80, and 60 columns. The pull request shows
+  those buffers as text, so the reviewer sees each screen before merging.
+
 ## Slices
 
 ### 1. Near-limit status (#145)
