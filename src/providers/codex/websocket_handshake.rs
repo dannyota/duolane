@@ -429,21 +429,21 @@ pub(super) fn tungstenite_handshake_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::codex::client_test_support::join_mock;
 
     #[tokio::test]
     async fn split_tunnel_quota_body_is_read_to_completion() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (client, mut server) = tokio::io::duplex(4096);
+        use tokio::io::AsyncWriteExt;
+        let body =
+            br#"{"error":{"type":"usage_limit_reached","message":"limit","resets_at":1234567890}}"#;
+        let headers = format!(
+            "HTTP/1.1 429 Too Many Requests\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        );
+        let (client, mut server) = tokio::io::duplex(headers.len());
         let peer = tokio::spawn(async move {
-            let mut request = [0; 2048];
-            let _ = server.read(&mut request).await.unwrap();
-            let body = br#"{"error":{"type":"usage_limit_reached","message":"limit","resets_at":1234567890}}"#;
-            let headers = format!(
-                "HTTP/1.1 429 Too Many Requests\r\ncontent-length: {}\r\n\r\n",
-                body.len()
-            );
+            crate::providers::codex::client_test_support::read_http_request(&mut server).await;
             server.write_all(headers.as_bytes()).await.unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let _ = server.write_all(body).await;
         });
         let request = super::super::websocket::tunneled_websocket_request(
@@ -452,20 +452,22 @@ mod tests {
             "dGhlIHNhbXBsZSBub25jZQ==",
         )
         .unwrap();
-        let error = match tracked_tunnel_upgrade(
-            Box::new(client),
-            request,
-            "dGhlIHNhbXBsZSBub25jZQ==",
-            &[],
-            &OriginQuotaHeaders::default(),
+        let (result, ()) = crate::providers::codex::client_test_support::against_mock(
+            peer,
+            tracked_tunnel_upgrade(
+                Box::new(client),
+                request,
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                &[],
+                &OriginQuotaHeaders::default(),
+            ),
         )
-        .await
-        {
+        .await;
+        let error = match result {
             Ok(_) => panic!("expected quota"),
             Err(error) => error,
         };
         assert!(error.usage_limit.is_some());
-        peer.await.unwrap();
     }
 
     #[tokio::test]
@@ -507,7 +509,7 @@ mod tests {
                 Err(error) => error,
             };
             assert!(error.usage_limit.is_none());
-            peer.await.unwrap();
+            join_mock(peer).await;
         }
     }
 
@@ -541,7 +543,7 @@ mod tests {
         assert!(
             matches!(socket.next().await, Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) if text == "ok")
         );
-        peer.await.unwrap();
+        join_mock(peer).await;
     }
 
     #[test]

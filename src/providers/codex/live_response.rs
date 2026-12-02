@@ -689,6 +689,7 @@ mod tests {
     use http_body_util::BodyExt;
     use tokio::net::TcpListener;
 
+    use super::super::client_test_support::{assert_no_queued_connection, join_mock, watchdog};
     use super::super::provider_test_support::*;
     use super::super::recovery::live_retry_exhausted;
     use super::*;
@@ -712,11 +713,7 @@ mod tests {
                 };
                 stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(400), listener.accept())
-                        .await
-                        .is_err()
-                );
+                listener
             });
             let (_, _, base, mut request_body) = empty_terminal_fixture();
             request_body.reasoning_account = ReasoningAccount::new(Some("acct"));
@@ -726,7 +723,7 @@ mod tests {
                 &base,
                 gate.clone(),
             );
-            let client = Arc::new(http_test_client(format!("http://{addr}/responses"), 1_000));
+            let client = Arc::new(http_test_client(format!("http://{addr}/responses")));
             client.auth_manager().set_test_auth(http_test_auth());
             let events = client
                 .stream_codex_http_events_for_owner_tracked(
@@ -755,13 +752,15 @@ mod tests {
                 panic!("terminal failure must not retry");
             };
             assert!(!gate.committed());
+            let status = response.status();
+            let body = watchdog(axum::body::to_bytes(response.into_body(), usize::MAX))
+                .await
+                .unwrap();
+            assert_no_queued_connection(&join_mock(server).await);
             if hosted {
                 assert!(gate.hosted());
             } else {
-                assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
-                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
+                assert_eq!(status, http::StatusCode::BAD_REQUEST);
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(body["error"]["type"], "invalid_request_error");
                 assert!(
@@ -771,7 +770,6 @@ mod tests {
                         .starts_with("prompt is too long")
                 );
             }
-            server.await.unwrap();
         }
     }
 
@@ -1430,13 +1428,15 @@ mod tests {
         };
         let mut collected = Vec::new();
         let mut body = response.into_body();
-        while let Ok(Some(frame)) =
-            tokio::time::timeout(Duration::from_millis(300), body.frame()).await
-        {
-            if let Ok(data) = frame.unwrap().into_data() {
-                collected.extend_from_slice(&data);
+        watchdog(async {
+            while let Some(frame) = body.frame().await {
+                if let Ok(data) = frame.unwrap().into_data() {
+                    collected.extend_from_slice(&data);
+                }
             }
-        }
+        })
+        .await;
+        drop(tx);
         let sse = String::from_utf8(collected).unwrap();
         assert!(
             sse.contains("event: message_stop"),
@@ -1519,13 +1519,14 @@ mod tests {
             panic!("expected stream")
         };
         tx.send(Ok(serde_json::json!({"type":"response.completed", "response":{"id":"r", "status":"completed", "usage":{"input_tokens":1,"output_tokens":2}}}))).await.unwrap();
-        drop(tx);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        response.into_body().collect().await.unwrap();
-        let duration = monitor.snapshot().active[0].generation_duration.unwrap();
-        assert!(
-            duration < Duration::from_secs(1),
-            "generation took {duration:?}"
+        watchdog(tx.closed()).await;
+        let generated = monitor.snapshot().active[0]
+            .generation_duration
+            .expect("generation must finish before the body is read");
+        watchdog(response.into_body().collect()).await.unwrap();
+        assert_eq!(
+            monitor.snapshot().active[0].generation_duration,
+            Some(generated)
         );
     }
 
@@ -1686,9 +1687,8 @@ mod tests {
             LiveStreamStart::Retry { error, .. } => panic!("unexpected retry: {error}"),
         };
         let mut body = response.into_body();
-        let first = tokio::time::timeout(Duration::from_millis(200), body.frame())
+        let first = watchdog(body.frame())
             .await
-            .expect("initial downstream frame must be available immediately")
             .unwrap()
             .unwrap()
             .into_data()
@@ -1706,9 +1706,8 @@ mod tests {
         })))
         .await
         .unwrap();
-        let second = tokio::time::timeout(Duration::from_millis(200), body.frame())
+        let second = watchdog(body.frame())
             .await
-            .expect("text delta must arrive before the terminal event")
             .unwrap()
             .unwrap()
             .into_data()
@@ -1797,7 +1796,7 @@ mod tests {
         assert!(failure.kind == FailureKind::TransientExhausted);
         assert!(failure.error.origin == client::CodexErrorOrigin::Http);
         assert_eq!(failure.error.status, 503);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -1854,7 +1853,7 @@ mod tests {
         assert!(failure.kind == FailureKind::TransientExhausted);
         assert_eq!(failure.error.status, 503);
         assert!(failure.error.origin == client::CodexErrorOrigin::WebSocketTransient);
-        server.await.unwrap();
+        join_mock(server).await;
     }
 
     #[tokio::test]
@@ -1985,14 +1984,8 @@ mod tests {
             assert_eq!(sse.contains("event: error"), after_output);
             assert_eq!(sse.contains("event: message_stop"), !after_output);
         };
-        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, server) })
-            .await
-            .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), listener.accept())
-                .await
-                .is_err()
-        );
+        watchdog(async { tokio::join!(run, server) }).await;
+        assert_no_queued_connection(&listener);
     }
 
     #[tokio::test]
@@ -2071,7 +2064,7 @@ mod tests {
             compaction_attempt,
             Vec::new()
         ));
-        server.await.unwrap();
+        join_mock(server).await;
         websocket::invalidate_codex_websocket_pool_owner(&owner);
     }
 
@@ -2155,7 +2148,7 @@ mod tests {
             compaction_attempt,
             Vec::new()
         ));
-        server.await.unwrap();
+        join_mock(server).await;
         websocket::invalidate_codex_websocket_pool_owner(&owner);
     }
 
@@ -2230,7 +2223,7 @@ mod tests {
         response_task.abort();
         assert!(response_task.await.unwrap_err().is_cancelled());
         let _ = release_replacement_tx.send(());
-        server.await.unwrap();
+        join_mock(server).await;
 
         assert!(!continuation::is_current_turn_for_owner(&continuation));
         assert!(!store_compaction(

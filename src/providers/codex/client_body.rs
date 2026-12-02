@@ -232,10 +232,8 @@ mod tests {
 
     #[tokio::test]
     async fn under_threshold_does_not_prepare_gzip_or_enforce_http_body_limit() {
-        let mut client = super::super::client_test_support::http_test_client(
-            "http://127.0.0.1:1".to_string(),
-            100,
-        );
+        let mut client =
+            super::super::client_test_support::http_test_client("http://127.0.0.1:1".to_string());
         client.request_compression = CodexRequestCompression::Gzip;
         client.auto_ws_max_bytes = 128 * 1024 * 1024;
         let request = super::super::client_test_support::buffered_request_with_texts(&[

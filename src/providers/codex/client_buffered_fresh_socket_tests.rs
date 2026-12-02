@@ -65,7 +65,7 @@ async fn check_ping_after(elapsed: std::time::Duration, expect_ping: bool) {
         .await
         .unwrap();
     assert_eq!(first.socket_id, second.socket_id);
-    server.await.unwrap();
+    join_mock(server).await;
     super::super::super::websocket::clear_codex_websocket_pool_for_tests();
 }
 
@@ -137,7 +137,7 @@ async fn recently_closed_socket_reconnects_without_ping_or_request() {
         .unwrap();
     assert_ne!(first.socket_id, second.socket_id);
     assert!(String::from_utf8_lossy(&second.body).contains("reconnected"));
-    server.await.unwrap();
+    join_mock(server).await;
     super::super::super::websocket::clear_codex_websocket_pool_for_tests();
 }
 
@@ -192,6 +192,6 @@ async fn closed_recent_socket_retries_on_new_socket() {
         .unwrap();
     assert_ne!(first.socket_id, retry.socket_id);
     assert!(String::from_utf8_lossy(&retry.body).contains("retry"));
-    server.await.unwrap();
+    join_mock(server).await;
     super::super::super::websocket::clear_codex_websocket_pool_for_tests();
 }
