@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[cfg(unix)]
 pub(super) use unix::Registration;
-pub(crate) use unix::{record_session, request_here};
+pub(crate) use unix::{answer, launch_for_session, record_session, request_here, send};
 
 pub(crate) const VARIABLE: &str = "DUOLANE_LAUNCH";
 const MAX_SESSION: usize = 64;
@@ -34,6 +34,18 @@ mod unix {
 
     pub(crate) fn request_here(_: Option<String>, _: bool) -> anyhow::Result<()> {
         anyhow::bail!("switching in place is unavailable on this platform")
+    }
+
+    pub(crate) fn send(_: &str, _: &str) -> anyhow::Result<()> {
+        anyhow::bail!("switching in place is unavailable on this platform")
+    }
+
+    pub(crate) fn answer(_: &str) -> anyhow::Result<Option<Result<String, String>>> {
+        Ok(None)
+    }
+
+    pub(crate) fn launch_for_session(_: &str) -> Option<String> {
+        None
     }
 }
 
@@ -193,22 +205,58 @@ mod unix {
             (None, true) => NEXT.to_owned(),
             _ => bail!("give a profile name or --next"),
         };
-        let dir = open(&id, false)?.context("this session no longer accepts a switch")?;
-        store::key_remove(&dir, RESULT)?;
-        store::private_replace(&dir, REQUEST, target.as_bytes())?;
+        send(&id, &target)?;
         let deadline = Instant::now() + REPLY_WAIT;
         while Instant::now() < deadline {
-            if let Some(result) = read_text(&dir, RESULT, MAX_MESSAGE)? {
-                let _ = store::key_remove(&dir, RESULT);
-                if let Some(message) = result.strip_prefix("ok ") {
+            match answer(&id)? {
+                Some(Ok(message)) => {
                     println!("{message}");
                     return Ok(());
                 }
-                bail!("{}", result.strip_prefix("error ").unwrap_or(&result));
+                Some(Err(error)) => bail!("{error}"),
+                None => std::thread::sleep(POLL),
             }
-            std::thread::sleep(POLL);
         }
-        let _ = store::key_remove(&dir, REQUEST);
+        if let Some(dir) = open(&id, false)? {
+            let _ = store::key_remove(&dir, REQUEST);
+        }
         bail!("duolane claude did not answer the switch")
+    }
+
+    pub(crate) fn send(id: &str, target: &str) -> Result<()> {
+        ensure!(
+            target == NEXT || crate::claude_accounts::valid_profile_tag(target),
+            "invalid profile name"
+        );
+        let dir = open(id, false)?.context("this session no longer accepts a switch")?;
+        store::key_remove(&dir, RESULT)?;
+        store::private_replace(&dir, REQUEST, target.as_bytes())
+    }
+
+    pub(crate) fn answer(id: &str) -> Result<Option<Result<String, String>>> {
+        let dir = open(id, false)?.context("the session ended before it answered")?;
+        let Some(result) = read_text(&dir, RESULT, MAX_MESSAGE)? else {
+            return Ok(None);
+        };
+        let _ = store::key_remove(&dir, RESULT);
+        Ok(Some(match result.strip_prefix("ok ") {
+            Some(message) => Ok(message.to_owned()),
+            None => Err(result.strip_prefix("error ").unwrap_or(&result).to_owned()),
+        }))
+    }
+
+    pub(crate) fn launch_for_session(session: &str) -> Option<String> {
+        let entries = std::fs::read_dir(root()).ok()?;
+        entries
+            .take(MAX_TRACKED)
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|id| valid_id(id))
+            .find(|id| {
+                open(id, false)
+                    .ok()
+                    .flatten()
+                    .and_then(|dir| read_text(&dir, SESSION, MAX_SESSION as u64).ok().flatten())
+                    .is_some_and(|recorded| recorded == session)
+            })
     }
 }

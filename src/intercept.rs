@@ -18,7 +18,10 @@ mod supervisor;
 mod tunnel;
 mod wrapper;
 
-pub(crate) use launch::{LaunchId, record_session, request_here as request_switch};
+pub(crate) use launch::{
+    LaunchId, answer as switch_answer, launch_for_session, record_session,
+    request_here as request_switch, send as send_switch,
+};
 pub use listener::InterceptListener;
 pub use renewal::renew;
 pub use settings::{cleanup, setup};

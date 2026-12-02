@@ -55,7 +55,9 @@ Each launch has a random 128-bit id, 32 lowercase hexadecimal characters.
 ## Switch request
 
 `duolane accounts switch --here <name>` or `--here --next` asks the launch named
-by `DUOLANE_LAUNCH` to switch. Typed as
+by `DUOLANE_LAUNCH` to switch. In the monitor, `s` on a session row sends the
+same request; see
+[monitor accounts](monitor-accounts.md#switch-a-session-in-place). Typed as
 `! duolane accounts switch --here --next` in Claude Code, it runs without a
 model turn, so it works after the account ran out.
 

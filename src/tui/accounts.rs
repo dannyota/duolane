@@ -3,6 +3,7 @@ mod controls;
 mod live_usage;
 mod live_view;
 mod quick;
+mod session_switch;
 
 pub(super) struct ChatContext {
     pub(super) runtime: tokio::runtime::Handle,
@@ -31,6 +32,8 @@ pub(super) struct Accounts {
     focus: usize,
     overridden: bool,
     pending: Option<(String, String)>,
+    in_place: Option<session_switch::InPlace>,
+    awaiting: Option<session_switch::Awaiting>,
     confirmation_visible: bool,
     status: String,
     rows: ratatui::layout::Rect,
@@ -70,6 +73,8 @@ impl Accounts {
             focus: 0,
             overridden: false,
             pending: None,
+            in_place: None,
+            awaiting: None,
             confirmation_visible: false,
             status: String::new(),
             rows: ratatui::layout::Rect::default(),
@@ -167,6 +172,7 @@ impl Accounts {
             }
         }
         self.poll_action();
+        self.poll_in_place();
         if self.local
             && self
                 .refreshed
@@ -246,6 +252,7 @@ impl Accounts {
     pub(super) fn cancel(&mut self) {
         self.controls.cancel();
         self.pending = None;
+        self.in_place = None;
         self.confirmation_visible = false;
     }
     pub(super) fn down(&mut self) {
@@ -277,7 +284,9 @@ impl Accounts {
         }
         if let Some((name, expected)) = self.pending.take() {
             self.confirmation_visible = false;
-            if save(&name, &expected).is_ok() {
+            if let Some(in_place) = self.in_place.take() {
+                self.send_in_place(&name, in_place);
+            } else if save(&name, &expected).is_ok() {
                 self.selected = name;
                 self.status = "Saved for next launch".into();
             } else {
@@ -325,9 +334,21 @@ impl Accounts {
         self.confirmation_visible = name.is_ascii() && inner >= name.len().max(22) && height >= 5;
         let dim = Style::default().fg(super::DIM_WHITE);
         let key = Style::default().fg(super::TEAL);
+        let switching = self
+            .in_place
+            .as_ref()
+            .map(|in_place| in_place.label.clone());
+        let (question, title, verb) = match &switching {
+            Some(label) => (
+                format!("Resume {label} under"),
+                " Switch session ",
+                " switch  ",
+            ),
+            None => ("Select profile?".to_owned(), " Next launch ", " save  "),
+        };
         let mut lines = vec![
             Line::from(Span::styled(
-                "Select profile?",
+                super::cells::ellipsize(&question, inner),
                 Style::default()
                     .fg(super::WHITE)
                     .add_modifier(Modifier::BOLD),
@@ -347,7 +368,7 @@ impl Accounts {
         }
         lines.push(Line::from(vec![
             Span::styled("Enter", key),
-            Span::styled(" save  ", dim),
+            Span::styled(verb, dim),
             Span::styled("Esc", key),
             Span::styled(" cancel  ", dim),
             Span::styled("n", key),
@@ -357,7 +378,7 @@ impl Accounts {
         frame.render_widget(
             Paragraph::new(lines).alignment(Alignment::Center).block(
                 Block::default()
-                    .title(Span::styled(" Next launch ", key))
+                    .title(Span::styled(title, key))
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(key)

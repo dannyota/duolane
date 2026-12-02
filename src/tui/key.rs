@@ -132,6 +132,18 @@ impl MonitorApp {
                 self.accounts.up()
             }
             _ if self.usage_open && !matches!(key.code, KeyCode::Esc) => {}
+            KeyCode::Char('s' | 'S')
+                if self.accounts.local && !self.show_help && !self.show_setup =>
+            {
+                let session = state.sessions.get(self.selected);
+                self.usage_open = true;
+                self.detail = None;
+                self.accounts.open();
+                self.accounts.switch_session(
+                    session.and_then(|session| session.session_id.as_deref()),
+                    session.and_then(|session| session.project.as_deref()),
+                );
+            }
             KeyCode::Tab => self.focus = self.focus.next(),
             KeyCode::Down => self.move_down(state.sessions.len(), state.recent.len(), true),
             KeyCode::Char('j') => self.move_down(state.sessions.len(), state.recent.len(), false),

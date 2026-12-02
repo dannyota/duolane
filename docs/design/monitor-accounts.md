@@ -47,6 +47,25 @@ never starts a launch or changes a running session.
   `CLAUDE_CONFIG_DIR` overrides the selection, while a name is typed, and while
   an account action waits for confirmation.
 
+## Switch a session in place
+
+`s` in Overview switches the selected session, as
+[switch in place](switch-in-place.md) defines. It is the monitor's trigger for a
+session that ran out of usage.
+
+- The monitor looks for a launch directory whose recorded session id is the
+  selected session's. A session that `duolane claude` did not start, or one that
+  has not sent a request since, has none; the message line says so and nothing
+  opens.
+- Otherwise `s` opens Usage and the profile confirmation for the
+  [quick switch](#quick-switch) target, titled `Switch session` and naming the
+  session's project folder. `n` moves to the next target, `Esc` cancels, and
+  `Enter` sends the target to the launch instead of saving it for the next
+  launch. The launch saves the selection when it switches.
+- The message line shows `Switching <project> to <profile>…`, then the answer of
+  the launch, or that it did not answer within 10 seconds.
+- The key does nothing in the attached and demo monitors.
+
 ## Profile state
 
 The table shows the state of each Claude profile from its
