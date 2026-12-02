@@ -2772,16 +2772,10 @@ mod tests {
         let request = buffered_request_with_texts(&[&"long conversation ".repeat(500)]);
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
-            let mut first = None;
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let request = read_http_request(&mut stream).await;
-                let body = assert_wire_json(&request, &expected, true);
-                if let Some(first) = &first {
-                    assert!(first == &body, "retry changed gzip bytes");
-                } else {
-                    first = Some(body);
-                }
+                requests.push(read_http_request(&mut stream).await);
                 let (status, body): (&str, &[u8]) = if attempt == 0 {
                     ("503 Service Unavailable", b"retry")
                 } else {
@@ -2794,6 +2788,7 @@ mod tests {
                 stream.write_all(response.as_bytes()).await.unwrap();
                 stream.write_all(body).await.unwrap();
             }
+            requests
         });
 
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
@@ -2813,7 +2808,17 @@ mod tests {
             )
             .await
             .unwrap();
-        server.await.unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let mut first = None;
+        for wire in &requests {
+            let body = assert_wire_json(wire, &expected, true);
+            if let Some(first) = &first {
+                assert!(first == &body, "retry changed gzip bytes");
+            } else {
+                first = Some(body);
+            }
+        }
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"data: keep\n\n");
         let capture: serde_json::Value = serde_json::from_slice(
@@ -2842,16 +2847,17 @@ mod tests {
         let request = buffered_request_with_texts(&[&"x".repeat(4 * 1024 * 1024)]);
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let wire = read_http_request(&mut stream).await;
-                assert_wire_json(&wire, &expected, true);
+                requests.push(read_http_request(&mut stream).await);
                 if attempt == 0 {
                     stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nretry-after: 0\r\nconnection: close\r\n\r\n").await.unwrap();
                 } else {
                     stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 12\r\nconnection: close\r\n\r\ndata: keep\n\n").await.unwrap();
                 }
             }
+            requests
         });
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
@@ -2864,9 +2870,14 @@ mod tests {
                 crate::config::CodexTransport::Auto,
                 &cache,
             )
-            .await;
-        server.await.unwrap();
-        assert_eq!(response.unwrap().transport, ActualTransport::Http);
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for wire in &requests {
+            assert_wire_json(wire, &expected, true);
+        }
+        assert_eq!(response.transport, ActualTransport::Http);
         assert!(
             cache
                 .size_http_selected
@@ -2887,6 +2898,7 @@ mod tests {
         let request = buffered_test_request();
         let expected = serde_json::to_vec(&request).unwrap();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(2);
             for attempt in 0..2 {
                 let (mut ws, _) = listener.accept().await.unwrap();
                 let handshake = read_http_request(&mut ws).await;
@@ -2897,7 +2909,7 @@ mod tests {
                 .await
                 .unwrap();
                 let (mut http, _) = listener.accept().await.unwrap();
-                assert_wire_json(&read_http_request(&mut http).await, &expected, true);
+                requests.push(read_http_request(&mut http).await);
                 let response = if attempt == 0 {
                     b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nretry-after: 0\r\nconnection: close\r\n\r\n".as_slice()
                 } else {
@@ -2905,6 +2917,7 @@ mod tests {
                 };
                 http.write_all(response).await.unwrap();
             }
+            requests
         });
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
@@ -2927,7 +2940,11 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
-        server.await.unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for wire in &requests {
+            assert_wire_json(wire, &expected, true);
+        }
     }
 
     #[tokio::test]
@@ -2981,7 +2998,7 @@ mod tests {
             let _ = next_websocket_json(&mut ws).await;
             send_completed_websocket_response(&mut ws, "resp_old").await;
             let (mut stream, _) = listener.accept().await.unwrap();
-            assert_wire_json(&read_http_request(&mut stream).await, &expected, true);
+            let wire = read_http_request(&mut stream).await;
             let body = b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_http\",\"status\":\"completed\"}}\n\n";
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -2989,6 +3006,7 @@ mod tests {
             );
             stream.write_all(head.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
+            wire
         });
         let mut client = authenticated_http_test_client(format!("http://{addr}/responses"));
         let mut ctx = http_test_context();
@@ -3080,7 +3098,8 @@ mod tests {
             next.candidate().previous_response_id.as_deref(),
             Some("resp_old")
         );
-        server.await.unwrap();
+        let wire = server.await.unwrap();
+        assert_wire_json(&wire, &expected, true);
         super::super::continuation::abort_continuation_for_owner(&next);
     }
 

@@ -158,7 +158,12 @@ pub(super) async fn send_nested_previous_response_missing(
 }
 
 pub(super) fn authenticated_http_test_client(base_url: String) -> CodexHttpClient {
-    let client = http_test_client(base_url, 100);
+    let client = CodexHttpClient::new_for_test(
+        crate::tls::client_builder().no_proxy().build().unwrap(),
+        base_url,
+        crate::config::CODEX_DEFAULT_HEADER_TIMEOUT_MS,
+        crate::config::CODEX_DEFAULT_HEADER_TIMEOUT_MS,
+    );
     client.auth_manager().set_test_auth(http_test_auth());
     client
 }
@@ -229,7 +234,7 @@ pub(super) fn assert_wire_json(request: &[u8], expected: &[u8], gzip: bool) -> V
     assert_eq!(encoding, gzip.then_some("gzip"));
     let body = &request[header_end + 4..];
     if gzip {
-        let mut decoded = Vec::new();
+        let mut decoded = Vec::with_capacity(expected.len());
         flate2::read::GzDecoder::new(body)
             .read_to_end(&mut decoded)
             .unwrap();
