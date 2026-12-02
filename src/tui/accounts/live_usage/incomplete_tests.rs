@@ -170,9 +170,11 @@ fn first_incomplete_identities_are_unknown_and_never_confirm_live_values() {
                 observed,
                 five_hour: Some(crate::claude_accounts::live_usage::LiveWindow {
                     used_percent: 42,
-                    resets_at: observed
-                        .checked_add(jiff::SignedDuration::from_hours(1))
-                        .unwrap(),
+                    resets_at: Some(
+                        observed
+                            .checked_add(jiff::SignedDuration::from_hours(1))
+                            .unwrap(),
+                    ),
                 }),
                 seven_day: None,
             })

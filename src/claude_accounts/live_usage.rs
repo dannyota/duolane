@@ -3,7 +3,7 @@ use jiff::Timestamp;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveWindow {
     pub used_percent: u8,
-    pub resets_at: Timestamp,
+    pub resets_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,12 +54,18 @@ fn time(text: &str) -> Option<(i8, i8)> {
 }
 
 fn window(text: &str, observed: Timestamp, weekly: bool) -> Option<LiveWindow> {
-    let (percent, reset) = text.split_once("% used · resets ")?;
+    let (percent, suffix) = text.split_once("% used")?;
     if percent.is_empty() || !percent.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let used_percent = percent.parse::<u8>().ok().filter(|n| *n <= 100)?;
-    let reset = reset.strip_suffix(" (UTC)")?;
+    if suffix.is_empty() && !weekly {
+        return Some(LiveWindow {
+            used_percent,
+            resets_at: None,
+        });
+    }
+    let reset = suffix.strip_prefix(" · resets ")?.strip_suffix(" (UTC)")?;
     let (date, clock) = if weekly {
         let (date, clock) = reset.split_once(" at ")?;
         let (month, day) = date.split_once(' ')?;
@@ -92,7 +98,7 @@ fn window(text: &str, observed: Timestamp, weekly: bool) -> Option<LiveWindow> {
             if candidate > observed && candidate <= end {
                 return Some(LiveWindow {
                     used_percent,
-                    resets_at: candidate,
+                    resets_at: Some(candidate),
                 });
             }
         }
@@ -120,7 +126,14 @@ pub fn parse_usage(json: &[u8], observed: Timestamp) -> Result<LiveClaudeUsage, 
     };
     for line in text.lines() {
         if let Some(text) = line.strip_prefix("Current session: ") {
-            usage.five_hour = usage.five_hour.or_else(|| window(text, observed, false));
+            if usage
+                .five_hour
+                .is_none_or(|current| current.resets_at.is_none())
+                && let Some(parsed) = window(text, observed, false)
+                && (parsed.resets_at.is_some() || usage.five_hour.is_none())
+            {
+                usage.five_hour = Some(parsed);
+            }
         } else if let Some(text) = line.strip_prefix("Current week (all models): ") {
             usage.seven_day = usage.seven_day.or_else(|| window(text, observed, true));
         }
@@ -390,10 +403,16 @@ pub fn refresh_profile_for_with_start(
         }
     }
     let now = Timestamp::now();
-    if usage.five_hour.is_some_and(|w| w.resets_at <= now) {
+    if usage
+        .five_hour
+        .is_some_and(|w| w.resets_at.is_some_and(|reset| reset <= now))
+    {
         usage.five_hour = None;
     }
-    if usage.seven_day.is_some_and(|w| w.resets_at <= now) {
+    if usage
+        .seven_day
+        .is_some_and(|w| w.resets_at.is_some_and(|reset| reset <= now))
+    {
         usage.seven_day = None;
     }
     if usage.five_hour.is_none() && usage.seven_day.is_none() || cancel.load(Ordering::Relaxed) {

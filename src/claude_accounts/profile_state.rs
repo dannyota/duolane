@@ -393,7 +393,7 @@ mod unix {
                 let Some((_, limits)) = values.get(&entry.name) else {
                     continue;
                 };
-                let status = roster::status(Some(limits), now);
+                let status = roster::live_status(Some(limits), now);
                 state.five_hour = window_view(Some(limits), |l| l.five_hour.as_ref(), 18_000, now);
                 state.seven_day = window_view(Some(limits), |l| l.seven_day.as_ref(), 604_800, now);
                 state.status = roster::status_cell(status, now);

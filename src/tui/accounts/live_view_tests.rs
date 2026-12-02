@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-fn fixture(now: SystemTime, percent: u8) -> (Accounts, Arc<AtomicBool>) {
+fn fixture(now: SystemTime, percent: u8, has_reset: bool) -> (Accounts, Arc<AtomicBool>) {
     let gate = Arc::new(AtomicBool::new(false));
     let held = gate.clone();
     let observed = jiff::Timestamp::from_second(
@@ -42,9 +42,7 @@ fn fixture(now: SystemTime, percent: u8) -> (Accounts, Arc<AtomicBool>) {
                 observed,
                 five_hour: Some(LiveWindow {
                     used_percent: percent,
-                    resets_at: observed
-                        .checked_add(jiff::SignedDuration::from_hours(2))
-                        .unwrap(),
+                    resets_at: has_reset.then_some(observed + jiff::SignedDuration::from_hours(2)),
                 }),
                 seven_day: None,
             })
@@ -86,10 +84,13 @@ fn render(accounts: &mut Accounts, now: SystemTime) -> String {
     }))
 }
 
+#[path = "live_view_no_reset_tests.rs"]
+mod no_reset_tests;
+
 #[test]
 fn rows_and_confirmation_use_only_fresh_live_values() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     accounts.limits.insert(
         "failed".into(),
         crate::claude_accounts::limits::Limits {
@@ -198,7 +199,7 @@ fn open_reload_and_close_drive_the_scheduler() {
 
 #[test]
 fn stale_usage_is_absent_from_quick_switch_confirmation() {
-    let (mut accounts, gate) = fixture(SystemTime::now() - Duration::from_secs(901), 20);
+    let (mut accounts, gate) = fixture(SystemTime::now() - Duration::from_secs(901), 20, true);
     accounts.quick_switch();
     assert!(!accounts.pending_detail().unwrap_or_default().contains('%'));
     accounts.close();
@@ -208,7 +209,7 @@ fn stale_usage_is_absent_from_quick_switch_confirmation() {
 #[test]
 fn limited_and_suggestion_disappear_after_values_become_stale() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 100);
+    let (mut accounts, gate) = fixture(now, 100, true);
     let fresh = render(&mut accounts, now);
     let line = fresh
         .lines()
@@ -231,7 +232,7 @@ fn limited_and_suggestion_disappear_after_values_become_stale() {
 #[test]
 fn changed_account_hides_unmatched_live_usage() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     gate.store(true, Ordering::SeqCst);
     for _ in 0..1000 {
         accounts.live.as_mut().unwrap().tick(now);
@@ -294,7 +295,7 @@ fn set_details(accounts: &mut Accounts, statuses: Vec<(&'static str, &'static st
 #[test]
 fn recreated_profile_does_not_show_old_usage() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     set_details(
         &mut accounts,
         vec![(
@@ -323,7 +324,7 @@ fn recreated_profile_does_not_show_old_usage() {
 #[test]
 fn changed_account_cannot_restore_old_usage_without_refresh() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     let a = r#"{"loggedIn":true,"email":"fresh","orgId":"org"}"#;
     let b = r#"{"loggedIn":true,"email":"new","orgId":"org"}"#;
     set_details(&mut accounts, vec![("fresh", a)]);
@@ -339,7 +340,7 @@ fn changed_account_cannot_restore_old_usage_without_refresh() {
 #[test]
 fn failed_details_check_keeps_verified_usage_and_rejects_mismatch() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     set_details(
         &mut accounts,
         vec![(
@@ -370,7 +371,7 @@ fn failed_details_check_keeps_verified_usage_and_rejects_mismatch() {
 #[test]
 fn confirmation_excludes_mismatched_fresh_usage() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     accounts.pending = Some(("fresh".into(), "failed".into()));
     assert!(accounts.pending_detail().unwrap().contains("20%"));
     set_details(
@@ -425,7 +426,7 @@ fn verified_duplicate_accounts_count_once_and_skip_suggestion() {
 #[test]
 fn recreated_identity_stays_hidden_before_and_after_failed_details() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     assert!(accounts.usage_limits(now).contains_key("fresh"));
     accounts.names.retain(|name| name != "fresh");
     accounts.identities.remove("fresh");
@@ -450,7 +451,7 @@ fn recreated_identity_stays_hidden_before_and_after_failed_details() {
 #[test]
 fn usage_requires_confirmed_details_for_matching_identity() {
     let now = SystemTime::now();
-    let (mut accounts, gate) = fixture(now, 20);
+    let (mut accounts, gate) = fixture(now, 20, true);
     accounts.details = Default::default();
     assert!(!accounts.usage_limits(now).contains_key("fresh"));
     set_details(
@@ -500,9 +501,11 @@ fn replaced_directory_usage_probe() {
                 observed,
                 five_hour: Some(LiveWindow {
                     used_percent: 42,
-                    resets_at: observed
-                        .checked_add(jiff::SignedDuration::from_hours(1))
-                        .unwrap(),
+                    resets_at: Some(
+                        observed
+                            .checked_add(jiff::SignedDuration::from_hours(1))
+                            .unwrap(),
+                    ),
                 }),
                 seven_day: None,
             })
@@ -643,9 +646,11 @@ fn older_signed_out_details_do_not_cancel_relogin_usage() {
                 observed,
                 five_hour: Some(LiveWindow {
                     used_percent: 42,
-                    resets_at: observed
-                        .checked_add(jiff::SignedDuration::from_hours(1))
-                        .unwrap(),
+                    resets_at: Some(
+                        observed
+                            .checked_add(jiff::SignedDuration::from_hours(1))
+                            .unwrap(),
+                    ),
                 }),
                 seven_day: None,
             })

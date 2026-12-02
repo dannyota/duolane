@@ -29,8 +29,13 @@ fn claude_accounts_live_refresh_probe() {
     let result = check_profile(&profile, &cancel)
         .and_then(|account| refresh_profile_for(&profile, &account, &cancel));
     let mode = std::env::var("MODE").unwrap();
-    if mode == "same" {
-        assert!(result.is_ok());
+    if mode == "same" || mode == "noreset" {
+        let usage = result.unwrap();
+        if mode == "noreset" {
+            let window = usage.five_hour.unwrap();
+            assert_eq!(window.used_percent, 42);
+            assert!(window.resets_at.is_none());
+        }
     } else {
         let expected = if mode == "signedout" {
             LiveFailure::SignedOut
@@ -55,6 +60,9 @@ fn claude_accounts_live_refresh_rejects_changed_account_and_signed_out() {
         &fake,
         r##"#!/bin/sh
 if [ "$1" = auth ]; then
+  if [ "$MODE" = noreset ] && [ -f "$MARKER" ]; then
+    /usr/bin/touch "$MARKER.checked"
+  fi
   if [ "$MODE" = signedout ]; then
     printf '%s' '{"loggedIn":false}'
     exit 1
@@ -94,12 +102,14 @@ fi
         if hour < 12 { "am" } else { "pm" }
     );
     let response = serde_json::json!({"is_error": false, "num_turns": 0, "result": format!("Current session: 42% used · resets {clock} (UTC)")}).to_string();
+    let noreset_response = serde_json::json!({"is_error": false, "num_turns": 0, "result": "Current session: 42% used"}).to_string();
     for (mode, profile) in [
         ("signedout", "default"),
         ("noorg", "backup"),
         ("changed", "backup"),
         ("changedorg", "backup"),
         ("same", "backup"),
+        ("noreset", "backup"),
         ("directory", "backup"),
     ] {
         let _ = std::fs::remove_file(root.path().join("marker"));
@@ -113,7 +123,14 @@ fi
                 .env("TEST_FAKE_CLAUDE_DIR", root.path())
                 .env("MODE", mode)
                 .env("MARKER", root.path().join("marker"))
-                .env("RESPONSE", &response)
+                .env(
+                    "RESPONSE",
+                    if mode == "noreset" {
+                        &noreset_response
+                    } else {
+                        &response
+                    }
+                )
                 .args([
                     "--exact",
                     "--ignored",
@@ -125,8 +142,14 @@ fi
         );
         assert_eq!(
             root.path().join("marker").exists(),
-            matches!(mode, "changed" | "changedorg" | "same" | "directory")
+            matches!(
+                mode,
+                "changed" | "changedorg" | "same" | "noreset" | "directory"
+            )
         );
+        if mode == "noreset" {
+            assert!(root.path().join("marker.checked").exists());
+        }
         if mode == "directory" {
             assert!(config.join("claude-accounts/backup.old").is_dir());
             assert!(config.join("claude-accounts/backup").is_dir());
