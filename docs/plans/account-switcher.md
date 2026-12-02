@@ -2,27 +2,31 @@
 
 > **For agentic workers:** Follow the repository's [workflow](../../instructions/workflow.md). The primary owns Git.
 
-**Goal:** Make the active account and its headroom visible from every monitor view, switch Claude profiles in one step, warn before and when a profile runs out, and later hold several ChatGPT accounts.
+**Goal:** When a session runs out of usage, one action moves it to another profile and resumes the same conversation in the same terminal. Around that, make the active account and its headroom visible from every monitor view, warn before and when a profile runs out, and later hold several ChatGPT accounts.
 
-**Architecture:** Each slice is one pull request that leaves `master` green and lands its design text with its code. The status rule and the percent display come first, because the chip, the overlay, and the notices all render them. The overlay replaces the current quick switch and keeps its selection path. The Codex accounts slice starts with an ADR and waits for the owner.
+**Architecture:** Each slice is one pull request that leaves `master` green and lands its design text with its code. Switch and resume comes first because it is the point of the work: `duolane claude` supervises Claude Code instead of replacing itself, so it can restart the session under another profile with `--resume <session-id>` when the monitor or the plugin asks. The status rule and the percent display come first, because the chip, the overlay, and the notices all render them. The overlay replaces the current quick switch and keeps its selection path. The Codex accounts slice starts with an ADR and waits for the owner.
 
 **Tech stack:** Rust, ratatui and its test backend, crossterm mouse capture.
 
 **Spec:** [Monitor accounts](../design/monitor-accounts.md), [Claude accounts](../design/claude-accounts.md), [live usage](../design/live-usage.md), [monitor](../design/monitor.md), and [Codex](../design/codex.md).
 
-**Issues:** #145, #146, #147, #148, #149, #150.
+**Issues:** #152, #145, #146, #147, #148, #149, #150.
 
 ## Global constraints
 
 - Follow `AGENTS.md`, `instructions/`, and the engineering standard.
-- The monitor only advises and saves a selection. It never starts a launch on its own, never stops or restarts a session, and never switches without a key press.
-- Read no credential. Plan usage keeps its two sources: the live `claude -p /usage` refresh and the headers the proxy already records.
+- Nothing switches on its own. A session restarts on another profile only after one explicit action by the user: a click or key in the monitor, or the plugin command inside that session. Only the supervisor that launched a session may restart it.
+- Read no credential, and never move a session to another login by rewriting its requests; a session changes account only by restarting under the other profile.
+- Read no credential for usage either. Plan usage keeps its two sources: the live `claude -p /usage` refresh and the headers the proxy already records.
 - The attached and demo monitors show no account email and run no account action, as today.
 - Tests are hermetic: ratatui test backend, toy rosters, temporary config and state directories, mock traffic.
 - `make check` before every commit. Lower a cap in `scripts/lengths-baseline.txt` when a capped file shrinks.
 
 ## Review focus
 
+- Without a switch request, `duolane claude` behaves as the `exec` launch did: same arguments, environment, signals, exit status, and terminal state.
+- The control channel accepts only a switch to a registered profile from the owner, with the launch's secret, and never arbitrary arguments.
+- A switch resumes the session that ran out, by id, in its own directory, never `--continue` in another one.
 - One status rule feeds the profile table, the chip, the overlay, the `★` suggestion, and the notices; no view computes its own.
 - A stale or missing value never shows a percent, a bar, or a near-limit colour.
 - The overlay saves through the existing checked selector and locks, and its refusals match the Usage table's `Enter`.
@@ -78,6 +82,16 @@ what the user sees is not done until its screens match this section.
   those buffers as text, so the reviewer sees each screen before merging.
 
 ## Slices
+
+### 0. Switch and resume in one step (#152)
+
+**Files:** `src/intercept/wrapper.rs`, a new `src/intercept/supervisor.rs`, `src/claude_accounts/switch.rs`, the proxy user name parsing, `plugin/`, `docs/design/claude-accounts.md`, `docs/design/security.md`, `docs/design/claude-code-plugin.md`.
+
+- [ ] Spike, no merge: with a fake and then a real Claude Code in a disposable profile, find the signal that ends a turn cleanly and check that `--resume <id>` under a second profile keeps the conversation. Record the versions and results in the design.
+- [ ] Design the supervisor, the launch id in the proxy user name, the control socket and its secret, and the switch sequence. Write an ADR if the intercept launch contract changes. Get review before code.
+- [ ] Failing tests with a fake `claude`: no switch keeps today's behaviour; a switch restarts with `--resume <id>` and the target `CLAUDE_CONFIG_DIR`; a bad secret, an unknown or removed profile, and a second concurrent switch are refused; signals, `Ctrl-Z`, and exit status pass through; the terminal is restored. Then implement.
+- [ ] The monitor marks a `limited` session row with `[S Switch]`; a click or `s` opens the existing profile confirmation on the suggested profile, the switcher overlay once #150 lands, and sends the switch. The plugin adds `/duolane:switch [profile]`.
+- [ ] Smoke test in a disposable pseudo-terminal with a fake `claude` and mock upstream.
 
 ### 1. Near-limit status (#145)
 
