@@ -74,7 +74,7 @@ fn use_live_limits(accounts: &mut Accounts, now: SystemTime) {
             let timestamp = |seconds| jiff::Timestamp::from_second(seconds as i64).unwrap();
             let window = |window: crate::claude_accounts::limits::Window| LiveWindow {
                 used_percent: (window.used * 100.0).round() as u8,
-                resets_at: timestamp(window.resets_at.unwrap_or(seconds + 604800)),
+                resets_at: Some(timestamp(window.resets_at.unwrap_or(seconds + 604800))),
             };
             Ok(LiveClaudeUsage {
                 observed: timestamp(if limits.observed_at == 1 {

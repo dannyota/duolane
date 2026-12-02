@@ -29,7 +29,7 @@ impl Accounts {
                 }
                 let window = |window: crate::claude_accounts::live_usage::LiveWindow| Window {
                     used: f64::from(window.used_percent) / 100.0,
-                    resets_at: u64::try_from(window.resets_at.as_second()).ok(),
+                    resets_at: window.resets_at.and_then(|reset| u64::try_from(reset.as_second()).ok()),
                 };
                 Some((
                     name.clone(),

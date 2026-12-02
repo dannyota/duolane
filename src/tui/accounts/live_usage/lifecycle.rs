@@ -50,7 +50,10 @@ impl LiveUsage {
                 let reset = [value.five_hour, value.seven_day]
                     .into_iter()
                     .flatten()
-                    .any(|w| timestamp_time(w.resets_at).is_none_or(|t| t <= now));
+                    .any(|w| {
+                        w.resets_at
+                            .is_some_and(|reset| timestamp_time(reset).is_none_or(|t| t <= now))
+                    });
                 if age < FRESH && !reset {
                     Row::Fresh(value.clone(), account.clone(), *observed)
                 } else {

@@ -18,7 +18,7 @@ fn value(now: SystemTime) -> LiveClaudeUsage {
         observed: jiff::Timestamp::from_second(seconds).unwrap(),
         five_hour: Some(LiveWindow {
             used_percent: 12,
-            resets_at: jiff::Timestamp::from_second(seconds + 3600).unwrap(),
+            resets_at: Some(jiff::Timestamp::from_second(seconds + 3600).unwrap()),
         }),
         seven_day: None,
     }
@@ -152,7 +152,7 @@ fn stale_when_old_or_reset_has_passed() {
         Row::Stale { .. }
     ));
     let mut result = value(now);
-    result.five_hour.as_mut().unwrap().resets_at = result.observed;
+    result.five_hour.as_mut().unwrap().resets_at = Some(result.observed);
     state.profiles.get_mut("one").unwrap().state = Some(ResultState::Value(result, account(), now));
     assert!(matches!(state.fresh("one", now), Row::Stale { .. }));
 }
