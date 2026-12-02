@@ -49,12 +49,13 @@ the plugin are named `duolane`. The plugin holds:
   Antigravity settings allow without asking still run. When a request requires a
   guarantee that the workspace stays unchanged, they stop before sending the
   turn and say why. It picks the model from `model_options` and passes it on
-  every turn, waits with `wait_secs` and the previous `next_cursor` as `cursor`,
-  and reports the review as incomplete when `result_truncated` is true or the
-  task did not complete. It defaults to `model: sonnet` instead of the session
-  model, because it relays the brief, spot-checks findings, and summarizes; the
-  review itself is done by the Antigravity model. `make plugin` checks the
-  field.
+  every turn with `effort: high`, or the level the brief names when the
+  session's `effort_options` offer it, waits with `wait_secs` and the previous
+  `next_cursor` as `cursor`, and reports the review as incomplete when
+  `result_truncated` is true or the task did not complete. It defaults to
+  `model: sonnet` instead of the session model, because it relays the brief,
+  spot-checks findings, and summarizes; the review itself is done by the
+  Antigravity model. `make plugin` checks the field.
 
 The plugin needs a `duolane` adapter and a running bridge of 0.15.0 or later, on
 macOS or Linux; an older bridge rejects the fields the reviewer sends, and the

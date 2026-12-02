@@ -4,7 +4,7 @@ mod fs;
 #[path = "hub_screen.rs"]
 mod screen;
 use super::{
-    session::{Connection, Session},
+    session::{Connection, Session, session_json},
     turn,
 };
 use anyhow::{Result, anyhow, bail};
@@ -53,12 +53,14 @@ pub enum Request {
         session_id: String,
         message: String,
         model: Option<String>,
+        effort: Option<String>,
         timeout_secs: Option<u64>,
     },
     SendReview {
         session_id: String,
         message: String,
         model: Option<String>,
+        effort: Option<String>,
         timeout_secs: Option<u64>,
     },
     Status {
@@ -129,12 +131,12 @@ use reservation::{Reservation, ReservationLease};
 fn valid(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
-fn session_json(s: &Session) -> Value {
-    let title = s
-        .title
-        .as_ref()
-        .filter(|title| !title.chars().any(char::is_control));
-    json!({"session_id":s.session_id,"workspace":s.workspace,"model":s.model,"title":title,"status":s.status,"last_activity":s.last_activity,"model_options":s.model_options})
+struct TurnInput {
+    message: String,
+    model: Option<String>,
+    effort: Option<String>,
+    timeout: Duration,
+    review_turn: bool,
 }
 
 impl Hub {
@@ -322,18 +324,21 @@ impl Hub {
                 session_id,
                 message,
                 model,
+                effort,
                 timeout_secs,
             }
             | Request::SendReview {
                 session_id,
                 message,
                 model,
+                effort,
                 timeout_secs,
             } => {
                 if !valid(&session_id, 256)
                     || message.is_empty()
                     || message.len() > 64 * 1024
                     || model.as_ref().is_some_and(|m| !valid(m, 256))
+                    || effort.as_ref().is_some_and(|e| !valid(e, 32))
                     || timeout_secs.is_some_and(|n| n == 0 || n > 1800)
                 {
                     bail!("invalid request");
@@ -363,18 +368,18 @@ impl Hub {
                     state.tasks.insert(id.clone(), task.clone());
                 }
                 let hub = self.clone();
+                let turn = TurnInput {
+                    message,
+                    model,
+                    effort,
+                    timeout: Duration::from_secs(timeout_secs.unwrap_or(600)),
+                    review_turn,
+                };
                 tokio::spawn(async move {
                     FS_WAITING
                         .scope(
                             std::cell::Cell::new(false),
-                            hub.run_task(
-                                task,
-                                reservation,
-                                message,
-                                model,
-                                Duration::from_secs(timeout_secs.unwrap_or(600)),
-                                review_turn,
-                            ),
+                            hub.run_task(task, reservation, turn),
                         )
                         .await;
                 });
@@ -526,7 +531,7 @@ impl Hub {
                         let remembered = self.records();
                         for id in &cached {
                             if remembered.contains(id) {
-                                sessions.push(json!({"session_id":id,"title":null,"workspace":self.inner.cwd,"model":null,"status":null,"last_activity":null}));
+                                sessions.push(json!({"session_id":id,"title":null,"workspace":self.inner.cwd,"model":null,"effort":null,"status":null,"last_activity":null,"model_options":[],"effort_options":[]}));
                             }
                         }
                         for session in &mut sessions {
@@ -542,6 +547,9 @@ impl Hub {
                                     session["status"] = json!(task.status);
                                     if let Some(model) = &task.model {
                                         session["model"] = json!(model);
+                                    }
+                                    if let Some(effort) = &task.effort {
+                                        session["effort"] = json!(effort);
                                     }
                                 } else if state.sessions.contains_key(id) {
                                     session["status"] = json!("running");
@@ -596,15 +604,7 @@ impl Hub {
         }
         result
     }
-    async fn run_task(
-        &self,
-        task: Arc<Task>,
-        reservation: Reservation,
-        message: String,
-        model: Option<String>,
-        timeout: Duration,
-        review_turn: bool,
-    ) {
+    async fn run_task(&self, task: Arc<Task>, reservation: Reservation, turn: TurnInput) {
         let result = async {
             if task.cancel.borrow().is_some() {
                 return Ok(("cancelled", None));
@@ -615,23 +615,35 @@ impl Hub {
                 result = tokio::time::timeout_at(deadline, self.check_workspace()) => result.map_err(|_| anyhow!("project directory is not responding"))??,
                 _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
             }
-        let mut conn = tokio::select! {
-            result = self.start_connection_review(deadline, reservation.permit.clone(), review_turn) => result?,
-            _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
-        };
+            let mut conn = tokio::select! {
+                result = self.start_connection_review(deadline, reservation.permit.clone(), turn.review_turn) => result?,
+                _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
+            };
             let mut cancelled = task.cancel_receiver();
-                let setup = async {
-                        conn.initialize().await?;
+            let setup = async {
+                conn.initialize().await?;
                 let remembered = self.verify(&mut conn, &task.session_id).await?;
                 self.check_workspace().await?;
-                let mut session = self.restore_checked(&mut conn, &task.session_id, false, remembered, deadline).await?;
+                let mut session = self
+                    .restore_checked(&mut conn, &task.session_id, false, remembered, deadline)
+                    .await?;
                 self.check_workspace().await?;
-                if session.session_id != task.session_id || session.workspace != self.inner.cwd { bail!("invalid restored session"); }
+                if session.session_id != task.session_id || session.workspace != self.inner.cwd {
+                    bail!("invalid restored session");
+                }
                 self.record_title(&session);
-                task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
-                if let Some(model) = model { conn.set_model(&mut session, &model).await?; }
-                task.state.lock().unwrap_or_else(|e| e.into_inner()).model = session.model.clone();
-                if review_turn { conn.set_review_mode(&session).await?; }
+                task.sync_session(&session);
+                if let Some(model) = turn.model {
+                    conn.set_model(&mut session, &model).await?;
+                    task.sync_session(&session);
+                }
+                if let Some(effort) = turn.effort {
+                    conn.set_effort(&mut session, &effort).await?;
+                    task.sync_session(&session);
+                }
+                if turn.review_turn {
+                    conn.set_review_mode(&session).await?;
+                }
                 self.check_workspace().await
             };
             let setup_result = tokio::select! {
@@ -643,7 +655,7 @@ impl Hub {
                 Err(error) => Err(error),
                 Ok(()) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
                 Ok(()) => {
-                    match turn::run(&mut conn.client, &task, &task.session_id, &message, timeout, self.inner.review, review_turn).await {
+                    match turn::run(&mut conn.client, &task, &task.session_id, &turn.message, turn.timeout, self.inner.review, turn.review_turn).await {
                         Ok(outcome) => {
                             if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
                             Ok((outcome.status, outcome.stop_reason))
@@ -670,24 +682,7 @@ impl Hub {
             Err(_) if task.cancel.borrow().is_some() => {
                 reservation.finish(&task, "cancelled", None, None)
             }
-            Err(error) => {
-                let detail = error.to_string();
-                let safe = match detail.as_str() {
-                    "session not found"
-                    | super::session::DELETED_SESSION
-                    | "session setup timed out"
-                    | "model not advertised"
-                    | "model configuration unavailable"
-                    | "session list unsupported"
-                    | "session resume unsupported"
-                    | "workspace changed; restart the service"
-                    | "project directory is not responding"
-                    | "agy process cleanup could not be confirmed; restart the service"
-                    | "unsupported ACP version" => detail,
-                    _ => "operation failed".to_owned(),
-                };
-                reservation.finish(&task, "failed", None, Some(safe));
-            }
+            Err(error) => reservation.finish(&task, "failed", None, Some(Task::safe_error(&error))),
         }
     }
 }

@@ -339,6 +339,7 @@ for line in sys.stdin:
         session_id: "s".into(),
         message: "test".into(),
         model: None,
+        effort: None,
         timeout_secs: None,
     })
     .await
@@ -442,6 +443,7 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
             session_id: "s".into(),
             message: "hello".into(),
             model: None,
+            effort: None,
             timeout_secs: None,
         })
         .await

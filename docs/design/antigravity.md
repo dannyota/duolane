@@ -134,9 +134,19 @@ an agent knows which project's Antigravity sessions it is using.
   session and `agy_get_session`, which resumes a saved session of the project
   and returns its current model and options. An explicit model selection applies
   to that turn. Without one, use the model Antigravity selects when opening the
-  session. Resume restores a saved conversation. ACP does not promise a
-  connection to an already running Antigravity terminal or IDE. Close any other
-  client running the conversation before opening it here.
+  session.
+- Effort is the ACP session's `thought_level` select option. Sessions report
+  `effort` and `effort_options` beside the model. The offered levels depend on
+  the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
+  Gemini 4 Neon and Hydrogen, and only up to `high` for Gemini 4 Carbon and the
+  Claude models. A turn's optional `effort` is applied after its model, checked
+  against the options Antigravity returned for that model, and confirmed from
+  the returned `currentValue`; an unoffered level fails the turn before the
+  prompt as `effort not offered`. Without `effort`, the session keeps its
+  current level, which Antigravity also keeps across a model change. Resume
+  restores a saved conversation. ACP does not promise a connection to an already
+  running Antigravity terminal or IDE. Close any other client running the
+  conversation before opening it here.
 - One operation per selected session and at most 50 simultaneous `agy` processes
   across all projects (owner, 2026-11-30), including management operations. Each
   operation owns and reaps its process and holds its slot through cleanup. A
@@ -299,6 +309,15 @@ events are dropped. DuoLane never reads Antigravity credentials. It inherits
 only launch variables needed for local execution and cached login. Use
 `agy acp --login` to sign in. Model availability, quota, and credit settings
 come from the Antigravity plan.
+
+## Antigravity 1.5.22 observations
+
+A new session advertised a `thought_level` select option with category
+`thought_level` and current value `high`, beside the `model` and `mode` options.
+Setting the model to Gemini 4 Carbon narrowed its options to `low`, `medium`,
+and `high`; setting `xhigh` then failed with JSON-RPC `-32602`
+(`Thinking level "xhigh" is not offered for model "Gemini 4 Carbon"`). The CLI
+`--effort` flag also offers `max`, but ACP does not.
 
 ## Antigravity 1.5.19 observations
 

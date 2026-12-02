@@ -149,6 +149,7 @@ for line in sys.stdin:
                     session_id: session.into(),
                     message: "test".into(),
                     model: None,
+                    effort: None,
                     timeout_secs: None,
                 },
             )
@@ -214,6 +215,7 @@ for line in sys.stdin:
                 session_id: "c".into(),
                 message: "test".into(),
                 model: Some("missing".into()),
+                effort: None,
                 timeout_secs: None,
             },
         )
@@ -245,6 +247,7 @@ for line in sys.stdin:
                 session_id: "d".into(),
                 message: "test".into(),
                 model: Some("new".into()),
+                effort: None,
                 timeout_secs: None,
             },
         )

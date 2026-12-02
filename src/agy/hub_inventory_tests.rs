@@ -490,6 +490,7 @@ for line in sys.stdin:
             session_id: "other".into(),
             message: "test".into(),
             model: None,
+            effort: None,
             timeout_secs: None,
         })
         .await

@@ -32,7 +32,8 @@ message; each uses its own Antigravity session.
   family.
 
 The models a session offers are its `model_options`; the subagent uses only
-those.
+those. Reviews pass `effort: high` unless the brief names another level that the
+session's `effort_options` include.
 
 ## Before acting on a review
 

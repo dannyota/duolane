@@ -238,6 +238,7 @@ async fn reserved_status_rejects_wait_over_limit() {
                 session_id: "s".into(),
                 message: "hello".into(),
                 model: None,
+                effort: None,
                 timeout_secs: None,
             },
         )
