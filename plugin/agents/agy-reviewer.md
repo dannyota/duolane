@@ -32,9 +32,14 @@ files.
    offered. Otherwise use `gemini-4-carbon` for design, architecture, and code,
    and `gemini-4-neon` for UI and UX, but only if it is in `model_options`; if
    it is not, stop and report the models that are offered.
-3. Send the review with `agy_send_review`, passing `model`, `effort: high`
-   unless the brief names another level that the session's `effort_options`
-   include, and `timeout_secs: 1800`. Write the prompt from the brief:
+3. Send the review with `agy_send_review`, passing `model` and
+   `timeout_secs: 1800`. For `effort`: if the brief names an effort, pass
+   exactly that level (the bridge checks it after the model and fails before the
+   prompt with `effort not offered`; report that failure and never substitute
+   another level). If the brief names no effort, pass `effort: high` only when
+   the session's `effort_options` include `high` and the turn keeps the
+   session's current `model`; otherwise omit `effort`. Write the prompt from the
+   brief:
    - "You are an independent reviewer. Do not create, edit, move, or delete any
      file and run no commands other than reading and searching. Never open
      credentials (~/.codex, ~/.claude, .env files, keychains)."

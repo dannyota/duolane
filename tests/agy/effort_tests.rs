@@ -71,3 +71,77 @@ fn effort_selection_narrows_with_model_and_cli_passes_effort() {
     assert!(wait_exit(&mut bridge).success());
     let _ = fs::remove_file(project.join("fake-pid"));
 }
+
+#[test]
+fn session_without_thought_level_allows_omitted_effort_and_rejects_explicit() {
+    let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("bin");
+    let project = root.join("project");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fake_agy(&bin);
+    fs::write(project.join("no-effort"), "").unwrap();
+    let _fake = FakeProcess(project.join("fake-pid"));
+    let mut bridge = start_bridge(root, &bin, false);
+    let mut mcp = adapter(root, &bin, &project, None);
+    let rejected = mcp.ok(
+        "agy_send_message",
+        json!({"session_id":"other","message":"hello","effort":"high"}),
+    );
+    let status = mcp.status_until(rejected["task_id"].as_str().unwrap(), |s| {
+        s["status"] == "failed"
+    });
+    assert_eq!(status["error"], "effort not offered");
+    assert!(!project.join("fake-pid").exists());
+    let ok = mcp.ok(
+        "agy_send_message",
+        json!({"session_id":"other","message":"hello"}),
+    );
+    let id = ok["task_id"].as_str().unwrap();
+    mcp.status_until(id, |s| {
+        s["events"].as_array().is_some_and(|e| e.len() >= 2)
+    });
+    assert!(project.join("fake-pid").exists());
+    mcp.ok("agy_cancel", json!({"task_id":id}));
+    mcp.status_until(id, |s| s["status"] == "cancelled");
+    signal(&bridge);
+    assert!(wait_exit(&mut bridge).success());
+    let _ = fs::remove_file(project.join("fake-pid"));
+}
+
+#[test]
+fn review_turn_applies_model_effort_then_mode_before_prompt() {
+    let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("bin");
+    let project = root.join("project");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fake_agy(&bin);
+    fs::write(project.join("mode-and-effort"), "").unwrap();
+    let _fake = FakeProcess(project.join("fake-pid"));
+    let mut bridge = start_bridge(root, &bin, false);
+    let mut mcp = adapter(root, &bin, &project, None);
+    let task = mcp.ok(
+        "agy_send_review",
+        json!({"session_id":"other","message":"hello","model":"model-two","effort":"medium"}),
+    );
+    let id = task["task_id"].as_str().unwrap();
+    mcp.status_until(id, |s| {
+        s["events"].as_array().is_some_and(|e| e.len() >= 2)
+    });
+    let order = wait_file(&root.join("config-order-done"));
+    assert_eq!(order, "model\neffort\nmode\nprompt\n");
+    let effort: Value = serde_json::from_str(&wait_file(&root.join("effort-set"))).unwrap();
+    assert_eq!(effort["params"]["configId"], "thought_level");
+    assert_eq!(effort["params"]["value"], "medium");
+    let mode: Value = serde_json::from_str(&wait_file(&root.join("mode-set"))).unwrap();
+    assert_eq!(mode["params"]["configId"], "permission-mode");
+    assert_eq!(mode["params"]["value"], "default");
+    mcp.ok("agy_cancel", json!({"task_id":id}));
+    mcp.status_until(id, |s| s["status"] == "cancelled");
+    signal(&bridge);
+    assert!(wait_exit(&mut bridge).success());
+    let _ = fs::remove_file(project.join("fake-pid"));
+}

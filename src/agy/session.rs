@@ -536,6 +536,12 @@ impl Connection {
         if !parsed.effort_options.is_empty() {
             session.effort_options = parsed.effort_options;
         }
+        if parsed.mode_config_invalid {
+            session.mode_config_invalid = true;
+        }
+        if parsed.mode_config_id.is_some() {
+            session.mode_config_id = parsed.mode_config_id;
+        }
         Ok(())
     }
 
@@ -865,6 +871,62 @@ for line in sys.stdin:
         );
         assert_eq!(session.effort.as_deref(), Some("medium"));
         conn.close("new").await;
+        conn.client.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_effort_propagates_mode_config_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("peer");
+        std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    params = req.get('params', {})
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {}}}
+    elif method == 'session/new':
+        result = {'sessionId': 'new', 'configOptions': [
+            {'id': 'thought_level', 'category': 'thought_level', 'currentValue': 'high', 'options': [{'value': 'medium'}, {'value': 'high'}]},
+            {'id': 'mode-v1', 'category': 'mode', 'options': [{'value': 'default'}]},
+        ]}
+    elif method == 'session/set_config_option':
+        if params == {'sessionId': 'new', 'configId': 'thought_level', 'value': 'medium'}:
+            result = {'configOptions': [
+                {'id': 'thought_level', 'category': 'thought_level', 'currentValue': 'medium', 'options': [{'value': 'medium'}, {'value': 'high'}]},
+                {'id': 'mode-v2', 'category': 'mode', 'options': [{'value': 'default'}]},
+            ]}
+        elif params == {'sessionId': 'new', 'configId': 'mode-v2', 'value': 'default'}:
+            result = {'configOptions': [{'id': 'mode-v2', 'currentValue': 'default'}]}
+        elif params == {'sessionId': 'new', 'configId': 'thought_level', 'value': 'high'}:
+            result = {'configOptions': [
+                {'id': 'thought_level', 'category': 'thought_level', 'currentValue': 'high', 'options': [{'value': 'medium'}, {'value': 'high'}]},
+                {'category': 'mode', 'options': [{'value': 'default'}]},
+            ]}
+        else:
+            sys.exit(1)
+    else:
+        sys.exit(1)
+    if 'id' in req:
+        print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let mut conn =
+            Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), true).unwrap();
+        conn.initialize().await.unwrap();
+        let mut session = conn.create().await.unwrap();
+        conn.set_effort(&mut session, "medium").await.unwrap();
+        conn.set_review_mode(&session).await.unwrap();
+        conn.set_effort(&mut session, "high").await.unwrap();
+        assert_eq!(
+            conn.set_review_mode(&session)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "invalid mode configuration"
+        );
         conn.client.stop().await.unwrap();
     }
 }

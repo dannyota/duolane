@@ -548,8 +548,8 @@ impl Hub {
                                     if let Some(model) = &task.model {
                                         session["model"] = json!(model);
                                     }
-                                    if let Some(effort) = &task.effort {
-                                        session["effort"] = json!(effort);
+                                    if task.model.is_some() || task.effort.is_some() {
+                                        session["effort"] = json!(task.effort);
                                     }
                                 } else if state.sessions.contains_key(id) {
                                     session["status"] = json!("running");

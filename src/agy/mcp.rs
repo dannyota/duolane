@@ -70,7 +70,7 @@ fn session_schema() -> Value {
     json!({"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false})
 }
 fn send_schema() -> Value {
-    json!({"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"effort":{"type":"string","description":"Reasoning effort for this turn. Use a level from effort_options returned by agy_create_session or agy_get_session, for example high, or xhigh where offered. Omit it to keep the session's current level."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false})
+    json!({"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"effort":{"type":"string","description":"Reasoning effort for this turn. Offered levels depend on the model chosen for the turn; use a level from effort_options returned by agy_create_session or agy_get_session, for example high, or xhigh where offered. Omit it to keep the session's current level."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false})
 }
 fn status_schema() -> Value {
     json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60}},"required":["task_id"],"additionalProperties":false})
@@ -140,7 +140,7 @@ async fn dispatch(frame: Value, workspace: &Workspace) -> Option<Value> {
             };
             let path = crate::text::terminal_text(&workspace.path.to_string_lossy());
             let instructions = format!(
-                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking."
+                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; offered effort levels depend on the model chosen for the turn. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking."
             );
             json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
@@ -438,8 +438,10 @@ mod tests {
         assert!(instructions.contains("Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking."));
         assert!(
             instructions.contains("agy_send_message")
+                && instructions.contains("agy_send_review")
                 && instructions.contains("model_options")
                 && instructions.contains("effort_options")
+                && instructions.contains("depend on the model")
         );
         let list = dispatch(
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
@@ -494,7 +496,7 @@ mod tests {
         assert_eq!(schema["properties"]["effort"]["type"], "string");
         assert_eq!(
             schema["properties"]["effort"]["description"],
-            "Reasoning effort for this turn. Use a level from effort_options returned by agy_create_session or agy_get_session, for example high, or xhigh where offered. Omit it to keep the session's current level."
+            "Reasoning effort for this turn. Offered levels depend on the model chosen for the turn; use a level from effort_options returned by agy_create_session or agy_get_session, for example high, or xhigh where offered. Omit it to keep the session's current level."
         );
         let guidance = schema["properties"]["model"]["description"]
             .as_str()

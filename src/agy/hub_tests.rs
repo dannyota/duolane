@@ -579,3 +579,42 @@ fn completion_waits_for_last_process_permit_clone() {
     assert_eq!(status["error"], "operation failed");
     assert!(hub.reserve(Some("session")).is_ok());
 }
+
+#[tokio::test]
+async fn invalid_effort_is_rejected_as_invalid_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    for bad in ["".to_owned(), "high\n".to_owned(), "a".repeat(33)] {
+        assert_eq!(
+            hub.request(Request::Send {
+                session_id: "s".into(),
+                message: "hello".into(),
+                model: None,
+                effort: Some(bad.clone()),
+                timeout_secs: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string(),
+            "invalid request"
+        );
+        assert_eq!(
+            hub.request(Request::SendReview {
+                session_id: "s".into(),
+                message: "hello".into(),
+                model: None,
+                effort: Some(bad),
+                timeout_secs: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string(),
+            "invalid request"
+        );
+    }
+}
