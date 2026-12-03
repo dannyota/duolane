@@ -55,12 +55,12 @@ Output and exit:
 - `--workspace` names the project as for every `duolane agy` command. A caller
   whose shell may be in another directory passes the project path.
 
-| Exit code | Meaning                                                                                                                                                                                           |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0         | The task completed.                                                                                                                                                                               |
-| 1         | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`. Standard error stays empty.                                                                                  |
-| 2         | The command failed: an argument, the workspace, the state directory, the bridge, an unknown task, an invalid reply, or writing the output. One line goes to standard error and nothing to output. |
-| 124       | The deadline passed after the task was confirmed running. Standard error says so.                                                                                                                 |
+| Exit code | Meaning                                                                                                                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | The task completed.                                                                                                                                                                                         |
+| 1         | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`. Standard error stays empty.                                                                                            |
+| 2         | The command failed: an argument, the workspace, the state directory, the bridge, an unknown task, an invalid reply, or writing the output. A message goes to standard error and nothing to standard output. |
+| 124       | The deadline passed after the task was confirmed running. Standard error says so.                                                                                                                           |
 
 The command returns its exit code itself, so no error that other `duolane agy`
 commands report with exit 1 can be read as a task outcome.
@@ -81,7 +81,10 @@ newer or older than the running bridge could only report `agy request failed`.
   bridge older than this version, and reports
   `the running bridge does not understand this request; restart duolane agy serve`.
 
-With `X` and its own version `Y`, a client, the CLI or the MCP adapter, reports:
+With `X` and its own version `Y`, a client, the CLI or the MCP adapter, reports
+as below. Two versions are ordered only when both are plain `MAJOR.MINOR.PATCH`
+and are compared as integers, so `0.9.0` is older than `0.15.0`; a version with
+a suffix or another shape is not ordered.
 
 | Case                 | Message                                                                                                              |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -94,7 +97,8 @@ With `X` and its own version `Y`, a client, the CLI or the MCP adapter, reports:
 - The MCP adapter's startup instructions say that a caller with a shell can run
   `duolane agy wait --workspace PATH TASK_ID` in the background after
   `agy_send_message` or `agy_send_review`, with the project path filled in, and
-  read the printed JSON when it exits.
+  read the printed JSON when it exits. The path is single-quoted, with each `'`
+  written as `'\''`.
 - The CLI page documents the command, its exit codes, and the version messages.
 - The `agy-review` skill keeps its review subagent, which has no shell and keeps
   using `agy_get_status` with `wait_secs`; its limits name the restart message.
@@ -106,10 +110,12 @@ With `X` and its own version `Y`, a client, the CLI or the MCP adapter, reports:
   a reply without `next_cursor`, with a non-integer one, or with an unknown
   status; a bridge that answers at once, paced at 250 milliseconds; a timeout
   before and after the task is confirmed; `--timeout-secs` 0 and 86401 refused;
-  `wait_secs` lowered near the deadline; an interrupt sends no cancel.
+  a missing `--workspace` directory exits 2; `wait_secs` lowered near the
+  deadline; an interrupt sends no cancel.
 - One test against the real local service for a task that completes.
 - Bridge tests: `unsupported request; bridge X` only for valid JSON that is not
   a request, `invalid request` for end of input and invalid JSON, and no reply
   to a peer that fails the check.
-- Client tests: each version message, an invalid `X`, `invalid request` from an
-  old bridge, and an old-style client still getting `agy request failed`.
+- Client tests: each version message, `0.9.0` against `0.15.0`, a suffixed
+  version, an invalid `X`, `invalid request` from an old bridge, and an
+  old-style client still getting `agy request failed`.
