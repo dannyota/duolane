@@ -67,6 +67,22 @@ impl MonitorApp {
                 self.cancel_shutdown_confirmation()
             }
             _ if self.phase == MonitorPhase::ConfirmingShutdown => {}
+            _ if self.accounts.picker_open() => match self.accounts.picker_key(key.code) {
+                accounts::PickerAction::None => {}
+                accounts::PickerAction::Manage => {
+                    self.usage_open = true;
+                    self.detail = None;
+                    self.accounts.open();
+                }
+                accounts::PickerAction::Act(action) => {
+                    if !self.usage_open {
+                        self.usage_open = true;
+                        self.detail = None;
+                        self.accounts.open();
+                    }
+                    self.accounts.action_key(action);
+                }
+            },
             _ if self.usage_open
                 && !self.show_help
                 && !self.show_setup
@@ -75,7 +91,10 @@ impl MonitorApp {
                 self.accounts.type_key(key.code)
             }
             KeyCode::Char('%')
-                if !self.show_help && !self.show_setup && !self.accounts.confirming() =>
+                if !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.picker_open()
+                    && !self.accounts.confirming() =>
             {
                 self.accounts.toggle_display();
             }
@@ -94,12 +113,7 @@ impl MonitorApp {
             KeyCode::Char('n' | 'N')
                 if self.accounts.local && !self.show_help && !self.show_setup =>
             {
-                if !self.usage_open {
-                    self.usage_open = true;
-                    self.detail = None;
-                    self.accounts.open();
-                }
-                self.accounts.quick_switch();
+                self.accounts.open_picker();
             }
             KeyCode::Char('r' | 'R') if self.usage_open && !self.show_help && !self.show_setup => {
                 self.accounts.reload();

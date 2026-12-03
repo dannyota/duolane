@@ -120,6 +120,7 @@ impl super::MonitorApp {
         let available = !self.show_help
             && !self.show_setup
             && !self.accounts.confirming()
+            && !self.accounts.picker_open()
             && self.phase == MonitorPhase::Running
             && !self.usage_open;
         let resize = available
@@ -184,6 +185,25 @@ impl super::MonitorApp {
                 | MouseEventKind::Down(MouseButton::Left)
         ) {
             self.active_resize.dragging = false;
+        }
+        if self.accounts.picker_open()
+            && !self.show_help
+            && !self.show_setup
+            && self.phase == MonitorPhase::Running
+        {
+            self.active_resize.dragging = false;
+            return match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => self
+                    .accounts
+                    .picker_click(mouse.column, mouse.row)
+                    .and_then(|code| {
+                        self.handle_key(
+                            crossterm::event::KeyEvent::new(code, KeyModifiers::NONE),
+                            state,
+                        )
+                    }),
+                _ => None,
+            };
         }
         if self.show_help
             || self.accounts.confirming()

@@ -249,7 +249,8 @@ fn compact_limits_show_both_windows_for_two_profiles_and_subscription() {
         "{text}"
     );
     assert_eq!(text.matches("20%").count(), 3, "{text}");
-    assert_eq!(text.matches("40%").count(), 3, "{text}");
+    assert_eq!(text.matches("40%").count(), 4, "{text}");
+    assert!(text.contains("● default  week ██░░░░  40%"), "{text}");
     assert!(!text.contains("42.0%") && !text.contains("12.0%"), "{text}");
     assert!(
         text.contains("all accounts: 5H 20% used, 7D 40% used"),

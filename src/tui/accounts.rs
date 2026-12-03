@@ -2,7 +2,17 @@ mod controls;
 #[cfg(unix)]
 mod live_usage;
 mod live_view;
+mod picker;
 mod quick;
+
+pub(super) use picker::PickerAction;
+
+pub(super) fn picker_bar(
+    percent: u64,
+    display: super::usage_limits::display::UsageDisplay,
+) -> Vec<ratatui::text::Span<'static>> {
+    picker::bar(percent, 6, display, true)
+}
 
 pub(super) struct ChatContext {
     pub(super) runtime: tokio::runtime::Handle,
@@ -33,8 +43,10 @@ pub(super) struct Accounts {
     entered: bool,
     overridden: bool,
     pending: Option<(String, String)>,
+    picker: Option<picker::Picker>,
     confirmation_visible: bool,
     status: String,
+    keep_status: bool,
     display: super::usage_limits::display::UsageDisplay,
     display_notice: Option<String>,
     #[cfg(test)]
@@ -79,8 +91,10 @@ impl Accounts {
             entered: false,
             overridden: false,
             pending: None,
+            picker: None,
             confirmation_visible: false,
             status: String::new(),
+            keep_status: false,
             display: Default::default(),
             display_notice: None,
             #[cfg(test)]
@@ -288,7 +302,12 @@ impl Accounts {
                 if clamp_panes {
                     self.focus = self.focus.min(self.max_focus());
                 }
-                self.status.clear();
+                if self.keep_status && !clamp_panes {
+                    self.keep_status = false;
+                } else {
+                    self.status.clear();
+                    self.keep_status = false;
+                }
             }
             Err(_) => {
                 if let Some(live) = &mut self.live {
@@ -304,6 +323,7 @@ impl Accounts {
                     self.focus = self.focus.min(self.max_focus());
                 }
                 self.status = "Unable to load local profiles".into();
+                self.keep_status = false;
             }
         }
     }
@@ -353,6 +373,7 @@ impl Accounts {
         if let Some((name, expected)) = self.pending.take() {
             self.display_notice = None;
             self.controls.clear_message();
+            self.keep_status = false;
             self.confirmation_visible = false;
             if save(&name, &expected).is_ok() {
                 self.selected = name;
@@ -426,9 +447,7 @@ impl Accounts {
             Span::styled("Enter", key),
             Span::styled(" save  ", dim),
             Span::styled("Esc", key),
-            Span::styled(" cancel  ", dim),
-            Span::styled("n", key),
-            Span::styled(" next", dim),
+            Span::styled(" cancel", dim),
         ]));
         frame.render_widget(Clear, popup);
         frame.render_widget(
@@ -639,6 +658,7 @@ impl Accounts {
             frame.render_widget(Paragraph::new(lines), self.rows);
             let note = self.note_line(rows.get(self.focus));
             if message {
+                self.keep_status = false;
                 frame.render_widget(Paragraph::new(note), line(inner.bottom() - 1));
             }
             if buttons {
@@ -655,6 +675,9 @@ mod tests;
 
 #[cfg(test)]
 mod display_tests;
+
+#[cfg(all(test, unix))]
+mod picker_tests;
 
 #[cfg(all(test, unix))]
 mod event_tests;

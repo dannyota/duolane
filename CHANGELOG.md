@@ -4,6 +4,9 @@
 
 ### Added
 
+- A header chip in the in-process monitor shows the saved Claude profile and its
+  fuller fresh window, and `n` or a click on the chip opens a profile switcher
+  over either view.
 - `%` in the monitor switches plan usage numbers between percent used and
   percent left, saved across monitor runs in `monitor-usage-display`.
 - `duolane agy serve` accepts mouse clicks on tasks, projects, and footer hints,
