@@ -59,6 +59,8 @@ pub(super) fn render(
             continue;
         }
         let mut lines = vec![Line::from(stats.clone())];
+        let inner_width = usize::from(cells[index].width.saturating_sub(2));
+        let display = accounts.display();
         if index == 0 {
             if let Some((profile, limits)) = accounts
                 .local
@@ -71,30 +73,46 @@ pub(super) fn render(
                 .flatten()
             {
                 let profile = crate::text::terminal_text(profile);
-                let width = usize::from(cells[index].width.saturating_sub(2))
-                    .saturating_sub(stats.len() + 2)
-                    .max(4);
+                let width = inner_width.saturating_sub(stats.len() + 2).max(4);
                 lines[0] = Line::from(format!("{}  {stats}", cells::ellipsize(&profile, width)));
                 let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-                lines.push(usage_limits::claude("5h", Some(limits), 18_000, seconds));
-                lines.push(usage_limits::claude("week", Some(limits), 604_800, seconds));
+                lines.push(usage_limits::claude_fit(
+                    "5h",
+                    Some(limits),
+                    18_000,
+                    seconds,
+                    display,
+                    inner_width,
+                ));
+                lines.push(usage_limits::claude_fit(
+                    "week",
+                    Some(limits),
+                    604_800,
+                    seconds,
+                    display,
+                    inner_width,
+                ));
             }
         } else if let Some(quota) = state
             .codex_quota
             .as_ref()
             .filter(|q| now.duration_since(q.observed_at).is_ok())
         {
-            lines.push(usage_limits::codex_in_zone(
+            lines.push(usage_limits::codex_overview(
                 "Primary",
                 quota.primary.as_ref(),
                 now,
                 zone.clone(),
+                display,
+                inner_width,
             ));
-            lines.push(usage_limits::codex_in_zone(
+            lines.push(usage_limits::codex_overview(
                 "Secondary",
                 quota.secondary.as_ref(),
                 now,
                 zone.clone(),
+                display,
+                inner_width,
             ));
         }
         frame.render_widget(

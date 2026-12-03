@@ -4,6 +4,8 @@
 
 ### Added
 
+- `%` in the monitor switches plan usage numbers between percent used and
+  percent left, saved across monitor runs in `monitor-usage-display`.
 - `duolane agy serve` accepts mouse clicks on tasks, projects, and footer hints,
   vertical scrolling, and dragging the live drawer border; permission requests
   and confirmations stay keyboard-only.

@@ -160,10 +160,17 @@ impl Columns {
         spans.push(Span::styled(format!("  {text}{}", " ".repeat(pad)), style));
     }
 
-    fn window(&self, spans: &mut Vec<Span<'static>>, view: Option<&WindowView>, base: Style) {
+    fn window(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        view: Option<&WindowView>,
+        base: Style,
+        empty: &str,
+        display: super::usage_limits::display::UsageDisplay,
+    ) {
         let Some(view) = view else {
             let width = if self.bars { WINDOW + BAR + 1 } else { WINDOW };
-            return Self::cell(spans, "-", width, base.fg(DIM));
+            return Self::cell(spans, empty, width, base.fg(DIM));
         };
         spans.push(Span::styled("  ", base));
         if self.bars {
@@ -172,7 +179,8 @@ impl Columns {
                 50.. => YELLOW,
                 _ => PURPLE,
             };
-            let filled = ((view.percent.min(100) as usize * BAR) + 50) / 100;
+            let shown = display.shown(view.percent);
+            let filled = ((shown as usize * BAR) + 50) / 100;
             spans.push(Span::styled("█".repeat(filled), base.fg(color)));
             spans.push(Span::styled("░".repeat(BAR - filled), base.fg(DIM)));
             spans.push(Span::styled(" ", base));
@@ -180,14 +188,17 @@ impl Columns {
         spans.push(Span::styled(
             format!(
                 "{:>4} {:<6}",
-                format!("{}%", view.percent),
+                format!("{}%", display.shown(view.percent)),
                 view.reset.as_deref().unwrap_or("")
             ),
             base,
         ));
     }
 
-    pub(super) fn header(&self) -> Line<'static> {
+    pub(super) fn header(
+        &self,
+        display: super::usage_limits::display::UsageDisplay,
+    ) -> Line<'static> {
         let style = Style::default().fg(DIM);
         let mut spans = vec![Span::styled(
             format!(
@@ -203,8 +214,8 @@ impl Columns {
         for (title, width) in [
             ("ACCOUNT", self.account),
             ("PLAN", self.plan),
-            ("5H", window),
-            ("WEEK", window),
+            (&*format!("5H{}", display.header_suffix()), window),
+            (&*format!("WEEK{}", display.header_suffix()), window),
             ("LOGIN", self.login),
             ("STATUS", self.status),
             ("SEEN", self.seen),
@@ -214,7 +225,11 @@ impl Columns {
         Line::from(spans)
     }
 
-    pub(super) fn line(&self, row: &Row<'_>) -> Line<'static> {
+    pub(super) fn line(
+        &self,
+        row: &Row<'_>,
+        display: super::usage_limits::display::UsageDisplay,
+    ) -> Line<'static> {
         let base = if row.focused {
             Style::default().bg(SELECTED_BG)
         } else {
@@ -247,8 +262,15 @@ impl Columns {
             self.plan,
             text,
         );
-        self.window(&mut spans, state.and_then(|s| s.five_hour.as_ref()), text);
-        self.window(&mut spans, state.and_then(|s| s.seven_day.as_ref()), text);
+        let unchecked = row.label.is_none()
+            && state.is_some_and(|state| {
+                state.seen.is_none() && state.five_hour.is_none() && state.seven_day.is_none()
+            });
+        let first = if unchecked { "not checked" } else { "-" };
+        let five = state.and_then(|s| s.five_hour.as_ref());
+        self.window(&mut spans, five, text, first, display);
+        let week = state.and_then(|s| s.seven_day.as_ref());
+        self.window(&mut spans, week, text, "-", display);
         let (login, login_tone) = login(state);
         Self::cell(
             &mut spans,
@@ -327,6 +349,7 @@ pub(super) fn summary(row: &Row<'_>, checked: &str) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::usage_limits::display::UsageDisplay;
     use super::*;
 
     fn state() -> ProfileState {
@@ -378,10 +401,10 @@ mod tests {
         let rows = rows(&state);
         let columns = Columns::fit(&rows, 140);
         assert_eq!(
-            columns.header().to_string().trim_end(),
+            columns.header(UsageDisplay::Used).to_string().trim_end(),
             "   PROFILE  ACCOUNT            PLAN  5H                  WEEK                LOGIN  STATUS       SEEN"
         );
-        let line = columns.line(&rows[0]);
+        let line = columns.line(&rows[0], UsageDisplay::Used);
         assert_eq!(
             line.to_string().trim_end(),
             "●★ backup   first@example.com  team  █░░░░░  23% 1h42m   ██████ 100%         2d     limited 29m  stale 2h  same as default"
@@ -395,7 +418,7 @@ mod tests {
         assert_eq!(color("2d"), Some(YELLOW));
         assert_eq!(color("limited 29m"), Some(RED));
         assert_eq!(color("stale 2h"), Some(YELLOW));
-        let unknown = columns.line(&rows[1]);
+        let unknown = columns.line(&rows[1], UsageDisplay::Used);
         assert!(unknown.to_string().starts_with("   new      -"));
         assert_eq!(unknown.spans[2].style.bg, Some(SELECTED_BG));
     }
@@ -406,7 +429,7 @@ mod tests {
         let rows = rows(&state);
         for width in [100, 78, 60, 52] {
             let columns = Columns::fit(&rows, width);
-            let line = columns.line(&rows[0]).to_string();
+            let line = columns.line(&rows[0], UsageDisplay::Used).to_string();
             assert!(cells::display_width(&line) <= width, "{width}: {line}");
             assert!(
                 line.contains("backup")
@@ -417,6 +440,85 @@ mod tests {
             );
         }
         assert!(Columns::fit(&rows, 78).account == 0 || !Columns::fit(&rows, 78).bars);
+    }
+
+    #[test]
+    fn a_row_never_read_says_not_checked_and_a_failed_one_a_dash() {
+        let unread = ProfileState {
+            email: Some("second@example.com".into()),
+            status: "unknown".into(),
+            ..Default::default()
+        };
+        let failed = RowLabel {
+            text: "unknown · timed out".into(),
+            warning: false,
+        };
+        let row = |label| Row {
+            name: "unread",
+            saved: false,
+            focused: false,
+            state: Some(&unread),
+            label,
+        };
+        let columns = Columns::fit(&[row(None)], 140);
+        let line = columns.line(&row(None), UsageDisplay::Used);
+        let cell = line
+            .spans
+            .iter()
+            .find(|span| span.content.contains("not checked"))
+            .unwrap();
+        assert_eq!(cell.style.fg, Some(DIM));
+        assert!(
+            !columns
+                .line(&row(Some(&failed)), UsageDisplay::Used)
+                .to_string()
+                .contains("not checked")
+        );
+    }
+
+    #[test]
+    fn percent_left_flips_numbers_bars_and_headers_while_color_follows_used() {
+        let mut mid = state();
+        mid.five_hour = Some(WindowView {
+            percent: 60,
+            reset: Some("2h".into()),
+        });
+        mid.seven_day = Some(WindowView {
+            percent: 85,
+            reset: Some("3d".into()),
+        });
+        let base = state();
+        let rows = vec![
+            Row {
+                name: "low",
+                saved: false,
+                focused: false,
+                state: Some(&base),
+                label: None,
+            },
+            Row {
+                name: "high",
+                saved: false,
+                focused: false,
+                state: Some(&mid),
+                label: None,
+            },
+        ];
+        let columns = Columns::fit(&rows, 140);
+        let header = columns.header(UsageDisplay::Left).to_string();
+        assert!(header.contains("5H LEFT") && header.contains("WEEK LEFT"));
+        let low = columns.line(&rows[0], UsageDisplay::Left);
+        let low_text = low.to_string();
+        assert!(low_text.contains("█████░  77% 1h42m") && low_text.contains("░░░░░░   0%"));
+        let low_bar = low.spans.iter().find(|s| s.content == "█████").unwrap();
+        assert_eq!(low_bar.style.fg, Some(PURPLE));
+        let high = columns.line(&rows[1], UsageDisplay::Left);
+        let high_text = high.to_string();
+        assert!(high_text.contains("██░░░░  40% 2h") && high_text.contains("█░░░░░  15% 3d"));
+        let mid_bar = high.spans.iter().find(|s| s.content == "██").unwrap();
+        assert_eq!(mid_bar.style.fg, Some(YELLOW));
+        let red_bar = high.spans.iter().find(|s| s.content == "█").unwrap();
+        assert_eq!(red_bar.style.fg, Some(RED));
     }
 
     #[test]

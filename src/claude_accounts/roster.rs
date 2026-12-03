@@ -364,11 +364,11 @@ pub(super) fn usage<'a>(
         .max_by_key(|limits| limits.observed_at)
 }
 
-pub(super) fn total(
+pub(super) fn totals(
     entries: &[Entry],
     limits: &BTreeMap<String, Limits>,
     now: jiff::Timestamp,
-) -> String {
+) -> (Option<u64>, Option<u64>, usize, usize) {
     let now = u64::try_from(now.as_second()).unwrap_or(0);
     let accounts: Vec<&Entry> = entries
         .iter()
@@ -385,17 +385,29 @@ pub(super) fn total(
                 pick(limits).map(|window| percent(window, limits.observed_at, length, now))
             })
             .collect();
-        match used.len() {
-            0 => "-".to_string(),
-            count => format!("{}%", used.iter().sum::<u64>() / count as u64),
-        }
+        (!used.is_empty()).then(|| used.iter().sum::<u64>() / used.len() as u64)
     };
-    format!(
-        "all accounts: 5H {} used, 7D {} used ({} of {} seen by the proxy)",
+    (
         average(|limits| limits.five_hour.as_ref(), 18_000),
         average(|limits| limits.seven_day.as_ref(), 604_800),
         seen.len(),
-        accounts.len()
+        accounts.len(),
+    )
+}
+
+pub(super) fn total(
+    entries: &[Entry],
+    limits: &BTreeMap<String, Limits>,
+    now: jiff::Timestamp,
+) -> String {
+    let (five, week, seen, count) = totals(entries, limits, now);
+    let fmt = |v: Option<u64>| v.map_or_else(|| "-".to_owned(), |n| format!("{n}%"));
+    format!(
+        "all accounts: 5H {} used, 7D {} used ({} of {} seen by the proxy)",
+        fmt(five),
+        fmt(week),
+        seen,
+        count
     )
 }
 

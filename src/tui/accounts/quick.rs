@@ -46,11 +46,19 @@ pub(super) fn target(
         .find(|index| candidate(*index) && Some(names[*index].as_str()) != after)
 }
 
-pub(super) fn detail(state: Option<&ProfileState>) -> Option<String> {
+pub(super) fn detail(
+    state: Option<&ProfileState>,
+    display: crate::tui::usage_limits::display::UsageDisplay,
+) -> Option<String> {
     let state = state?;
     let window = |label: &str, view: &Option<crate::claude_accounts::profile_state::WindowView>| {
-        view.as_ref()
-            .map(|view| format!("{label} {}%", view.percent))
+        view.as_ref().map(|view| {
+            format!(
+                "{label} {}% {}",
+                display.shown(view.percent),
+                display.word()
+            )
+        })
     };
     let parts: Vec<String> = [
         state.account.clone(),
@@ -68,7 +76,6 @@ impl Accounts {
         if !self.local || self.controls.active() {
             return;
         }
-        self.controls.clear_message();
         if self.overridden {
             self.pending = None;
             return;
@@ -96,7 +103,11 @@ impl Accounts {
                 self.status.clear();
                 self.pending = Some((self.names[index].clone(), self.selected.clone()));
             }
-            None => self.status = "No other profile to switch to".into(),
+            None => {
+                self.controls.clear_message();
+                self.display_notice = None;
+                self.status = "No other profile to switch to".into();
+            }
         }
     }
 
@@ -114,7 +125,7 @@ impl Accounts {
             .details
             .roster(&self.names, &self.identities)
             .states(&self.usage_limits(time), now(time));
-        detail(states.get(index))
+        detail(states.get(index), self.display)
     }
 }
 
@@ -184,6 +195,7 @@ mod tests {
     #[test]
     fn detail_names_the_account_and_both_windows() {
         use crate::claude_accounts::profile_state::WindowView;
+        use crate::tui::usage_limits::display::UsageDisplay;
         let state = ProfileState {
             account: Some("work@example.com (max)".into()),
             five_hour: Some(WindowView {
@@ -197,10 +209,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            detail(Some(&state)).as_deref(),
-            Some("work@example.com (max) · 5h 23% · week 41%")
+            detail(Some(&state), UsageDisplay::Used).as_deref(),
+            Some("work@example.com (max) · 5h 23% used · week 41% used")
         );
-        assert_eq!(detail(Some(&ProfileState::default())), None);
+        assert_eq!(
+            detail(Some(&state), UsageDisplay::Left).as_deref(),
+            Some("work@example.com (max) · 5h 77% left · week 59% left")
+        );
+        assert_eq!(
+            detail(Some(&ProfileState::default()), UsageDisplay::Used),
+            None
+        );
     }
 
     fn accounts() -> Accounts {

@@ -1,8 +1,15 @@
 use super::*;
+
+pub(super) mod display;
 use ratatui::text::{Line, Span};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub(super) fn bar(value: Option<f64>, lane: Color, decimals: bool) -> Vec<Span<'static>> {
+pub(super) fn bar(
+    value: Option<f64>,
+    lane: Color,
+    decimals: bool,
+    display: display::UsageDisplay,
+) -> Vec<Span<'static>> {
     let Some(value) = value.filter(|v| v.is_finite() && (0.0..=100.0).contains(v)) else {
         return vec![Span::raw("Unknown")];
     };
@@ -13,24 +20,38 @@ pub(super) fn bar(value: Option<f64>, lane: Color, decimals: bool) -> Vec<Span<'
     } else {
         lane
     };
-    let filled = (value / 10.0).round() as usize;
+    let (shown, word) = if display.is_left() {
+        (display.shown_f64(value), " left")
+    } else {
+        (value, "")
+    };
+    let filled = (shown / 10.0).round() as usize;
     vec![
         Span::styled("█".repeat(filled), Style::default().fg(color)),
         Span::styled("░".repeat(10 - filled), Style::default().fg(DIM)),
         Span::raw(if decimals {
-            format!(" {value:.1}%")
+            format!(" {shown:.1}%{word}")
         } else {
-            format!(" {value:.0}%")
+            format!(" {shown:.0}%{word}")
         }),
     ]
 }
 
+fn line_width(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .map(|span| cells::display_width(&span.content))
+        .sum()
+}
+
 #[cfg(unix)]
-pub(super) fn claude(
+pub(super) fn claude_fit(
     label: &str,
     limits: Option<&crate::claude_accounts::limits::Limits>,
     length: u64,
     now: u64,
+    display: display::UsageDisplay,
+    max_width: usize,
 ) -> Line<'static> {
     let window = limits.and_then(|limits| {
         if length == 18_000 {
@@ -44,22 +65,34 @@ pub(super) fn claude(
         crate::claude_accounts::roster::percent(w, l.observed_at, length, now) as f64
     });
     let mut spans = vec![Span::raw(format!("  {label:<5} "))];
-    spans.extend(bar(value, PURPLE, false));
+    spans.extend(bar(value, PURPLE, false, display));
     let reset = valid
         .and_then(|w| w.resets_at)
         .filter(|v| *v > now)
         .map(|v| crate::claude_accounts::roster::span(v - now))
         .unwrap_or_else(|| "Unknown".into());
-    spans.push(Span::raw(format!("  reset {reset}")));
+    let base: usize = spans
+        .iter()
+        .map(|span| cells::display_width(&span.content))
+        .sum();
+    let labeled = format!("  reset {reset}");
+    let suffix = if !display.is_left() || base + cells::display_width(&labeled) <= max_width {
+        labeled
+    } else {
+        format!("  {reset}")
+    };
+    spans.push(Span::raw(suffix));
     Line::from(spans)
 }
 
 #[cfg(not(unix))]
-pub(super) fn claude(
+pub(super) fn claude_fit(
     label: &str,
     _: Option<&crate::claude_accounts::limits::Limits>,
     _: u64,
     _: u64,
+    _: display::UsageDisplay,
+    _: usize,
 ) -> Line<'static> {
     Line::from(format!("  {label:<5} Unknown"))
 }
@@ -82,18 +115,31 @@ pub(super) fn codex(
     window: Option<&crate::monitor::CodexQuotaWindow>,
     now: SystemTime,
 ) -> Line<'static> {
-    codex_in_zone(label, window, now, jiff::tz::TimeZone::system())
+    codex_in_zone(
+        label,
+        window,
+        now,
+        jiff::tz::TimeZone::system(),
+        display::UsageDisplay::Used,
+    )
 }
 
-pub(super) fn codex_in_zone(
+fn codex_line(
     label: &str,
     window: Option<&crate::monitor::CodexQuotaWindow>,
     now: SystemTime,
     zone: jiff::tz::TimeZone,
+    display: display::UsageDisplay,
+    reset_label: bool,
 ) -> Line<'static> {
     let label = codex_label(label, window);
     let mut spans = vec![Span::raw(format!("  {label:<9} "))];
-    spans.extend(bar(window.and_then(|w| w.used_percent), TEAL, true));
+    spans.extend(bar(
+        window.and_then(|w| w.used_percent),
+        TEAL,
+        true,
+        display,
+    ));
     let reset = window
         .and_then(|w| w.reset_at)
         .filter(|v| (1..=253_402_300_799).contains(v))
@@ -106,8 +152,37 @@ pub(super) fn codex_in_zone(
             }
         })
         .unwrap_or_else(|| "Unknown".into());
-    spans.push(Span::raw(format!("  reset {reset}")));
+    spans.push(Span::raw(if reset_label {
+        format!("  reset {reset}")
+    } else {
+        format!("  {reset}")
+    }));
     Line::from(spans)
+}
+
+pub(super) fn codex_in_zone(
+    label: &str,
+    window: Option<&crate::monitor::CodexQuotaWindow>,
+    now: SystemTime,
+    zone: jiff::tz::TimeZone,
+    display: display::UsageDisplay,
+) -> Line<'static> {
+    codex_line(label, window, now, zone, display, true)
+}
+
+pub(super) fn codex_overview(
+    label: &str,
+    window: Option<&crate::monitor::CodexQuotaWindow>,
+    now: SystemTime,
+    zone: jiff::tz::TimeZone,
+    display: display::UsageDisplay,
+    max_width: usize,
+) -> Line<'static> {
+    let full = codex_line(label, window, now, zone.clone(), display, true);
+    if !display.is_left() || line_width(&full) <= max_width {
+        return full;
+    }
+    codex_line(label, window, now, zone, display, false)
 }
 
 pub(super) fn compact(label: &str, line: Line<'static>) -> Vec<Span<'static>> {
@@ -294,9 +369,24 @@ mod tests {
     #[test]
     fn bar_thresholds_and_invalid_values() {
         for (value, expected) in [(49.0, TEAL), (50.0, YELLOW), (79.0, YELLOW), (80.0, RED)] {
-            assert_eq!(bar(Some(value), TEAL, true)[0].style.fg, Some(expected));
+            assert_eq!(
+                bar(Some(value), TEAL, true, display::UsageDisplay::Used)[0]
+                    .style
+                    .fg,
+                Some(expected)
+            );
+            let left = bar(Some(value), TEAL, true, display::UsageDisplay::Left);
+            assert_eq!(left[0].style.fg, Some(expected));
+            assert!(left[2].content.ends_with("% left"));
+            assert_eq!(
+                left[0].content.chars().count(),
+                ((100.0 - value) / 10.0).round() as usize
+            );
         }
-        assert_eq!(bar(Some(101.0), TEAL, true)[0].content, "Unknown");
+        assert_eq!(
+            bar(Some(101.0), TEAL, true, display::UsageDisplay::Used)[0].content,
+            "Unknown"
+        );
     }
 
     #[test]

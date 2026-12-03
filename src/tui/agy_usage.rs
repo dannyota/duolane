@@ -46,12 +46,14 @@ fn window_line(
     window: Option<LiveAgyWindow>,
     now: SystemTime,
     zone: TimeZone,
+    display: usage_limits::display::UsageDisplay,
 ) -> Line<'static> {
     let mut spans = vec![Span::raw(format!("  {label:<6} "))];
     spans.extend(usage_limits::bar(
         window.map(|value| value.used_percent),
         TEAL,
         true,
+        display,
     ));
     let reset = match window {
         None => "Unknown".to_owned(),
@@ -89,14 +91,31 @@ fn compact_window(
     }
 }
 
-fn full_lines(view: &AgyPaneView, now: SystemTime, zone: TimeZone) -> Vec<Line<'static>> {
+fn full_lines(
+    view: &AgyPaneView,
+    now: SystemTime,
+    zone: TimeZone,
+    display: usage_limits::display::UsageDisplay,
+) -> Vec<Line<'static>> {
     let mut lines = vec![state_line(view, now)];
     if let AgyPaneView::Fresh(usage, _) = view {
         let name_style = Style::default().fg(WHITE).add_modifier(Modifier::BOLD);
         for group in &usage.groups {
             lines.push(Line::styled(group.name.clone(), name_style));
-            lines.push(window_line("5h", group.five_hour, now, zone.clone()));
-            lines.push(window_line("weekly", group.weekly, now, zone.clone()));
+            lines.push(window_line(
+                "5h",
+                group.five_hour,
+                now,
+                zone.clone(),
+                display,
+            ));
+            lines.push(window_line(
+                "weekly",
+                group.weekly,
+                now,
+                zone.clone(),
+                display,
+            ));
         }
     }
     lines
@@ -107,11 +126,12 @@ pub(super) fn needed_height(
     view: &AgyPaneView,
     now: SystemTime,
     zone: TimeZone,
+    display: usage_limits::display::UsageDisplay,
 ) -> u16 {
     match view {
         AgyPaneView::Fresh(..) => {
             let inner_width = width.saturating_sub(2);
-            let lines = full_lines(view, now, zone);
+            let lines = full_lines(view, now, zone, display);
             usage_limits::wrapped_height(&lines, inner_width)
                 .max(1)
                 .saturating_add(2)
@@ -129,6 +149,7 @@ pub(super) fn render(
     view: &AgyPaneView,
     now: SystemTime,
     zone: TimeZone,
+    display: usage_limits::display::UsageDisplay,
     focused: bool,
 ) {
     let title = if matches!(view, AgyPaneView::Stale(_)) {
@@ -161,7 +182,7 @@ pub(super) fn render(
         );
         return;
     };
-    let full = full_lines(view, now, zone.clone());
+    let full = full_lines(view, now, zone.clone(), display);
     if usage_limits::wrapped_height(&full, inner.width) <= inner.height {
         frame.render_widget(Paragraph::new(full).wrap(Wrap { trim: false }), inner);
         return;
@@ -170,8 +191,8 @@ pub(super) fn render(
     let name_style = Style::default().fg(WHITE).add_modifier(Modifier::BOLD);
     let mut two_lines = vec![state_line(view, now)];
     for group in &usage.groups {
-        let five = window_line("5h", group.five_hour, now, zone.clone());
-        let week = window_line("weekly", group.weekly, now, zone.clone());
+        let five = window_line("5h", group.five_hour, now, zone.clone(), display);
+        let week = window_line("weekly", group.weekly, now, zone.clone(), display);
         two_lines.push(Line::styled(
             cells::ellipsize(&group.name, usize::from(inner.width)),
             name_style,
@@ -207,8 +228,8 @@ pub(super) fn render(
             usage.groups.len()
         };
         for group in usage.groups.iter().take(shown) {
-            let five = window_line("5h", group.five_hour, now, zone.clone());
-            let week = window_line("weekly", group.weekly, now, zone.clone());
+            let five = window_line("5h", group.five_hour, now, zone.clone(), display);
+            let week = window_line("weekly", group.weekly, now, zone.clone(), display);
             compact.push(usage_limits::compact_line(
                 &group.name,
                 name_style,
