@@ -50,6 +50,12 @@ pub enum Command {
         session_id: String,
         #[arg(long, help = "Select an advertised session model")]
         model: Option<String>,
+        #[arg(
+            long,
+            value_name = "LEVEL",
+            help = "Select an advertised reasoning effort"
+        )]
+        effort: Option<String>,
         #[arg(long, help = "Turn timeout in seconds")]
         timeout: Option<u64>,
         #[arg(long, help = "Display events until the turn finishes")]
@@ -171,6 +177,7 @@ pub fn run(args: Args) -> Result<()> {
         Command::Send {
             session_id,
             model,
+            effort,
             timeout,
             wait,
             review_turn,
@@ -187,6 +194,7 @@ pub fn run(args: Args) -> Result<()> {
                         session_id,
                         message,
                         model,
+                        effort,
                         timeout_secs: timeout,
                     }
                 } else {
@@ -194,6 +202,7 @@ pub fn run(args: Args) -> Result<()> {
                         session_id,
                         message,
                         model,
+                        effort,
                         timeout_secs: timeout,
                     }
                 },
@@ -642,5 +651,41 @@ mod tests {
             safe_text("first\nsecond\u{1b}[31m\u{202e}"),
             "first\nsecond[31m"
         );
+    }
+
+    #[test]
+    fn send_command_parses_effort_flag() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: super::Args,
+        }
+        let parsed = Cli::try_parse_from([
+            "agy",
+            "send",
+            "session-1",
+            "--model",
+            "gemini-4-neon",
+            "--effort",
+            "xhigh",
+            "--review-turn",
+        ])
+        .unwrap();
+        match parsed.args.command {
+            super::Command::Send {
+                session_id,
+                model,
+                effort,
+                review_turn,
+                ..
+            } => {
+                assert_eq!(session_id, "session-1");
+                assert_eq!(model.as_deref(), Some("gemini-4-neon"));
+                assert_eq!(effort.as_deref(), Some("xhigh"));
+                assert!(review_turn);
+            }
+            _ => panic!("expected send command"),
+        }
     }
 }

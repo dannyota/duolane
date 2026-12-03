@@ -126,7 +126,7 @@ while IFS= read -r line; do
                         result="{\"sessions\":[{\"sessionId\":\"other\",\"cwd\":\"$PWD\",\"title\":\"Session\\u0001\\u0085Title\"},{\"sessionId\":\"foreign\",\"cwd\":\"/\"}]}"
                     fi ;;
             esac ;;
-        *'"method":"session/new"'*) result='{"sessionId":"created"}' ;;
+        *'"method":"session/new"'*) result='{"sessionId":"created","configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]},{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}]}' ;;
         *'"method":"session/resume"'*)
             session=${line#*'"sessionId":"'}
             session=${session%%'"'*}
@@ -135,23 +135,52 @@ while IFS= read -r line; do
                 printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"failed\"}}"
                 continue
             fi
-            if [ -f mode ]; then
+            if [ -f mode-and-effort ]; then
+                result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]},{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]},{"id":"permission-mode","category":"mode","options":[{"value":"default"},{"value":"other"}]}]}'
+            elif [ -f mode ]; then
                 result='{"configOptions":[{"id":"permission-mode","category":"mode","options":[{"value":"default"},{"value":"other"}]}]}'
-            else
+            elif [ -f no-effort ]; then
                 result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]}]}'
+            else
+                result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]},{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}]}'
             fi ;;
         *'"method":"session/set_config_option"'*)
-            printf '%s\n' "$line" > "$HOME/mode-set"
-            if [ -f mode-fail ]; then
-                id=${line#*'"id":'}; id=${id%%,*}
-                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"failed\"}}"
-                continue
-            fi
-            if [ -f mode-auto ]; then
-                result='{"configOptions":[{"id":"permission-mode","currentValue":"auto"}]}'
-            else
-                result='{"configOptions":[{"id":"permission-mode","currentValue":"default"}]}'
-            fi ;;
+            case "$line" in
+                *'"configId":"model"'*)
+                    printf 'model\n' >> "$HOME/config-order"
+                    if [ -f no-effort ]; then
+                        case "$line" in
+                            *'"value":"model-two"'*) result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-two","options":[{"value":"model-one"},{"value":"model-two"}]}]}' ;;
+                            *) result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]}]}' ;;
+                        esac
+                    else
+                        case "$line" in
+                            *'"value":"model-two"'*)
+                                result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-two","options":[{"value":"model-one"},{"value":"model-two"}]},{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}' ;;
+                            *)
+                                result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]},{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}]}' ;;
+                        esac
+                    fi ;;
+                *'"configId":"thought_level"'*)
+                    printf 'effort\n' >> "$HOME/config-order"
+                    printf '%s\n' "$line" > "$HOME/effort-set.tmp" && /bin/mv "$HOME/effort-set.tmp" "$HOME/effort-set"
+                    val=${line#*'"value":"'}; val=${val%%'"'*}
+                    if [ -f effort-mismatch ]; then val=high; fi
+                    result="{\"configOptions\":[{\"id\":\"thought_level\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"$val\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]}" ;;
+                *)
+                    printf 'mode\n' >> "$HOME/config-order"
+                    printf '%s\n' "$line" > "$HOME/mode-set.tmp" && /bin/mv "$HOME/mode-set.tmp" "$HOME/mode-set"
+                    if [ -f mode-fail ]; then
+                        id=${line#*'"id":'}; id=${id%%,*}
+                        printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"failed\"}}"
+                        continue
+                    fi
+                    if [ -f mode-auto ]; then
+                        result='{"configOptions":[{"id":"permission-mode","currentValue":"auto"}]}'
+                    else
+                        result='{"configOptions":[{"id":"permission-mode","currentValue":"default"}]}'
+                    fi ;;
+            esac ;;
         *'"method":"session/load"'*)
             id=${line#*'"id":'}; id=${id%%,*}
             printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"missing\"}}"
@@ -160,6 +189,8 @@ while IFS= read -r line; do
         *'"method":"session/prompt"'*'"text":"interrupt the test"'*) exit 1 ;;
         *'"method":"session/prompt"'*)
             if [ -f mode ] && [ ! -f "$HOME/mode-set" ]; then exit 1; fi
+            printf 'prompt\n' >> "$HOME/config-order"
+            /bin/cp "$HOME/config-order" "$HOME/config-order-done.tmp" && /bin/mv "$HOME/config-order-done.tmp" "$HOME/config-order-done"
             printf '%s\n' "$$" > fake-pid.tmp && /bin/mv fake-pid.tmp fake-pid
             prompt_id=${line#*'"id":'}
             prompt_id=${prompt_id%%,*}
@@ -362,6 +393,11 @@ done
             assert!(session.get("title").is_some());
             assert_eq!(session["model"], "model-one");
             assert_eq!(session["model_options"], json!(["model-one", "model-two"]));
+            assert_eq!(session["effort"], "high");
+            assert_eq!(
+                session["effort_options"],
+                json!(["low", "medium", "high", "xhigh"])
+            );
             assert_eq!(
                 mcp.call("agy_get_session", json!({"session_id":"foreign"}))["isError"],
                 true
@@ -466,6 +502,10 @@ done
 
     mod cancel_review {
         include!("agy/cancel_review.rs");
+    }
+
+    mod effort_tests {
+        include!("agy/effort_tests.rs");
     }
 
     mod title_tests {

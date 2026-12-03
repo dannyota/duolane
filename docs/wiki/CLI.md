@@ -156,11 +156,17 @@ and `--wait-secs N` to wait up to 60 seconds for the next update instead of
 asking again. `duolane agy cancel TASK_ID` requests cancellation. Use
 `send --model MODEL_ID` to select a model that `create` or `resume` shows in
 `model_options`. Pass the option on each turn where you want that model. Without
-it, Antigravity chooses which model to use when it opens the session.
+it, Antigravity chooses which model to use when it opens the session. Use
+`send --effort LEVEL` with a level from `effort_options` (for example `high`, or
+`xhigh` on Gemini 4 Neon) to set the reasoning effort; offered levels depend on
+the model chosen for the turn, and without `--effort` the session keeps its
+current level.
 
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
-`agy_send_message` with the exact Antigravity session ID. Its optional `model`
-field takes an exact ID from `model_options`. Get the options from
+`agy_send_message` or `agy_send_review` with the exact Antigravity session ID.
+The optional `model` field takes an exact ID from `model_options`, and the
+optional `effort` field takes a level from `effort_options` (offered levels
+depend on the model chosen for the turn). Get the options from
 `agy_create_session` for a new session or `agy_get_session` for a saved one.
 Continue other work while the task runs. `agy_get_status` returns updates and a
 cursor for the next read; pass `wait_secs` to wait for progress, and read

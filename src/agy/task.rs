@@ -48,6 +48,7 @@ pub(super) struct TaskState {
     pub(super) next_cursor: u64,
     pub(super) stop_reason: Option<String>,
     pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
     pub(super) error: Option<String>,
     pub(super) started: std::time::Instant,
     pub(super) ended: Option<std::time::Instant>,
@@ -111,6 +112,7 @@ impl Task {
                 next_cursor: 0,
                 stop_reason: None,
                 model: None,
+                effort: None,
                 error: None,
                 started: std::time::Instant::now(),
                 ended: None,
@@ -118,6 +120,30 @@ impl Task {
                 result: String::new(),
                 result_truncated: false,
             }),
+        }
+    }
+    pub(super) fn sync_session(&self, session: &super::session::Session) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.model = session.model.clone();
+        state.effort = session.effort.clone();
+    }
+    pub(super) fn safe_error(error: &anyhow::Error) -> String {
+        let detail = error.to_string();
+        match detail.as_str() {
+            "session not found"
+            | super::session::DELETED_SESSION
+            | "session setup timed out"
+            | "model not advertised"
+            | "model configuration unavailable"
+            | "effort not offered"
+            | "effort confirmation failed"
+            | "session list unsupported"
+            | "session resume unsupported"
+            | "workspace changed; restart the service"
+            | "project directory is not responding"
+            | "agy process cleanup could not be confirmed; restart the service"
+            | "unsupported ACP version" => detail,
+            _ => "operation failed".to_owned(),
         }
     }
     pub(super) fn cancel_receiver(&self) -> watch::Receiver<Option<Instant>> {

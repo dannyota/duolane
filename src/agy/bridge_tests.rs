@@ -102,6 +102,7 @@ async fn isolates_projects_and_replaces_only_when_idle() {
                 session_id: "s".into(),
                 message: "hello".into(),
                 model: None,
+                effort: None,
                 timeout_secs: None,
             },
         )

@@ -17,6 +17,7 @@ the long reply stays out of this conversation. Give it a self-contained brief:
 - what to judge, for example correctness risks, security, simplicity, product
   gaps, documentation gaps, or UI and UX;
 - the model, when the user named one;
+- the reasoning effort, when the user named one;
 - the output wanted: ranked findings with severity, file and section, problem,
   scenario, and one concrete fix.
 
@@ -32,7 +33,11 @@ message; each uses its own Antigravity session.
   family.
 
 The models a session offers are its `model_options`; the subagent uses only
-those.
+those. When the brief names an effort, the subagent passes that exact level and
+reports `effort not offered` without substituting if the chosen model does not
+offer it. When the brief names no effort, it passes `effort: high` only if the
+session's `effort_options` include `high` and the turn keeps the session's
+current model; otherwise it omits `effort`.
 
 ## Before acting on a review
 
