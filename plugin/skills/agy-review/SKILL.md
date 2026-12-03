@@ -43,8 +43,11 @@ which findings you confirmed and which you could not.
 ## Limits
 
 - Needs duolane 0.15.0 or later for both the adapter and the running
-  `duolane agy serve`. If a tool is missing, or a review fails with
-  `agy request failed` or rejects `wait_secs`, tell the user to check
+  `duolane agy serve`. If a tool is missing, or a review fails with a version
+  restart message (`restart duolane agy serve`,
+  `restart this client, or run /mcp in Claude Code to reconnect`, or
+  `restart duolane agy serve and this client`), `agy request failed`, or a
+  rejected `wait_secs`, follow the restart message or tell the user to check
   `duolane --version`, upgrade, and restart `duolane agy serve`.
 - The subagent sends review turns. Antigravity cannot change files or run
   commands through a permission request in a review turn, but it is not a

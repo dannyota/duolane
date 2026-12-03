@@ -173,6 +173,10 @@ while IFS= read -r line; do
                 *'"text":"wait for update"'*)
                     (while [ ! -f release-update ]; do /bin/sleep 0.05; done
                     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"later\"}}}}") & ;;
+                *'"text":"complete on trigger"'*)
+                    (while [ ! -f release-complete ]; do /bin/sleep 0.05; done
+                    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"done\"}}}}"
+                    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$prompt_id,\"result\":{\"stopReason\":\"end_turn\"}}") & ;;
             esac
             if [ -f c1-text ]; then
                 printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello\\u200d\\u0001\\u0085world\"}}}}"
