@@ -18,52 +18,98 @@ bridge version error; the [Antigravity design](antigravity.md) owns tasks and
 
 ## Command
 
-`duolane agy wait TASK_ID [--timeout-secs N]`
+`duolane agy wait TASK_ID [--timeout-secs N] [--workspace PATH]`
 
-- It sends `status` requests with `wait_secs` 60, each from the previous
-  `next_cursor`, until the status is one of `completed`, `cancelled`,
-  `timed_out`, `failed`, or `cancellation_unconfirmed`. It uses only the
-  existing `status` request, so it works with any bridge that has `wait_secs`.
-- It prints nothing while the task runs. When the task ends, it prints the last
-  status reply once as JSON on standard output, without `events`, so `result`,
-  `stop_reason`, and the flags are there. Text passes the same terminal filter
-  as `status`.
-- `--timeout-secs` bounds the whole wait, from 1 to 86400 seconds; without it,
-  the command waits as long as the task runs. The task's own deadline still ends
-  it.
-- An interrupt stops the command and leaves the task running; only
-  `duolane agy cancel` cancels it.
+It uses only the existing `status` request, so it works with any bridge that has
+`wait_secs`.
 
-| Exit code | Meaning                                                                                                                      |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 0         | The task completed.                                                                                                          |
-| 1         | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`.                                         |
-| 2         | The command failed: the bridge is unreachable, the task is unknown, or a reply is invalid. A message goes to standard error. |
-| 124       | `--timeout-secs` passed while the task still runs. Standard error says so.                                                   |
+1. The first request has no cursor and `wait_secs` 0. Until a valid reply
+   confirms the task, no outcome is a timeout: a missing task, a bridge error,
+   or a deadline that passes first all exit with 2.
+2. Every later request carries the previous `next_cursor` and `wait_secs` equal
+   to the whole seconds left before the deadline, rounded up, from 1 to 60, or
+   60 without `--timeout-secs`. The request races the deadline; when the
+   deadline wins, the connection is dropped, which ends the bridge's wait.
+3. Every reply must be an object whose `status` is a string and whose
+   `next_cursor` is an unsigned integer. The cursor is always taken as given.
+   `running` continues the loop; `completed`, `cancelled`, `timed_out`,
+   `failed`, and `cancellation_unconfirmed` end it; anything else is an invalid
+   reply.
+4. A `running` reply that arrives less than 250 milliseconds after its request
+   was sent is followed by a pause until 250 milliseconds have passed, or until
+   the deadline. This covers a bridge that answers at once, for example on a
+   connection reserved for status and cancel, where `wait_secs` becomes 0.
+
+Output and exit:
+
+- Nothing is written while the task runs, on standard output or standard error.
+- When the task ends, standard output gets the last reply once as JSON, without
+  `events`, `next_cursor`, and the event `truncated` flag, which describe only
+  the last read; `status`, `stop_reason`, `result`, and `result_truncated` stay.
+  To read the events, run `status` without `--cursor`. Text passes the same
+  terminal filter as `status`.
+- `--timeout-secs` takes 1 to 86400; without it the command waits as long as the
+  task runs, and the task's own deadline still ends it.
+- An interrupt keeps the default signal action: the process ends, its connection
+  closes, and no cancel is sent. Only `duolane agy cancel` cancels a task.
+- `--workspace` names the project as for every `duolane agy` command. A caller
+  whose shell may be in another directory passes the project path.
+
+| Exit code | Meaning                                                                                                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | The task completed.                                                                                                                                                                               |
+| 1         | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`. Standard error stays empty.                                                                                  |
+| 2         | The command failed: an argument, the workspace, the state directory, the bridge, an unknown task, an invalid reply, or writing the output. One line goes to standard error and nothing to output. |
+| 124       | The deadline passed after the task was confirmed running. Standard error says so.                                                                                                                 |
+
+The command returns its exit code itself, so no error that other `duolane agy`
+commands report with exit 1 can be read as a task outcome.
 
 ## Bridge version error
 
-The bridge rejects a request frame it cannot parse, and a CLI newer than the
-running bridge then reported only `agy request failed`. From this version on,
-the bridge answers a frame that does not parse with the error
-`unsupported request` and its own version. Every client of the local socket, the
-CLI and the MCP adapter, turns that into
-`the running bridge is version X and this CLI is Y; restart duolane agy serve`.
-A bridge older than this version still answers `agy request failed`, so the
-message helps from the next upgrade on. The version is the crate version, sent
-only to a peer that passed the same-user check.
+A bridge answers a request it cannot use with one error string, and a client
+newer or older than the running bridge could only report `agy request failed`.
 
-## Plugin
+- A new bridge sends `{"error":"unsupported request; bridge X"}`, where `X` is
+  its crate version, only when the frame was valid JSON that does not parse as a
+  request, and only after the same-user peer check. End of input, a read
+  timeout, and invalid JSON still get `invalid request`. The reply keeps the one
+  key that every client requires, so an old client shows `agy request failed`.
+- A new client accepts `X` only when it is 1 to 32 bytes of ASCII digits,
+  letters, `.`, `+`, and `-`; anything else counts as `agy request failed`.
+- A new client sees `invalid request` after a frame it sent whole only from a
+  bridge older than this version, and reports
+  `the running bridge does not understand this request; restart duolane agy serve`.
 
-The `agy-review` skill and the CLI page tell a caller that can run commands in
-the background to start `duolane agy wait TASK_ID` that way after
-`agy_send_message` or `agy_send_review`, and to read the printed JSON when it
-exits. The `agy-reviewer` subagent has no shell, so it keeps using
-`agy_get_status` with `wait_secs`.
+With `X` and its own version `Y`, a client, the CLI or the MCP adapter, reports:
+
+| Case                 | Message                                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `X` older than `Y`   | `the running bridge is version X and this client is Y; restart duolane agy serve`                                    |
+| `X` newer than `Y`   | `this client is version Y and the running bridge is X; restart this client, or run /mcp in Claude Code to reconnect` |
+| equal or not ordered | `the running bridge and this client are different builds; restart duolane agy serve and this client`                 |
+
+## Plugin and instructions
+
+- The MCP adapter's startup instructions say that a caller with a shell can run
+  `duolane agy wait --workspace PATH TASK_ID` in the background after
+  `agy_send_message` or `agy_send_review`, with the project path filled in, and
+  read the printed JSON when it exits.
+- The CLI page documents the command, its exit codes, and the version messages.
+- The `agy-review` skill keeps its review subagent, which has no shell and keeps
+  using `agy_get_status` with `wait_secs`; its limits name the restart message.
 
 ## Tests
 
-A fake bridge on a temporary socket covers each exit code, a cursor carried
-across replies, a reply without `next_cursor`, the timeout, and that an
-interrupt sends no cancel. A bridge test covers the `unsupported request` reply,
-and CLI and MCP tests cover the restart message.
+- A fake bridge on a temporary socket: each exit code; nothing on either stream
+  while running; exit 1 with JSON and empty standard error; the cursor carried;
+  a reply without `next_cursor`, with a non-integer one, or with an unknown
+  status; a bridge that answers at once, paced at 250 milliseconds; a timeout
+  before and after the task is confirmed; `--timeout-secs` 0 and 86401 refused;
+  `wait_secs` lowered near the deadline; an interrupt sends no cancel.
+- One test against the real local service for a task that completes.
+- Bridge tests: `unsupported request; bridge X` only for valid JSON that is not
+  a request, `invalid request` for end of input and invalid JSON, and no reply
+  to a peer that fails the check.
+- Client tests: each version message, an invalid `X`, `invalid request` from an
+  old bridge, and an old-style client still getting `agy request failed`.
