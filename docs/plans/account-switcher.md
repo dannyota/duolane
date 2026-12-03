@@ -75,8 +75,8 @@ what the user sees is not done until its screens match this section.
   `work` is `TEAL` with `✓`, `team` is `YELLOW`, and `backup` is `RED`. The
   focused row has the `SELECTED_BG` fill.
 
-- Narrow panes drop the account column first, then the week window. The name,
-  the fullest window, and the mark always show.
+- Narrow panes drop the account column. The mark, the name, and both windows
+  always show; a terminal narrower than the footer closes the switcher.
 - Every slice that changes the screen adds buffer snapshot tests from the
   ratatui test backend at 120, 80, and 60 columns. The pull request shows
   those buffers as text, so the reviewer sees each screen before merging.
@@ -97,24 +97,24 @@ what the user sees is not done until its screens match this section.
 
 **Files:** `src/claude_accounts/profile_state.rs`, `src/tui/profile_table.rs`, `docs/design/claude-accounts.md`, `docs/design/monitor-accounts.md`.
 
-- [ ] Define `near limit` in the `STATUS` rules: fresh, not limited, and the fullest window at or above 80%. Yellow in the table. `★` prefers a profile below the threshold and falls back to the lowest available.
-- [ ] Failing tests at 79%, 80%, 99%, 100%, a stale value, and the `★` tie and fallback cases; then implement.
+- [x] Define `near limit` in the `STATUS` rules: fresh, not limited, and the fullest window at or above 80%. Yellow in the table. `★` prefers a profile below the threshold and falls back to the lowest available.
+- [x] Failing tests at 79%, 80%, 99%, 100%, a stale value, and the `★` tie and fallback cases; then implement.
 
 ### 2. Percent display and usage states (#148)
 
 **Files:** `src/tui/profile_table.rs`, `src/tui/accounts/live_view.rs`, the ChatGPT pane, the monitor settings in `src/config.rs`, `docs/design/monitor-accounts.md`, `docs/design/live-usage.md`.
 
-- [ ] Add a `% used` or `% left` monitor setting, defaulting to `used`, with a key to toggle it that saves the choice. Column headers follow it. One formatter renders a window cell for every view.
-- [ ] Show a dim `not checked` for a profile with no reading, distinct from `stale` and from a failed refresh. A refreshing row keeps its last value, dimmed.
-- [ ] Rendering tests for both modes, `not checked`, refreshing, and stale.
+- [x] Add a `% used` or `% left` monitor setting, defaulting to `used`, with a key to toggle it that saves the choice. Column headers follow it. One formatter renders a window cell for every view.
+- [x] Show a dim `not checked` for a profile with no reading, distinct from `stale` and from a failed refresh. A refreshing row keeps its last value, dimmed.
+- [x] Rendering tests for both modes, `not checked`, refreshing, and stale.
 
 ### 3. Account chip and switcher overlay (#150)
 
 **Files:** `src/tui/chrome.rs`, `src/tui/accounts/quick.rs`, `src/tui/overlay.rs`, `src/tui/mouse.rs`, `docs/design/monitor-accounts.md`.
 
-- [ ] Rewrite the Quick switch section: the chip in the top bar of every view, the overlay rows, the `Signed out` group, the single-profile prompt, the `[A Add]` and `[M Manage]` footer, and the cases where the chip and the overlay are hidden.
-- [ ] Failing rendering tests for wide, narrow, and short panes, a signed-out profile, a single profile, the `CLAUDE_CONFIG_DIR` override, and the attached monitor; then implement. `Enter` saves through the existing selector; `L` and `A` run the existing handoff actions.
-- [ ] Click targets for the chip and the rows reuse the drawn geometry, as the [mouse plan](tui-mouse.md) does.
+- [x] Rewrite the Quick switch section: the chip in the top bar of every view, the overlay rows, the `Signed out` group, the single-profile prompt, the `[A Add]` and `[M Manage]` footer, and the cases where the chip and the overlay are hidden.
+- [x] Failing rendering tests for wide, narrow, and short panes, a signed-out profile, a single profile, the `CLAUDE_CONFIG_DIR` override, and the attached monitor; then implement. `Enter` saves through the existing selector; `L` and `A` run the existing handoff actions.
+- [x] Click targets for the chip and the rows reuse the drawn geometry, as the [mouse plan](tui-mouse.md) does.
 - [ ] Smoke test `duolane demo` in a disposable pseudo-terminal.
 
 ### 4. Limit notice (#146)
