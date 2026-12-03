@@ -291,6 +291,7 @@ fn safe_error(error: &str) -> &'static str {
     } else if message.contains("model not advertised")
         || message.contains("unsupported model")
         || message.contains("model configuration unavailable")
+        || message.contains("model confirmation failed")
     {
         "requested model is unavailable"
     } else {
