@@ -192,16 +192,15 @@ impl Accounts {
             self.controls.say(Tone::Warn, busy);
             return;
         }
-        self.controls.message.clear();
         if key == 'a' {
+            self.controls.message.clear();
             self.controls.input = Some(String::new());
             return;
         }
         let Some(name) = self.names.get(self.focus).cloned() else {
-            self.controls
-                .say(Tone::Warn, "Focus a Claude profile first".into());
             return;
         };
+        self.controls.message.clear();
         let kind = match key {
             'l' => Kind::Login,
             'd' => Kind::Remove,
@@ -209,7 +208,7 @@ impl Accounts {
             _ => return,
         };
         let refusal = match kind {
-            Kind::Login | Kind::Remove if name == "default" => {
+            Kind::Remove if name == "default" => {
                 Some("default is managed by Claude Code".to_owned())
             }
             Kind::Switch if self.overridden => {
@@ -385,7 +384,7 @@ impl Accounts {
         let other = name.is_some_and(|name| *name != self.selected) && !self.overridden;
         let buttons = [
             ("Enter", " Use", KeyCode::Enter, other),
-            ("L", " Sign in", KeyCode::Char('l'), named),
+            ("L", " Sign in", KeyCode::Char('l'), name.is_some()),
             ("D", " Remove", KeyCode::Char('d'), named),
             ("S", " Switch", KeyCode::Char('s'), other),
             ("A", " Add", KeyCode::Char('a'), true),

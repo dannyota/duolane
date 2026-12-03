@@ -98,7 +98,7 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum AccountsCommand {
-    #[command(about = "Sign in to a named Claude profile")]
+    #[command(about = "Sign in to default or a named Claude profile")]
     Login {
         #[arg(value_name = "NAME")]
         name: Option<String>,

@@ -99,18 +99,18 @@ fn number(value: Option<f64>, suffix: &str) -> String {
 pub(super) fn layout(
     area: Rect,
     state: &MonitorSnapshot,
-    account_count: usize,
+    accounts: &super::accounts::Accounts,
     now: std::time::SystemTime,
     zone: jiff::tz::TimeZone,
 ) -> [Rect; 3] {
-    let accounts = super::subscription::needed_height(area, state, account_count, now, zone).min(
-        if account_count > 0 {
+    let top = accounts
+        .needed_height(area, state, now, zone)
+        .min(if accounts.local {
             area.height / 3 * 2
         } else {
             area.height / 2
-        },
-    );
-    let remaining = area.height.saturating_sub(accounts);
+        });
+    let remaining = area.height.saturating_sub(top);
     let speed_rows = groups(&state.recent).len();
     let token_rows = state.sessions.len();
     let total = speed_rows + token_rows;
@@ -121,14 +121,9 @@ pub(super) fn layout(
         speed = speed.clamp(4, remaining - 4);
     }
     [
-        Rect::new(area.x, area.y, area.width, accounts),
-        Rect::new(area.x, area.y + accounts, area.width, speed),
-        Rect::new(
-            area.x,
-            area.y + accounts + speed,
-            area.width,
-            remaining - speed,
-        ),
+        Rect::new(area.x, area.y, area.width, top),
+        Rect::new(area.x, area.y + top, area.width, speed),
+        Rect::new(area.x, area.y + top + speed, area.width, remaining - speed),
     ]
 }
 

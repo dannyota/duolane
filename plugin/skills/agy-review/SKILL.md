@@ -17,6 +17,7 @@ the long reply stays out of this conversation. Give it a self-contained brief:
 - what to judge, for example correctness risks, security, simplicity, product
   gaps, documentation gaps, or UI and UX;
 - the model, when the user named one;
+- the reasoning effort, when the user named one;
 - the output wanted: ranked findings with severity, file and section, problem,
   scenario, and one concrete fix.
 
@@ -32,7 +33,11 @@ message; each uses its own Antigravity session.
   family.
 
 The models a session offers are its `model_options`; the subagent uses only
-those.
+those. When the brief names an effort, the subagent passes that exact level and
+reports `effort not offered` without substituting if the chosen model does not
+offer it. When the brief names no effort, it passes `effort: high` only if the
+session's `effort_options` include `high` and the turn keeps the session's
+current model; otherwise it omits `effort`.
 
 ## Before acting on a review
 
@@ -43,8 +48,11 @@ which findings you confirmed and which you could not.
 ## Limits
 
 - Needs duolane 0.15.0 or later for both the adapter and the running
-  `duolane agy serve`. If a tool is missing, or a review fails with
-  `agy request failed` or rejects `wait_secs`, tell the user to check
+  `duolane agy serve`. If a tool is missing, or a review fails with a version
+  restart message (`restart duolane agy serve`,
+  `restart this client, or run /mcp in Claude Code to reconnect`, or
+  `restart duolane agy serve and this client`), `agy request failed`, or a
+  rejected `wait_secs`, follow the restart message or tell the user to check
   `duolane --version`, upgrade, and restart `duolane agy serve`.
 - The subagent sends review turns. Antigravity cannot change files or run
   commands through a permission request in a review turn, but it is not a

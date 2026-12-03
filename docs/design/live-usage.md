@@ -15,12 +15,12 @@ idle account kept showing old numbers.
 - Probe with a minimal message, rejected: always fresh, but every refresh spends
   quota on every account.
 
-In Usage, the Claude profile rows and the ChatGPT pane show only live results.
-They no longer merge the proxy's record, so a value has one source, one
-observation time, and one account. The proxy keeps recording `claude-usage.json`
-and the [reported limits](monitor.md#reported-limits); `accounts list`, the
-`use` menu, the Overview lane cells, and the attached and demo monitors keep
-reading those as before.
+In Usage, the Claude profile rows, the ChatGPT pane, and the Antigravity pane
+show only live results. They no longer merge the proxy's record, so a value has
+one source, one observation time, and one account. The proxy keeps recording
+`claude-usage.json` and the [reported limits](monitor.md#reported-limits);
+`accounts list`, the `use` menu, the Overview lane cells, and the attached and
+demo monitors keep reading those as before.
 
 ## Claude profiles
 
@@ -80,7 +80,7 @@ A live value belongs to the account, not the profile name.
   removal take, and holds it through three steps: the
   [account details](claude-accounts.md#account-details) check, `/usage`, and the
   check again. It also checks that the profile directory is the same directory
-  before and after. `default` has no lock.
+  before and after. A `default` refresh takes no lock.
 - The value is kept only if both checks report the same email and organization.
   Its observation time is when `/usage` returned, and its reset is checked again
   after the last step. A login changed outside duolane, such as `/login` inside
@@ -139,13 +139,72 @@ CLI: `codex-rs/codex-backend-openapi-models` (`rate_limit_window_snapshot.rs`,
 `codex-rs/backend-client/src/client/rate_limit_resets.rs`, and the conversion in
 `codex-rs/backend-client/src/client.rs`. OpenAI does not document the endpoint.
 
+## Antigravity plan
+
+The in-process monitor on Unix reads the Antigravity plan usage with
+`agy usage --json`, which reports quota without starting a model turn or
+spending tokens. The attached and demo monitors and other platforms have no
+Antigravity pane.
+
+- `agy` is looked up only in the absolute entries of `PATH` when Usage opens.
+  When it is not found, the pane is not shown and nothing runs.
+- The child runs from an empty private directory, with standard input and error
+  closed, its own process group, and the environment the bridge gives its `agy`
+  children ([Antigravity design](antigravity.md)); duolane never reads
+  Antigravity credentials. At most one `agy usage` child runs at a time. It has
+  10 seconds for its whole life. Its standard output must reach end of file
+  within 64 KiB; byte 65,537 fails the refresh and discards everything read. The
+  process group is killed and reaped at the deadline, on that byte, when Usage
+  closes, and when the monitor exits. Its output is never logged and never
+  enters the monitor snapshot.
+- The result counts only when the child exits 0 and its JSON has `status`
+  `SUCCESS` and `num_turns` 0. `command.data.groups` must be an array; the first
+  8 entries are read. A group needs a string `name` that is not empty after the
+  terminal text filter below; its first 4 `buckets` are read. A bucket with
+  `window` `5h` or `weekly`, a `remaining_fraction` from 0 to 1, and a
+  `reset_time` in RFC 3339 gives that window; a second bucket for the same
+  window makes that window unknown. Other fields are ignored. With no group
+  left, the refresh fails as `invalid output`.
+- Names pass through the shared terminal text filter, which removes control,
+  escape, bidirectional, and invisible format characters, and are cut to 32
+  cells with an ellipsis.
+- A failed refresh shows one fixed reason: `timed out`, `failed` (the child
+  could not start or exited non-zero), `output too large`, or `invalid output`.
+  Output text is never shown.
+- Antigravity has one login, so the value carries no account binding. It lives
+  in the in-process monitor only.
+
+The pane, titled `Antigravity plan` (`Stale Antigravity plan` while stale),
+starts with the state line used by the ChatGPT pane, then each group: its name,
+then its `5h` and `weekly` windows in that order, each as percent used,
+`100 × (1 − remaining_fraction)`, with the bar and reset time of the other
+panes. It uses the ChatGPT pane's compact lines when it lacks room. When groups
+do not fit, the last line says how many were left out. A window whose
+`reset_time` is the Unix epoch has no reset: it shows `-` for the reset and
+never makes the value stale. The value is fresh while it was observed less than
+15 minutes ago and no other window's reset has passed; otherwise the whole pane
+is stale and shows no numbers.
+
+Antigravity CLI 1.5.22 returned groups `Gemini Models` (Gemini 4 Neon, Carbon,
+Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
+`weekly` and a `5h` bucket, the `weekly` one first; an unused `5h` bucket had
+`remaining_fraction` 1 and `reset_time` `1970-01-01T00:00:00Z`.
+
 ## When it runs
 
 - Opening Usage, `r`, and every 5 minutes while Usage stays open start a refresh
-  of every Claude profile and of the ChatGPT subscription, on background
-  threads. A refresh already running is not started again.
-- An account is not asked again within 30 seconds of its last attempt, failed or
-  not; `r` within that time leaves the row as it is.
+  of every Claude profile, the ChatGPT subscription, and the Antigravity plan,
+  on background threads. A refresh already running is not started again.
+- A left click on the ChatGPT pane or the Antigravity pane focuses it and
+  refreshes only that source. Clicks are ignored while a confirmation or other
+  overlay is open. `Up` and `Down` move the focus through the Claude rows, then
+  the ChatGPT pane, then the Antigravity pane. Profile actions (`Enter`, `l`,
+  `d`, `s`) do nothing and their buttons are dim while a pane has the focus.
+- A source (a Claude account, the ChatGPT subscription, or the Antigravity plan)
+  is not asked again within 30 seconds of the start of its last attempt,
+  measured on the monotonic clock, failed or not; an attempt cancelled when
+  Usage closed does not count. `r` or a click within that time leaves the source
+  as it is. A result that arrives after Usage closed is discarded.
 - At most two `/usage` children run at once, separate from the account details
   checks. Closing Usage cancels queued refreshes and stops the running
   children's process groups. When the monitor exits, it cancels them as shutdown

@@ -186,12 +186,12 @@ session. The in-process monitor adds the
 - A limit window is a bar with its percent used and reset time. The bar is
   yellow from 50% and red from 80%.
 - The in-process monitor shows [live usage](live-usage.md) for the Claude
-  profiles and the ChatGPT subscription: it asks the providers when Usage opens,
-  on `r`, and every 5 minutes while Usage is open, and shows a number only while
-  it is fresh. The attached and demo monitors show `Unknown` for Claude
-  profiles, keep the [reported limits](#reported-limits) and their stale rule
-  for the ChatGPT subscription, and no profile name or plan usage crosses the
-  snapshot.
+  profiles, the ChatGPT subscription, and on Unix the Antigravity plan: it asks
+  the providers when Usage opens, on `r`, and every 5 minutes while Usage is
+  open, and shows a number only while it is fresh. The attached and demo
+  monitors show `Unknown` for Claude profiles, keep the
+  [reported limits](#reported-limits) and their stale rule for the ChatGPT
+  subscription, and no profile name or plan usage crosses the snapshot.
 - Speed by model groups the recent requests in the snapshot by provider, model,
   and effort. Each row shows the request count, the median Wait, the median
   generation time, the median output tokens, the pooled rate, and a bar of the
@@ -226,7 +226,10 @@ next launch. Keep the existing shutdown and help controls in both views. At
 narrow widths the Claude profiles and the ChatGPT subscription stack; at wide
 widths they sit side by side. The read-only monitors sit side by side from 90
 cells. The in-process monitor does so from 180 cells, because its table needs
-the width, and gives the ChatGPT pane 52 cells.
+the width, and gives the ChatGPT pane 52 cells. When the in-process monitor
+shows the [Antigravity pane](live-usage.md#antigravity-plan), it sits below the
+ChatGPT pane in that 52-cell column, or below it in the stack at narrow widths,
+and the two panes share the column's height by their line counts.
 
 Only the in-process monitor on Unix can change the profile. It reuses the
 checked selector and locks from [`accounts use`](claude-accounts.md#commands)

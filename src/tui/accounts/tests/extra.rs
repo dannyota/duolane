@@ -334,12 +334,15 @@ fn live_monitor(
     live.open(&[], &Default::default(), now);
     for _ in 0..1000 {
         live.tick(now);
-        if calls.load(Ordering::SeqCst) == 1 {
-            std::thread::sleep(Duration::from_millis(5));
-            live.tick(now);
+        if calls.load(Ordering::SeqCst) == 1
+            && !matches!(live.chatgpt_fresh(None, now), live_usage::Row::Refreshing)
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
+    }
+    if SystemTime::now().duration_since(now).unwrap_or_default() >= Duration::from_secs(30) {
+        live.expire_cooldowns();
     }
     accounts.live = Some(live);
     let app = crate::tui::MonitorApp {

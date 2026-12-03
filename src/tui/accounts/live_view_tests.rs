@@ -175,6 +175,7 @@ fn open_reload_and_close_drive_the_scheduler() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     accounts.reload();
+    accounts.live.as_mut().unwrap().expire_cooldowns();
     accounts.live.as_mut().unwrap().refresh(
         &accounts.names,
         &accounts.identities,

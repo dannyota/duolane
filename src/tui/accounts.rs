@@ -29,12 +29,15 @@ pub(super) struct Accounts {
     identity_checked: Option<std::time::Instant>,
     selected: String,
     focus: usize,
+    #[cfg(unix)]
+    entered: bool,
     overridden: bool,
     pending: Option<(String, String)>,
     confirmation_visible: bool,
     status: String,
     rows: ratatui::layout::Rect,
     subscription: ratatui::layout::Rect,
+    agy_pane: ratatui::layout::Rect,
     first: usize,
     row_height: usize,
 }
@@ -68,12 +71,15 @@ impl Accounts {
             identity_checked: None,
             selected: String::new(),
             focus: 0,
+            #[cfg(unix)]
+            entered: false,
             overridden: false,
             pending: None,
             confirmation_visible: false,
             status: String::new(),
             rows: ratatui::layout::Rect::default(),
             subscription: ratatui::layout::Rect::default(),
+            agy_pane: ratatui::layout::Rect::default(),
             first: 0,
             row_height: 3,
         }
@@ -84,7 +90,9 @@ impl Accounts {
         if let Some(chat) = chat {
             let monitor = chat.monitor.clone();
             self.chat_monitor = Some(monitor.clone());
-            self.live = Some(live_usage::LiveUsage::new_with_start(
+            #[cfg(test)]
+            let has_endpoint = chat.endpoint.is_some();
+            let live = live_usage::LiveUsage::new_with_start(
                 crate::claude_accounts::live_usage::check_profile,
                 crate::claude_accounts::live_usage::refresh_profile_for_with_start,
                 move |cancel| {
@@ -99,10 +107,25 @@ impl Accounts {
                     chat.runtime
                         .block_on(chat.provider.read_live_usage(&chat.sources, cancel))
                 },
-            ));
+            );
+            #[cfg(test)]
+            let live = if has_endpoint {
+                live.without_agy()
+            } else {
+                live
+            };
+            self.live = Some(live);
         }
         #[cfg(not(unix))]
         let _ = chat;
+    }
+
+    fn max_focus(&self) -> usize {
+        if self.agy_visible() {
+            self.names.len() + 1
+        } else {
+            self.names.len()
+        }
     }
 
     pub(super) fn count(&self) -> usize {
@@ -125,11 +148,12 @@ impl Accounts {
     }
 
     pub(super) fn open(&mut self) {
-        self.enter();
+        self.load_roster(false);
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.open(&self.names, &self.identities, std::time::SystemTime::now());
         }
+        self.focus = self.focus.min(self.max_focus());
         if self.local {
             self.details.request(false);
         }
@@ -137,7 +161,7 @@ impl Accounts {
 
     pub(super) fn reload(&mut self) {
         self.controls.clear_message();
-        self.enter();
+        self.load_roster(true);
         self.refresh_limits();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
@@ -191,31 +215,71 @@ impl Accounts {
     }
 
     pub(super) fn enter(&mut self) {
+        self.load_roster(true);
+    }
+
+    fn load_roster(&mut self, clamp_panes: bool) {
+        #[cfg(unix)]
+        self.load_roster_with(clamp_panes, || {
+            let roster = crate::claude_accounts::monitor_roster()?;
+            Ok((
+                roster.names,
+                roster.identities,
+                roster.selected,
+                roster.overridden,
+            ))
+        });
+        #[cfg(not(unix))]
+        {
+            self.cancel();
+            let _ = clamp_panes;
+        }
+    }
+
+    #[cfg(unix)]
+    fn load_roster_with(
+        &mut self,
+        clamp_panes: bool,
+        load: impl FnOnce() -> anyhow::Result<(
+            Vec<String>,
+            std::collections::BTreeMap<String, String>,
+            String,
+            bool,
+        )>,
+    ) {
         self.cancel();
         if !self.local {
             return;
         }
-        #[cfg(unix)]
-        {
-            self.overridden =
-                std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty());
-        }
-        #[cfg(unix)]
-        match crate::claude_accounts::monitor_roster() {
-            Ok(roster) => {
+        self.overridden =
+            std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty());
+        let pane_offset = if self.entered || !self.names.is_empty() {
+            self.focus.checked_sub(self.names.len())
+        } else {
+            None
+        };
+        self.entered = true;
+        match load() {
+            Ok((names, identities, selected, overridden)) => {
                 if let Some(live) = &mut self.live {
                     for (name, identity) in &self.identities {
-                        if roster.identities.get(name) != Some(identity) {
+                        if identities.get(name) != Some(identity) {
                             live.discard(name);
                         }
                     }
                 }
                 self.identity_checked = Some(std::time::Instant::now());
-                self.names = roster.names;
-                self.identities = roster.identities;
-                self.selected = roster.selected;
-                self.overridden = roster.overridden;
-                self.focus = self.focus.min(self.names.len().saturating_sub(1));
+                self.names = names;
+                self.identities = identities;
+                self.selected = selected;
+                self.overridden = overridden;
+                self.focus = match pane_offset {
+                    Some(offset) => self.names.len().saturating_add(offset),
+                    None => self.focus.min(self.names.len().saturating_sub(1)),
+                };
+                if clamp_panes {
+                    self.focus = self.focus.min(self.max_focus());
+                }
                 self.status.clear();
             }
             Err(_) => {
@@ -227,7 +291,10 @@ impl Accounts {
                 self.names.clear();
                 self.identities.clear();
                 self.selected.clear();
-                self.focus = 0;
+                self.focus = pane_offset.unwrap_or(0);
+                if clamp_panes {
+                    self.focus = self.focus.min(self.max_focus());
+                }
                 self.status = "Unable to load local profiles".into();
             }
         }
@@ -249,7 +316,7 @@ impl Accounts {
         self.confirmation_visible = false;
     }
     pub(super) fn down(&mut self) {
-        self.focus = self.focus.saturating_add(1).min(self.names.len());
+        self.focus = self.focus.saturating_add(1).min(self.max_focus());
     }
     pub(super) fn up(&mut self) {
         self.focus = self.focus.saturating_sub(1);
@@ -376,6 +443,16 @@ impl Accounts {
         }
         if self.subscription.contains(at) {
             self.focus = self.names.len();
+            #[cfg(unix)]
+            if let Some(live) = &mut self.live {
+                live.refresh_chat(std::time::SystemTime::now());
+            }
+        } else if self.agy_visible() && self.agy_pane.contains(at) {
+            self.focus = self.names.len() + 1;
+            #[cfg(unix)]
+            if let Some(live) = &mut self.live {
+                live.refresh_agy(std::time::SystemTime::now());
+            }
         } else if self.rows.contains(at) {
             let index = self.first + usize::from(y - self.rows.y) / self.row_height;
             if index < self.names.len() {
@@ -416,16 +493,19 @@ impl Accounts {
             widgets::{Block, Borders, Paragraph},
         };
         let horizontal = area.width >= if self.local { 180 } else { 90 };
+        let agy_shown = self.agy_visible();
         let claude_height = if self.local {
             let wanted = u16::try_from(self.names.len().saturating_add(5)).unwrap_or(u16::MAX);
-            wanted.min(
-                area.height
-                    .saturating_sub(if area.height >= wanted.saturating_add(5) {
-                        5
-                    } else {
-                        3
-                    }),
-            )
+            let reserved = if agy_shown { 6 } else { 5 };
+            wanted.min(area.height.saturating_sub(
+                if area.height >= wanted.saturating_add(reserved) {
+                    reserved
+                } else if agy_shown {
+                    6
+                } else {
+                    3
+                },
+            ))
         } else {
             3.min(area.height.saturating_sub(5))
         };
@@ -548,27 +628,8 @@ impl Accounts {
                 self.render_buttons(frame, line(inner.bottom() - 1 - u16::from(message)));
             }
         }
-        self.subscription = panes[1];
         self.confirmation_visible = false;
-        let (local_snapshot, live_status) = self.chatgpt_view(snapshot, now);
-        super::subscription::render(
-            frame,
-            panes[1],
-            &local_snapshot,
-            now,
-            zone,
-            super::subscription::Notes {
-                live_status: live_status
-                    .as_ref()
-                    .map(|(text, warning)| (text.as_str(), *warning)),
-                focused: self.focus == self.names.len(),
-                local: self.local,
-                saved: &self.selected,
-                overridden: self.overridden,
-                focus_is_saved: self.names.get(self.focus) == Some(&self.selected),
-                status: &self.status,
-            },
-        );
+        self.render_provider_panes(frame, panes[1], snapshot, now, zone);
     }
 }
 
@@ -583,3 +644,6 @@ mod live_view_tests;
 
 #[cfg(all(test, unix))]
 mod chatgpt_view_tests;
+
+#[cfg(all(test, unix))]
+mod agy_view_tests;

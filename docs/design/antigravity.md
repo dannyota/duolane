@@ -134,16 +134,28 @@ an agent knows which project's Antigravity sessions it is using.
   session and `agy_get_session`, which resumes a saved session of the project
   and returns its current model and options. An explicit model selection applies
   to that turn. Without one, use the model Antigravity selects when opening the
-  session. Resume restores a saved conversation. ACP does not promise a
-  connection to an already running Antigravity terminal or IDE. Close any other
-  client running the conversation before opening it here.
+  session.
+- Effort is the ACP session's `thought_level` select option. Sessions report
+  `effort` and `effort_options` beside the model. The offered levels depend on
+  the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
+  Gemini 4 Neon and Hydrogen, and only up to `high` for Gemini 4 Carbon and the
+  Claude models. A turn's optional `effort` is applied after its model, checked
+  against the options Antigravity returned for that model, and confirmed from
+  the returned `currentValue`; an unoffered level fails the turn before the
+  prompt as `effort not offered`. Without `effort`, the session keeps its
+  current level, which Antigravity also keeps across a model change. Resume
+  restores a saved conversation. ACP does not promise a connection to an already
+  running Antigravity terminal or IDE. Close any other client running the
+  conversation before opening it here.
 - One operation per selected session and at most 50 simultaneous `agy` processes
   across all projects (owner, 2026-11-30), including management operations. Each
   operation owns and reaps its process and holds its slot through cleanup. A
   process whose start outlives its request keeps its slot, its session busy, and
   its project in use until it is reaped. Give each task a unique ID. `send`
   returns the task ID immediately. `status` reads a bounded event stream using a
-  cursor, and `send --wait` displays those events as they arrive. A status
+  cursor; a cursor past the task's `next_cursor` fails as
+  `invalid cursor; use next_cursor from the last status` instead of a generic
+  error, and `send --wait` displays those events as they arrive. A status
   request may wait up to 60 seconds for a new event or the end of the task,
   without holding a process slot. Waiting never takes capacity that a cancel
   needs: an MCP adapter runs at most 8 waiting requests and answers any further
@@ -219,11 +231,28 @@ without `--dangerously-skip-permissions` in either mode, sets the session's
 `mode` option to `default` (ask before edits and commands) before the prompt
 when the session advertises it, and answers every permission request of the turn
 with its `reject_once` option, or `cancelled`, without showing it for review
-(owner, 2026-11-30). A review turn therefore cannot change files or run commands
-through a permission request. It is not a sandbox: an action that the owner's
-Antigravity permission settings allow without asking still runs. A live check
-before the release that ships it confirms that reads and searches work in a
-review turn and that a file change is refused.
+(owner, 2026-11-30), except reads of the same repository's worktrees that pass
+the checks in [review worktree reads](agy-review-reads.md) (owner, 2026-12-03).
+A review turn therefore still cannot change files or run commands through a
+permission request. It is not a sandbox: an action that the owner's Antigravity
+permission settings allow without asking still runs. A live check before the
+release that ships it confirms that reads and searches work in a review turn and
+that a file change is refused.
+
+Antigravity 1.5.22 ends the turn with `end_turn` and no reply as soon as one
+permission request is rejected, even when the prompt asked it to go on. A review
+turn therefore starts its prompt with a fixed notice, worded in
+[review worktree reads](agy-review-reads.md#prompts): reads and searches under
+the workspace and file reads under the repository's other worktrees are
+available, and every other read or search, which Antigravity also asks
+permission for, every command, and every file change will be rejected. When the
+turn still ends with `end_turn`, no agent text since the last rejection, and at
+least one `review_turn` rejection, the bridge sends a fixed follow-up prompt in
+the same session saying the request was rejected because this is a review turn
+and asking it to continue with what that notice allows. It does this at most
+twice per task, within the task's deadline; the follow-ups are recorded as task
+events of kind `review_continue`, and `result` is the agent text of the whole
+task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,
@@ -276,14 +305,15 @@ Each permission request for the session of a running turn, including during its
 cancellation grace, adds exactly one `permission_resolved` event to that task.
 The event has an `outcome` of `allowed`, `rejected`, or `cancelled` and a
 `reason`. The reason is `user` when the person decided, `automatic` when bypass
-mode allowed the request, and otherwise the first check that failed, in this
-order: `review_turn`, `unknown_tool`, `invalid_options`, `no_allow_option`,
-`missing_details`, `sandbox_bypass`, `too_large`, `no_reject_option`, `busy`,
-`review_unavailable`. A request that was waiting ends with `user`, `expired`,
-`cancelled`, or `action_changed` when a tool update changed it. Requests outside
-a turn or for another session are cancelled without a task event. The bridge
-screen, `status`, and `send --wait` show outcome and reason, so a rejection is
-never silent; the code, typed input, and action stay in the dialog.
+mode allowed the request, `review_read` when a review turn allowed a worktree
+read, and otherwise the first check that failed, in this order: `review_turn`,
+`unknown_tool`, `invalid_options`, `no_allow_option`, `missing_details`,
+`sandbox_bypass`, `too_large`, `no_reject_option`, `busy`, `review_unavailable`.
+A request that was waiting ends with `user`, `expired`, `cancelled`, or
+`action_changed` when a tool update changed it. Requests outside a turn or for
+another session are cancelled without a task event. The bridge screen, `status`,
+and `send --wait` show outcome and reason, so a rejection is never silent; the
+code, typed input, and action stay in the dialog.
 
 In both modes DuoLane does not advertise ACP filesystem or terminal
 capabilities. Antigravity runs its tools under its settings and terminal
@@ -299,6 +329,15 @@ events are dropped. DuoLane never reads Antigravity credentials. It inherits
 only launch variables needed for local execution and cached login. Use
 `agy acp --login` to sign in. Model availability, quota, and credit settings
 come from the Antigravity plan.
+
+## Antigravity 1.5.22 observations
+
+A new session advertised a `thought_level` select option with category
+`thought_level` and current value `high`, beside the `model` and `mode` options.
+Setting the model to Gemini 4 Carbon narrowed its options to `low`, `medium`,
+and `high`; setting `xhigh` then failed with JSON-RPC `-32602`
+(`Thinking level "xhigh" is not offered for model "Gemini 4 Carbon"`). The CLI
+`--effort` flag also offers `max`, but ACP does not.
 
 ## Antigravity 1.5.19 observations
 

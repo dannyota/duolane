@@ -8,7 +8,7 @@
 | `duolane models`                 | List known model IDs, aliases, and sign-in hints                      |
 | `duolane monitor`                | Attach a read-only monitor to a running proxy                         |
 | `duolane codex auth status`      | Check the Codex CLI login                                             |
-| `duolane accounts login [name]`  | Sign in to a named Claude Code profile                                |
+| `duolane accounts login [name]`  | Sign in to `default` or a named Claude Code profile                   |
 | `duolane accounts use [name]`    | Select the profile for the next `duolane claude` launch               |
 | `duolane accounts list`          | Show each profile's account, plan, and usage                          |
 | `duolane accounts remove <name>` | Sign out of a named profile and delete it                             |
@@ -83,8 +83,7 @@ Click a button or press its key. The line under the buttons shows the result.
 
 Each action asks for confirmation first and runs the matching `duolane accounts`
 command. Sign-in and switch take over the terminal until they end, then return
-to the dashboard; the proxy keeps serving. `default` cannot be signed in again
-or removed here.
+to the dashboard; the proxy keeps serving. `default` cannot be removed here.
 
 An attached monitor stays read-only. It does not show local profile names,
 account emails, or Claude limits, and it runs no action.
@@ -153,14 +152,43 @@ a task ID immediately. `duolane agy status TASK_ID` retrieves updates and the
 stop reason, and once the task finishes, its `result`: the agent's whole reply,
 up to 64 KiB. Pass `--cursor` to fetch updates from the previous `next_cursor`,
 and `--wait-secs N` to wait up to 60 seconds for the next update instead of
-asking again. `duolane agy cancel TASK_ID` requests cancellation. Use
-`send --model MODEL_ID` to select a model that `create` or `resume` shows in
-`model_options`. Pass the option on each turn where you want that model. Without
-it, Antigravity chooses which model to use when it opens the session.
+asking again. `duolane agy wait TASK_ID [--timeout-secs N] [--workspace PATH]`
+waits silently until the task ends, printing nothing while it runs. When the
+task ends, it prints the final reply once as JSON without `events`,
+`next_cursor`, and `truncated`, keeping `status`, `stop_reason`, `result`, and
+`result_truncated`; run `duolane agy status TASK_ID` without `--cursor` to read
+the events. `--timeout-secs` accepts 1 to 86400; without it, `wait` runs until
+the task finishes. An interrupt exits without cancelling the task.
+`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
+to select a model that `create` or `resume` shows in `model_options`. Pass the
+option on each turn where you want that model. Without it, Antigravity chooses
+which model to use when it opens the session. Use `send --effort LEVEL` with a
+level from `effort_options` (for example `high`, or `xhigh` on Gemini 4 Neon) to
+set the reasoning effort; offered levels depend on the model chosen for the
+turn, and without `--effort` the session keeps its current level.
+
+| `wait` exit code | Meaning                                                                                                                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`              | The task completed.                                                                                                                                                                                                  |
+| `1`              | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`. Standard error stays empty.                                                                                                     |
+| `2`              | The command failed: an argument, the workspace, the state directory, the bridge, an unknown task, an invalid reply, a deadline before the task was confirmed, or writing the output. Standard error names the cause. |
+| `124`            | The `--timeout-secs` deadline passed after the task was confirmed running. Standard error says so.                                                                                                                   |
+
+If a client (`duolane agy` or the MCP adapter) sends a request the running
+bridge does not understand, the client reports which side to restart:
+
+| Bridge and client versions | Message                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Bridge `X` older than `Y`  | `the running bridge is version X and this client is Y; restart duolane agy serve`                                    |
+| Bridge `X` newer than `Y`  | `this client is version Y and the running bridge is X; restart this client, or run /mcp in Claude Code to reconnect` |
+| Equal or not ordered       | `the running bridge and this client are different builds; restart duolane agy serve and this client`                 |
+| Older bridge without `X`   | `the running bridge does not understand this request; restart duolane agy serve`                                     |
 
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
-`agy_send_message` with the exact Antigravity session ID. Its optional `model`
-field takes an exact ID from `model_options`. Get the options from
+`agy_send_message` or `agy_send_review` with the exact Antigravity session ID.
+The optional `model` field takes an exact ID from `model_options`, and the
+optional `effort` field takes a level from `effort_options` (offered levels
+depend on the model chosen for the turn). Get the options from
 `agy_create_session` for a new session or `agy_get_session` for a saved one.
 Continue other work while the task runs. `agy_get_status` returns updates and a
 cursor for the next read; pass `wait_secs` to wait for progress, and read
