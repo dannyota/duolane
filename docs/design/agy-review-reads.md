@@ -17,6 +17,11 @@ turns.
 - Keep rejecting and ask callers to copy inputs into the workspace, rejected: it
   works but every caller has to do it, and a forgotten copy ends the turn empty.
 
+The bridge finds the worktrees by reading Git's own link files, not by running
+`git`. Running `git` would load repository configuration, needs one process per
+candidate to confirm it, and leaves the answer to output that has to be parsed
+and bounded; the link files are small and can be checked in both directions.
+
 ## Rule
 
 The bridge answers a review turn's permission request with its `allow_once`
@@ -25,61 +30,79 @@ option, and records `permission_resolved` with outcome `allowed` and reason
 reason `review_turn`, as before.
 
 1. The request passes the same tool checks as a request in review mode: the tool
-   call is known and consistent across its updates, none of its updates was lost
-   or too large, it does not ask to bypass the terminal sandbox, and its options
-   contain exactly one `allow_once` and one `reject_once`.
-2. `toolCall.kind` is `read`, in the request and in every update of that tool
-   call.
-3. `toolCall.rawInput` is a JSON object, `args` is absent or equal to it, and it
-   holds 1 to 16 strings at any depth and nothing but strings, numbers,
-   booleans, and null besides. `toolCall.locations` has 1 to 16 entries.
-4. Every string in `rawInput` and every `locations[].path` is a path that passes
-   the path check below. A string that is not an absolute path fails, so a URL
-   or a search query is never allowed.
-5. The turn is not cancelled and its deadline has not passed when the answer is
+   call is known, none of its updates was lost or too large, it does not ask to
+   bypass the terminal sandbox, and its options contain exactly one `allow_once`
+   and one `reject_once`.
+2. The tool call has no conflict. The bridge keeps, per tool call ID, every
+   value it has seen for `kind`, `rawInput`, `args`, and `locations`, across all
+   updates and permission requests, including requests it rejected. A field
+   given two different values is a conflict for the rest of the turn.
+3. `kind` is `read`. An update that omits `kind` is fine; one that gives another
+   kind is a conflict.
+4. `rawInput` is a JSON object, at most 8 levels deep with at most 256 values,
+   and `args` is absent or equal to it. Its string values, not its keys, number
+   1 to 16. `locations` is absent or a list of at most 16 objects, each with a
+   string `path`.
+5. Every string value in `rawInput` and every `locations[].path` passes the path
+   check below. A string that is not an absolute path fails, so a URL or a
+   search query is never allowed.
+6. The turn is not cancelled and its deadline has not passed when the answer is
    sent; otherwise the request is cancelled, as for any request.
 
 ### Path check
 
-- The path is absolute, has at most 4096 bytes, and has no `.` or `..` component
-  and no empty component, checked before anything is resolved.
-- The path is resolved with symbolic links followed, on a blocking thread, with
-  1 second for all paths of the request and within the turn deadline. A path
-  that does not resolve, or that takes longer, fails.
+- The raw string is absolute, has at most 4096 bytes, and has no `.`, `..`, or
+  empty segment between `/` separators, checked on the string before anything is
+  parsed or resolved. A request that fails here never loads the roots.
+- The paths are resolved with symbolic links followed through the bridge's
+  shared resolver, which runs one blocking job per distinct path, holds at most
+  1024 jobs, and gives the request 1 second within the turn deadline. A path
+  that does not resolve in time fails.
 - The resolved path lies inside one of the allowed roots, compared by whole path
   components after both are resolved, so `/src/app-2` is not inside `/src/app`.
 
 ### Allowed roots
 
-The roots are loaded on the first request that passes checks 1 to 3 in a review
-task, and reused for the follow-up prompts of that task.
+The roots are loaded on the first request that passes checks 1 to 4 and the raw
+path check in a review task, and reused for the follow-up prompts of that task.
+Loading is one blocking job with 2 seconds, capped by the turn deadline and
+dropped on cancel; until it ends the request waits, and a load that does not end
+in time leaves the task with no roots. Every file it reads must be a regular
+file of at most 4 KiB.
 
-- The bridge resolves `git` once at start from the absolute entries of the
-  `PATH` it was started with; without one, no read is ever allowed.
-- It runs
-  `git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null worktree list --porcelain -z`
-  in the workspace, with an environment of only `PATH`, `HOME`,
-  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and
-  `GIT_TERMINAL_PROMPT=0`, standard input and error closed, its own process
-  group, and 5 seconds. Standard output must end within 256 KiB. The group is
-  killed and reaped at the deadline, on the cap, when the task is cancelled, and
-  when the bridge stops. A failure, a non-zero exit, or output that does not
-  parse leaves the task with no roots.
-- From the NUL-separated stanzas, an entry marked `bare` or `prunable` is
-  skipped. Each other `worktree` path is resolved; a root that is `/`, that is
-  `$HOME`, or that contains `$HOME` is skipped. A root is kept only when its
-  `.git` is not a symbolic link and points to the same Git common directory as
-  the workspace, as `git rev-parse --git-common-dir` reports in each, run the
-  same way.
-- The workspace itself stays readable as Antigravity already allows; it needs no
-  root.
+1. `HOME` must be set, absolute, and resolvable; without it there are no roots.
+2. The workspace `W`, resolved, must hold `.git` itself, so a workspace inside a
+   repository's subfolder, or inside a dotfiles repository at `$HOME`, has no
+   roots. `W/.git` must not be a symbolic link.
+3. The common directory `C`: when `W/.git` is a directory, `C` is it. When it is
+   a file of the form `gitdir: <path>`, that path resolved is the worktree's Git
+   directory `G`, and `C` is `G/commondir` read and resolved against `G`; `G`
+   must then be `C/worktrees/<name>`, and `G/gitdir` must resolve to `W/.git`.
+4. Candidates are the folder that holds `C` when `C` is named `.git`, and the
+   folder that holds the resolved path in each `C/worktrees/<name>/gitdir`, at
+   most 64 names in sorted order.
+5. A candidate `R` is kept only when `R/.git` is not a symbolic link and points
+   back: as a directory it resolves to `C`; as a file its `gitdir:` path
+   resolves to `C/worktrees/<name>`, whose `gitdir` resolves to `R/.git`. An
+   entry whose folder was removed fails to resolve and is skipped, as are bare
+   repositories, which have no worktree folder.
+6. A root that is `/`, that is `$HOME`, or that contains `$HOME` is skipped.
+
+Worktrees that Git links some other way, such as through `core.worktree`, are
+not found and their reads are rejected.
+
+## Prompts
+
+The review notice and the follow-up prompt in the
+[Antigravity design](antigravity.md) say that reads of the workspace and of this
+repository's other worktrees are allowed, and that every other read, every
+command, and every file change is rejected.
 
 ## What the screen and status show
 
 `status`, `send --wait`, and the bridge screen show the event as allowed with
 reason `review_read`; the screen labels it `worktree read`. A read that is
-allowed does not count as a rejection for the
-[follow-up prompts](antigravity.md).
+allowed does not count as a rejection for the follow-up prompts.
 
 ## Limits
 
@@ -87,15 +110,20 @@ allowed does not count as a rejection for the
   symbolic link after the check is not detected; the threat model accepts this,
   because only the same user can change the worktree and a review turn cannot
   write.
+- A blocking job stuck on a hung mount keeps its thread after its time runs out;
+  the shared resolver's job limit bounds how many such threads exist.
 - Case-insensitive file systems are handled by resolving both sides, which
   returns the stored case.
 
 ## Tests
 
-A fake `agy` sends read requests and a fake `git` prints porcelain output. Tests
-cover an allowed sibling worktree read, each rejected case above (other kind,
-URL or query string, `..`, symbolic link out of the root, `/` or `$HOME` root,
-`bare` and `prunable` entries, a `.git` that points to another repository, a
-`git` failure or timeout, conflicting updates, cancel and deadline), and that a
-non-review turn is unchanged. A live check before the release confirms the shape
-of a real Antigravity 1.5.22 read request outside the workspace.
+A fake `agy` sends read requests against temporary repositories with linked
+worktrees. Tests cover an allowed sibling worktree read from both a main and a
+linked workspace, and a rejection for: another kind, a kind changed by an
+update, a `rawInput` or `locations` change after a rejected request, a URL or
+query string, `..`, `.`, or `//`, a symbolic link out of the root, a `/` or
+`$HOME` root, a workspace that is a subfolder or has no `.git`, a removed
+worktree, a `gitdir` entry pointing to another repository, a bare repository,
+more than 64 entries, a link file over 4 KiB, a slow load, cancel, and deadline.
+A non-review turn is unchanged. A live check before the release confirms the
+shape of a real Antigravity 1.5.22 read request outside the workspace.
