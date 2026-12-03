@@ -62,6 +62,11 @@ fn stopping_errors_are_distinct_from_missing_sessions() {
         "session not found in this workspace"
     );
     assert_eq!(
+        safe_error("unknown task"),
+        "task not found in this workspace"
+    );
+    assert_eq!(safe_error("invalid task"), "agy request failed");
+    assert_eq!(
         safe_error(super::super::task::INVALID_CURSOR),
         "invalid cursor; use next_cursor from the last status"
     );
@@ -419,6 +424,11 @@ async fn client_maps_version_errors_and_old_client_keeps_generic_fallback() {
             "invalid request",
             "0.15.0",
             "the running bridge does not understand this request; restart duolane agy serve",
+        ),
+        (
+            "task not found in this workspace",
+            "0.15.0",
+            "task not found in this workspace",
         ),
     ];
     let replies: Vec<String> = cases

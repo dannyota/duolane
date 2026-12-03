@@ -250,6 +250,8 @@ fn safe_error(error: &str) -> &'static str {
         super::session::DELETED_SESSION
     } else if error == super::task::INVALID_CURSOR {
         super::task::INVALID_CURSOR
+    } else if error == "unknown task" {
+        "task not found in this workspace"
     } else if matches!(
         error,
         "workspace mismatch"
@@ -508,6 +510,7 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
         Some("session not found in this workspace") => "session not found in this workspace".into(),
+        Some("task not found in this workspace") => "task not found in this workspace".into(),
         Some("Antigravity is signed out; sign in with agy acp --login") => {
             "Antigravity is signed out; sign in with agy acp --login".into()
         }

@@ -169,16 +169,32 @@ async fn wait_rejects_invalid_replies_and_bridge_errors() {
     let socket = dir.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket).unwrap();
 
-    let replies = vec![
-        json!({"error":"agy request failed"}),
-        json!({"result":{"status":"running"}}),
-        json!({"result":{"status":"running","next_cursor":"3"}}),
-        json!({"result":{"status":"running","next_cursor":-1}}),
-        json!({"result":{"status":"running","next_cursor":1.5}}),
-        json!({"result":{"status":"unknown","next_cursor":1}}),
-        json!({"result":[]}),
+    let cases = vec![
+        (
+            json!({"error":"agy request failed"}),
+            Some("agy request failed\n"),
+        ),
+        (
+            json!({"error":"task not found in this workspace"}),
+            Some("task not found in this workspace\n"),
+        ),
+        (json!({"result":{"status":"running"}}), None),
+        (
+            json!({"result":{"status":"running","next_cursor":"3"}}),
+            None,
+        ),
+        (
+            json!({"result":{"status":"running","next_cursor":-1}}),
+            None,
+        ),
+        (
+            json!({"result":{"status":"running","next_cursor":1.5}}),
+            None,
+        ),
+        (json!({"result":{"status":"unknown","next_cursor":1}}), None),
+        (json!({"result":[]}), None),
     ];
-    let count = replies.len();
+    let replies: Vec<Value> = cases.iter().map(|(reply, _)| reply.clone()).collect();
     let server = tokio::spawn(async move {
         for reply in replies {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -187,7 +203,7 @@ async fn wait_rejects_invalid_replies_and_bridge_errors() {
         }
     });
 
-    for _ in 0..count {
+    for (_, expected_stderr) in cases {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = execute_wait(
@@ -200,7 +216,11 @@ async fn wait_rejects_invalid_replies_and_bridge_errors() {
         .await;
         assert_eq!(code, 2);
         assert!(stdout.is_empty());
-        assert!(!stderr.is_empty());
+        if let Some(expected) = expected_stderr {
+            assert_eq!(String::from_utf8(stderr).unwrap(), expected);
+        } else {
+            assert!(!stderr.is_empty());
+        }
     }
     server.await.unwrap();
 }

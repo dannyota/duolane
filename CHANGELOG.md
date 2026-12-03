@@ -14,6 +14,8 @@
   view is reading that profile's usage.
 - `duolane agy serve` waits up to one second, instead of a quarter, for open
   requests to finish when it stops.
+- An Antigravity status, wait, or cancel request for an unknown task now reports
+  `task not found in this workspace` instead of `agy request failed`.
 
 ## 0.17.0
 
