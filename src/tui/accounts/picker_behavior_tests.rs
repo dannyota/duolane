@@ -391,6 +391,13 @@ fn action_results_stay_visible_when_reload_closes_switcher() {
         let note = app.accounts.note_line(None);
         assert_eq!(note.style.fg, Some(color));
         assert!(note.to_string().contains(expected));
+        app.accounts.controls.clear_message();
+        assert!(
+            !app.accounts
+                .note_line(None)
+                .to_string()
+                .contains("no longer exists")
+        );
     }
 }
 
