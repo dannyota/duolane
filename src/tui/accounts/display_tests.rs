@@ -234,15 +234,12 @@ fn unsaved_display_notice_is_visible_in_read_only_and_survives_roster_reload() {
             ))
         });
         let note = local_app.accounts.note_line(None).to_string();
-        assert!(
-            note.contains("not saved") && !note.contains("Remove old"),
-            "{note}"
-        );
+        assert!(note.contains("not saved") && !note.contains("Remove old"));
 
         local_app.accounts.display_dir = Some(dir.path().to_path_buf());
         press_percent(&mut local_app, &state);
         let after_save = local_app.accounts.note_line(None).to_string();
-        assert!(!after_save.contains("not saved"), "{after_save}");
+        assert!(!after_save.contains("not saved"));
     }
 }
 
