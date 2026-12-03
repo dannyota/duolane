@@ -231,11 +231,13 @@ without `--dangerously-skip-permissions` in either mode, sets the session's
 `mode` option to `default` (ask before edits and commands) before the prompt
 when the session advertises it, and answers every permission request of the turn
 with its `reject_once` option, or `cancelled`, without showing it for review
-(owner, 2026-11-30). A review turn therefore cannot change files or run commands
-through a permission request. It is not a sandbox: an action that the owner's
-Antigravity permission settings allow without asking still runs. A live check
-before the release that ships it confirms that reads and searches work in a
-review turn and that a file change is refused.
+(owner, 2026-11-30), except reads of the same repository's worktrees that pass
+the checks in [review worktree reads](agy-review-reads.md) (owner, 2026-12-03).
+A review turn therefore still cannot change files or run commands through a
+permission request. It is not a sandbox: an action that the owner's Antigravity
+permission settings allow without asking still runs. A live check before the
+release that ships it confirms that reads and searches work in a review turn and
+that a file change is refused.
 
 Antigravity 1.5.22 ends the turn with `end_turn` and no reply as soon as one
 permission request is rejected, even when the prompt asked it to go on. A review
@@ -301,14 +303,15 @@ Each permission request for the session of a running turn, including during its
 cancellation grace, adds exactly one `permission_resolved` event to that task.
 The event has an `outcome` of `allowed`, `rejected`, or `cancelled` and a
 `reason`. The reason is `user` when the person decided, `automatic` when bypass
-mode allowed the request, and otherwise the first check that failed, in this
-order: `review_turn`, `unknown_tool`, `invalid_options`, `no_allow_option`,
-`missing_details`, `sandbox_bypass`, `too_large`, `no_reject_option`, `busy`,
-`review_unavailable`. A request that was waiting ends with `user`, `expired`,
-`cancelled`, or `action_changed` when a tool update changed it. Requests outside
-a turn or for another session are cancelled without a task event. The bridge
-screen, `status`, and `send --wait` show outcome and reason, so a rejection is
-never silent; the code, typed input, and action stay in the dialog.
+mode allowed the request, `review_read` when a review turn allowed a worktree
+read, and otherwise the first check that failed, in this order: `review_turn`,
+`unknown_tool`, `invalid_options`, `no_allow_option`, `missing_details`,
+`sandbox_bypass`, `too_large`, `no_reject_option`, `busy`, `review_unavailable`.
+A request that was waiting ends with `user`, `expired`, `cancelled`, or
+`action_changed` when a tool update changed it. Requests outside a turn or for
+another session are cancelled without a task event. The bridge screen, `status`,
+and `send --wait` show outcome and reason, so a rejection is never silent; the
+code, typed input, and action stay in the dialog.
 
 In both modes DuoLane does not advertise ACP filesystem or terminal
 capabilities. Antigravity runs its tools under its settings and terminal
