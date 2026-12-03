@@ -1,11 +1,21 @@
 use super::*;
 
+#[cfg(test)]
 pub(in crate::tui::agy_bridge) fn render(
     frame: &mut ratatui::Frame<'_>,
     screen: &Screen,
     state: &mut Dashboard,
     review: bool,
 ) {
+    let _ = render_with_targets(frame, screen, state, review);
+}
+
+pub(in crate::tui::agy_bridge) fn render_with_targets(
+    frame: &mut ratatui::Frame<'_>,
+    screen: &Screen,
+    state: &mut Dashboard,
+    review: bool,
+) -> mouse::MouseTargets {
     state.sync(screen);
     let area = frame.area();
     state.prompt_size = None;
@@ -54,13 +64,22 @@ pub(in crate::tui::agy_bridge) fn render(
             Paragraph::new(text).style(Style::default().fg(YELLOW)),
             area,
         );
-        return;
+        return mouse::MouseTargets::empty(mouse::ScreenLayer::Small, (area.width, area.height));
     }
     let compact = area.width < 100 || area.height < 30;
     state.compact = compact;
     if compact {
         state.focus = Focus::Tasks;
     }
+    let layer = mouse::active_layer(
+        (area.width, area.height),
+        false,
+        state.prompt.is_some(),
+        state.help,
+        state.details_id(),
+    );
+    let mut targets = mouse::MouseTargets::for_frame(layer, (area.width, area.height));
+    let dashboard_visible = state.details.is_none();
     let now = Instant::now();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
     let header = Rect::new(area.x, area.y, area.width, 1);
@@ -169,6 +188,19 @@ pub(in crate::tui::agy_bridge) fn render(
             parea,
         );
     } else {
+        let pblock = cells::panel(&title, state.focus == Focus::Projects);
+        let pbody = mouse::table_body(parea, &pblock);
+        if dashboard_visible {
+            targets.projects_panel = Some(parea);
+            targets.projects = mouse::VisibleRows {
+                body: pbody,
+                items: ps[start..end]
+                    .iter()
+                    .take(usize::from(pbody.height))
+                    .map(|p| p.path.clone())
+                    .collect(),
+            };
+        }
         frame.render_widget(
             Table::new(
                 rows,
@@ -192,15 +224,15 @@ pub(in crate::tui::agy_bridge) fn render(
                 ])
                 .style(Style::default().fg(TEAL)),
             )
-            .block(cells::panel(&title, state.focus == Focus::Projects))
+            .block(pblock)
             .column_spacing(1),
             parea,
         );
     }
     let drawer = !compact && state.drawer.unwrap_or(area.height >= 30) && area.height >= 30;
     let remaining = area.height.saturating_sub(pheight + 2);
-    let dheight = if drawer {
-        7.min(remaining.saturating_sub(4))
+    let dheight = if drawer && remaining >= 7 {
+        state.drawer_height.clamp(3, remaining - 4)
     } else {
         0
     };
@@ -327,10 +359,24 @@ pub(in crate::tui::agy_bridge) fn render(
         widths[3] = Constraint::Length(10);
         widths[4] = Constraint::Length(7);
     }
+    let tblock = cells::panel(&title, state.focus == Focus::Tasks);
+    let tbody = mouse::table_body(tarea, &tblock);
+    if dashboard_visible {
+        targets.tasks_panel = Some(tarea);
+        targets.tasks = mouse::VisibleRows {
+            body: tbody,
+            items: ts
+                .iter()
+                .skip(start)
+                .take(usize::from(tbody.height))
+                .map(|t| t.id)
+                .collect(),
+        };
+    }
     frame.render_widget(
         Table::new(rows, widths)
             .header(Row::new(headers).style(Style::default().fg(TEAL)))
-            .block(cells::panel(&title, state.focus == Focus::Tasks))
+            .block(tblock)
             .column_spacing(1),
         tarea,
     );
@@ -346,6 +392,12 @@ pub(in crate::tui::agy_bridge) fn render(
     }
     if dheight > 0 {
         let da = Rect::new(area.x, tarea.bottom(), area.width, dheight);
+        if dashboard_visible {
+            targets.drawer = Some(mouse::DrawerTarget {
+                area: da,
+                available: remaining,
+            });
+        }
         frame.render_widget(cells::panel("Live", false), da);
         if let Some(events) = screen
             .selected_events
@@ -370,17 +422,19 @@ pub(in crate::tui::agy_bridge) fn render(
     let footer = match &state.prompt {
         Some(Prompt::Quit(ids)) => {
             let text = format!("{} tasks running. Stop the bridge? y/N", ids.len());
-            if cells::display_width(&text) <= usize::from(area.width) { state.prompt_size = Some((area.width, area.height)); }
+            if cells::display_width(&text) <= usize::from(area.width) {
+                state.prompt_size = Some((area.width, area.height));
+            }
             Some(text)
-        },
+        }
         Some(Prompt::Cancel(id, session, project)) => {
             let text = cancel_prompt(*id, session, project, area.width.into());
-            if text.is_some() { state.prompt_size = Some((area.width, area.height)); }
+            if text.is_some() {
+                state.prompt_size = Some((area.width, area.height));
+            }
             text
-        },
-        None => Some(state.note.clone().unwrap_or_else(|| {
-            " ↑↓ move  Tab focus  Enter filter  p project  l live  c cancel  ? help  q / Ctrl+C quit".into()
-        })),
+        }
+        None => state.note.clone(),
     };
     let footer_area = Rect::new(area.x, area.bottom() - 1, area.width, 1);
     let enter_action = if state.focus == Focus::Tasks {
@@ -389,7 +443,14 @@ pub(in crate::tui::agy_bridge) fn render(
         "filter"
     };
     if state.prompt.is_none() && state.note.is_none() && state.details.is_some() {
-        details::footer(frame, screen, state.details.as_ref(), footer_area);
+        details::footer(
+            frame,
+            screen,
+            state.details.as_ref(),
+            footer_area,
+            compact,
+            &mut targets.footer,
+        );
     } else if state.prompt.is_none()
         && state.note.is_none()
         && screen.processes_in_use >= screen.process_limit
@@ -400,31 +461,64 @@ pub(in crate::tui::agy_bridge) fn render(
             footer_area,
         );
     } else if state.prompt.is_none() && state.note.is_none() && compact {
-        frame.render_widget(
-            Paragraph::new(" ↑↓ move  Enter details  p project  c cancel  ? help  q quit")
-                .style(Style::default().fg(TEAL).bg(PANEL_BG)),
-            footer_area,
-        );
+        let running = screen
+            .tasks
+            .iter()
+            .any(|task| Some(task.id) == state.selected && task.status == "running");
+        let mut hints = vec![
+            mouse::FooterHint::label("↑↓"),
+            mouse::FooterHint::label("Enter open"),
+            mouse::FooterHint::action("p proj", mouse::FooterAction::ProjectFilter),
+            mouse::FooterHint::action_dimmed("c cancel", mouse::FooterAction::Cancel, !running),
+        ];
+        if state.filter.is_some() {
+            hints.push(mouse::FooterHint::action(
+                "Esc clear",
+                mouse::FooterAction::Escape,
+            ));
+        }
+        hints.push(mouse::FooterHint::action(
+            "? help",
+            mouse::FooterAction::Help,
+        ));
+        hints.push(mouse::FooterHint::action(
+            "q quit",
+            mouse::FooterAction::Quit,
+        ));
+        mouse::render_footer_hints(frame, footer_area, &hints, &mut targets.footer);
     } else if state.prompt.is_none() && state.note.is_none() {
         let running = screen
             .tasks
             .iter()
             .any(|task| Some(task.id) == state.selected && task.status == "running");
-        let line = Line::from(vec![
-            Span::styled(
-                format!(" ↑↓ move  Tab focus  Enter {enter_action}  p project  l live  "),
-                Style::default().fg(TEAL),
-            ),
-            Span::styled(
-                "c cancel",
-                Style::default().fg(if running { TEAL } else { DIM }),
-            ),
-            Span::styled("  ? help  q / Ctrl+C quit", Style::default().fg(TEAL)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
-            footer_area,
-        );
+        let enter_hint = if state.focus == Focus::Tasks {
+            "Enter details"
+        } else {
+            "Enter filter"
+        };
+        let mut hints = vec![
+            mouse::FooterHint::label("↑↓ move"),
+            mouse::FooterHint::action("Tab focus", mouse::FooterAction::Tab),
+            mouse::FooterHint::label(enter_hint),
+            mouse::FooterHint::action("p project", mouse::FooterAction::ProjectFilter),
+            mouse::FooterHint::action("l live", mouse::FooterAction::ToggleDrawer),
+            mouse::FooterHint::action_dimmed("c cancel", mouse::FooterAction::Cancel, !running),
+        ];
+        if state.filter.is_some() {
+            hints.push(mouse::FooterHint::action(
+                "Esc clear",
+                mouse::FooterAction::Escape,
+            ));
+        }
+        hints.push(mouse::FooterHint::action(
+            "? help",
+            mouse::FooterAction::Help,
+        ));
+        hints.push(mouse::FooterHint::action(
+            "q / Ctrl+C quit",
+            mouse::FooterAction::Quit,
+        ));
+        mouse::render_footer_hints(frame, footer_area, &hints, &mut targets.footer);
     } else {
         frame.render_widget(
             Paragraph::new(
@@ -458,4 +552,8 @@ pub(in crate::tui::agy_bridge) fn render(
             h,
         );
     }
+    if !layer.interactive() {
+        return mouse::MouseTargets::empty(layer, (area.width, area.height));
+    }
+    targets
 }

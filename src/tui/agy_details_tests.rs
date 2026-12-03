@@ -485,3 +485,56 @@ fn permission_resolution_in_details_shows_reason_in_red_and_old_events_fall_back
             .ends_with(" permission")
     );
 }
+
+#[test]
+fn details_footer_fits_sixty_columns_and_collects_targets() {
+    let now = Instant::now();
+    let events = (0..40)
+        .map(|n| ScreenEvent {
+            received: now,
+            event: serde_json::json!({"cursor":n,"kind":"agent_message_chunk","text":format!("event {n}")}),
+        })
+        .collect();
+    let screen = test_screen(events, "running");
+    let mut state = Details::new(screen.tasks[0].id);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
+    let mut targets = Vec::new();
+    terminal
+        .draw(|frame| {
+            render(frame, &screen, &mut state, None);
+            footer(
+                frame,
+                &screen,
+                Some(&state),
+                Rect::new(0, 15, 60, 1),
+                true,
+                &mut targets,
+            );
+        })
+        .unwrap();
+    let row = rendered(&terminal)[15].clone();
+    for expected in [
+        "↑↓", "f follow", "w wrap", "c cancel", "? help", "Esc back", "q quit",
+    ] {
+        assert!(row.contains(expected), "missing {expected} in {row:?}");
+    }
+    let actions: Vec<_> = targets.iter().map(|(_, action)| *action).collect();
+    assert_eq!(
+        actions,
+        vec![
+            mouse::FooterAction::Follow,
+            mouse::FooterAction::Wrap,
+            mouse::FooterAction::Cancel,
+            mouse::FooterAction::Help,
+            mouse::FooterAction::Escape,
+            mouse::FooterAction::Quit,
+        ]
+    );
+    for (rect, _) in &targets {
+        assert!(rect.right() <= 60);
+    }
+    state.scroll(false, 3);
+    assert_eq!(state.offset, Some(state.total - state.visible - 3));
+    state.scroll(true, 3);
+    assert_eq!(state.offset, None);
+}

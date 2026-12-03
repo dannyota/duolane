@@ -7,6 +7,8 @@ mod dashboard;
 mod details;
 #[path = "agy_bridge_input.rs"]
 mod input;
+#[path = "agy_mouse.rs"]
+mod mouse;
 #[path = "agy_bridge_loop.rs"]
 pub(super) mod screen_loop;
 use crossterm::event::KeyEvent;
@@ -73,16 +75,24 @@ fn restore_once(entered: &AtomicBool, restore: impl FnOnce()) {
     }
 }
 
-pub(crate) fn restore_terminal(entered: &AtomicBool) {
+fn restore_terminal_output(entered: &AtomicBool, writer: &mut impl io::Write) {
     restore_once(entered, || {
-        let Some(_signal_guard) = SigttouGuard::new() else {
-            return;
-        };
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), event::DisableBracketedPaste);
-        let _ = execute!(io::stdout(), crossterm::cursor::Show);
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(
+            writer,
+            event::DisableMouseCapture,
+            event::DisableBracketedPaste,
+            crossterm::cursor::Show,
+            LeaveAlternateScreen
+        );
     });
+}
+
+pub(crate) fn restore_terminal(entered: &AtomicBool) {
+    let Some(_signal_guard) = SigttouGuard::new() else {
+        return;
+    };
+    restore_terminal_output(entered, &mut io::stdout());
 }
 
 impl Drop for BridgeTerminalGuard<'_> {
@@ -324,6 +334,7 @@ pub(super) fn run(
     execute!(
         io::stdout(),
         EnterAlternateScreen,
+        event::EnableMouseCapture,
         event::EnableBracketedPaste
     )?;
     guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(

@@ -238,6 +238,21 @@ fn terminal_restore_is_owned_once_and_skips_headless() {
 }
 
 #[test]
+fn terminal_restore_disables_mouse_only_when_entered() {
+    let entered = AtomicBool::new(false);
+    let mut output = Vec::new();
+    restore_terminal_output(&entered, &mut output);
+    assert!(output.is_empty());
+    entered.store(true, Ordering::Release);
+    restore_terminal_output(&entered, &mut output);
+    assert!(output.windows(8).any(|bytes| bytes == b"\x1b[?1000l"));
+    assert!(!output.windows(5).any(|bytes| bytes == b"\x1b]22;"));
+    let length = output.len();
+    restore_terminal_output(&entered, &mut output);
+    assert_eq!(output.len(), length);
+}
+
+#[test]
 fn invalid_and_overlong_input_invalidate_code() {
     let mut state = ApprovalState::default();
     state.prepare_code();

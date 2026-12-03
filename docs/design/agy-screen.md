@@ -4,7 +4,8 @@ The interactive screen of `duolane agy serve` shows what every Antigravity task
 of every project is doing and, in review mode, asks for permission decisions. A
 bridge without a terminal keeps its plain output. The
 [Antigravity design](antigravity.md) owns the bridge, its limits, and the
-approval rules; this document owns what the screen shows and which keys act.
+approval rules; this document owns what the screen shows and how keyboard and
+mouse input act.
 
 ## Approaches
 
@@ -54,10 +55,10 @@ has a symbol and a word, so no state depends on color alone.
   text; a finished task shows its outcome instead, with a failure's
   client-facing message in red. The selected row has a teal marker and the
   selection background, and its secondary text is brightened to keep contrast.
-- Live drawer: the newest events of the selected task. It always follows new
-  events; scrolling happens only in task details. `l` toggles it, and it is on
-  by default when the terminal has at least 30 rows. A resolved permission shows
-  its outcome and reason in words, such as
+- Live drawer: the newest events of the selected task, 7 lines with borders at
+  start. It always follows new events; scrolling happens only in task details.
+  `l` toggles it, and it is on by default from 100 columns by 30 rows. A
+  resolved permission shows its outcome and reason in words, such as
   `permission · rejected · too large to review`, in red when rejected.
 - Footer: the keys for the current view.
 
@@ -112,6 +113,61 @@ Each key acts on one layer only, from the top: the permission dialog, then a
 prompt, then help, then the view. While help is open, `?` or `Esc` closes it and
 every other key is ignored.
 
+## Mouse
+
+The screen takes the mouse the way the [proxy monitor](monitor.md) does (owner,
+2026-12-01). Every action except resizing the live drawer also has a key.
+
+- A left click on a Tasks row selects that task, moves focus to Tasks, and opens
+  its details. A left click on a Projects row selects that project, applies its
+  filter, and moves focus to Tasks, as `Enter` does. Clicks on the one-line
+  Projects summary, a header, a border, or empty space, and non-left clicks, do
+  nothing.
+- Each visible footer hint, its key and its label, clipped to the frame width,
+  for `Tab`, `p`, `l`, `c`, `f`, `w`, `?`, `Esc`, and `q` is a left-click target
+  that acts as that unmodified key (`q / Ctrl+C quit` acts as `q`): `Tab`, `p`,
+  `l`, `c`, `?`, and `q` on the full dashboard, `p`, `c`, `?`, and `q` when it
+  is collapsed, and `f`, `w`, `c`, `?`, `Esc`, and `q` in task details. While a
+  project filter is set, the dashboard footer also shows an `Esc` hint that
+  clears it. Navigation and `Enter` hints are not targets, because they act on a
+  selection. A footer note has no targets, and a `y/N` prompt is answered only
+  from the keyboard.
+- Anywhere in task details, each vertical wheel notch scrolls the events by
+  three lines, with the same following and paused states as `↑` and `↓`. On the
+  dashboard, each vertical wheel notch over the Projects or Tasks panel moves
+  that table's selection by one row and gives that table the focus. Elsewhere on
+  the dashboard, including the live drawer and the one-line Projects summary,
+  and on horizontal scroll events, the wheel does nothing.
+- Dragging the top border of the live drawer with the left button sets the
+  drawer's height, with borders, for the rest of the run, including across `l`.
+  Tasks keeps at least 4 lines with borders, so one task row stays visible, and
+  the drawer at least 3. A smaller terminal down to 100 by 30 shrinks the drawer
+  to fit, and smaller sizes hide it, without forgetting the chosen height. Any
+  other click on that border does nothing. The pointer keeps its shape, and
+  pointer motion alone never redraws the screen.
+- Hit targets come from the last drawn frame, and each row target holds the task
+  ID or project path that frame drew there, including after scrolling, so a
+  click never acts on a row that moved. A click on a task that is no longer
+  retained opens the details that say so. A mouse event is ignored when the
+  current terminal size cannot be read or differs from that frame.
+- A mouse event acts only when a fresh bridge snapshot has no permission request
+  waiting for review, the layer and view the frame was drawn for are still on
+  top, and the event was read at or after the frame that first showed them on
+  top at that size. Below 60 columns or 16 rows, and while a permission dialog,
+  a prompt, or help is open or pending, a mouse event only ends an active drag.
+  Changing layer or view, or hiding the drawer, drops the earlier hit targets
+  and ends a drag. A footer click never enters permission or prompt key
+  handling, and `c` and `q` check the fresh running tasks, so a click aimed at
+  `Esc` or `q` cannot reach a permission request that arrived after the frame
+  was drawn.
+- In the permission dialog an event the terminal reports as a mouse event, with
+  any modifiers, neither allows nor rejects, and it does not change the code,
+  what was typed, or the stop prompt. Across the whole screen, input the
+  terminal reports as a key, such as arrow keys a terminal sends for the wheel,
+  follows [Keys](#keys) and [Permission requests](#permission-requests).
+- Mouse capture is on only while the screen owns the terminal. The shared
+  terminal restore turns it off on every exit path, including the watchdog's.
+
 ## Permission requests
 
 Review mode shows each request in a dialog over whatever view is open, including
@@ -157,14 +213,15 @@ confirmation that the request, its content, and the terminal size are unchanged.
 
 Below 100 columns or 30 rows the dashboard collapses: Projects becomes one
 summary line (`Projects 3 · 2 running · !1 failed`), the model column and the
-live drawer are hidden, the header drops the uptime, and the footer shortens its
-labels. Below 60 columns or 16 rows the screen shows only the terminal size and
-the size it needs; in review mode it also shows the number of waiting requests
-and the time left on the oldest, so a request does not expire unseen; with one
-row, the size and the request count share it when the columns allow. `Ctrl+C`
-follows the stop flow at every size: its prompt shortens to `Stop? y/N`, and
-where that does not fit a second `Ctrl+C` confirms. A request that does not fit
-can only be rejected.
+live drawer are hidden, the header drops the uptime, and the dashboard and
+task-details footers shorten their labels so every hint fits 60 columns. Below
+60 columns or 16 rows the screen shows only the terminal size and the size it
+needs; in review mode it also shows the number of waiting requests and the time
+left on the oldest, so a request does not expire unseen; with one row, the size
+and the request count share it when the columns allow. `Ctrl+C` follows the stop
+flow at every size: its prompt shortens to `Stop? y/N`, and where that does not
+fit a second `Ctrl+C` confirms. A request that does not fit can only be
+rejected.
 
 ## Other states
 

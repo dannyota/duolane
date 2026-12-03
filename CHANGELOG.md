@@ -4,6 +4,9 @@
 
 ### Added
 
+- `duolane agy serve` accepts mouse clicks on tasks, projects, and footer hints,
+  vertical scrolling, and dragging the live drawer border; permission requests
+  and confirmations stay keyboard-only.
 - `codex.pinVersion` and `DUOLANE_CODEX_PIN_VERSION` pin the version that the
   Codex family aliases `terra`, `sol`, `astra`, and `luna` select, for example
   `6.1`. A family with no model of that version uses its newest model.
