@@ -87,15 +87,16 @@ directory, not a symbolic link.
    against `W`, is the worktree's Git directory `G`; `C` is the link file
    `G/commondir` resolved against `G`, `G` must be `C/worktrees/<name>`, and the
    link file `G/gitdir`, resolved against `G`, must resolve to `W/.git`.
-4. `C/worktrees` must be real. Each entry `E = C/worktrees/<name>` is taken in
-   sorted order, at most 64, where `<name>` is one normal path component and `E`
-   is real.
+4. `C/worktrees` must be real and hold at most 64 entries; reading stops at the
+   65th, and the task then has no roots. Each entry `E = C/worktrees/<name>`
+   must have `<name>` as one normal path component and be real.
 5. For an entry `E`, the link file `E/commondir`, resolved against `E`, must
    resolve to `C`, and the link file `E/gitdir`, resolved against `E`, names
    `R/.git`. `R/.git` must be a link file, not a symbolic link, whose `gitdir:`
    path, resolved against `R`, resolves to `E`. Then `R` is a root. An entry
    whose folder was removed fails to resolve and is skipped.
-6. A root that is `/`, that is `$HOME`, or that contains `$HOME` is skipped.
+6. A root that is `W`, that is `/`, that is `$HOME`, or that contains `$HOME` is
+   skipped; `W` already follows Antigravity's own rules.
 
 Only linked worktrees become roots. The main worktree is not one, because a
 repository stored as a bare `.git` folder looks the same as a main worktree
