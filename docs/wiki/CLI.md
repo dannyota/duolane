@@ -152,14 +152,37 @@ a task ID immediately. `duolane agy status TASK_ID` retrieves updates and the
 stop reason, and once the task finishes, its `result`: the agent's whole reply,
 up to 64 KiB. Pass `--cursor` to fetch updates from the previous `next_cursor`,
 and `--wait-secs N` to wait up to 60 seconds for the next update instead of
-asking again. `duolane agy cancel TASK_ID` requests cancellation. Use
-`send --model MODEL_ID` to select a model that `create` or `resume` shows in
-`model_options`. Pass the option on each turn where you want that model. Without
-it, Antigravity chooses which model to use when it opens the session. Use
-`send --effort LEVEL` with a level from `effort_options` (for example `high`, or
-`xhigh` on Gemini 4 Neon) to set the reasoning effort; offered levels depend on
-the model chosen for the turn, and without `--effort` the session keeps its
-current level.
+asking again. `duolane agy wait TASK_ID [--timeout-secs N] [--workspace PATH]`
+waits silently until the task ends, printing nothing while it runs. When the
+task ends, it prints the final reply once as JSON without `events`,
+`next_cursor`, and `truncated`, keeping `status`, `stop_reason`, `result`, and
+`result_truncated`; run `duolane agy status TASK_ID` without `--cursor` to read
+the events. `--timeout-secs` accepts 1 to 86400; without it, `wait` runs until
+the task finishes. An interrupt exits without cancelling the task.
+`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
+to select a model that `create` or `resume` shows in `model_options`. Pass the
+option on each turn where you want that model. Without it, Antigravity chooses
+which model to use when it opens the session. Use `send --effort LEVEL` with a
+level from `effort_options` (for example `high`, or `xhigh` on Gemini 4 Neon) to
+set the reasoning effort; offered levels depend on the model chosen for the
+turn, and without `--effort` the session keeps its current level.
+
+| `wait` exit code | Meaning                                                                                                                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`              | The task completed.                                                                                                                                                                                                  |
+| `1`              | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`. Standard error stays empty.                                                                                                     |
+| `2`              | The command failed: an argument, the workspace, the state directory, the bridge, an unknown task, an invalid reply, a deadline before the task was confirmed, or writing the output. Standard error names the cause. |
+| `124`            | The `--timeout-secs` deadline passed after the task was confirmed running. Standard error says so.                                                                                                                   |
+
+If a client (`duolane agy` or the MCP adapter) sends a request the running
+bridge does not understand, the client reports which side to restart:
+
+| Bridge and client versions | Message                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Bridge `X` older than `Y`  | `the running bridge is version X and this client is Y; restart duolane agy serve`                                    |
+| Bridge `X` newer than `Y`  | `this client is version Y and the running bridge is X; restart this client, or run /mcp in Claude Code to reconnect` |
+| Equal or not ordered       | `the running bridge and this client are different builds; restart duolane agy serve and this client`                 |
+| Older bridge without `X`   | `the running bridge does not understand this request; restart duolane agy serve`                                     |
 
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
 `agy_send_message` or `agy_send_review` with the exact Antigravity session ID.

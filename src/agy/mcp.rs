@@ -105,6 +105,10 @@ fn tools() -> Value {
     Value::Array(TOOLS.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"inputSchema":(tool.schema)()})).collect())
 }
 
+fn shell_single_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
@@ -139,8 +143,9 @@ async fn dispatch(frame: Value, workspace: &Workspace) -> Option<Value> {
                 "2025-06-18"
             };
             let path = crate::text::terminal_text(&workspace.path.to_string_lossy());
+            let quoted_path = shell_single_quote(&path);
             let instructions = format!(
-                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; offered effort levels depend on the model chosen for the turn. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking."
+                "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; offered effort levels depend on the model chosen for the turn. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking. If you have a shell, you can run `duolane agy wait --workspace {quoted_path} TASK_ID` in the background after agy_send_message or agy_send_review and read the printed JSON when it exits."
             );
             json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":{"name":"duolane-agy","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
@@ -544,5 +549,25 @@ mod tests {
             .await
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn initialize_instructions_quote_workspace_for_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("owner's project");
+        std::fs::create_dir(&project).unwrap();
+        let workspace = Workspace::resolve(&project).unwrap();
+        let response = dispatch(
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            &workspace,
+        )
+        .await
+        .unwrap();
+        let instructions = response["result"]["instructions"].as_str().unwrap();
+        let escaped = workspace.path.to_str().unwrap().replace('\'', "'\\''");
+        let expected = format!("duolane agy wait --workspace '{escaped}' TASK_ID");
+        assert!(instructions.contains(&expected));
+        assert!(instructions.contains("in the background"));
+        assert!(instructions.contains("agy_send_message or agy_send_review"));
     }
 }

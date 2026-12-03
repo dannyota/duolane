@@ -296,21 +296,39 @@ fn safe_error(error: &str) -> &'static str {
     }
 }
 
-async fn handle(mut stream: UnixStream, bridge: Bridge, reserved: bool) {
-    if check_peer(&stream).is_err() {
+enum ParsedFrame {
+    Valid(Frame),
+    Unsupported,
+    Invalid,
+}
+
+async fn handle(stream: UnixStream, bridge: Bridge, reserved: bool) {
+    handle_checked(stream, bridge, reserved, check_peer).await;
+}
+
+async fn handle_checked(
+    mut stream: UnixStream,
+    bridge: Bridge,
+    reserved: bool,
+    verify_peer: impl FnOnce(&UnixStream) -> Result<()>,
+) {
+    if verify_peer(&stream).is_err() {
         return;
     }
     let mut reader = wire::Reader::new(&mut stream);
-    let request = match tokio::time::timeout(IO_TIMEOUT, reader.next()).await {
-        Ok(Ok(Some(value))) => serde_json::from_value::<Frame>(value).ok(),
-        _ => None,
+    let parsed = match tokio::time::timeout(IO_TIMEOUT, reader.next()).await {
+        Ok(Ok(Some(value))) => match serde_json::from_value::<Frame>(value) {
+            Ok(frame) => ParsedFrame::Valid(frame),
+            Err(_) => ParsedFrame::Unsupported,
+        },
+        _ => ParsedFrame::Invalid,
     };
-    let reply = match request {
-        Some(ref frame) if matches!(&frame.request, Request::Status { wait_secs: Some(n), .. } if *n > 60) =>
+    let reply = match parsed {
+        ParsedFrame::Valid(ref frame) if matches!(&frame.request, Request::Status { wait_secs: Some(n), .. } if *n > 60) =>
         {
             json!({"error":"agy request failed"})
         }
-        Some(frame)
+        ParsedFrame::Valid(frame)
             if reserved
                 && !matches!(
                     frame.request,
@@ -319,7 +337,7 @@ async fn handle(mut stream: UnixStream, bridge: Bridge, reserved: bool) {
         {
             json!({"error":"bridge is busy"})
         }
-        Some(mut frame) => {
+        ParsedFrame::Valid(mut frame) => {
             if reserved && let Request::Status { wait_secs, .. } = &mut frame.request {
                 *wait_secs = Some(0);
             }
@@ -337,7 +355,10 @@ async fn handle(mut stream: UnixStream, bridge: Bridge, reserved: bool) {
                 Err(error) => json!({"error":safe_error(&error.to_string())}),
             }
         }
-        None => json!({"error":"invalid request"}),
+        ParsedFrame::Unsupported => {
+            json!({"error": format!("unsupported request; bridge {}", env!("CARGO_PKG_VERSION"))})
+        }
+        ParsedFrame::Invalid => json!({"error":"invalid request"}),
     };
     let _ = tokio::time::timeout(IO_TIMEOUT, wire::write(&mut stream, &reply)).await;
 }
@@ -436,8 +457,100 @@ impl Drop for Service {
     }
 }
 
+fn is_valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 32
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+}
+
+fn parse_version_component(part: &str) -> Option<u64> {
+    if part.is_empty()
+        || (part.len() > 1 && part.starts_with('0'))
+        || !part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    part.parse().ok()
+}
+
+fn parse_plain_version(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let major = parse_version_component(parts.next()?)?;
+    let minor = parse_version_component(parts.next()?)?;
+    let patch = parse_version_component(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn version_mismatch_message(bridge: &str, client: &str) -> String {
+    match parse_plain_version(bridge).zip(parse_plain_version(client)) {
+        Some((x, y)) if x < y => format!(
+            "the running bridge is version {bridge} and this client is {client}; restart duolane agy serve"
+        ),
+        Some((x, y)) if x > y => format!(
+            "this client is version {client} and the running bridge is {bridge}; restart this client, or run /mcp in Claude Code to reconnect"
+        ),
+        _ => "the running bridge and this client are different builds; restart duolane agy serve and this client".into(),
+    }
+}
+
+fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
+    match error {
+        Some("Antigravity bridge is stopping or must be restarted") => {
+            "Antigravity bridge is stopping or must be restarted".into()
+        }
+        Some("bridge is busy") => "bridge is busy".into(),
+        Some("session is busy") => "session is busy".into(),
+        Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
+        Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
+        Some("session not found in this workspace") => "session not found in this workspace".into(),
+        Some("Antigravity is signed out; sign in with agy acp --login") => {
+            "Antigravity is signed out; sign in with agy acp --login".into()
+        }
+        Some("requested model is unavailable") => "requested model is unavailable".into(),
+        Some("workspace mismatch") => "workspace mismatch".into(),
+        Some("too many active projects") => "too many active projects".into(),
+        Some("project directory was replaced while tasks are running") => {
+            "project directory was replaced while tasks are running".into()
+        }
+        Some("process limit reached") => "process limit reached".into(),
+        Some("project directory is not responding") => "project directory is not responding".into(),
+        Some("invalid request") => {
+            "the running bridge does not understand this request; restart duolane agy serve".into()
+        }
+        Some(message) => message
+            .strip_prefix("unsupported request; bridge ")
+            .filter(|version| is_valid_version(version))
+            .map(|bridge| version_mismatch_message(bridge, client_version))
+            .unwrap_or_else(|| "agy request failed".into()),
+        None => "agy request failed".into(),
+    }
+}
+
 pub(super) async fn request(workspace: &Workspace, request: Request) -> Result<Value> {
     let path = socket_path(&state_dir()?.join("agy"))?;
+    request_at_version(&path, workspace, request, env!("CARGO_PKG_VERSION")).await
+}
+
+#[cfg(test)]
+pub(super) async fn request_at(
+    path: &Path,
+    workspace: &Workspace,
+    request: Request,
+) -> Result<Value> {
+    request_at_version(path, workspace, request, env!("CARGO_PKG_VERSION")).await
+}
+
+async fn request_at_version(
+    path: &Path,
+    workspace: &Workspace,
+    request: Request,
+    client_version: &str,
+) -> Result<Value> {
     let unavailable = || anyhow!("no Antigravity bridge is running; start \"duolane agy serve\"");
     let wait = match &request {
         Request::Status { wait_secs, .. } => wait_secs.unwrap_or(0).min(60),
@@ -477,28 +590,7 @@ pub(super) async fn request(workspace: &Workspace, request: Request) -> Result<V
         if let Some(result) = object.get("result") {
             return Ok(result.clone());
         }
-        let message = match object.get("error").and_then(Value::as_str) {
-            Some("Antigravity bridge is stopping or must be restarted") => {
-                "Antigravity bridge is stopping or must be restarted"
-            }
-            Some("bridge is busy") => "bridge is busy",
-            Some("session is busy") => "session is busy",
-            Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION,
-            Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR,
-            Some("session not found in this workspace") => "session not found in this workspace",
-            Some("Antigravity is signed out; sign in with agy acp --login") => {
-                "Antigravity is signed out; sign in with agy acp --login"
-            }
-            Some("requested model is unavailable") => "requested model is unavailable",
-            Some("workspace mismatch") => "workspace mismatch",
-            Some("too many active projects") => "too many active projects",
-            Some("project directory was replaced while tasks are running") => {
-                "project directory was replaced while tasks are running"
-            }
-            Some("process limit reached") => "process limit reached",
-            Some("project directory is not responding") => "project directory is not responding",
-            _ => "agy request failed",
-        };
+        let message = map_reply_error(object.get("error").and_then(Value::as_str), client_version);
         bail!("{message}")
     })
     .await

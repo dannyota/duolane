@@ -277,3 +277,201 @@ async fn reserved_status_rejects_wait_over_limit() {
     bridge.begin_shutdown();
     bridge.closed().await;
 }
+
+#[tokio::test]
+async fn bridge_distinguishes_unsupported_json_invalid_input_and_bad_peer() {
+    use tokio::io::AsyncWriteExt;
+    let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
+    let expected_unsupported = format!("unsupported request; bridge {}", env!("CARGO_PKG_VERSION"));
+    for payload in [
+        r#"{"workspace":"/tmp","dev":1,"ino":2,"request":{"op":"future_op"}}"#,
+        r#"{"other":true}"#,
+    ] {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle(server, bridge.clone(), false));
+        client
+            .write_all(format!("{payload}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = wire::Reader::new(&mut client)
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        let object = reply.as_object().unwrap();
+        assert_eq!(object.len(), 1);
+        assert_eq!(
+            object.get("error").and_then(Value::as_str),
+            Some(expected_unsupported.as_str())
+        );
+        task.await.unwrap();
+    }
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle(server, bridge.clone(), false));
+    client.shutdown().await.unwrap();
+    let reply = wire::Reader::new(&mut client)
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!({"error":"invalid request"}));
+    task.await.unwrap();
+
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle(server, bridge.clone(), false));
+    client.write_all(b"not-json\n").await.unwrap();
+    let reply = wire::Reader::new(&mut client)
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!({"error":"invalid request"}));
+    task.await.unwrap();
+
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle_checked(server, bridge.clone(), false, |_| {
+        bail!("local peer is not the current user")
+    }));
+    client.write_all(b"{\"other\":true}\n").await.unwrap();
+    let reply = wire::Reader::new(&mut client).next().await.unwrap();
+    assert!(reply.is_none());
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn bridge_replies_invalid_request_on_read_timeout() {
+    let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle(server, bridge, false));
+    let reply = wire::Reader::new(&mut client)
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!({"error":"invalid request"}));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn client_maps_version_errors_and_old_client_keeps_generic_fallback() {
+    let dir = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let socket = dir.path().join("bridge.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let too_long = format!("unsupported request; bridge {}", "1".repeat(33));
+    let cases: Vec<(&str, &str, &str)> = vec![
+        (
+            "unsupported request; bridge 0.9.0",
+            "0.15.0",
+            "the running bridge is version 0.9.0 and this client is 0.15.0; restart duolane agy serve",
+        ),
+        (
+            "unsupported request; bridge 0.16.0",
+            "0.15.0",
+            "this client is version 0.15.0 and the running bridge is 0.16.0; restart this client, or run /mcp in Claude Code to reconnect",
+        ),
+        (
+            "unsupported request; bridge 0.15.0",
+            "0.15.0",
+            "the running bridge and this client are different builds; restart duolane agy serve and this client",
+        ),
+        (
+            "unsupported request; bridge 0.16.0-rc.1",
+            "0.15.0",
+            "the running bridge and this client are different builds; restart duolane agy serve and this client",
+        ),
+        (
+            "unsupported request; bridge 0.15.0+build.1",
+            "0.16.0",
+            "the running bridge and this client are different builds; restart duolane agy serve and this client",
+        ),
+        (
+            "unsupported request; bridge 0.15.0",
+            "0.16.0-dev",
+            "the running bridge and this client are different builds; restart duolane agy serve and this client",
+        ),
+        (
+            "unsupported request; bridge ",
+            "0.15.0",
+            "agy request failed",
+        ),
+        (&too_long, "0.15.0", "agy request failed"),
+        (
+            "unsupported request; bridge 0.15.0; bad",
+            "0.15.0",
+            "agy request failed",
+        ),
+        (
+            "unsupported request; bridge 0.15.0\n",
+            "0.15.0",
+            "agy request failed",
+        ),
+        (
+            "unsupported request; bridge 0.15.0/1",
+            "0.15.0",
+            "agy request failed",
+        ),
+        (
+            "invalid request",
+            "0.15.0",
+            "the running bridge does not understand this request; restart duolane agy serve",
+        ),
+    ];
+    let replies: Vec<String> = cases
+        .iter()
+        .map(|(reply, _, _)| (*reply).to_owned())
+        .collect();
+    let server = tokio::spawn(async move {
+        for reply in replies {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = wire::Reader::new(&mut stream).next().await.unwrap();
+            wire::write(&mut stream, &json!({"error": reply}))
+                .await
+                .unwrap();
+        }
+    });
+    for (_, client_version, expected) in &cases {
+        let error = request_at_version(
+            &socket,
+            &workspace,
+            Request::List { cursor: None },
+            client_version,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), *expected);
+    }
+    server.await.unwrap();
+
+    let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle(server, bridge, false));
+    wire::write(&mut client, &json!({"other": true}))
+        .await
+        .unwrap();
+    let reply = wire::Reader::new(&mut client)
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    task.await.unwrap();
+    let object = reply.as_object().unwrap();
+    assert_eq!(object.len(), 1);
+    let old_client_message = match object.get("error").and_then(Value::as_str) {
+        Some(
+            "Antigravity bridge is stopping or must be restarted"
+            | "bridge is busy"
+            | "session is busy"
+            | "session not found in this workspace"
+            | "Antigravity is signed out; sign in with agy acp --login"
+            | "requested model is unavailable"
+            | "workspace mismatch"
+            | "too many active projects"
+            | "project directory was replaced while tasks are running"
+            | "process limit reached"
+            | "project directory is not responding",
+        ) => "known",
+        _ => "agy request failed",
+    };
+    assert_eq!(old_client_message, "agy request failed");
+}
