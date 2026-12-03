@@ -14,25 +14,26 @@ every value has a labeled column and nothing needs a key to appear.
 - `%` switches every plan usage number in the monitor between percent used and
   percent left: the profile table, whose window headers then read `5H LEFT` and
   `WEEK LEFT`, the total on the pane's bottom border, the profile confirmation,
-  the ChatGPT and Antigravity panes, and the Overview lane cells. The total and
-  the confirmation name the word `used` or `left`. A bar outside a labeled
-  column keeps its bare percent for percent used and adds `left` for percent
-  left. Bars fill with the shown value, and their colour still follows the
-  percent used. With percent used the table headers stay `5H` and `WEEK` and an
-  Overview cell keeps its `reset` label. With percent left, an Overview cell too
-  narrow for the longer text shows the reset time without its `reset` label, and
-  nothing else in the cell changes.
+  the header chip, the switcher, the ChatGPT and Antigravity panes, and the
+  Overview lane cells. The total and the confirmation name the word `used` or
+  `left`. A bar outside a labeled column keeps its bare percent for percent used
+  and adds `left` for percent left. Bars fill with the shown value, and their
+  colour still follows the percent used. With percent used the table headers
+  stay `5H` and `WEEK` and an Overview cell keeps its `reset` label. With
+  percent left, an Overview cell too narrow for the longer text shows the reset
+  time without its `reset` label, and nothing else in the cell changes.
 - The choice is saved as `used` or `left` in the owner-only file
   `monitor-usage-display` in the state directory. Each monitor run reads it when
   it starts and holds its own choice until it stops. When the choice cannot be
   saved, the Usage message line says so in every monitor, in place of an earlier
-  result, until an account action, a selection, or a `n` with no target produces
-  a new result or `%` is pressed again, and the choice lasts until the monitor
-  stops. A key that does nothing and a confirmation that is cancelled leave the
-  notice in place. Percent used is the default, and a file that cannot be read
-  safely or holds anything else counts as the default.
-- `%` does nothing while help, setup, a confirmation, or a prompt is open, or
-  while a name is typed.
+  result, until an account action or a selection, from the table or the
+  switcher, produces a new result or `%` is pressed again, and the choice lasts
+  until the monitor stops. A key that does nothing, a confirmation that is
+  cancelled, and a switcher that is closed without saving leave the notice in
+  place. Percent used is the default, and a file that cannot be read safely or
+  holds anything else counts as the default.
+- `%` does nothing while help, setup, the switcher, a confirmation, or a prompt
+  is open, or while a name is typed.
 - A profile the monitor has never read shows a dim `not checked` in its `5H`
   cell, which is distinct from `stale`, from `unknown` after a failed refresh,
   and from `-` for a window the provider did not report.
@@ -56,22 +57,65 @@ every value has a labeled column and nothing needs a key to appear.
 
 ## Quick switch
 
-`n` picks another Claude profile for the next launch from either view. It is a
-shortcut for focusing a row and pressing `Enter`, so it saves a selection and
-never starts a launch or changes a running session.
+The in-process monitor shows the saved Claude profile in a chip in the header of
+both views, and `n` or a click on the chip opens a profile switcher over the
+open view. Like `Enter` in the table, the switcher only saves a selection for
+the next launch; it never starts a launch or changes a running session.
 
-- `n` opens Usage and the profile confirmation for a target. The first press
-  takes the suggested profile, or without one the profile after the saved one in
-  table order. Each further press moves to the next target and wraps around.
-- A target is never the saved profile, a profile that holds the same account as
-  the saved one, or a profile whose login is known to be signed out or expired.
-  With no target the message line says so and nothing opens.
-- The confirmation names the profile, its account, and the percent of both
-  windows, used or left as `%` chose, when they are fresh live values. `Enter`
-  and `Esc` keep the rules of the profile confirmation.
-- The key does nothing in the attached and demo monitors, when
-  `CLAUDE_CONFIG_DIR` overrides the selection, while a name is typed, and while
-  an account action waits for confirmation.
+- The chip follows the view tabs: `●`, the saved profile, and its fuller fresh
+  window as a label, a bar of 6 cells, and the percent in the chosen
+  [display](#profile-table); with no fresh window it shows the dot and the name
+  only. The dot is red when the profile is limited, yellow when it is near its
+  limit, and teal otherwise. The chip is hidden in the attached and demo
+  monitors and when `CLAUDE_CONFIG_DIR` overrides the selection; the server
+  information on the right gives way to it.
+- Opening the switcher reloads the profiles and the saved selection from disk,
+  so it never lists what another terminal already changed.
+- The switcher lists every profile on one row each under the headers `PROFILE`,
+  `ACCOUNT`, `5H`, and `WEEK`, which follow the table's header rule for the
+  chosen [display](#profile-table): `✓` for the saved profile or `★` for the
+  suggested one, the name, the account in dim text, and the two windows as bars
+  with percents. The saved name is teal and bold, a limited one red, and one
+  near its limit yellow; colour never stands alone, because the windows and
+  marks carry the same meaning. A row shows the same usage labels as the profile
+  table: `not checked`, `stale`, `unknown`, and `-`. Signed-out profiles follow
+  under a `Signed out` heading and show `not signed in`; a profile whose login
+  expired keeps its account and stays in the main list with the table's
+  `expired` label.
+- When the switcher is narrow, the account column drops. The mark, the name, and
+  both windows always show. When the rows do not fit, they scroll to keep the
+  focused row in view. A terminal narrower than the footer or the single-profile
+  notice with its border, or too short for the border, the header, one row, and
+  the footer, closes the switcher, so every footer button and both windows are
+  always whole.
+- The focus starts on the suggested profile, or on the profile after the saved
+  one in table order, skipping the saved profile, profiles with the same
+  account, and signed-out or expired ones. Arrows, `j`, and `k` move through the
+  rows; `n` moves to the next such target.
+- The focus is a profile name, never a row number. When no target exists and the
+  saved profile is not listed, the focus starts on the first row. An action
+  result that arrives while the switcher closes is still reported. When the
+  profiles are reloaded while the switcher is open and the focused profile is
+  gone, the switcher closes and the message line says that profile no longer
+  exists. `Enter`, `L`, and a click act on the named profile or not at all.
+- `Enter` or a click on a row saves that profile through the checked selector,
+  also when it is the one shown as saved, closes the switcher, and reports the
+  result on the Usage message line, or the same fixed refusal text the table's
+  `Enter` uses. `Esc` or `q` closes without saving and never asks to stop the
+  monitor. A click outside the switcher does nothing.
+- The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
+  and `A` open Usage and start [sign in](#account-actions) for the focused
+  profile or [add](#account-actions); `M` opens Usage.
+- With one profile, the switcher says so and offers only `A` and `Esc`, in the
+  footer and as keys, instead of a list.
+- The switcher does not open in the attached and demo monitors, while an account
+  action waits for confirmation, or when `CLAUDE_CONFIG_DIR` overrides the
+  selection, which the Usage message line already reports; `n` then does
+  nothing. `n` on the profile confirmation of the table closes it and opens the
+  switcher. While help or setup is open over the switcher, keys and clicks go to
+  them and not to the switcher.
+- A result from the switcher stays on the Usage message line until Usage is next
+  shown, also when it was saved from Overview.
 
 ## Profile state
 

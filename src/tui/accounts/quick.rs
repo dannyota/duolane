@@ -1,6 +1,44 @@
 use super::Accounts;
 use crate::claude_accounts::profile_state::{ProfileState, Tone};
 
+#[derive(Clone, Copy)]
+pub(super) enum StatusPolicy {
+    Clear,
+    ConsumeUnread,
+    PreserveUnread,
+}
+
+#[cfg(test)]
+pub(super) type RosterResult = anyhow::Result<(
+    Vec<String>,
+    std::collections::BTreeMap<String, String>,
+    String,
+    bool,
+)>;
+
+#[cfg(test)]
+pub(super) enum TestRoster {
+    Disk,
+    InMemory,
+    Custom(Box<dyn FnMut() -> RosterResult>),
+}
+
+pub(in crate::tui) struct Chip {
+    pub(in crate::tui) name: String,
+    pub(in crate::tui) window: Option<(&'static str, u64)>,
+    pub(in crate::tui) tone: Tone,
+}
+
+fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
+    [
+        ("5h", state.five_hour.as_ref()),
+        ("week", state.seven_day.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(label, view)| view.map(|view| (label, view.percent)))
+    .max_by_key(|(_, percent)| *percent)
+}
+
 fn now(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -72,43 +110,100 @@ pub(super) fn detail(
 }
 
 impl Accounts {
-    pub(in crate::tui) fn quick_switch(&mut self) {
-        if !self.local || self.controls.active() {
-            return;
+    pub(in crate::tui) fn chip(&self) -> Option<Chip> {
+        if !self.local || self.overridden {
+            return None;
         }
-        if self.overridden {
-            self.pending = None;
-            return;
+        let index = self.names.iter().position(|name| *name == self.selected)?;
+        let states = self.current_states();
+        let state = states.get(index);
+        Some(Chip {
+            name: self.selected.clone(),
+            window: state.and_then(fullest),
+            tone: state.map_or(Tone::Dim, |state| state.status_tone),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_test_roster(&mut self) -> Option<RosterResult> {
+        match &mut self.test_roster {
+            TestRoster::Disk => None,
+            TestRoster::InMemory => Some(Ok((
+                self.names.clone(),
+                self.identities.clone(),
+                self.selected.clone(),
+                self.overridden,
+            ))),
+            TestRoster::Custom(load) => Some(load()),
         }
-        let after = self.pending.take().map(|(name, _)| name);
+    }
+
+    pub(in crate::tui) fn render_confirmation(
+        &mut self,
+        frame: &mut ratatui::Frame<'_>,
+        area: ratatui::layout::Rect,
+    ) {
+        use ratatui::{
+            layout::{Alignment, Rect},
+            style::{Modifier, Style},
+            text::{Line, Span},
+            widgets::{Block, BorderType, Borders, Clear, Paragraph},
+        };
         self.confirmation_visible = false;
-        let time = std::time::SystemTime::now();
-        #[cfg(unix)]
-        let states = self
-            .details
-            .roster(&self.names, &self.identities)
-            .verified_states(&self.usage_limits(time), now(time));
-        #[cfg(not(unix))]
-        let states = self
-            .details
-            .roster(&self.names, &self.identities)
-            .states(&self.usage_limits(time), now(time));
-        let index = target(&self.names, &states, &self.selected, after.as_deref()).or_else(|| {
-            let after = after.as_deref()?;
-            self.names.iter().position(|name| name == after)
-        });
-        match index {
-            Some(index) => {
-                self.focus = index;
-                self.status.clear();
-                self.pending = Some((self.names[index].clone(), self.selected.clone()));
-            }
-            None => {
-                self.controls.clear_message();
-                self.display_notice = None;
-                self.status = "No other profile to switch to".into();
-            }
+        let Some((name, _)) = &self.pending else {
+            return;
+        };
+        let detail = self.pending_detail().filter(|_| area.height >= 6);
+        let width = 60.min(area.width);
+        let height = (5 + u16::from(detail.is_some())).min(area.height);
+        let popup = Rect::new(
+            area.x + area.width.saturating_sub(width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        let inner = usize::from(width.saturating_sub(2));
+        self.confirmation_visible = name.is_ascii() && inner >= name.len().max(22) && height >= 5;
+        let dim = Style::default().fg(crate::tui::DIM_WHITE);
+        let key = Style::default().fg(crate::tui::TEAL);
+        let mut lines = vec![
+            Line::from(Span::styled(
+                "Select profile?",
+                Style::default()
+                    .fg(crate::tui::WHITE)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                name.clone(),
+                Style::default()
+                    .fg(crate::tui::TEAL)
+                    .add_modifier(Modifier::BOLD),
+            )),
+        ];
+        if let Some(detail) = detail {
+            lines.push(Line::from(Span::styled(
+                crate::tui::cells::ellipsize(&detail, inner),
+                dim,
+            )));
         }
+        lines.push(Line::from(vec![
+            Span::styled("Enter", key),
+            Span::styled(" save  ", dim),
+            Span::styled("Esc", key),
+            Span::styled(" cancel", dim),
+        ]));
+        frame.render_widget(Clear, popup);
+        frame.render_widget(
+            Paragraph::new(lines).alignment(Alignment::Center).block(
+                Block::default()
+                    .title(Span::styled(" Next launch ", key))
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(key)
+                    .style(Style::default().bg(crate::tui::BG)),
+            ),
+            popup,
+        );
     }
 
     pub(super) fn pending_detail(&self) -> Option<String> {
@@ -220,62 +315,5 @@ mod tests {
             detail(Some(&ProfileState::default()), UsageDisplay::Used),
             None
         );
-    }
-
-    fn accounts() -> Accounts {
-        let mut accounts = Accounts::new(true);
-        accounts.names = vec!["default".into(), "backup".into(), "work".into()];
-        accounts.selected = "work".into();
-        accounts
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_key_opens_the_confirmation_and_cycles_without_saving() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
-        let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts());
-        let press = |app: &mut crate::tui::MonitorApp| {
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
-                &state,
-            );
-            app.accounts.pending.clone().map(|(name, _)| name)
-        };
-        assert_eq!(press(&mut app).as_deref(), Some("default"));
-        assert_eq!(app.accounts.focus, 0);
-        assert_eq!(press(&mut app).as_deref(), Some("backup"));
-        assert_eq!(press(&mut app).as_deref(), Some("default"));
-        assert_eq!(app.accounts.selected, "work");
-        let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(80, 24, |frame| {
-            app.accounts.render_confirmation(frame, frame.area())
-        }));
-        assert!(text.contains("Next launch") && text.contains("default"));
-        assert!(text.contains("Enter save  Esc cancel  n next"));
-        assert!(app.accounts.confirmation_visible());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_key_does_nothing_when_read_only_overridden_or_busy_with_an_action() {
-        let mut read_only = Accounts::new(false);
-        read_only.names = vec!["default".into(), "backup".into()];
-        read_only.quick_switch();
-        assert!(!read_only.confirming());
-        let mut overridden = accounts();
-        overridden.overridden = true;
-        overridden.quick_switch();
-        assert!(!overridden.confirming());
-        let mut acting = accounts();
-        acting.focus = 1;
-        acting.action_key('d');
-        acting.quick_switch();
-        assert!(acting.pending.is_none() && acting.confirming());
-        let mut alone = accounts();
-        alone.names.truncate(1);
-        alone.selected = "default".into();
-        alone.quick_switch();
-        assert!(!alone.confirming());
-        assert_eq!(alone.status, "No other profile to switch to");
     }
 }

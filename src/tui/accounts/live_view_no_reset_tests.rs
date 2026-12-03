@@ -11,11 +11,8 @@ fn full_window_without_reset_remains_available_for_suggestion() {
         .unwrap();
     assert!(line.contains("near limit"));
     assert!(!line.contains("limited"));
-    accounts.quick_switch();
-    assert_eq!(
-        accounts.pending.as_ref().map(|p| p.0.as_str()),
-        Some("fresh")
-    );
+    accounts.open_picker();
+    assert_eq!(accounts.picker_focus_name(), Some("fresh"));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }

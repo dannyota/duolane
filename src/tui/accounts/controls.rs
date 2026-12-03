@@ -326,6 +326,10 @@ impl Accounts {
 
     pub(in crate::tui) fn finish(&mut self, label: &str, finished: &Finished) {
         self.reload();
+        if self.keep_status {
+            self.status.clear();
+            self.keep_status = false;
+        }
         self.say(
             if finished.ok { Tone::Good } else { Tone::Bad },
             format!(

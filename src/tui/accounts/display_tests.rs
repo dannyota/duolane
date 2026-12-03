@@ -60,23 +60,34 @@ fn percent_key_toggles_and_is_blocked_by_confirmations() {
 }
 
 #[cfg(unix)]
-#[test]
-fn confirmation_and_bottom_total_follow_display_mode() {
-    use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveWindow};
-    use std::time::{Duration, Instant, SystemTime};
+pub(super) fn accounts_with_live_usage(
+    now: std::time::SystemTime,
+    usage: impl Fn(&str) -> (u8, u8) + Send + Sync + 'static,
+) -> Accounts {
+    accounts_with_live_names(now, &["default", "work"], usage)
+}
 
-    let now = SystemTime::now();
+#[cfg(unix)]
+pub(super) fn accounts_with_live_names(
+    now: std::time::SystemTime,
+    names: &[&str],
+    usage: impl Fn(&str) -> (u8, u8) + Send + Sync + 'static,
+) -> Accounts {
+    use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveWindow};
+    use std::time::{Duration, Instant};
+
     let observed = jiff::Timestamp::from_second(
-        now.duration_since(SystemTime::UNIX_EPOCH)
+        now.duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64,
     )
     .unwrap();
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.identity_checked = Some(Instant::now() + Duration::from_secs(3600));
-    accounts.names = vec!["default".into(), "work".into()];
-    accounts.selected = "default".into();
-    accounts.focus = 1;
+    accounts.names = names.iter().map(|name| (*name).to_owned()).collect();
+    accounts.selected = accounts.names[0].clone();
+    accounts.focus = 1.min(accounts.names.len().saturating_sub(1));
     accounts.identities = accounts
         .names
         .iter()
@@ -98,15 +109,16 @@ fn confirmation_and_bottom_total_follow_display_mode() {
                 organization: "org".into(),
             })
         },
-        move |_, _, _| {
+        move |name, _, _| {
+            let (five, week) = usage(name);
             Ok(LiveClaudeUsage {
                 observed,
                 five_hour: Some(LiveWindow {
-                    used_percent: 20,
+                    used_percent: five,
                     resets_at: Some(observed + jiff::SignedDuration::from_hours(2)),
                 }),
                 seven_day: Some(LiveWindow {
-                    used_percent: 40,
+                    used_percent: week,
                     resets_at: Some(observed + jiff::SignedDuration::from_hours(48)),
                 }),
             })
@@ -121,29 +133,33 @@ fn confirmation_and_bottom_total_follow_display_mode() {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
-        if matches!(
-            accounts.live.as_ref().unwrap().fresh("work", now),
-            live_usage::Row::Fresh(..)
-        ) && matches!(
-            accounts.live.as_ref().unwrap().fresh("default", now),
-            live_usage::Row::Fresh(..)
-        ) {
+        if accounts.names.iter().all(|name| {
+            matches!(
+                accounts.live.as_ref().unwrap().fresh(name, now),
+                live_usage::Row::Fresh(..)
+            )
+        }) {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    accounts.details.request_with(true, |_| {
+    let statuses: Vec<(String, String)> = accounts
+        .names
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                format!(r#"{{"loggedIn":true,"email":"{name}@example.com","orgId":"org"}}"#),
+            )
+        })
+        .collect();
+    accounts.details.request_with(true, move |_| {
+        let refs: Vec<(&str, &str)> = statuses
+            .iter()
+            .map(|(name, json)| (name.as_str(), json.as_str()))
+            .collect();
         Some(crate::claude_accounts::profile_state::Roster::from_status(
-            &[
-                (
-                    "default",
-                    r#"{"loggedIn":true,"email":"default@example.com","orgId":"org"}"#,
-                ),
-                (
-                    "work",
-                    r#"{"loggedIn":true,"email":"work@example.com","orgId":"org"}"#,
-                ),
-            ],
+            &refs,
         ))
     });
     while Instant::now() < deadline {
@@ -153,6 +169,14 @@ fn confirmation_and_bottom_total_follow_display_mode() {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    accounts
+}
+
+#[cfg(unix)]
+#[test]
+fn confirmation_and_bottom_total_follow_display_mode() {
+    let now = std::time::SystemTime::now();
+    let mut accounts = accounts_with_live_usage(now, |_| (20, 40));
     accounts.pending = Some(("work".into(), "default".into()));
     let snapshot: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
     let render_both = |accounts: &mut Accounts| {
@@ -165,25 +189,13 @@ fn confirmation_and_bottom_total_follow_display_mode() {
         (pane, confirm)
     };
     let (used_pane, used_confirm) = render_both(&mut accounts);
-    assert!(
-        used_pane.contains("all accounts: 5H 20% used, 7D 40% used (2 of 2 with fresh usage)"),
-        "{used_pane}"
-    );
-    assert!(
-        used_confirm.contains("5h 20% used · week 40% used"),
-        "{used_confirm}"
-    );
+    assert!(used_pane.contains("all accounts: 5H 20% used, 7D 40% used (2 of 2 with fresh usage)"));
+    assert!(used_confirm.contains("5h 20% used · week 40% used"));
 
     accounts.set_display(UsageDisplay::Left);
     let (left_pane, left_confirm) = render_both(&mut accounts);
-    assert!(
-        left_pane.contains("all accounts: 5H 80% left, 7D 60% left (2 of 2 with fresh usage)"),
-        "{left_pane}"
-    );
-    assert!(
-        left_confirm.contains("5h 80% left · week 60% left"),
-        "{left_confirm}"
-    );
+    assert!(left_pane.contains("all accounts: 5H 80% left, 7D 60% left (2 of 2 with fresh usage)"));
+    assert!(left_confirm.contains("5h 80% left · week 60% left"));
 }
 
 #[test]
@@ -203,10 +215,7 @@ fn unsaved_display_notice_is_visible_in_read_only_and_survives_roster_reload() {
                 jiff::tz::TimeZone::UTC,
             );
         }));
-        assert!(
-            text.contains("Usage shows % left") && text.contains("not saved"),
-            "width {width}: {text}"
-        );
+        assert!(text.contains("Usage shows % left") && text.contains("not saved"));
     }
 
     #[cfg(unix)]
@@ -259,39 +268,6 @@ fn dim_action_key_on_provider_pane_keeps_unsaved_notice() {
         app.accounts.action_key(key);
         assert_eq!(app.accounts.display_notice, expected);
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn quick_switch_keeps_notice_under_override_and_replaces_it_without_target() {
-    let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
-    let mut accounts = Accounts::new(true);
-    accounts.names = vec!["default".into(), "work".into()];
-    accounts.selected = "default".into();
-    accounts.finish(
-        "Remove old",
-        &crate::tui::actions::Finished {
-            ok: true,
-            summary: "done".into(),
-        },
-    );
-    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
-    press_percent(&mut app, &state);
-    let notice = app.accounts.display_notice.clone();
-    let action_msg = app.accounts.controls.message();
-    assert!(notice.is_some() && action_msg.is_some());
-
-    app.accounts.overridden = true;
-    app.accounts.quick_switch();
-    assert_eq!(app.accounts.display_notice, notice);
-    assert_eq!(app.accounts.controls.message(), action_msg);
-
-    app.accounts.overridden = false;
-    app.accounts.names.truncate(1);
-    app.accounts.quick_switch();
-    assert!(app.accounts.display_notice.is_none());
-    assert_ne!(app.accounts.controls.message(), action_msg);
-    assert_eq!(app.accounts.status, "No other profile to switch to");
 }
 
 #[cfg(unix)]
@@ -389,8 +365,8 @@ fn agy_pane_renders_percent_left_with_used_bar_color() {
         );
     });
     let text = crate::tui::tests::buffer_text(&buffer);
-    assert!(text.contains("15.0% left"), "{text}");
-    assert!(text.contains("80.0% left"), "{text}");
+    assert!(text.contains("15.0% left"));
+    assert!(text.contains("80.0% left"));
     let row_5h = (0..buffer.area.height)
         .find(|&y| {
             (0..buffer.area.width)
@@ -453,13 +429,10 @@ fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
         );
     }));
     #[cfg(unix)]
-    assert!(text.contains("100% left  4h59m"), "{text}");
+    assert!(text.contains("100% left  4h59m"));
     #[cfg(unix)]
-    assert!(text.contains("100% left  6d23h"), "{text}");
-    assert!(
-        text.contains("  5h        ██████████ 100.0% left  04"),
-        "{text}"
-    );
+    assert!(text.contains("100% left  6d23h"));
+    assert!(text.contains("  5h        ██████████ 100.0% left  04"));
 
     let wide = crate::tui::tests::buffer_text(&crate::tui::tests::draw(180, 5, |frame| {
         crate::tui::summary::render(
@@ -471,10 +444,7 @@ fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
             jiff::tz::TimeZone::UTC,
         );
     }));
-    assert!(
-        wide.contains("  5h        ██████████ 100.0% left  04:59:00 (in 4h59m)"),
-        "{wide}"
-    );
+    assert!(wide.contains("  5h        ██████████ 100.0% left  04:59:00 (in 4h59m)"));
 }
 
 #[test]

@@ -108,7 +108,7 @@ pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, at
         ("?", "toggle help"),
         ("b", "toggle setup"),
         ("1 / 2", "Overview / Usage"),
-        ("n", "next profile for the next launch"),
+        ("n", "switch profile for the next launch"),
         ("r", "reload local accounts"),
         ("%", "show % used or % left"),
         ("a l d s", "add / sign in / remove / switch"),

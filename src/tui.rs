@@ -586,6 +586,7 @@ fn render_at(
         chrome::render_chrome_footer(frame, root[5], app, &mut targets);
         app.accounts.render_confirmation(frame, area);
         app.accounts.render_action(frame, area);
+        app.accounts.render_picker(frame, area);
         if app.show_setup {
             render_setup_overlay(frame, area, &app.setup_text);
         }
@@ -651,7 +652,7 @@ fn render_at(
     );
     let events = render_events(frame, root[4], &terminal_state.recent);
     chrome::render_chrome_footer(frame, root[5], app, &mut targets);
-
+    app.accounts.render_picker(frame, area);
     if app.show_setup {
         render_setup_overlay(frame, area, &app.setup_text);
     }
