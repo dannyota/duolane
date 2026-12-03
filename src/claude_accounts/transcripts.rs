@@ -28,14 +28,19 @@ fn link_matches(dir: &File, key: &str, target: &Path) -> Result<bool> {
 fn source_dirs(default_dir: &Path, key: &str) -> Result<[Option<File>; 3]> {
     let default = store::checked_dir(default_dir, false)?;
     let projects = match &default {
-        Some(dir) => store::checked_child(dir, "projects", false)?,
+        Some(dir) => store::checked_child(dir, "projects", false).with_context(|| {
+            format!(
+                "projects folder {:?} cannot be used: it must be a real directory, owned by you and not writable by others",
+                default_dir.join("projects")
+            )
+        })?,
         None => None,
     };
     let source = match &projects {
         Some(dir) => store::checked_child(dir, key, false).with_context(|| {
             format!(
-                "{} must be a real directory, not a symlink or file",
-                default_dir.join("projects").join(key).display()
+                "project folder {:?} cannot be used: it must be a real directory, owned by you and not writable by others",
+                default_dir.join("projects").join(key)
             )
         })?,
         None => None,
@@ -101,7 +106,12 @@ pub(super) fn link_project(
     };
     if linked {
         ensure!(record.is_some(), "project link has no approval");
-        source[2].as_ref().context("project source missing")?;
+        source[2].as_ref().with_context(|| {
+            format!(
+                "project source {:?} missing",
+                default_dir.join("projects").join(&key)
+            )
+        })?;
         recheck_source(default_dir, &key, &source)?;
         let projects = store::checked_child(profile_dir, "projects", false)?
             .context("profile projects missing")?;
@@ -123,7 +133,12 @@ pub(super) fn link_project(
     let source_projects =
         store::checked_child(&default, "projects", true)?.context("projects directory missing")?;
     let original_source =
-        store::checked_child(&source_projects, &key, true)?.context("project source missing")?;
+        store::checked_child(&source_projects, &key, true)?.with_context(|| {
+            format!(
+                "project source {:?} missing",
+                default_dir.join("projects").join(&key)
+            )
+        })?;
     let projects =
         store::checked_child(profile_dir, "projects", true)?.context("profile projects missing")?;
     let records = store::checked_child(profile_dir, ".duolane-projects", true)?
@@ -143,7 +158,12 @@ pub(super) fn link_project(
     let current_source_projects = store::checked_child(&current_default, "projects", false)?
         .context("projects directory missing")?;
     let current_source = store::checked_child(&current_source_projects, &key, false)?
-        .context("project source missing")?;
+        .with_context(|| {
+            format!(
+                "project source {:?} missing",
+                default_dir.join("projects").join(&key)
+            )
+        })?;
     for (original, current) in [
         (&default, &current_default),
         (&source_projects, &current_source_projects),
@@ -363,10 +383,11 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "{} must be a real directory, not a symlink or file",
-                source.display()
+                "project folder {:?} cannot be used: it must be a real directory, owned by you and not writable by others",
+                source
             )
         );
+        assert!(error.source().is_some());
         assert!(!profile.join("projects").exists());
     }
 }
