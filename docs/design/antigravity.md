@@ -153,7 +153,9 @@ an agent knows which project's Antigravity sessions it is using.
   process whose start outlives its request keeps its slot, its session busy, and
   its project in use until it is reaped. Give each task a unique ID. `send`
   returns the task ID immediately. `status` reads a bounded event stream using a
-  cursor, and `send --wait` displays those events as they arrive. A status
+  cursor; a cursor past the task's `next_cursor` fails as
+  `invalid cursor; use next_cursor from the last status` instead of a generic
+  error, and `send --wait` displays those events as they arrive. A status
   request may wait up to 60 seconds for a new event or the end of the task,
   without holding a process slot. Waiting never takes capacity that a cancel
   needs: an MCP adapter runs at most 8 waiting requests and answers any further
@@ -234,6 +236,18 @@ through a permission request. It is not a sandbox: an action that the owner's
 Antigravity permission settings allow without asking still runs. A live check
 before the release that ships it confirms that reads and searches work in a
 review turn and that a file change is refused.
+
+Antigravity 1.5.22 ends the turn with `end_turn` and no reply as soon as one
+permission request is rejected, even when the prompt asked it to go on. A review
+turn therefore starts its prompt with a fixed notice that commands and file
+changes will be rejected and that only reads and searches are available. When
+the turn still ends with `end_turn`, no agent text since the last rejection, and
+at least one `review_turn` rejection, the bridge sends a fixed follow-up prompt
+in the same session saying the request was rejected because this is a review
+turn and asking it to continue with reads and searches only. It does this at
+most twice per task, within the task's deadline; the follow-ups are recorded as
+task events of kind `review_continue`, and `result` is the agent text of the
+whole task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,

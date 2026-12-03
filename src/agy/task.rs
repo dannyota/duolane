@@ -13,6 +13,7 @@ use tokio::{
 use uuid::Uuid;
 
 const EVENT_LIMIT: usize = 256 * 1024;
+pub(super) const INVALID_CURSOR: &str = "invalid cursor; use next_cursor from the last status";
 
 #[cfg(test)]
 thread_local! { static BEFORE_PERMISSION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None); }
@@ -174,6 +175,7 @@ impl Task {
                 "agent_message_chunk" => &["text"][..],
                 "tool_call" | "tool_call_update" => &["title", "status", "tool_call_id"][..],
                 "permission_resolved" => &["outcome", "reason"][..],
+                "review_continue" => &[][..],
                 _ => &[][..],
             } {
                 if let Some(Value::String(value)) = fields.get(*key)
@@ -335,7 +337,7 @@ impl Task {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cursor = cursor.unwrap_or(0);
         if cursor > state.next_cursor {
-            bail!("invalid cursor");
+            bail!("{INVALID_CURSOR}");
         }
         let events: Vec<_> = state
             .events

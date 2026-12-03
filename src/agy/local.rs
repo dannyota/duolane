@@ -244,6 +244,8 @@ fn safe_error(error: &str) -> &'static str {
     let message = error.to_ascii_lowercase();
     if error == super::session::DELETED_SESSION {
         super::session::DELETED_SESSION
+    } else if error == super::task::INVALID_CURSOR {
+        super::task::INVALID_CURSOR
     } else if matches!(
         error,
         "workspace mismatch"
@@ -478,6 +480,7 @@ pub(super) async fn request(workspace: &Workspace, request: Request) -> Result<V
             Some("bridge is busy") => "bridge is busy",
             Some("session is busy") => "session is busy",
             Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION,
+            Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR,
             Some("session not found in this workspace") => "session not found in this workspace",
             Some("Antigravity is signed out; sign in with agy acp --login") => {
                 "Antigravity is signed out; sign in with agy acp --login"
