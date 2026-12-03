@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.17.0
+
+### Added
+
+- `duolane agy wait TASK_ID` waits until a task ends and prints its final status
+  once, so a caller can run it in the background. It exits 0 when the task
+  completed, 1 when it ended otherwise, 2 on an error, and 124 when
+  `--timeout-secs` passes.
+- `agy_send_message`, `agy_send_review`, and `duolane agy send --effort` take a
+  reasoning effort from the session's `effort_options`.
+- A review turn may read files in the repository's other linked Git worktrees.
+  Every other read outside the workspace, every command, and every file change
+  is still rejected.
+- The Usage view shows the Antigravity plan below ChatGPT. A click on a usage
+  pane refreshes only that source, at most once every 30 seconds.
+- `duolane accounts login default` signs the `default` login in again, and `L`
+  works on the `default` row. Contributed by @nnatuan03.
+
+### Changed
+
+- A review turn tells Antigravity what it may do, and when a rejected request
+  ends the turn without an answer, it asks Antigravity to continue, at most
+  twice.
+- When a client and the running `duolane agy serve` do not understand each
+  other, the error says which one to restart.
+- A Claude profile at 80 percent of a limit is marked as near it. Contributed by
+  @nnatuan03.
+
+### Fixed
+
+- A status read with a cursor past the end now says to use `next_cursor`.
+- A launch that refuses a symlinked project folder names the folder. Contributed
+  by @nnatuan03.
+- `pin-project-lite` is updated to 0.2.19, because 0.2.17 was yanked.
+
 ## 0.16.0
 
 ### Changed
