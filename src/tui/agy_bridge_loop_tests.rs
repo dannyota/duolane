@@ -211,6 +211,9 @@ enum Step {
     Capture,
     Key(KeyEvent),
     SavedCode { stale: bool },
+    PartialCode,
+    FinishCode,
+    Mouse(crossterm::event::MouseEvent),
     Wrong,
     ResizeEvent,
     Size(u16, u16),
@@ -303,6 +306,24 @@ impl Events for Source {
                 self.push_code(stale);
                 return Ok(self.queued.pop_front());
             }
+            Step::PartialCode | Step::FinishCode => {
+                let code = self.state.0.captures.borrow().first().unwrap().0.clone();
+                let partial = matches!(step, Step::PartialCode);
+                for ch in code
+                    .chars()
+                    .skip(if partial { 0 } else { 2 })
+                    .take(if partial { 2 } else { 4 })
+                {
+                    self.queued
+                        .push_back((key(KeyCode::Char(ch)), self.state.at(self.ms)));
+                }
+                if !partial {
+                    self.queued
+                        .push_back((key(KeyCode::Enter), self.state.at(self.ms)));
+                }
+                return Ok(self.queued.pop_front());
+            }
+            Step::Mouse(mouse) => Some(Event::Mouse(mouse)),
             Step::ErrorOnEnter => {
                 self.error_on_enter = true;
                 self.push_code(false);
@@ -391,6 +412,9 @@ fn run(state: &Shared, steps: Vec<Step>) -> Vec<(uuid::Uuid, bool, Option<u64>)>
 
 #[path = "agy_bridge_session_tests.rs"]
 mod session_tests;
+
+#[path = "agy_bridge_mouse_tests.rs"]
+mod mouse_tests;
 
 #[test]
 fn shown_code_allows_once_and_stale_code_does_not() {

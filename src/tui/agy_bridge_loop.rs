@@ -74,6 +74,68 @@ impl<B: ratatui::backend::Backend, F: std::os::fd::AsFd> TerminalSize<B> for Rea
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn handle_mouse<B: ratatui::backend::Backend, H: ScreenBridge>(
+    hub: &H,
+    terminal: &mut Terminal<B>,
+    size: &mut impl TerminalSize<B>,
+    dashboard: &mut dashboard::Dashboard,
+    confirming: &QuitPrompt,
+    mouse_state: &mut mouse::MouseState,
+    event: crossterm::event::MouseEvent,
+    read_at: std::time::Instant,
+) -> dashboard::Action {
+    if matches!(
+        event.kind,
+        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+    ) {
+        mouse_state.end_drag();
+        return dashboard::Action::None;
+    }
+    let latest = hub.screen(None);
+    if hub.review() && latest.pending.is_some() {
+        mouse_state.cancel();
+        return dashboard::Action::None;
+    }
+    let Ok(current_size) = size.size(terminal) else {
+        mouse_state.end_drag();
+        return dashboard::Action::None;
+    };
+    let current_layer = mouse::active_layer(
+        current_size,
+        false,
+        confirming.is_open() || dashboard.has_prompt(),
+        dashboard.help,
+        dashboard.details_id(),
+    );
+    if !mouse_state.can_act(current_layer, current_size, read_at) {
+        if !current_layer.interactive() || mouse_state.targets.layer != current_layer {
+            mouse_state.cancel();
+        } else {
+            mouse_state.end_drag();
+        }
+        return dashboard::Action::None;
+    }
+    let action = mouse_state.dispatch(event, dashboard, &latest);
+    if !matches!(
+        event.kind,
+        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
+    ) && !mouse_state.dragging()
+    {
+        let next_layer = mouse::active_layer(
+            current_size,
+            false,
+            confirming.is_open() || dashboard.has_prompt(),
+            dashboard.help,
+            dashboard.details_id(),
+        );
+        if next_layer != current_layer || !dashboard.drawer_enabled(current_size) {
+            mouse_state.cancel();
+        }
+    }
+    action
+}
+
 pub(super) fn run_loop<B: ratatui::backend::Backend, H: ScreenBridge>(
     hub: &H,
     stop: &AtomicBool,
@@ -90,6 +152,7 @@ where
     let mut shown = None;
     let mut dashboard_prompt_shown = None;
     let mut approval = ApprovalState::default();
+    let mut mouse_state = mouse::MouseState::default();
     loop {
         if stop.load(Ordering::Acquire) {
             return Ok(());
@@ -122,6 +185,7 @@ where
         );
         let mut review = None;
         let mut drawn_size = (0, 0);
+        let mut frame_targets = mouse::MouseTargets::default();
         terminal.draw(|frame| {
             let area = frame.area();
             drawn_size = (area.width, area.height);
@@ -139,7 +203,8 @@ where
             } else {
                 "q / Ctrl+C: quit".to_owned()
             };
-            dashboard::render(frame, &screen, &mut dashboard, hub.review());
+            let targets =
+                dashboard::render_with_targets(frame, &screen, &mut dashboard, hub.review());
             if confirming.is_open() && area.height > 0 {
                 frame.render_widget(
                     Paragraph::new(hint),
@@ -200,8 +265,21 @@ where
                     review = agy::render_dialog(frame, dialog, data);
                 }
             }
+            let drawn_layer = mouse::active_layer(
+                drawn_size,
+                pending.is_some(),
+                confirming.is_open() || dashboard.has_prompt(),
+                dashboard.help,
+                dashboard.details_id(),
+            );
+            frame_targets = if drawn_layer == targets.layer && drawn_layer.interactive() {
+                targets
+            } else {
+                mouse::MouseTargets::empty(drawn_layer, drawn_size)
+            };
         })?;
         let flushed = clock.now();
+        mouse_state.mark_frame(frame_targets, flushed);
         match dashboard.visible_prompt_size() {
             Some(size) if !dashboard_prompt_shown.is_some_and(|(previous, _)| previous == size) => {
                 dashboard_prompt_shown = Some((size, flushed))
@@ -274,7 +352,24 @@ where
                 continue;
             }
         }
-        if let Some((input, read_at)) = source.recv_timeout(Duration::from_millis(250))? {
+        let deadline = flushed + Duration::from_millis(250);
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(clock.now());
+            let Some((input, read_at)) = source.recv_timeout(remaining)? else {
+                break;
+            };
+            if let Event::Mouse(event) = input
+                && event.kind == crossterm::event::MouseEventKind::Moved
+            {
+                mouse_state.end_drag();
+                if clock.now() < deadline {
+                    continue;
+                }
+                break;
+            }
             match input::disposition(
                 &input,
                 read_at,
@@ -282,17 +377,38 @@ where
                 pending.as_ref().map(|p| p.id),
                 false,
             ) {
-                input::Disposition::Ignore => continue,
+                input::Disposition::Ignore => {
+                    if matches!(input, Event::Mouse(_)) {
+                        mouse_state.end_drag();
+                    }
+                    break;
+                }
                 input::Disposition::Reject(id) => {
                     hub.decide(id, false, None);
-                    continue;
+                    break;
                 }
                 input::Disposition::Process => {}
             }
             approval.event(&input);
             if matches!(input, Event::Resize(_, _)) && pending.is_some() {
                 terminal.clear()?;
-                continue;
+                break;
+            }
+            if let Event::Mouse(event) = input {
+                if handle_mouse(
+                    hub,
+                    terminal,
+                    size,
+                    &mut dashboard,
+                    &confirming,
+                    &mut mouse_state,
+                    event,
+                    read_at,
+                ) == dashboard::Action::Quit
+                {
+                    return Ok(());
+                }
+                break;
             }
             if let Event::Key(key) = input
                 && key.kind != KeyEventKind::Release
@@ -301,7 +417,7 @@ where
                 if latest_queue.pending_generation != screen.pending_generation {
                     approval.reset();
                     dashboard.dismiss_prompt();
-                    continue;
+                    break;
                 }
                 let current = if hub.review() {
                     latest_queue.pending.as_ref().map(|request| request.id)
@@ -312,7 +428,7 @@ where
                     confirming.reconcile(current);
                     dashboard.dismiss_prompt();
                     approval.reset();
-                    continue;
+                    break;
                 }
                 let ctrl_c =
                     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
@@ -323,7 +439,7 @@ where
                         if !confirming.is_open() {
                             confirming.open(current);
                             confirming.bind_running(running);
-                            continue;
+                            break;
                         }
                     }
                     if confirming.valid(current) || dashboard.confirm_tiny_stop(&latest_queue) {
@@ -334,7 +450,7 @@ where
                     let latest = hub.screen(None);
                     if hub.review() && latest.pending.is_some() {
                         dashboard.dismiss_prompt();
-                        continue;
+                        break;
                     }
                     let prompt_size = size.size(terminal);
                     dashboard.validate_prompt_size(
@@ -351,7 +467,7 @@ where
                             Some(size) == prompt_size.as_ref().ok().copied() && read_at >= at
                         })
                     {
-                        continue;
+                        break;
                     }
                     match dashboard.key(key, &latest, false) {
                         dashboard::Action::Quit => return Ok(()),
@@ -362,13 +478,13 @@ where
                         }
                         dashboard::Action::None => {}
                     }
-                    continue;
+                    break;
                 }
                 if confirming.is_open() {
                     let latest = hub.screen(None);
                     confirming.reconcile_running(&dashboard::running_ids(&latest));
                     if !confirming.is_open() {
-                        continue;
+                        break;
                     }
                 }
                 if confirming.is_open()
@@ -376,7 +492,7 @@ where
                     && key.modifiers == KeyModifiers::NONE
                     && !confirming.can_confirm(size.size(terminal).ok(), read_at)
                 {
-                    continue;
+                    break;
                 }
                 let action = key_action(
                     key,
@@ -403,7 +519,7 @@ where
                                 && size.confirmation_size(terminal).ok() != approval.size
                             {
                                 approval.reset();
-                                continue;
+                                break;
                             }
                             let approve = approval.key(key, read_at);
                             if approve {
@@ -414,6 +530,7 @@ where
                     KeyAction::None => {}
                 }
             }
+            break;
         }
     }
 }
