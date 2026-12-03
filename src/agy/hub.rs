@@ -632,19 +632,22 @@ impl Hub {
                     bail!("invalid restored session");
                 }
                 self.record_title(&session);
-                task.sync_session(&session);
-                if let Some(model) = turn.model {
-                    conn.set_model(&mut session, &model).await?;
-                    task.sync_session(&session);
+                if let Some(model) = turn.model.as_deref() {
+                    conn.set_model(&mut session, model).await?;
                 }
-                if let Some(effort) = turn.effort {
-                    conn.set_effort(&mut session, &effort).await?;
-                    task.sync_session(&session);
+                if let Some(effort) = turn.effort.as_deref() {
+                    conn.set_effort(&mut session, effort).await?;
                 }
                 if turn.review_turn {
-                    conn.set_review_mode(&session).await?;
+                    conn.set_review_mode(&mut session).await?;
                 }
-                self.check_workspace().await
+                super::session::verify_turn(
+                    &session,
+                    turn.model.as_deref(),
+                    turn.effort.as_deref(),
+                )?;
+                self.check_workspace().await?;
+                Ok::<_, anyhow::Error>(session)
             };
             let setup_result = tokio::select! {
                 result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("session setup timed out")) },
@@ -653,8 +656,9 @@ impl Hub {
             let result = match setup_result {
                 Err(_) if task.cancel.borrow().is_some() => Ok(("cancelled", None)),
                 Err(error) => Err(error),
-                Ok(()) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
-                Ok(()) => {
+                Ok(_) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
+                Ok(session) => {
+                    task.sync_session(&session);
                     match turn::run(&mut conn.client, &task, &task.session_id, &turn.message, turn.timeout, self.inner.review, turn.review_turn).await {
                         Ok(outcome) => {
                             if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }

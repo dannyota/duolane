@@ -15,6 +15,10 @@ use uuid::Uuid;
 const EVENT_LIMIT: usize = 256 * 1024;
 pub(super) const INVALID_CURSOR: &str = "invalid cursor; use next_cursor from the last status";
 
+fn valid_reported(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
 #[cfg(test)]
 thread_local! { static BEFORE_PERMISSION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None); }
 
@@ -131,11 +135,12 @@ impl Task {
     pub(super) fn safe_error(error: &anyhow::Error) -> String {
         let detail = error.to_string();
         match detail.as_str() {
+            "model not advertised"
+            | "model configuration unavailable"
+            | "model confirmation failed" => "requested model is unavailable".to_owned(),
             "session not found"
             | super::session::DELETED_SESSION
             | "session setup timed out"
-            | "model not advertised"
-            | "model configuration unavailable"
             | "effort not offered"
             | "effort confirmation failed"
             | "session list unsupported"
@@ -361,6 +366,16 @@ impl Task {
             value["result"] = json!(state.result);
             value["result_truncated"] = json!(state.result_truncated);
         }
+        if let Some(model) = state.model.as_deref().filter(|value| valid_reported(value)) {
+            value["model"] = json!(model);
+        }
+        if let Some(effort) = state
+            .effort
+            .as_deref()
+            .filter(|value| valid_reported(value))
+        {
+            value["effort"] = json!(effort);
+        }
         if let Some(reason) = &state.stop_reason {
             value["stop_reason"] = json!(reason);
         }
@@ -422,5 +437,43 @@ mod tests {
         let finished = long.status("task", None).unwrap();
         assert_eq!(finished["result"].as_str().unwrap().len(), 65535);
         assert_eq!(finished["result_truncated"], true);
+    }
+
+    #[test]
+    fn status_reports_validated_model_and_effort_and_maps_model_errors() {
+        for detail in [
+            "model not advertised",
+            "model configuration unavailable",
+            "model confirmation failed",
+        ] {
+            assert_eq!(
+                Task::safe_error(&anyhow::anyhow!(detail)),
+                "requested model is unavailable"
+            );
+        }
+        let task = Task::new("session".into(), false);
+        let initial = task.status("task", None).unwrap();
+        assert!(initial.get("model").is_none());
+        assert!(initial.get("effort").is_none());
+
+        for bad in ["".to_owned(), "bad\nvalue".to_owned(), "a".repeat(257)] {
+            {
+                let mut state = task.state.lock().unwrap();
+                state.model = Some(bad.clone());
+                state.effort = Some(bad);
+            }
+            let status = task.status("task", None).unwrap();
+            assert!(status.get("model").is_none());
+            assert!(status.get("effort").is_none());
+        }
+
+        {
+            let mut state = task.state.lock().unwrap();
+            state.model = Some("gemini-4-carbon".into());
+            state.effort = Some("high".into());
+        }
+        let status = task.status("task", None).unwrap();
+        assert_eq!(status["model"], "gemini-4-carbon");
+        assert_eq!(status["effort"], "high");
     }
 }

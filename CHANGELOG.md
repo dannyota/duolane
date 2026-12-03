@@ -21,6 +21,9 @@
   requests to finish when it stops.
 - An Antigravity status, wait, or cancel request for an unknown task now reports
   `task not found in this workspace` instead of `agy request failed`.
+- Antigravity turns now fail before sending the prompt as
+  `requested model is unavailable` if Antigravity does not confirm the selected
+  model, and task status reports the session's `model` and `effort` when known.
 
 ## 0.17.0
 

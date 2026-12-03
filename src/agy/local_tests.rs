@@ -71,6 +71,10 @@ fn stopping_errors_are_distinct_from_missing_sessions() {
         "invalid cursor; use next_cursor from the last status"
     );
     assert_eq!(safe_error("invalid cursor"), "agy request failed");
+    assert_eq!(
+        safe_error("model confirmation failed"),
+        "requested model is unavailable"
+    );
 }
 
 #[test]

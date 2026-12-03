@@ -54,7 +54,7 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
         let replies = vec![
             json!({"result":{"task_id":"t1","session_id":"s1","status":"running","events":[{"text":"a"}],"next_cursor":7,"truncated":false}}),
             json!({"result":{"task_id":"t1","session_id":"s1","status":"running","events":[],"next_cursor":3,"truncated":false}}),
-            json!({"result":{"task_id":"t1","session_id":"s1","status":"completed","events":[{"text":"b"}],"next_cursor":9,"truncated":true,"stop_reason":"end_turn","result":"done\u{85}ok","result_truncated":false}}),
+            json!({"result":{"task_id":"t1","session_id":"s1","status":"completed","events":[{"text":"b"}],"next_cursor":9,"truncated":true,"model":"model-two","effort":"medium","stop_reason":"end_turn","result":"done\u{85}ok","result_truncated":false}}),
         ];
         for reply in replies {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -92,6 +92,8 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
     assert!(raw.chars().all(|c| c == '\n' || !c.is_control()));
     let parsed: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["status"], "completed");
+    assert_eq!(parsed["model"], "model-two");
+    assert_eq!(parsed["effort"], "medium");
     assert_eq!(parsed["stop_reason"], "end_turn");
     assert_eq!(parsed["result"], "done\u{85}ok");
     assert_eq!(parsed["result_truncated"], false);

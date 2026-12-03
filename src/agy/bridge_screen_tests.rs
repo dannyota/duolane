@@ -190,6 +190,7 @@ for line in sys.stdin:
     assert!(pending.deadline <= Instant::now() + Duration::from_secs(60));
     let task = screen.tasks.iter().find(|task| task.id == ids[0]).unwrap();
     assert_eq!(task.title.as_deref(), Some("Title\n\u{85}a"));
+    assert_eq!(task.model.as_deref(), Some("original"));
     let events = screen.selected_events.unwrap().events;
     let chunks: Vec<_> = events
         .iter()
@@ -230,7 +231,7 @@ for line in sys.stdin:
                 .iter()
                 .find(|row| row.id == failed && row.status == "failed")
             {
-                assert_eq!(row.model.as_deref(), Some("original"));
+                assert_eq!(row.model, None);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -262,7 +263,7 @@ for line in sys.stdin:
                 .iter()
                 .find(|row| row.id == review_id && row.status == "failed")
             {
-                assert_eq!(row.model.as_deref(), Some("new"));
+                assert_eq!(row.model, None);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

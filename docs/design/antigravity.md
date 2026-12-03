@@ -133,8 +133,12 @@ an agent knows which project's Antigravity sessions it is using.
   instructions point to `model_options` from `agy_create_session` for a new
   session and `agy_get_session`, which resumes a saved session of the project
   and returns its current model and options. An explicit model selection applies
-  to that turn. Without one, use the model Antigravity selects when opening the
-  session.
+  to that turn and is confirmed from the returned `currentValue` of the model
+  option; a response that does not confirm it fails the turn before the prompt
+  as `requested model is unavailable`. Without one, use the model Antigravity
+  selects when opening the session. A task's `status` reports the `model` and
+  `effort` its session held when the prompt was sent, when Antigravity reported
+  them.
 - Effort is the ACP session's `thought_level` select option. Sessions report
   `effort` and `effort_options` beside the model. The offered levels depend on
   the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
