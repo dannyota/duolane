@@ -33,10 +33,12 @@ reason `review_turn`, as before.
    call is known, none of its updates was lost or too large, it does not ask to
    bypass the terminal sandbox, and its options contain exactly one `allow_once`
    and one `reject_once`.
-2. The tool call has no conflict. The bridge keeps, per tool call ID, every
-   value it has seen for `kind`, `rawInput`, `args`, and `locations`, across all
-   updates and permission requests, including requests it rejected. A field
-   given two different values is a conflict for the rest of the turn.
+2. The tool call has no conflict. In its cache entry for each tool call ID,
+   within the cache's existing bounds, the bridge keeps the first value it saw
+   for `kind`, `rawInput`, `args`, and `locations`, across all updates and
+   permission requests, including requests it rejected. A later different value
+   is a conflict for the rest of the turn, and an ID that was evicted or lost
+   counts as lost under check 1.
 3. `kind` is `read`. An update that omits `kind` is fine; one that gives another
    kind is a conflict.
 4. `rawInput` is a JSON object, at most 8 levels deep with at most 256 values,
@@ -65,38 +67,49 @@ reason `review_turn`, as before.
 
 The roots are loaded on the first request that passes checks 1 to 4 and the raw
 path check in a review task, and reused for the follow-up prompts of that task.
-Loading is one blocking job with 2 seconds, capped by the turn deadline and
-dropped on cancel; until it ends the request waits, and a load that does not end
-in time leaves the task with no roots. Every file it reads must be a regular
-file of at most 4 KiB.
+Loading is one blocking job per task, counted in the shared resolver's 1024
+jobs, with 2 seconds, capped by the turn deadline and dropped on cancel; until
+it ends the request waits, and a load that does not end in time leaves the task
+with no roots.
+
+A link file is opened with `O_NOFOLLOW` and `O_NONBLOCK`, must be a regular file
+of at most 4 KiB by `fstat`, and its value is its content with one trailing `\n`
+or `\r\n` removed. A relative path in it is resolved against the folder named
+below. A folder that must be real is checked with `lstat` and must be a
+directory, not a symbolic link.
 
 1. `HOME` must be set, absolute, and resolvable; without it there are no roots.
 2. The workspace `W`, resolved, must hold `.git` itself, so a workspace inside a
    repository's subfolder, or inside a dotfiles repository at `$HOME`, has no
    roots. `W/.git` must not be a symbolic link.
-3. The common directory `C`: when `W/.git` is a directory, `C` is it. When it is
-   a file of the form `gitdir: <path>`, that path resolved is the worktree's Git
-   directory `G`, and `C` is `G/commondir` read and resolved against `G`; `G`
-   must then be `C/worktrees/<name>`, and `G/gitdir` must resolve to `W/.git`.
-4. Candidates are the folder that holds `C` when `C` is named `.git`, and the
-   folder that holds the resolved path in each `C/worktrees/<name>/gitdir`, at
-   most 64 names in sorted order.
-5. A candidate `R` is kept only when `R/.git` is not a symbolic link and points
-   back: as a directory it resolves to `C`; as a file its `gitdir:` path
-   resolves to `C/worktrees/<name>`, whose `gitdir` resolves to `R/.git`. An
-   entry whose folder was removed fails to resolve and is skipped, as are bare
-   repositories, which have no worktree folder.
+3. The common directory `C`, resolved: when `W/.git` is a directory, `C` is it.
+   When it is a link file of the form `gitdir: <path>`, the path, resolved
+   against `W`, is the worktree's Git directory `G`; `C` is the link file
+   `G/commondir` resolved against `G`, `G` must be `C/worktrees/<name>`, and the
+   link file `G/gitdir`, resolved against `G`, must resolve to `W/.git`.
+4. `C/worktrees` must be real. Each entry `E = C/worktrees/<name>` is taken in
+   sorted order, at most 64, where `<name>` is one normal path component and `E`
+   is real.
+5. For an entry `E`, the link file `E/commondir`, resolved against `E`, must
+   resolve to `C`, and the link file `E/gitdir`, resolved against `E`, names
+   `R/.git`. `R/.git` must be a link file, not a symbolic link, whose `gitdir:`
+   path, resolved against `R`, resolves to `E`. Then `R` is a root. An entry
+   whose folder was removed fails to resolve and is skipped.
 6. A root that is `/`, that is `$HOME`, or that contains `$HOME` is skipped.
 
-Worktrees that Git links some other way, such as through `core.worktree`, are
-not found and their reads are rejected.
+Only linked worktrees become roots. The main worktree is not one, because a
+repository stored as a bare `.git` folder looks the same as a main worktree
+without reading Git configuration; a review run from a linked worktree therefore
+cannot read the main one. Worktrees that Git links some other way, such as
+through `core.worktree`, are not found either, and their reads are rejected.
 
 ## Prompts
 
 The review notice and the follow-up prompt in the
-[Antigravity design](antigravity.md) say that reads of the workspace and of this
-repository's other worktrees are allowed, and that every other read, every
-command, and every file change is rejected.
+[Antigravity design](antigravity.md) say that reads and searches under the
+workspace and file reads under the repository's other worktrees are allowed, and
+that every other read or search, every command, and every file change is
+rejected.
 
 ## What the screen and status show
 
@@ -123,7 +136,9 @@ linked workspace, and a rejection for: another kind, a kind changed by an
 update, a `rawInput` or `locations` change after a rejected request, a URL or
 query string, `..`, `.`, or `//`, a symbolic link out of the root, a `/` or
 `$HOME` root, a workspace that is a subfolder or has no `.git`, a removed
-worktree, a `gitdir` entry pointing to another repository, a bare repository,
-more than 64 entries, a link file over 4 KiB, a slow load, cancel, and deadline.
-A non-review turn is unchanged. A live check before the release confirms the
-shape of a real Antigravity 1.5.22 read request outside the workspace.
+worktree, a `gitdir` entry pointing to another repository, a symbolic link at
+`C/worktrees` or an entry, a main worktree, more than 64 entries, a link file
+over 4 KiB or not a regular file, a slow load, cancel, and deadline. Relative
+link files from `git worktree add --relative-paths` are allowed. A non-review
+turn is unchanged. A live check before the release confirms the shape of a real
+Antigravity 1.5.22 read request outside the workspace.
