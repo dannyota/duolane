@@ -11,6 +11,17 @@ every value has a labeled column and nothing needs a key to appear.
 - The columns are the saved and suggested marks, `PROFILE`, `ACCOUNT`, `PLAN`,
   `5H`, `WEEK`, `LOGIN`, `STATUS`, `SEEN`, and a note for a shared account. A
   window is a bar of 6 cells, the percent used, and the time until its reset.
+- `%` switches every usage number in the monitor between percent used and
+  percent left: the profile table, whose window headers then read `5H LEFT` and
+  `WEEK LEFT`, the ChatGPT pane, and the Overview lane cells. Bars fill with the
+  shown value, and their colour still follows the percent used. The choice is
+  saved as `used` or `left` in the owner-only file `monitor-usage-display` in
+  the state directory and read when the monitor starts; when it cannot be saved,
+  the message line says so and the choice lasts until the monitor stops. Percent
+  used is the default.
+- A profile the monitor has never read shows a dim `not checked` in its `5H`
+  cell, which is distinct from `stale`, from `unknown` after a failed refresh,
+  and from `-` for a window the provider did not report.
 - `●` marks the profile saved for the next launch and `★` the suggested one. The
   top border names both marks and the saved profile.
 - When the pane is too narrow, columns give way in this order: the note, the

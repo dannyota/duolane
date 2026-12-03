@@ -1,4 +1,6 @@
 use super::*;
+
+pub(super) mod display;
 use ratatui::text::{Line, Span};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,14 +15,19 @@ pub(super) fn bar(value: Option<f64>, lane: Color, decimals: bool) -> Vec<Span<'
     } else {
         lane
     };
-    let filled = (value / 10.0).round() as usize;
+    let (shown, word) = if display::left() {
+        (100.0 - value, " left")
+    } else {
+        (value, "")
+    };
+    let filled = (shown / 10.0).round() as usize;
     vec![
         Span::styled("█".repeat(filled), Style::default().fg(color)),
         Span::styled("░".repeat(10 - filled), Style::default().fg(DIM)),
         Span::raw(if decimals {
-            format!(" {value:.1}%")
+            format!(" {shown:.1}%{word}")
         } else {
-            format!(" {value:.0}%")
+            format!(" {shown:.0}%{word}")
         }),
     ]
 }
