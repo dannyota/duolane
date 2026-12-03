@@ -118,6 +118,68 @@ impl Accounts {
 }
 
 impl Accounts {
+    pub(in crate::tui) fn load_display(&mut self) {
+        self.display = crate::tui::usage_limits::display::UsageDisplay::load();
+    }
+
+    pub(in crate::tui) fn display(&self) -> crate::tui::usage_limits::display::UsageDisplay {
+        self.display
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui) fn set_display(
+        &mut self,
+        display: crate::tui::usage_limits::display::UsageDisplay,
+    ) {
+        self.display = display;
+    }
+
+    pub(in crate::tui) fn toggle_display(&mut self) {
+        self.display = self.display.toggle();
+        let saved = self.save_display();
+        self.display_notice = if saved {
+            None
+        } else {
+            Some(format!(
+                "Usage shows % {} until the monitor stops; not saved",
+                self.display.word()
+            ))
+        };
+    }
+
+    fn save_display(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.display_dir
+                .as_deref()
+                .is_some_and(|dir| self.display.save_to(dir))
+        }
+        #[cfg(not(test))]
+        {
+            self.display.save()
+        }
+    }
+
+    pub(super) fn format_total(
+        &self,
+        totals: crate::claude_accounts::profile_state::Totals,
+    ) -> String {
+        let fmt = |value: Option<u64>| {
+            value.map_or_else(
+                || "-".to_owned(),
+                |used| format!("{}%", self.display.shown(used)),
+            )
+        };
+        let word = self.display.word();
+        format!(
+            "all accounts: 5H {} {word}, 7D {} {word} ({} of {} with fresh usage)",
+            fmt(totals.five_hour),
+            fmt(totals.seven_day),
+            totals.seen,
+            totals.count,
+        )
+    }
+
     pub(super) fn chatgpt_view(
         &self,
         snapshot: &crate::monitor::snapshot::MonitorSnapshot,
@@ -252,12 +314,19 @@ impl Accounts {
             self.chat_note_lines(),
             now,
             zone.clone(),
+            self.display,
         );
         let agy_height = {
             #[cfg(unix)]
             {
                 self.agy_view(now).map_or(0, |view| {
-                    crate::tui::agy_usage::needed_height(width, &view, now, zone.clone())
+                    crate::tui::agy_usage::needed_height(
+                        width,
+                        &view,
+                        now,
+                        zone.clone(),
+                        self.display,
+                    )
                 })
             }
             #[cfg(not(unix))]
@@ -288,9 +357,15 @@ impl Accounts {
                 note_lines,
                 now,
                 zone.clone(),
+                self.display,
             );
-            let agy_lines =
-                crate::tui::agy_usage::needed_height(area.width, &view, now, zone.clone());
+            let agy_lines = crate::tui::agy_usage::needed_height(
+                area.width,
+                &view,
+                now,
+                zone.clone(),
+                self.display,
+            );
             let (chat_height, agy_height) =
                 crate::tui::subscription::share_height(area.height, chat_lines, agy_lines);
             let chat_rect = ratatui::layout::Rect::new(area.x, area.y, area.width, chat_height);
@@ -313,6 +388,7 @@ impl Accounts {
             &local_snapshot,
             now,
             zone.clone(),
+            self.display,
             crate::tui::subscription::Notes {
                 live_status: live_status
                     .as_ref()
@@ -334,6 +410,7 @@ impl Accounts {
                 &view,
                 now,
                 zone,
+                self.display,
                 self.focus == self.names.len() + 1,
             );
         } else {

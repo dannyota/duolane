@@ -178,7 +178,8 @@ Antigravity pane.
 The pane, titled `Antigravity plan` (`Stale Antigravity plan` while stale),
 starts with the state line used by the ChatGPT pane, then each group: its name,
 then its `5h` and `weekly` windows in that order, each as percent used,
-`100 × (1 − remaining_fraction)`, with the bar and reset time of the other
+`100 × (1 − remaining_fraction)`, or percent left when
+[`%`](monitor-accounts.md) chose it, with the bar and reset time of the other
 panes. It uses the ChatGPT pane's compact lines when it lacks room. When groups
 do not fit, the last line says how many were left out. A window whose
 `reset_time` is the Unix epoch has no reset: it shows `-` for the reset and

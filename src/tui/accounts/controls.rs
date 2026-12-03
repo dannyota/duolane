@@ -140,6 +140,11 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 }
 
 impl Accounts {
+    fn say(&mut self, tone: Tone, message: String) {
+        self.display_notice = None;
+        self.controls.say(tone, message);
+    }
+
     pub(in crate::tui) fn typing(&self) -> bool {
         self.controls.input.is_some()
     }
@@ -189,7 +194,7 @@ impl Accounts {
         }
         if let Some(label) = self.controls.runner.running() {
             let busy = format!("Busy: {label}");
-            self.controls.say(Tone::Warn, busy);
+            self.say(Tone::Warn, busy);
             return;
         }
         if key == 'a' {
@@ -200,7 +205,6 @@ impl Accounts {
         let Some(name) = self.names.get(self.focus).cloned() else {
             return;
         };
-        self.controls.message.clear();
         let kind = match key {
             'l' => Kind::Login,
             'd' => Kind::Remove,
@@ -218,9 +222,10 @@ impl Accounts {
             _ => None,
         };
         if let Some(refusal) = refusal {
-            self.controls.say(Tone::Warn, refusal);
+            self.say(Tone::Warn, refusal);
             return;
         }
+        self.controls.message.clear();
         let seconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -280,8 +285,7 @@ impl Accounts {
             _ => None,
         };
         if let Some(refusal) = refusal {
-            self.controls
-                .say(Tone::Warn, format!("{refusal}; nothing ran"));
+            self.say(Tone::Warn, format!("{refusal}; nothing ran"));
             self.enter();
             return;
         }
@@ -295,8 +299,7 @@ impl Accounts {
             .runner
             .start(action.label(), move |cancel| capture(args, cancel))
         {
-            self.controls
-                .say(Tone::Bad, format!("{}: could not start", action.label()));
+            self.say(Tone::Bad, format!("{}: could not start", action.label()));
         }
     }
 
@@ -323,7 +326,7 @@ impl Accounts {
 
     pub(in crate::tui) fn finish(&mut self, label: &str, finished: &Finished) {
         self.reload();
-        self.controls.say(
+        self.say(
             if finished.ok { Tone::Good } else { Tone::Bad },
             format!(
                 "{label}: {}{}",
@@ -347,6 +350,10 @@ impl Accounts {
         if let Some(label) = self.controls.runner.running() {
             return Line::from(format!(" … Running: {label}"))
                 .style(Style::default().fg(crate::tui::TEAL));
+        }
+        if let Some(notice) = &self.display_notice {
+            return Line::from(format!(" ! {notice}"))
+                .style(Style::default().fg(crate::tui::YELLOW));
         }
         if !self.controls.message.is_empty() {
             let mark = match self.controls.tone {

@@ -542,6 +542,7 @@ fn wide_full_usage_render_shows_saved_and_selected_notes_with_fresh_live_panes()
 #[test]
 fn short_agy_pane_omits_state_line_to_show_groups() {
     use crate::tui::agy_usage::{AgyPaneView, render};
+    use crate::tui::usage_limits::display::UsageDisplay;
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
 
     let two_view = AgyPaneView::Fresh(sample_groups(now, 2), now);
@@ -552,6 +553,7 @@ fn short_agy_pane_omits_state_line_to_show_groups() {
             &two_view,
             now,
             jiff::tz::TimeZone::UTC,
+            UsageDisplay::Used,
             false,
         );
     });
@@ -568,6 +570,7 @@ fn short_agy_pane_omits_state_line_to_show_groups() {
             &three_view,
             now,
             jiff::tz::TimeZone::UTC,
+            UsageDisplay::Used,
             false,
         );
     });
@@ -584,6 +587,7 @@ fn short_agy_pane_omits_state_line_to_show_groups() {
             &one_view,
             now,
             jiff::tz::TimeZone::UTC,
+            UsageDisplay::Used,
             false,
         );
     });
@@ -598,6 +602,7 @@ fn short_agy_pane_omits_state_line_to_show_groups() {
             &two_view,
             now,
             jiff::tz::TimeZone::UTC,
+            UsageDisplay::Used,
             false,
         );
     });
@@ -632,6 +637,7 @@ fn two_lines_mode_wraps_long_window_lines_without_clipping() {
             &view,
             now,
             jiff::tz::TimeZone::UTC,
+            crate::tui::usage_limits::display::UsageDisplay::Used,
             false,
         );
     });

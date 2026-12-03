@@ -26,6 +26,7 @@ pub(super) fn chatgpt_height(
     note_lines: u16,
     now: std::time::SystemTime,
     zone: jiff::tz::TimeZone,
+    display: super::usage_limits::display::UsageDisplay,
 ) -> u16 {
     let inner_width = width.saturating_sub(2);
     let body = if live_status.is_some() {
@@ -42,12 +43,14 @@ pub(super) fn chatgpt_height(
                 quota.and_then(|q| q.primary.as_ref()),
                 now,
                 zone.clone(),
+                display,
             ),
             super::usage_limits::codex_in_zone(
                 "Secondary",
                 quota.and_then(|q| q.secondary.as_ref()),
                 now,
                 zone,
+                display,
             ),
         ];
         super::usage_limits::wrapped_height(&lines, inner_width).max(1)
@@ -112,6 +115,7 @@ pub(super) fn render(
     snapshot: &crate::monitor::snapshot::MonitorSnapshot,
     now: std::time::SystemTime,
     zone: jiff::tz::TimeZone,
+    display: super::usage_limits::display::UsageDisplay,
     notes: Notes<'_>,
 ) {
     use super::usage_limits::{QuotaLayout, quota_layout};
@@ -177,12 +181,14 @@ pub(super) fn render(
             quota.and_then(|q| q.primary.as_ref()),
             now,
             zone.clone(),
+            display,
         );
         let secondary = super::usage_limits::codex_in_zone(
             "Secondary",
             quota.and_then(|q| q.secondary.as_ref()),
             now,
             zone.clone(),
+            display,
         );
         let layout = quota_layout(
             super::usage_limits::wrapped_height(

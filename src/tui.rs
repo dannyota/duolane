@@ -185,6 +185,7 @@ fn run_monitor_loop(
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
     let (mut guard, mut terminal) = setup_terminal(pointer_supported)?;
     let mut accounts = accounts::Accounts::new(config.local_accounts);
+    accounts.load_display();
     accounts.configure_chat(config.chat);
     let mut app = MonitorApp {
         accounts,

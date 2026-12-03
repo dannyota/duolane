@@ -11,14 +11,28 @@ every value has a labeled column and nothing needs a key to appear.
 - The columns are the saved and suggested marks, `PROFILE`, `ACCOUNT`, `PLAN`,
   `5H`, `WEEK`, `LOGIN`, `STATUS`, `SEEN`, and a note for a shared account. A
   window is a bar of 6 cells, the percent used, and the time until its reset.
-- `%` switches every usage number in the monitor between percent used and
+- `%` switches every plan usage number in the monitor between percent used and
   percent left: the profile table, whose window headers then read `5H LEFT` and
-  `WEEK LEFT`, the ChatGPT pane, and the Overview lane cells. Bars fill with the
-  shown value, and their colour still follows the percent used. The choice is
-  saved as `used` or `left` in the owner-only file `monitor-usage-display` in
-  the state directory and read when the monitor starts; when it cannot be saved,
-  the message line says so and the choice lasts until the monitor stops. Percent
-  used is the default.
+  `WEEK LEFT`, the total on the pane's bottom border, the profile confirmation,
+  the ChatGPT and Antigravity panes, and the Overview lane cells. The total and
+  the confirmation name the word `used` or `left`. A bar outside a labeled
+  column keeps its bare percent for percent used and adds `left` for percent
+  left. Bars fill with the shown value, and their colour still follows the
+  percent used. With percent used the table headers stay `5H` and `WEEK` and an
+  Overview cell keeps its `reset` label. With percent left, an Overview cell too
+  narrow for the longer text shows the reset time without its `reset` label, and
+  nothing else in the cell changes.
+- The choice is saved as `used` or `left` in the owner-only file
+  `monitor-usage-display` in the state directory. Each monitor run reads it when
+  it starts and holds its own choice until it stops. When the choice cannot be
+  saved, the Usage message line says so in every monitor, in place of an earlier
+  result, until an account action, a selection, or a `n` with no target produces
+  a new result or `%` is pressed again, and the choice lasts until the monitor
+  stops. A key that does nothing and a confirmation that is cancelled leave the
+  notice in place. Percent used is the default, and a file that cannot be read
+  safely or holds anything else counts as the default.
+- `%` does nothing while help, setup, a confirmation, or a prompt is open, or
+  while a name is typed.
 - A profile the monitor has never read shows a dim `not checked` in its `5H`
   cell, which is distinct from `stale`, from `unknown` after a failed refresh,
   and from `-` for a window the provider did not report.
@@ -33,9 +47,10 @@ every value has a labeled column and nothing needs a key to appear.
   `[R Refresh]`. A button that does not apply to the focused profile is dim. A
   left click on a button acts as its key, and the keys work in either case.
 - The last line is the message line. It shows, first of those that apply: the
-  running action, the result of the last action in green or red, the result of a
-  selection, the `CLAUDE_CONFIG_DIR` override, and otherwise the focused profile
-  in full with its account, login time, and the age of the details.
+  running action, the notice that the `%` choice was not saved, the result of
+  the last action in green or red, the result of a selection, the
+  `CLAUDE_CONFIG_DIR` override, and otherwise the focused profile in full with
+  its account, login time, and the age of the details.
 - When the pane is too short, the header goes first, then the message line. The
   rows scroll to keep the focused profile in view above the buttons.
 
@@ -51,9 +66,9 @@ never starts a launch or changes a running session.
 - A target is never the saved profile, a profile that holds the same account as
   the saved one, or a profile whose login is known to be signed out or expired.
   With no target the message line says so and nothing opens.
-- The confirmation names the profile, its account, and the percent used of both
-  windows when they are fresh live values. `Enter` and `Esc` keep the rules of
-  the profile confirmation.
+- The confirmation names the profile, its account, and the percent of both
+  windows, used or left as `%` chose, when they are fresh live values. `Enter`
+  and `Esc` keep the rules of the profile confirmation.
 - The key does nothing in the attached and demo monitors, when
   `CLAUDE_CONFIG_DIR` overrides the selection, while a name is typed, and while
   an account action waits for confirmation.
@@ -79,7 +94,7 @@ The table shows the state of each Claude profile from its
 - The bottom border of the pane gives the total over the accounts with a fresh
   value, each counted once, in the form of the `accounts list` total but
   counting accounts with a fresh live value instead of accounts seen by the
-  proxy.
+  proxy, and in percent used or left as `%` chose.
 - One profile is marked `★` as suggested: the available profile whose fuller
   window has the lowest percent used. An earlier row wins a tie. A profile is
   skipped when its status is not `available`, when it holds the same account as

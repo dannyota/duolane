@@ -35,6 +35,10 @@ pub(super) struct Accounts {
     pending: Option<(String, String)>,
     confirmation_visible: bool,
     status: String,
+    display: super::usage_limits::display::UsageDisplay,
+    display_notice: Option<String>,
+    #[cfg(test)]
+    display_dir: Option<std::path::PathBuf>,
     rows: ratatui::layout::Rect,
     subscription: ratatui::layout::Rect,
     agy_pane: ratatui::layout::Rect,
@@ -77,6 +81,10 @@ impl Accounts {
             pending: None,
             confirmation_visible: false,
             status: String::new(),
+            display: Default::default(),
+            display_notice: None,
+            #[cfg(test)]
+            display_dir: None,
             rows: ratatui::layout::Rect::default(),
             subscription: ratatui::layout::Rect::default(),
             agy_pane: ratatui::layout::Rect::default(),
@@ -126,19 +134,6 @@ impl Accounts {
         } else {
             self.names.len()
         }
-    }
-
-    pub(super) fn note_display(&mut self, saved: bool) {
-        let shown = if super::usage_limits::display::left() {
-            "left"
-        } else {
-            "used"
-        };
-        self.status = if saved {
-            format!("Usage shows % {shown}")
-        } else {
-            format!("Usage shows % {shown} until the monitor stops; not saved")
-        };
     }
 
     pub(super) fn count(&self) -> usize {
@@ -356,6 +351,8 @@ impl Accounts {
             return;
         }
         if let Some((name, expected)) = self.pending.take() {
+            self.display_notice = None;
+            self.controls.clear_message();
             self.confirmation_visible = false;
             if save(&name, &expected).is_ok() {
                 self.selected = name;
@@ -520,7 +517,8 @@ impl Accounts {
                 },
             ))
         } else {
-            3.min(area.height.saturating_sub(5))
+            let wanted = if self.display_notice.is_some() { 4 } else { 3 };
+            wanted.min(area.height.saturating_sub(5))
         };
         let panes = Layout::default()
             .direction(if horizontal {
@@ -550,13 +548,13 @@ impl Accounts {
         #[cfg(not(unix))]
         let states = roster.states(&self.limits, seconds);
         #[cfg(unix)]
-        let total = if self.local {
-            roster.verified_total(&usage, seconds)
+        let totals = if self.local {
+            roster.verified_totals(&usage, seconds)
         } else {
-            roster.total(&self.limits, seconds)
+            roster.totals(&self.limits, seconds)
         };
         #[cfg(not(unix))]
-        let total = roster.total(&self.limits, seconds);
+        let totals = roster.totals(&self.limits, seconds);
         let labels = self.usage_labels(now);
         let mut block = Block::default()
             .title(" Claude profiles ")
@@ -579,11 +577,8 @@ impl Accounts {
         }
         if !self.names.is_empty() {
             block = block.title_bottom(
-                Line::from(format!(
-                    " {} ",
-                    total.replace("seen by the proxy", "with fresh usage")
-                ))
-                .style(Style::default().fg(super::DIM_WHITE)),
+                Line::from(format!(" {} ", self.format_total(totals)))
+                    .style(Style::default().fg(super::DIM_WHITE)),
             );
         }
         let inner = block.inner(panes[0]);
@@ -591,7 +586,16 @@ impl Accounts {
         self.rows = inner;
         self.row_height = 1;
         if !self.local {
-            frame.render_widget(Paragraph::new("Claude profiles: Unknown"), inner);
+            let mut lines = vec![Line::from("Claude profiles: Unknown")];
+            if let Some(notice) = &self.display_notice {
+                lines.push(
+                    Line::from(format!(" ! {notice}")).style(Style::default().fg(super::YELLOW)),
+                );
+            }
+            frame.render_widget(
+                Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+                inner,
+            );
         } else {
             let rows: Vec<super::profile_table::Row<'_>> = self
                 .names
@@ -614,7 +618,7 @@ impl Accounts {
                 height >= rows.len() + 3,
             );
             if header {
-                frame.render_widget(Paragraph::new(columns.header()), line(inner.y));
+                frame.render_widget(Paragraph::new(columns.header(self.display)), line(inner.y));
                 self.rows.y += 1;
             }
             self.rows.height = inner
@@ -630,7 +634,7 @@ impl Accounts {
                 .iter()
                 .skip(self.first)
                 .take(count)
-                .map(|row| columns.line(row))
+                .map(|row| columns.line(row, self.display))
                 .collect();
             frame.render_widget(Paragraph::new(lines), self.rows);
             let note = self.note_line(rows.get(self.focus));
@@ -648,6 +652,9 @@ impl Accounts {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod display_tests;
 
 #[cfg(all(test, unix))]
 mod event_tests;

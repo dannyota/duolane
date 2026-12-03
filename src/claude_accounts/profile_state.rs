@@ -37,6 +37,14 @@ pub(crate) struct ProfileState {
     pub(crate) suggested: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Totals {
+    pub(crate) five_hour: Option<u64>,
+    pub(crate) seven_day: Option<u64>,
+    pub(crate) seen: usize,
+    pub(crate) count: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Roster {
     #[cfg(unix)]
@@ -63,8 +71,8 @@ impl Roster {
         Vec::new()
     }
 
-    pub(crate) fn total(&self, _: &BTreeMap<String, Limits>, _: u64) -> String {
-        String::new()
+    pub(crate) fn totals(&self, _: &BTreeMap<String, Limits>, _: u64) -> Totals {
+        Totals::default()
     }
 }
 
@@ -432,11 +440,11 @@ mod unix {
             states
         }
 
-        pub(crate) fn verified_total(
+        pub(crate) fn verified_totals(
             &self,
             values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
             now: u64,
-        ) -> String {
+        ) -> Totals {
             let mut distinct: Vec<(&super::super::live_usage::LiveAccount, &Limits)> = Vec::new();
             for entry in &self.entries {
                 if let Some((account, limits)) = values.get(&entry.name) {
@@ -459,22 +467,45 @@ mod unix {
                             .map(|window| roster::percent(window, limits.observed_at, length, now))
                     })
                     .collect();
-                if used.is_empty() {
-                    "-".to_owned()
-                } else {
-                    format!("{}%", used.iter().sum::<u64>() / used.len() as u64)
-                }
+                (!used.is_empty()).then(|| used.iter().sum::<u64>() / used.len() as u64)
             };
-            let count = self.entries.len() - values.len() + distinct.len();
+            Totals {
+                five_hour: average(|l| l.five_hour.as_ref(), 18_000),
+                seven_day: average(|l| l.seven_day.as_ref(), 604_800),
+                seen: distinct.len(),
+                count: self.entries.len() - values.len() + distinct.len(),
+            }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn verified_total(
+            &self,
+            values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+            now: u64,
+        ) -> String {
+            let t = self.verified_totals(values, now);
+            let fmt = |v: Option<u64>| v.map_or_else(|| "-".to_owned(), |n| format!("{n}%"));
             format!(
                 "all accounts: 5H {} used, 7D {} used ({} of {} with fresh usage)",
-                average(|l| l.five_hour.as_ref(), 18_000),
-                average(|l| l.seven_day.as_ref(), 604_800),
-                distinct.len(),
-                count
+                fmt(t.five_hour),
+                fmt(t.seven_day),
+                t.seen,
+                t.count
             )
         }
 
+        pub(crate) fn totals(&self, limits: &BTreeMap<String, Limits>, now: u64) -> Totals {
+            let (five_hour, seven_day, seen, count) =
+                roster::totals(&self.entries, limits, timestamp(now));
+            Totals {
+                five_hour,
+                seven_day,
+                seen,
+                count,
+            }
+        }
+
+        #[cfg(test)]
         pub(crate) fn total(&self, limits: &BTreeMap<String, Limits>, now: u64) -> String {
             roster::total(&self.entries, limits, timestamp(now))
         }
