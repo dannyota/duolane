@@ -18,33 +18,74 @@ one setting that pins the version every family alias selects (owner,
 
 ## Setting
 
-- `codex.pinVersion` in `config.json` is a string of one to three numeric
-  components, such as `"6.1"`. `DUOLANE_CODEX_PIN_VERSION` overrides it; an
-  empty value clears it. Unset means no pin, which keeps today's behavior.
-- An invalid value from either source is ignored with one warning at start, and
-  the other source, or no pin, applies. `duolane config` lists the source in
-  use.
-- The pin applies to the four Codex family aliases, with or without a tier
-  suffix, on every route that resolves them. Full model IDs and the Claude
-  aliases' ordered target lists are not changed.
+- `codex.pinVersion` in `config.json` and `DUOLANE_CODEX_PIN_VERSION` hold a
+  pin: one to three components of ASCII digits joined by `.`, such as `6.1`.
+  Surrounding whitespace is trimmed and leading zeros in a component are
+  ignored, so `06.1` is `6.1`.
+- The environment variable wins when it is set. Set to an empty value, it clears
+  the pin from the file. In the file, a missing key, `null`, or `""` means no
+  pin.
+- The file value is read as any JSON value, so a number such as `6.1`, or any
+  other non-string, is invalid without making the rest of `config.json`
+  unreadable. An invalid value from either source counts as not set, so the
+  other source, or no pin, applies.
+- The pin is read when a request starts, as `codex.fullLane` is, and one value
+  holds for the whole request, across sources and retries.
+- The startup summary of overrides shows `codex.pinVersion (env)` when the
+  environment variable is set, valid or empty, and otherwise
+  `codex.pinVersion: <pin>` for a valid file pin. An invalid value shows no
+  line.
+
+The pin applies wherever a Codex family alias is resolved: `terra`, `sol`,
+`astra`, `luna`, and their `claude-` forms, with or without a tier suffix, on
+`/v1/messages`, Chat Completions, and native Responses; in `codex.model` and
+`autoReviewModel` when they name a family alias, which keep their precedence; in
+the model list and the `/model` picker, so `[1m]` describes the model the alias
+will select; and in the Sol model a Luna search request moves to when its own
+version has no Sol. Full model IDs and the Claude aliases' ordered target lists
+are not changed.
 
 ## Selection
 
-- A candidate matches the pin when its version, cut to the number of components
-  the pin has, equals the pin, comparing components as integers. With the pin
-  `6.1`, `gpt-6.1-terra` and `gpt-6.1.5-terra` match and `gpt-6.2-terra` and
-  `gpt-6-terra` do not; with `6`, every 6.x matches.
-- When the family has a matching candidate, the alias selects the highest one by
-  the existing rule, from the catalog and then from the built-in models.
-- When it has none, the alias selects the family's newest model as if there were
-  no pin, so with the pin `6.2` and no Terra 6.2, `terra` selects the newest
-  Terra. The proxy logs this once per family and pin.
+- A candidate's version is padded with zeros to three components, as alias
+  selection already does, then cut to the number of components the pin has. It
+  matches when the result equals the pin, comparing components as integers. With
+  the pin `6.1`, `gpt-6.1-terra` and `gpt-6.1.5-terra` match and `gpt-6.2-terra`
+  and `gpt-6-terra` do not; `6` matches every 6.x; `6.0` matches `gpt-6-sol`.
+- Each source keeps its own candidates. With the ChatGPT login: the matching
+  API-capable catalog entries, then the matching built-in models, then the
+  family's newest model as without a pin. With the API key: only OpenAI's model
+  list when it has been fetched, or the built-in models before that; a family
+  with no match there uses that same list's newest, and a family absent from it
+  stays absent, so the request moves to the next source as today.
+- Among matching candidates the alias selects the highest by the existing rule.
 - The selection is made once per request and held across retries, as today.
+
+## Logging
+
+Through the proxy's log, never standard error:
+
+- An invalid pin is logged at start, and again when a request reads an invalid
+  value different from the last one logged.
+- A family without a match is logged when a request resolves it, once per
+  source, family, and pin: the proxy remembers the last pin logged for each of
+  the eight source and family pairs. The model list and the picker never log.
 
 ## Tests
 
-Pin parsing from config and environment, including invalid and empty values;
-selection of a two- and a three-component match, a one-component pin, a family
-with no match that falls back to newest whether newer or older versions exist,
-and a tier suffix; full IDs and Claude aliases unchanged; and the
-`duolane config` source line.
+- Parsing: valid forms, whitespace, leading zeros, four components, letters, an
+  empty environment value clearing a file pin, `null` and `""` in the file, and
+  a numeric file value beside `authToken` that leaves `authToken` in effect.
+- The summary line for each case above.
+- Selection with the ChatGPT login: two- and three-component matches, a
+  one-component pin, `6.0` against a one-component model, a match only among
+  built-in models, and a family with no match whether newer or older versions
+  exist.
+- Selection with the API key: a fetched list with and without a match, an empty
+  list, and the built-in models before the list arrives.
+- A `claude-` form, a tier suffix that the pinned model narrows, `codex.model`
+  naming a family alias and a full ID, Chat Completions and native Responses,
+  the picker's `[1m]`, and the Luna search move.
+- One pin for a request whose config changes between two sources, and the
+  fallback logged once per source, family, and pin and never from the model list
+  or the picker.
