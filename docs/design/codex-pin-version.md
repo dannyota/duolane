@@ -20,8 +20,8 @@ one setting that pins the version every family alias selects (owner,
 
 - `codex.pinVersion` in `config.json` and `DUOLANE_CODEX_PIN_VERSION` hold a
   pin: one to three components of ASCII digits joined by `.`, such as `6.1`.
-  Surrounding whitespace is trimmed and leading zeros in a component are
-  ignored, so `06.1` is `6.1`.
+  Surrounding whitespace is trimmed first, so a value of only spaces is empty,
+  and leading zeros in a component are ignored, so `06.1` is `6.1`.
 - The environment variable wins when it is set. Set to an empty value, it clears
   the pin from the file. In the file, a missing key, `null`, or `""` means no
   pin.
@@ -53,11 +53,12 @@ are not changed.
   the pin `6.1`, `gpt-6.1-terra` and `gpt-6.1.5-terra` match and `gpt-6.2-terra`
   and `gpt-6-terra` do not; `6` matches every 6.x; `6.0` matches `gpt-6-sol`.
 - Each source keeps its own candidates. With the ChatGPT login: the matching
-  API-capable catalog entries, then the matching built-in models, then the
-  family's newest model as without a pin. With the API key: only OpenAI's model
-  list when it has been fetched, or the built-in models before that; a family
-  with no match there uses that same list's newest, and a family absent from it
-  stays absent, so the request moves to the next source as today.
+  listed, API-capable catalog entries, as without a pin, then the matching
+  built-in models, then the family's newest model as without a pin. With the API
+  key: only OpenAI's model list when it has been fetched, or the built-in models
+  before that; a family with no match there uses that same list's newest, and a
+  family absent from it stays absent, so the request moves to the next source as
+  today.
 - Among matching candidates the alias selects the highest by the existing rule.
 - The selection is made once per request and held across retries, as today.
 
@@ -66,7 +67,10 @@ are not changed.
 Through the proxy's log, never standard error:
 
 - An invalid pin is logged at start, and again when a request reads an invalid
-  value different from the last one logged.
+  value different from the last one logged for that source. The proxy keeps one
+  hash per source, the environment and the file, cleared when that source is
+  valid or unset. The log names the setting and never the value, which may be a
+  secret pasted by mistake.
 - A family without a match is logged when a request resolves it, once per
   source, family, and pin: the proxy remembers the last pin logged for each of
   the eight source and family pairs. The model list and the picker never log.
@@ -74,8 +78,9 @@ Through the proxy's log, never standard error:
 ## Tests
 
 - Parsing: valid forms, whitespace, leading zeros, four components, letters, an
-  empty environment value clearing a file pin, `null` and `""` in the file, and
-  a numeric file value beside `authToken` that leaves `authToken` in effect.
+  empty or blank environment value clearing a file pin, `null` and `""` in the
+  file, and a numeric file value beside `authToken` that leaves `authToken` in
+  effect.
 - The summary line for each case above.
 - Selection with the ChatGPT login: two- and three-component matches, a
   one-component pin, `6.0` against a one-component model, a match only among
@@ -87,5 +92,6 @@ Through the proxy's log, never standard error:
   naming a family alias and a full ID, Chat Completions and native Responses,
   the picker's `[1m]`, and the Luna search move.
 - One pin for a request whose config changes between two sources, and the
-  fallback logged once per source, family, and pin and never from the model list
-  or the picker.
+  fallback logged once per source, family, and pin, two invalid sources logged
+  once each over many requests without their values, and never from the model
+  list or the picker.
