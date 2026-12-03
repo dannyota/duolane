@@ -61,6 +61,11 @@ fn stopping_errors_are_distinct_from_missing_sessions() {
         safe_error("session not found"),
         "session not found in this workspace"
     );
+    assert_eq!(
+        safe_error(super::super::task::INVALID_CURSOR),
+        "invalid cursor; use next_cursor from the last status"
+    );
+    assert_eq!(safe_error("invalid cursor"), "agy request failed");
 }
 
 #[test]

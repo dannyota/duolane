@@ -292,6 +292,16 @@ async fn resolve(
     send(client, &response, grace).await
 }
 
+const REVIEW_NOTICE: &str = "This is a read-only review turn. Every command, every file change, and every read outside the workspace will be rejected. Use only file reads and searches under the workspace.\n\n";
+const REVIEW_CONTINUE: &str = "The previous request was rejected because this is a read-only review turn. Continue the task using only file reads and searches under the workspace, then give your answer.";
+const MAX_REVIEW_FOLLOWUPS: usize = 2;
+
+struct PromptState {
+    review: bool,
+    review_turn: bool,
+    rejected_without_reply: bool,
+}
+
 pub(super) async fn run(
     client: &mut acp::Client,
     task: &hub::Task,
@@ -302,25 +312,54 @@ pub(super) async fn run(
     review_turn: bool,
 ) -> Result<Outcome> {
     let cancel = task.cancel_receiver();
-    let start = Instant::now();
-    match run_inner(
-        client,
-        task,
-        session_id,
-        message,
-        timeout,
+    let deadline = Instant::now() + timeout;
+    let initial = if review_turn {
+        format!("{REVIEW_NOTICE}{message}")
+    } else {
+        message.to_owned()
+    };
+    let mut state = PromptState {
         review,
         review_turn,
-    )
-    .await
-    {
-        Err(_) if cancel.borrow().is_some() || Instant::now().duration_since(start) >= timeout => {
-            Ok(Outcome {
-                status: "cancellation_unconfirmed",
-                stop_reason: None,
-            })
+        rejected_without_reply: false,
+    };
+    let mut followups = 0;
+    let mut prompt = initial.as_str();
+    loop {
+        let outcome = match run_inner(client, task, session_id, prompt, deadline, &mut state).await
+        {
+            Err(_) if cancel.borrow().is_some() || Instant::now() >= deadline => {
+                return Ok(Outcome {
+                    status: "cancellation_unconfirmed",
+                    stop_reason: None,
+                });
+            }
+            Err(error) => return Err(error),
+            Ok(outcome) => outcome,
+        };
+        if !review_turn
+            || outcome.status != "completed"
+            || outcome.stop_reason.as_deref() != Some("end_turn")
+            || !state.rejected_without_reply
+            || followups >= MAX_REVIEW_FOLLOWUPS
+        {
+            return Ok(outcome);
         }
-        result => result,
+        if cancel.borrow().is_some() {
+            return Ok(Outcome {
+                status: "cancelled",
+                stop_reason: None,
+            });
+        }
+        if Instant::now() >= deadline {
+            return Ok(Outcome {
+                status: "timed_out",
+                stop_reason: None,
+            });
+        }
+        followups += 1;
+        task.append_event_at("review_continue", json!({}), Instant::now().into_std());
+        prompt = REVIEW_CONTINUE;
     }
 }
 
@@ -329,9 +368,8 @@ async fn run_inner(
     task: &hub::Task,
     session_id: &str,
     message: &str,
-    timeout: Duration,
-    review: bool,
-    review_turn: bool,
+    deadline: Instant,
+    state: &mut PromptState,
 ) -> Result<Outcome> {
     let mut cancel = task.cancel_receiver();
     if cancel.borrow().is_some() {
@@ -340,9 +378,17 @@ async fn run_inner(
             stop_reason: None,
         });
     }
+    if Instant::now() >= deadline {
+        return Ok(Outcome {
+            status: "timed_out",
+            stop_reason: None,
+        });
+    }
     let prompt_id = client.next_id();
-    client.send(&json!({"jsonrpc":"2.0","id":prompt_id,"method":"session/prompt","params":{"sessionId":session_id,"prompt":[{"type":"text","text":message}]}})).await?;
-    let deadline = Instant::now() + timeout;
+    let frame = json!({"jsonrpc":"2.0","id":prompt_id,"method":"session/prompt","params":{"sessionId":session_id,"prompt":[{"type":"text","text":message}]}});
+    tokio::time::timeout_at(deadline, client.send(&frame))
+        .await
+        .map_err(|_| anyhow!("prompt write timed out"))??;
     let mut grace = None;
     let mut retry = Instant::now();
     let mut timed_out = false;
@@ -433,9 +479,10 @@ async fn run_inner(
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
-                            if review_turn {
+                            if state.review_turn {
                                 let option = rejection(&request);
                                 received_permission = None; resolved(task, if option.is_some() { PermissionOutcome::Rejected } else { PermissionOutcome::Cancelled }, Reason::ReviewTurn, received);
+                                state.rejected_without_reply = true;
                                 let response = option.map_or_else(|| cancelled(id), |option| selected(id, &option));
                                 send(client, &response, grace).await?;
                                 continue;
@@ -464,7 +511,7 @@ async fn run_inner(
                                 send(client, &response, grace).await?;
                                 continue;
                             }
-                            if !review {
+                            if !state.review {
                                 received_permission = None; resolved(task, PermissionOutcome::Allowed, Reason::Automatic, received);
                                 let response = permissions::allow_once(&request).map_or_else(|| cancelled(id), |option| selected(id, option));
                                 send(client, &response, grace).await?;
@@ -504,6 +551,7 @@ async fn run_inner(
                             Some("agent_message_chunk") => {
                                 if update["content"]["type"] == "text"
                                     && let Some(text) = update["content"].get("text").and_then(Value::as_str) {
+                                        if !text.is_empty() { state.rejected_without_reply = false; }
                                         let mut chunk = String::new();
                                         for ch in text.chars() {
                                             if chunk.len() + ch.len_utf8() > 8192 { task.append_event_at("agent_message_chunk", json!({"text":chunk}), received.into_std()); chunk = String::new(); }

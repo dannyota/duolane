@@ -195,7 +195,7 @@ while IFS= read -r line; do
             prompt_id=${line#*'"id":'}
             prompt_id=${prompt_id%%,*}
             case "$line" in
-                *'"text":"request permission"'*)
+                *'"text":"'*'request permission"'*)
                     printf '%s\n' '{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{"sessionId":"'"$session"'","toolCall":{"toolCallId":"c","rawInput":{}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}'
                     IFS= read -r answer
                     printf '%s\n' "$answer" > "$HOME/answer.tmp" && /bin/mv "$HOME/answer.tmp" "$HOME/answer" ;;
@@ -506,6 +506,10 @@ done
 
     mod effort_tests {
         include!("agy/effort_tests.rs");
+    }
+
+    mod review_continue_tests {
+        include!("agy/review_continue_tests.rs");
     }
 
     mod title_tests {
