@@ -64,6 +64,15 @@ pub(super) fn accounts_with_live_usage(
     now: std::time::SystemTime,
     usage: impl Fn(&str) -> (u8, u8) + Send + Sync + 'static,
 ) -> Accounts {
+    accounts_with_live_names(now, &["default", "work"], usage)
+}
+
+#[cfg(unix)]
+pub(super) fn accounts_with_live_names(
+    now: std::time::SystemTime,
+    names: &[&str],
+    usage: impl Fn(&str) -> (u8, u8) + Send + Sync + 'static,
+) -> Accounts {
     use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveWindow};
     use std::time::{Duration, Instant};
 
@@ -76,9 +85,9 @@ pub(super) fn accounts_with_live_usage(
     let mut accounts = Accounts::new(true);
     accounts.test_roster = quick::TestRoster::InMemory;
     accounts.identity_checked = Some(Instant::now() + Duration::from_secs(3600));
-    accounts.names = vec!["default".into(), "work".into()];
-    accounts.selected = "default".into();
-    accounts.focus = 1;
+    accounts.names = names.iter().map(|name| (*name).to_owned()).collect();
+    accounts.selected = accounts.names[0].clone();
+    accounts.focus = 1.min(accounts.names.len().saturating_sub(1));
     accounts.identities = accounts
         .names
         .iter()
@@ -124,29 +133,33 @@ pub(super) fn accounts_with_live_usage(
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
-        if matches!(
-            accounts.live.as_ref().unwrap().fresh("work", now),
-            live_usage::Row::Fresh(..)
-        ) && matches!(
-            accounts.live.as_ref().unwrap().fresh("default", now),
-            live_usage::Row::Fresh(..)
-        ) {
+        if accounts.names.iter().all(|name| {
+            matches!(
+                accounts.live.as_ref().unwrap().fresh(name, now),
+                live_usage::Row::Fresh(..)
+            )
+        }) {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    accounts.details.request_with(true, |_| {
+    let statuses: Vec<(String, String)> = accounts
+        .names
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                format!(r#"{{"loggedIn":true,"email":"{name}@example.com","orgId":"org"}}"#),
+            )
+        })
+        .collect();
+    accounts.details.request_with(true, move |_| {
+        let refs: Vec<(&str, &str)> = statuses
+            .iter()
+            .map(|(name, json)| (name.as_str(), json.as_str()))
+            .collect();
         Some(crate::claude_accounts::profile_state::Roster::from_status(
-            &[
-                (
-                    "default",
-                    r#"{"loggedIn":true,"email":"default@example.com","orgId":"org"}"#,
-                ),
-                (
-                    "work",
-                    r#"{"loggedIn":true,"email":"work@example.com","orgId":"org"}"#,
-                ),
-            ],
+            &refs,
         ))
     });
     while Instant::now() < deadline {

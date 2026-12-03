@@ -367,7 +367,7 @@ impl Accounts {
                 }
                 self.picker = None;
                 self.status = "Unable to load local profiles".into();
-                self.keep_status = true;
+                self.keep_status = false;
                 false
             }
         }

@@ -325,11 +325,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn finish(&mut self, label: &str, finished: &Finished) {
-        let had_picker = self.picker_open();
         self.reload();
-        if finished.ok && had_picker && !self.picker_open() {
-            return;
-        }
         self.say(
             if finished.ok { Tone::Good } else { Tone::Bad },
             format!(

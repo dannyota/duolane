@@ -134,7 +134,7 @@ fn real_store_row_click_saves_refuses_stale_and_reloads_on_overview() {
         Command::new(std::env::current_exe().unwrap())
             .env_clear()
             .env("HOME", root.path())
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", root.path())
             .env("TEST_CONFIG", &config)
             .args([
                 "--exact",
@@ -200,13 +200,7 @@ fn focus_by_name_survives_roster_changes_and_closes_when_removed() {
         press(&mut app, KeyCode::Down);
     }
     shared.lock().unwrap().0 = vec!["default".into(), "work".into()];
-    app.accounts.finish(
-        "Remove backup",
-        &crate::tui::actions::Finished {
-            ok: true,
-            summary: "done".into(),
-        },
-    );
+    app.accounts.reload();
     assert!(!app.accounts.picker_open());
     assert!(
         app.accounts
@@ -269,18 +263,29 @@ fn small_terminal_dimensions_close_switcher_without_panicking() {
 #[test]
 fn switcher_width_sweep_never_clips_footer_or_5h() {
     let now = std::time::SystemTime::now();
-    let mut multi = display_tests::accounts_with_live_usage(now, |name| match name {
-        "default" => (25, 10),
-        _ => (75, 40),
-    });
+    let mut multi = display_tests::accounts_with_live_names(
+        now,
+        &["default", "engineering-primary-team"],
+        |name| match name {
+            "default" => (25, 10),
+            _ => (75, 40),
+        },
+    );
     for width in 20..=120u16 {
         multi.open_picker();
         let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(width, 24, |frame| {
             multi.render_picker_at(frame, frame.area(), now);
         }));
+        assert_eq!(multi.picker_open(), width >= 51);
         if multi.picker_open() {
             assert!(text.contains("Enter use  L sign in  A add  M manage  Esc close"));
-            assert!(text.contains("25%") && text.contains("75%"));
+            assert!(
+                text.contains("25%")
+                    && text.contains("10%")
+                    && text.contains("75%")
+                    && text.contains("40%")
+            );
+            assert_eq!(multi.picker.as_ref().unwrap().rows.len(), 2);
             assert_eq!(multi.picker.as_ref().unwrap().buttons.len(), 5);
         } else {
             assert!(text.trim().is_empty());
@@ -297,9 +302,11 @@ fn switcher_width_sweep_never_clips_footer_or_5h() {
         let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(width, 24, |frame| {
             alone.render_picker(frame, frame.area());
         }));
+        assert_eq!(alone.picker_open(), width >= 45);
         if alone.picker_open() {
             assert!(text.contains("Only one profile. Press A to add another."));
             assert!(text.contains("A add  Esc close"));
+            assert!(alone.picker.as_ref().unwrap().rows.is_empty());
             assert_eq!(alone.picker.as_ref().unwrap().buttons.len(), 2);
         } else {
             assert!(text.trim().is_empty());
@@ -340,48 +347,55 @@ fn open_picker_falls_back_to_first_profile_when_selected_missing_and_no_target()
 }
 
 #[test]
-fn failed_action_message_stays_visible_when_reload_closes_switcher() {
-    let shared = Arc::new(Mutex::new(vec![
-        "default".to_owned(),
-        "backup".to_owned(),
-        "work".to_owned(),
-    ]));
-    let reader = shared.clone();
-    let mut accounts = Accounts::new(true);
-    accounts.names = shared.lock().unwrap().clone();
-    accounts.selected = "work".into();
-    accounts.test_roster = quick::TestRoster::Custom(Box::new(move || {
-        Ok((
-            reader.lock().unwrap().clone(),
-            Default::default(),
-            "work".into(),
+fn action_results_stay_visible_when_reload_closes_switcher() {
+    for (ok, summary, color, expected) in [
+        (
             false,
-        ))
-    }));
-    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
-    press(&mut app, KeyCode::Char('n'));
-    while app.accounts.picker_focus_name() != Some("backup") {
-        press(&mut app, KeyCode::Down);
+            "permission denied",
+            crate::tui::RED,
+            "Remove backup: failed, permission denied",
+        ),
+        (true, "done", crate::tui::GREEN, "Remove backup: done"),
+    ] {
+        let shared = Arc::new(Mutex::new(vec![
+            "default".to_owned(),
+            "backup".to_owned(),
+            "work".to_owned(),
+        ]));
+        let reader = shared.clone();
+        let mut accounts = Accounts::new(true);
+        accounts.names = shared.lock().unwrap().clone();
+        accounts.selected = "work".into();
+        accounts.test_roster = quick::TestRoster::Custom(Box::new(move || {
+            Ok((
+                reader.lock().unwrap().clone(),
+                Default::default(),
+                "work".into(),
+                false,
+            ))
+        }));
+        let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+        press(&mut app, KeyCode::Char('n'));
+        while app.accounts.picker_focus_name() != Some("backup") {
+            press(&mut app, KeyCode::Down);
+        }
+        shared.lock().unwrap().retain(|name| name != "backup");
+        app.accounts.finish(
+            "Remove backup",
+            &crate::tui::actions::Finished {
+                ok,
+                summary: summary.into(),
+            },
+        );
+        assert!(!app.accounts.picker_open());
+        let note = app.accounts.note_line(None);
+        assert_eq!(note.style.fg, Some(color));
+        assert!(note.to_string().contains(expected));
     }
-    shared.lock().unwrap().retain(|name| name != "backup");
-    app.accounts.finish(
-        "Remove backup",
-        &crate::tui::actions::Finished {
-            ok: false,
-            summary: "permission denied".into(),
-        },
-    );
-    assert!(!app.accounts.picker_open());
-    let note = app.accounts.note_line(None);
-    assert_eq!(note.style.fg, Some(crate::tui::RED));
-    assert!(
-        note.to_string()
-            .contains("Remove backup: failed, permission denied")
-    );
 }
 
 #[test]
-fn overview_reload_error_stays_visible_until_usage_opens() {
+fn reload_error_clears_when_store_recovers_and_stays_while_broken() {
     let fail = Arc::new(Mutex::new(true));
     let flag = fail.clone();
     let mut accounts = Accounts::new(true);
@@ -404,7 +418,6 @@ fn overview_reload_error_stays_visible_until_usage_opens() {
     press(&mut app, KeyCode::Char('n'));
     assert!(!app.accounts.picker_open());
 
-    *fail.lock().unwrap() = false;
     app.accounts.open();
     assert!(
         app.accounts
@@ -413,7 +426,9 @@ fn overview_reload_error_stays_visible_until_usage_opens() {
             .contains("Unable to load local profiles")
     );
 
+    *fail.lock().unwrap() = false;
     app.accounts.open();
+    assert_eq!(app.accounts.names, ["default", "work"]);
     assert!(
         !app.accounts
             .note_line(None)

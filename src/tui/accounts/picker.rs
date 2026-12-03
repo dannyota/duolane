@@ -387,13 +387,12 @@ impl Accounts {
             .unwrap_or(7)
             .min(ACCOUNT_MAX);
         let room = usize::from(area.width.saturating_sub(4));
-        let base = 4 + name_width + 2 + WINDOW;
-        let week = base + 2 + WINDOW <= room;
-        let account = week && base + 2 + WINDOW + 2 + account_width <= room;
+        let base = 4 + name_width + 2 + WINDOW + 2 + WINDOW;
+        let account = base + 2 + account_width <= room;
         let content = if alone {
             ALONE_TEXT.len() + 1
         } else {
-            base + if week { 2 + WINDOW } else { 0 } + if account { 2 + account_width } else { 0 }
+            base + if account { 2 + account_width } else { 0 }
         };
         let width = (content.max(footer_width + 1) + 2).min(usize::from(area.width)) as u16;
         let out = order
@@ -458,17 +457,15 @@ impl Accounts {
                     "  {}",
                     pad(&format!("5H{}", self.display.header_suffix()), WINDOW)
                 ));
-                if week {
-                    header.push_str(&format!(
-                        "  {}",
-                        pad(&format!("WEEK{}", self.display.header_suffix()), WINDOW)
-                    ));
-                }
+                header.push_str(&format!(
+                    "  {}",
+                    pad(&format!("WEEK{}", self.display.header_suffix()), WINDOW)
+                ));
                 lines.push(Line::from(Span::styled(header, dim)));
             }
             let mut entries: Vec<(Option<String>, Line<'static>)> = Vec::new();
             let mut focused_entry = None;
-            let slot = if week { WINDOW + 2 + WINDOW } else { WINDOW };
+            let slot = WINDOW + 2 + WINDOW;
             for (position, index) in order.iter().enumerate() {
                 let state = states.get(*index);
                 if signed_out(state)
@@ -557,14 +554,12 @@ impl Accounts {
                         if unread { "not checked" } else { "-" },
                         self.display,
                     ));
-                    if week {
-                        spans.push(Span::raw("  "));
-                        spans.extend(window(
-                            state.and_then(|state| state.seven_day.as_ref()),
-                            "-",
-                            self.display,
-                        ));
-                    }
+                    spans.push(Span::raw("  "));
+                    spans.extend(window(
+                        state.and_then(|state| state.seven_day.as_ref()),
+                        "-",
+                        self.display,
+                    ));
                 }
                 entries.push((Some(name.clone()), Line::from(spans).style(row_style)));
             }

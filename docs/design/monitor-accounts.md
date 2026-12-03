@@ -82,12 +82,12 @@ the next launch; it never starts a launch or changes a running session.
   under a `Signed out` heading and show `not signed in`; a profile whose login
   expired keeps its account and stays in the main list with the table's
   `expired` label.
-- When the switcher is narrow, the account column goes first, then the `WEEK`
-  window. The mark, the name, and the `5H` window always show. When the rows do
-  not fit, they scroll to keep the focused row in view. A terminal narrower than
-  the footer with its border, or too short for the border, the header, one row,
-  and the footer, closes the switcher, so every footer button and the `5H`
-  window are always whole.
+- When the switcher is narrow, the account column drops. The mark, the name, and
+  both windows always show. When the rows do not fit, they scroll to keep the
+  focused row in view. A terminal narrower than the footer or the single-profile
+  notice with its border, or too short for the border, the header, one row, and
+  the footer, closes the switcher, so every footer button and both windows are
+  always whole.
 - The focus starts on the suggested profile, or on the profile after the saved
   one in table order, skipping the saved profile, profiles with the same
   account, and signed-out or expired ones. Arrows, `j`, and `k` move through the
