@@ -52,7 +52,8 @@ fn incomplete_details_preserve_value_and_inflight_refresh() {
         |_| Err(LiveChatGptFailure::NotConfigured.into()),
     );
     live.open(&names, &identities, now);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         live.tick(now);
         if matches!(live.fresh("one", now), Row::Fresh(..)) {
             break;
@@ -80,7 +81,8 @@ fn incomplete_details_preserve_value_and_inflight_refresh() {
     assert!(matches!(live.fresh("one", now), Row::Fresh(..)));
     live.attempts[0].at -= Duration::from_secs(30);
     live.refresh(&names, &identities, now);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         live.tick(now);
         if reads.load(Ordering::SeqCst) == 2 {
             break;
@@ -105,7 +107,8 @@ fn incomplete_details_preserve_value_and_inflight_refresh() {
         details.sequence("one").unwrap(),
     );
     release.store(true, Ordering::SeqCst);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         live.tick(now);
         if matches!(live.fresh("one", now), Row::Fresh(..)) {
             break;
@@ -182,7 +185,8 @@ fn first_incomplete_identities_are_unknown_and_never_confirm_live_values() {
         |_| Err(LiveChatGptFailure::NotConfigured.into()),
     );
     live.open(&accounts.names, &accounts.identities, now);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         live.tick(now);
         if accounts
             .names

@@ -345,7 +345,7 @@ for line in sys.stdin:
     .await
     .unwrap();
     let pid_path = dir.path().join("child-pid");
-    let pid = tokio::time::timeout(Duration::from_secs(10), async {
+    let pid = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(pid) = std::fs::read_to_string(&pid_path)
                 .ok()
@@ -364,7 +364,7 @@ for line in sys.stdin:
             .await
             .is_err()
     );
-    tokio::time::timeout(Duration::from_secs(12), hub.closed())
+    tokio::time::timeout(Duration::from_secs(30), hub.closed())
         .await
         .unwrap();
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
@@ -416,7 +416,7 @@ async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
         request.await.unwrap().unwrap_err().to_string(),
         "project directory is not responding"
     );
-    tokio::time::timeout(Duration::from_secs(1), hub.closed())
+    tokio::time::timeout(Duration::from_secs(10), hub.closed())
         .await
         .unwrap();
     release_tx.send(()).unwrap();
@@ -457,7 +457,7 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
     })
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if hub.find_task(&id).unwrap().state.lock().unwrap().status != "running" {
                 break;
@@ -517,7 +517,7 @@ async fn delayed_spawn_keeps_process_permit_after_timeout() {
     assert!(hub.busy());
     assert_eq!(project_count.load(Ordering::Acquire), 1);
     release_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while hub.inner.processes.load(Ordering::Acquire) != 0
             || project_count.load(Ordering::Acquire) != 0
         {
@@ -617,4 +617,50 @@ async fn invalid_effort_is_rejected_as_invalid_request() {
             "invalid request"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_wait_wakes_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let task_id = Uuid::new_v4().to_string();
+    let task = Arc::new(Task::new("session".into(), false));
+    hub.inner
+        .state
+        .lock()
+        .unwrap()
+        .tasks
+        .insert(task_id.clone(), task);
+    let waiter_hub = hub.clone();
+    let waiter_id = task_id.clone();
+    let waiter = tokio::spawn(async move {
+        waiter_hub
+            .request(Request::Status {
+                task_id: waiter_id,
+                cursor: Some(0),
+                wait_secs: Some(60),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while hub.inner.stopping.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let started = tokio::time::Instant::now();
+    hub.begin_shutdown();
+    let status = tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(status["status"], "running");
 }

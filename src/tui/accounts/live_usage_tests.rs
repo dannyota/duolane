@@ -25,7 +25,8 @@ fn value(now: SystemTime) -> LiveClaudeUsage {
 }
 
 fn pump(usage: &mut LiveUsage, now: SystemTime, ready: impl Fn(&LiveUsage) -> bool) {
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         usage.tick(now);
         if ready(usage) {
             return;

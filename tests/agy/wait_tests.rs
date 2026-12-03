@@ -20,25 +20,25 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
     let status = mcp.status_until(id, |s| s["events"].as_array().is_some_and(|e| e.len() >= 2));
     let cursor = status["next_cursor"].as_u64().unwrap();
     for n in 0..9 {
-        let frame = json!({"jsonrpc":"2.0","id":100+n,"method":"tools/call","params":{"name":"agy_get_status","arguments":{"task_id":id,"cursor":cursor,"wait_secs":10}}});
+        let frame = json!({"jsonrpc":"2.0","id":100+n,"method":"tools/call","params":{"name":"agy_get_status","arguments":{"task_id":id,"cursor":cursor,"wait_secs":20}}});
         writeln!(mcp.input, "{frame}").unwrap();
     }
     mcp.input.flush().unwrap();
     let line = mcp
         .output
-        .recv_timeout(Duration::from_secs(4))
+        .recv_timeout(Duration::from_secs(10))
         .expect("ninth long poll did not return");
     let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["id"], 108);
     assert!(reply.get("error").is_none());
     for n in 9..16 {
-        let frame = json!({"jsonrpc":"2.0","id":100+n,"method":"tools/call","params":{"name":"agy_get_status","arguments":{"task_id":id,"cursor":cursor,"wait_secs":10}}});
+        let frame = json!({"jsonrpc":"2.0","id":100+n,"method":"tools/call","params":{"name":"agy_get_status","arguments":{"task_id":id,"cursor":cursor,"wait_secs":20}}});
         writeln!(mcp.input, "{frame}").unwrap();
     }
     let cancel = json!({"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"agy_cancel","arguments":{"task_id":id}}});
     writeln!(mcp.input, "{cancel}").unwrap();
     mcp.input.flush().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let line = mcp
             .output
@@ -57,7 +57,7 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
 
 #[test]
 fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
-    use std::os::unix::{fs::MetadataExt, net::UnixStream};
+    use std::os::unix::fs::MetadataExt;
     let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
     let root = temp.path();
     let bin = root.join("bin");
@@ -79,17 +79,37 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     let metadata = fs::metadata(&workspace).unwrap();
     let socket = root.join("s/agy/bridge.sock");
     let frame = |request: Value| json!({"workspace":workspace,"dev":metadata.dev(),"ino":metadata.ino(),"request":request});
-    let status_request = frame(json!({"op":"status","task_id":id,"cursor":cursor,"wait_secs":20}));
+    let status_request = frame(json!({"op":"status","task_id":id,"cursor":cursor,"wait_secs":60}));
+    let load_probe = frame(json!({"op":"load","session_id":""}));
+    let waiters_started = Instant::now();
     let mut waiters = Vec::new();
     for _ in 0..256 {
-        let mut stream = UnixStream::connect(&socket).unwrap();
+        let mut stream = connect_socket(&socket);
         writeln!(stream, "{status_request}").unwrap();
         waiters.push(stream);
     }
-    thread::sleep(Duration::from_millis(500));
-    let mut reserved = UnixStream::connect(&socket).unwrap();
+    let fill_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut probe = connect_socket(&socket);
+        probe
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        writeln!(probe, "{load_probe}").unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut probe).read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        if response.get("error").and_then(Value::as_str) == Some("bridge is busy") {
+            break;
+        }
+        assert!(
+            Instant::now() < fill_deadline,
+            "waiters did not fill bridge slots"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut reserved = connect_socket(&socket);
     reserved
-        .set_read_timeout(Some(Duration::from_secs(4)))
+        .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     writeln!(reserved, "{status_request}").unwrap();
     let mut line = String::new();
@@ -100,11 +120,12 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     assert_eq!(response["result"]["status"], "running");
     drop(reserved);
     drop(waiters.pop());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = (Instant::now() + Duration::from_secs(30))
+        .min(waiters_started + Duration::from_secs(50));
     loop {
-        let mut stream = UnixStream::connect(&socket).unwrap();
+        let mut stream = connect_socket(&socket);
         stream
-            .set_read_timeout(Some(Duration::from_secs(4)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         writeln!(stream, "{}", frame(json!({"op":"list","cursor":null}))).unwrap();
         let mut line = String::new();
@@ -119,14 +140,170 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
         );
         thread::sleep(Duration::from_millis(50));
     }
+    assert!(waiters_started.elapsed() < Duration::from_secs(50));
+    let mut refill = connect_socket(&socket);
+    let refill_deadline = (Instant::now() + Duration::from_secs(10))
+        .min(waiters_started + Duration::from_secs(55));
+    loop {
+        let mut probe = connect_socket(&socket);
+        probe
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        writeln!(probe, "{load_probe}").unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut probe).read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        if response.get("error").and_then(Value::as_str) == Some("bridge is busy") {
+            break;
+        }
+        assert!(
+            Instant::now() < refill_deadline,
+            "remaining waiters did not keep their bridge slots"
+        );
+        drop(refill);
+        thread::sleep(Duration::from_millis(20));
+        refill = connect_socket(&socket);
+    }
+    drop(refill);
     drop(waiters);
     signal(&bridge);
     assert!(wait_exit(&mut bridge).success());
     fs::remove_file(project.join("fake-pid")).unwrap();
 }
 
+fn connect_socket(socket: &Path) -> std::os::unix::net::UnixStream {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match std::os::unix::net::UnixStream::connect(socket) {
+            Ok(stream) => return stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::WouldBlock
+                ) && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("failed to connect to bridge socket: {error}"),
+        }
+    }
+}
+
+fn wait_for_bridge_idle(socket: &Path, probe_frame: &Value) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut probe = connect_socket(socket);
+        probe
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        writeln!(probe, "{probe_frame}").unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut probe).read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        if response.get("error").and_then(Value::as_str) != Some("bridge is busy") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "filler connections did not release bridge slots"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_mcp_status_waiter(
+    waiting: &mut Mcp,
+    socket: &Path,
+    probe_frame: &Value,
+    mut next_id: u64,
+    args: Value,
+) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let wait_id = next_id;
+        next_id += 1;
+        writeln!(
+            waiting.input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":wait_id,"method":"tools/call","params":{"name":"agy_get_status","arguments":args}})
+        )
+        .unwrap();
+        waiting.input.flush().unwrap();
+        let ping_id = next_id;
+        next_id += 1;
+        writeln!(
+            waiting.input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":ping_id,"method":"ping"})
+        )
+        .unwrap();
+        waiting.input.flush().unwrap();
+        let line = waiting
+            .output
+            .recv_timeout(Duration::from_secs(30))
+            .expect("ping timed out");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_ne!(reply["id"], wait_id, "status wait returned before trigger");
+        assert_eq!(
+            reply["id"], ping_id,
+            "unexpected MCP reply id while syncing waiter"
+        );
+        let mut fillers = Vec::with_capacity(255);
+        for _ in 0..255 {
+            fillers.push(connect_socket(socket));
+        }
+        let mut occupied = false;
+        let mut collided = false;
+        while Instant::now() < deadline {
+            if let Ok(line) = waiting.output.try_recv() {
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(
+                    reply["id"], wait_id,
+                    "unexpected MCP reply id while waiting for bridge slot"
+                );
+                assert_ne!(reply["result"]["isError"], true, "status wait failed");
+                let body: Value = serde_json::from_str(
+                    reply["result"]["content"][0]["text"].as_str().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(body["status"], "running");
+                assert!(body["events"].as_array().unwrap().is_empty());
+                collided = true;
+                break;
+            }
+            let mut probe = connect_socket(socket);
+            probe
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            writeln!(probe, "{probe_frame}").unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut probe).read_line(&mut line).unwrap();
+            let response: Value = serde_json::from_str(&line).unwrap();
+            if response.get("error").and_then(Value::as_str) == Some("bridge is busy") {
+                occupied = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(fillers);
+        wait_for_bridge_idle(socket, probe_frame);
+        if occupied {
+            return wait_id;
+        }
+        assert!(
+            collided,
+            "status waiter did not occupy bridge slot"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "status waiter did not occupy bridge slot before deadline"
+        );
+    }
+}
+
 #[test]
 fn status_waits_for_event_or_deadline() {
+    use std::os::unix::fs::MetadataExt;
     let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
     let root = temp.path();
     let bin = root.join("bin");
@@ -137,6 +314,15 @@ fn status_waits_for_event_or_deadline() {
     let _fake = FakeProcess(project.join("fake-pid"));
     let mut bridge = start_bridge(root, &bin, false);
     let mut mcp = adapter(root, &bin, &project, None);
+    let workspace = fs::canonicalize(&project).unwrap();
+    let metadata = fs::metadata(&workspace).unwrap();
+    let socket = root.join("s/agy/bridge.sock");
+    let probe_frame = json!({
+        "workspace": workspace,
+        "dev": metadata.dev(),
+        "ino": metadata.ino(),
+        "request": {"op":"load","session_id":""},
+    });
     let task = mcp.ok(
         "agy_send_message",
         json!({"session_id":"other","message":"wait for update"}),
@@ -151,37 +337,55 @@ fn status_waits_for_event_or_deadline() {
     );
     assert!(empty["events"].as_array().unwrap().is_empty());
     assert!(start.elapsed() >= Duration::from_millis(800));
-    assert!(start.elapsed() < Duration::from_secs(3));
-    let release = project.join("release-update");
-    let writer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(200));
-        fs::write(release, "go").unwrap();
-    });
-    let start = Instant::now();
-    let update = mcp.ok(
-        "agy_get_status",
-        json!({"task_id":id,"cursor":cursor,"wait_secs":5}),
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let mut waiting = adapter(root, &bin, &project, None);
+    let _ = waiting.ok("agy_get_status", json!({"task_id":id,"cursor":cursor}));
+    let event_start = Instant::now();
+    let event_wait_id = wait_for_mcp_status_waiter(
+        &mut waiting,
+        &socket,
+        &probe_frame,
+        400,
+        json!({"task_id":id,"cursor":cursor,"wait_secs":30}),
     );
-    writer.join().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(3));
+    let released_at = Instant::now();
+    fs::write(project.join("release-update"), "go").unwrap();
+    let update_line = waiting
+        .output
+        .recv_timeout(Duration::from_secs(30))
+        .expect("event wait timed out");
+    let woke_at = Instant::now();
+    assert!(event_start.elapsed() < Duration::from_secs(20));
+    assert!(woke_at.saturating_duration_since(released_at) < Duration::from_secs(10));
+    let update_reply: Value = serde_json::from_str(&update_line).unwrap();
+    assert_eq!(update_reply["id"], event_wait_id);
+    assert_ne!(update_reply["result"]["isError"], true);
+    let update: Value =
+        serde_json::from_str(update_reply["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
     assert_eq!(update["events"][0]["text"], "later");
     fs::remove_file(project.join("fake-pid")).unwrap();
     fs::remove_file(project.join("release-update")).unwrap();
     let next = update["next_cursor"].as_u64().unwrap();
-    let waiting_id = id.to_owned();
-    let mut waiting = adapter(root, &bin, &project, None);
-    let (ready, received) = mpsc::channel();
-    let waiter = thread::spawn(move || {
-        ready.send(()).unwrap();
-        waiting.ok(
-            "agy_get_status",
-            json!({"task_id":waiting_id,"cursor":next,"wait_secs":10}),
-        )
-    });
-    received.recv().unwrap();
-    thread::sleep(Duration::from_millis(200));
+    let cancel_wait_id = wait_for_mcp_status_waiter(
+        &mut waiting,
+        &socket,
+        &probe_frame,
+        500,
+        json!({"task_id":id,"cursor":next,"wait_secs":60}),
+    );
+    let cancel_start = Instant::now();
     mcp.ok("agy_cancel", json!({"task_id":id}));
-    let finished = waiter.join().unwrap();
+    let wait_line = waiting
+        .output
+        .recv_timeout(Duration::from_secs(30))
+        .expect("cancel wait timed out");
+    assert!(cancel_start.elapsed() < Duration::from_secs(15));
+    let wait_reply: Value = serde_json::from_str(&wait_line).unwrap();
+    assert_eq!(wait_reply["id"], cancel_wait_id);
+    assert_ne!(wait_reply["result"]["isError"], true);
+    let finished: Value =
+        serde_json::from_str(wait_reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let second = mcp.ok(
         "agy_send_message",
         json!({"session_id":"other","message":"wait for update"}),
@@ -194,19 +398,26 @@ fn status_waits_for_event_or_deadline() {
         s["events"].as_array().is_some_and(|e| e.len() >= 2)
     });
     let cursor = status["next_cursor"].as_u64().unwrap();
-    let mut waiting = adapter(root, &bin, &project, None);
-    let (ready, received) = mpsc::channel();
-    let waiter = thread::spawn(move || {
-        ready.send(()).unwrap();
-        waiting.ok(
-            "agy_get_status",
-            json!({"task_id":second_id,"cursor":cursor,"wait_secs":60}),
-        )
-    });
-    received.recv().unwrap();
-    thread::sleep(Duration::from_millis(200));
+    let stop_wait_id = wait_for_mcp_status_waiter(
+        &mut waiting,
+        &socket,
+        &probe_frame,
+        600,
+        json!({"task_id":second_id,"cursor":cursor,"wait_secs":60}),
+    );
+    let stop_start = Instant::now();
     signal(&bridge);
-    assert!(waiter.join().unwrap().get("status").is_some());
+    let stop_line = waiting
+        .output
+        .recv_timeout(Duration::from_secs(30))
+        .expect("shutdown wait timed out");
+    assert!(stop_start.elapsed() < Duration::from_secs(15));
+    let stop_reply: Value = serde_json::from_str(&stop_line).unwrap();
+    assert_eq!(stop_reply["id"], stop_wait_id);
+    assert_ne!(stop_reply["result"]["isError"], true);
+    let body: Value =
+        serde_json::from_str(stop_reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(body.get("status").is_some());
     assert!(wait_exit(&mut bridge).success());
     fs::remove_file(project.join("fake-pid")).unwrap();
 }

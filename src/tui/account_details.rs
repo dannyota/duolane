@@ -162,7 +162,8 @@ mod tests {
     use super::*;
 
     fn wait(details: &mut Details) {
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             details.poll();
             if !details.checking() {
                 return;

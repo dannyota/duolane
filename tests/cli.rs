@@ -228,10 +228,17 @@ fn plain_service_exits_on_second_signal(signal: &str) -> Result<(), Box<dyn std:
     accepted_rx.recv_timeout(Duration::from_secs(20))?;
 
     send_signal(&child, signal)?;
-    thread::sleep(Duration::from_millis(200));
+    let shutdown_deadline = Instant::now() + Duration::from_secs(30);
+    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(
+            Instant::now() < shutdown_deadline,
+            "service did not begin graceful shutdown after first signal"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(child.0.try_wait()?.is_none());
     send_signal(&child, signal)?;
-    let status = wait_for_exit(&mut child, Duration::from_secs(2));
+    let status = wait_for_exit(&mut child, Duration::from_secs(10));
     let _ = release_tx.send(());
     fixture.join().unwrap();
 

@@ -42,13 +42,15 @@ fn use_live_limits(accounts: &mut Accounts, now: SystemTime) {
                 &refs,
             ))
         });
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             accounts.details.poll();
             if !accounts.details.checking() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        assert!(!accounts.details.checking());
     }
     let data = accounts.limits.clone();
     let checked = accounts
@@ -90,7 +92,8 @@ fn use_live_limits(accounts: &mut Accounts, now: SystemTime) {
     ));
     let live = accounts.live.as_mut().unwrap();
     live.open(&accounts.names, &accounts.identities, now);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         live.tick(now);
         if accounts
             .names
@@ -303,13 +306,15 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
             ],
         ))
     });
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         accounts.details.poll();
         if !accounts.details.checking() {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    assert!(!accounts.details.checking());
     use_live_limits(&mut accounts, time);
     let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 14, |f| {

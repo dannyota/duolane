@@ -332,15 +332,21 @@ fn live_monitor(
         },
     );
     live.open(&[], &Default::default(), now);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         live.tick(now);
         if calls.load(Ordering::SeqCst) == 1
             && !matches!(live.chatgpt_fresh(None, now), live_usage::Row::Refreshing)
         {
             break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(2));
     }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!matches!(
+        live.chatgpt_fresh(None, now),
+        live_usage::Row::Refreshing
+    ));
     if SystemTime::now().duration_since(now).unwrap_or_default() >= Duration::from_secs(30) {
         live.expire_cooldowns();
     }
@@ -371,12 +377,13 @@ fn wait_for_live_calls(
     calls: &std::sync::atomic::AtomicUsize,
     expected: usize,
 ) {
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         app.accounts.refresh_if_due();
         if calls.load(std::sync::atomic::Ordering::SeqCst) >= expected {
             return;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(2));
     }
     panic!("live reader did not run");
 }
@@ -400,11 +407,22 @@ fn monitor_r_key_starts_live_refresh() {
 #[test]
 fn monitor_tick_refreshes_after_five_minutes() {
     use std::sync::atomic::Ordering;
-    let (mut app, calls) = live_monitor(SystemTime::now() - Duration::from_secs(298));
+    let (mut app, calls) = live_monitor(SystemTime::now() - Duration::from_secs(60));
     app.accounts.refresh_if_due();
-    std::thread::sleep(Duration::from_millis(20));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    std::thread::sleep(Duration::from_millis(2100));
+    assert!(!matches!(
+        app.accounts
+            .live
+            .as_ref()
+            .unwrap()
+            .chatgpt_fresh(None, SystemTime::now()),
+        live_usage::Row::Refreshing
+    ));
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .shift_next(Duration::from_secs(241));
     wait_for_live_calls(&mut app, &calls, 2);
 }
 
@@ -466,13 +484,14 @@ fn monitor_shutdown_waits_for_usage_child() {
     app.accounts.live = Some(live);
     app.accounts.identity_checked = Some(std::time::Instant::now());
     let mut started = false;
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         app.accounts.refresh_if_due();
         if started_rx.try_recv().is_ok() {
             started = true;
             break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(2));
     }
     assert!(started);
     app.begin_shutdown();

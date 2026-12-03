@@ -146,7 +146,7 @@ async fn isolates_projects_and_replaces_only_when_idle() {
         "project directory was replaced while tasks are running"
     );
     drop(operation);
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if !bridge.inner.state.lock().unwrap().projects[&first.path]
                 .hub

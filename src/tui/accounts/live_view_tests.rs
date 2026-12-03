@@ -2,7 +2,18 @@ use super::*;
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure, LiveWindow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+
+fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    ready()
+}
 
 fn fixture(now: SystemTime, percent: u8, has_reset: bool) -> (Accounts, Arc<AtomicBool>) {
     let gate = Arc::new(AtomicBool::new(false));
@@ -54,27 +65,27 @@ fn fixture(now: SystemTime, percent: u8, has_reset: bool) -> (Accounts, Arc<Atom
         .as_mut()
         .unwrap()
         .open(&accounts.names, &accounts.identities, now);
-    for _ in 0..1000 {
-        accounts.live.as_mut().unwrap().tick(now);
-        if matches!(
-            accounts.live.as_ref().unwrap().fresh("fresh", now),
-            live_usage::Row::Fresh(..)
-        ) && matches!(
-            accounts.live.as_ref().unwrap().fresh("failed", now),
-            live_usage::Row::Failed(_)
-        ) {
-            set_details(
-                &mut accounts,
-                vec![(
-                    "fresh",
-                    r#"{"loggedIn":true,"email":"fresh","orgId":"org"}"#,
-                )],
-            );
-            return (accounts, gate);
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    panic!("scheduler did not finish");
+    assert!(
+        wait_until(|| {
+            accounts.live.as_mut().unwrap().tick(now);
+            matches!(
+                accounts.live.as_ref().unwrap().fresh("fresh", now),
+                live_usage::Row::Fresh(..)
+            ) && matches!(
+                accounts.live.as_ref().unwrap().fresh("failed", now),
+                live_usage::Row::Failed(_)
+            )
+        }),
+        "scheduler did not finish"
+    );
+    set_details(
+        &mut accounts,
+        vec![(
+            "fresh",
+            r#"{"loggedIn":true,"email":"fresh","orgId":"org"}"#,
+        )],
+    );
+    (accounts, gate)
 }
 
 fn render(accounts: &mut Accounts, now: SystemTime) -> String {
@@ -159,20 +170,17 @@ fn open_reload_and_close_drive_the_scheduler() {
     ));
     accounts.open();
     assert_eq!(accounts.names, ["default"]);
-    for _ in 0..1000 {
+    assert!(wait_until(|| {
         accounts.refresh_if_due();
-        if matches!(
+        matches!(
             accounts
                 .live
                 .as_ref()
                 .unwrap()
                 .fresh("default", SystemTime::now()),
             live_usage::Row::Failed(_)
-        ) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        )
+    }));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     accounts.reload();
     accounts.live.as_mut().unwrap().expire_cooldowns();
@@ -181,20 +189,10 @@ fn open_reload_and_close_drive_the_scheduler() {
         &accounts.identities,
         SystemTime::now() + Duration::from_secs(31),
     );
-    for _ in 0..1000 {
-        if calls.load(Ordering::SeqCst) == 2 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    assert!(wait_until(|| calls.load(Ordering::SeqCst) == 2));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     accounts.close();
-    for _ in 0..1000 {
-        if cancelled.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    assert!(wait_until(|| cancelled.load(Ordering::SeqCst)));
     assert!(cancelled.load(Ordering::SeqCst));
 }
 
@@ -235,20 +233,13 @@ fn changed_account_hides_unmatched_live_usage() {
     let now = SystemTime::now();
     let (mut accounts, gate) = fixture(now, 20, true);
     gate.store(true, Ordering::SeqCst);
-    for _ in 0..1000 {
+    assert!(wait_until(|| {
         accounts.live.as_mut().unwrap().tick(now);
-        if matches!(
+        matches!(
             accounts.live.as_ref().unwrap().fresh("waiting", now),
             live_usage::Row::Fresh(..)
-        ) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(matches!(
-        accounts.live.as_ref().unwrap().fresh("waiting", now),
-        live_usage::Row::Fresh(..)
-    ));
+        )
+    }));
     set_details(
         &mut accounts,
         vec![
@@ -283,14 +274,13 @@ fn set_details(accounts: &mut Accounts, statuses: Vec<(&'static str, &'static st
             &statuses,
         ))
     });
-    for _ in 0..500 {
-        accounts.refresh_if_due();
-        if !accounts.details.checking() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    panic!("details did not finish");
+    assert!(
+        wait_until(|| {
+            accounts.refresh_if_due();
+            !accounts.details.checking()
+        }),
+        "details did not finish"
+    );
 }
 
 #[test]
@@ -350,13 +340,10 @@ fn failed_details_check_keeps_verified_usage_and_rejects_mismatch() {
         )],
     );
     accounts.details.request_with(true, |_| None);
-    for _ in 0..500 {
+    assert!(wait_until(|| {
         accounts.details.poll();
-        if !accounts.details.checking() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        !accounts.details.checking()
+    }));
     assert!(render(&mut accounts, now).contains("5H 20%"));
     set_details(
         &mut accounts,
@@ -437,13 +424,10 @@ fn recreated_identity_stays_hidden_before_and_after_failed_details() {
         .insert("fresh".into(), "replacement".into());
     assert!(!accounts.usage_limits(now).contains_key("fresh"));
     accounts.details.request_with(true, |_| None);
-    for _ in 0..500 {
+    assert!(wait_until(|| {
         accounts.refresh_if_due();
-        if !accounts.details.checking() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        !accounts.details.checking()
+    }));
     assert!(!accounts.usage_limits(now).contains_key("fresh"));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
@@ -518,20 +502,13 @@ fn replaced_directory_usage_probe() {
         .as_mut()
         .unwrap()
         .open(&accounts.names, &accounts.identities, now);
-    for _ in 0..1000 {
+    assert!(wait_until(|| {
         accounts.live.as_mut().unwrap().tick(now);
-        if matches!(
+        matches!(
             accounts.live.as_ref().unwrap().fresh(&name, now),
             live_usage::Row::Fresh(..)
-        ) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(matches!(
-        accounts.live.as_ref().unwrap().fresh(&name, now),
-        live_usage::Row::Fresh(..)
-    ));
+        )
+    }));
     std::fs::rename(&path, path.with_extension("old")).unwrap();
     std::fs::create_dir(&path).unwrap();
     if name != "default" {
@@ -588,21 +565,28 @@ fn replaced_profile_directory_discards_live_value(name: &str) {
             std::fs::Permissions::from_mode(0o600),
         )
         .unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", &bin)
+            .env("TEST_HOME", home.path())
+            .env("DUOLANE_CONFIG_DIR", &config)
+            .env("TEST_PROFILE", name)
+            .args([
+                "--exact",
+                "--ignored",
+                "tui::accounts::live_view_tests::replaced_directory_usage_probe",
+            ])
+            .output()
+            .unwrap();
         assert!(
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .env_clear()
-                .env("HOME", home.path())
-                .env("TEST_HOME", home.path())
-                .env("DUOLANE_CONFIG_DIR", &config)
-                .env("TEST_PROFILE", name)
-                .args([
-                    "--exact",
-                    "--ignored",
-                    "tui::accounts::live_view_tests::replaced_directory_usage_probe"
-                ])
-                .status()
-                .unwrap()
-                .success()
+            output.status.success(),
+            "probe failed ({:?})\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
     }
 }
@@ -664,29 +648,18 @@ fn older_signed_out_details_do_not_cancel_relogin_usage() {
         .unwrap()
         .open(&accounts.names, &accounts.identities, now);
     details_send.send(()).unwrap();
-    for _ in 0..500 {
+    assert!(wait_until(|| {
         accounts.refresh_if_due();
-        if !accounts.details.checking() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(!accounts.details.checking());
+        !accounts.details.checking()
+    }));
     usage_send.send(()).unwrap();
-    for _ in 0..1000 {
+    assert!(wait_until(|| {
         accounts.refresh_if_due();
-        if matches!(
+        matches!(
             accounts.live.as_ref().unwrap().fresh("fresh", now),
             live_usage::Row::Fresh(..)
-        ) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(matches!(
-        accounts.live.as_ref().unwrap().fresh("fresh", now),
-        live_usage::Row::Fresh(..)
-    ));
+        )
+    }));
     assert!(accounts.usage_limits(now).is_empty());
     set_details(
         &mut accounts,

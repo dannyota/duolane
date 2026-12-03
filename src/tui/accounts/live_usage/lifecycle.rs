@@ -298,4 +298,9 @@ impl LiveUsage {
         }
         self.identities.clone_from(identities);
     }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn shift_next(&mut self, by: Duration) {
+        self.next -= by;
+    }
 }

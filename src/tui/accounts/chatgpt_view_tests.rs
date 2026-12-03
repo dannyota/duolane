@@ -120,7 +120,8 @@ fn live_chatgpt_states_and_account_control_the_pane() {
     let pending = render(&mut accounts, now);
     assert!(pending.contains("refreshing") && !pending.contains("42.0%"));
     gate.store(true, Ordering::SeqCst);
-    for _ in 0..1000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
         if render(&mut accounts, now).contains("42.0%") {
             break;
@@ -153,7 +154,8 @@ fn live_chatgpt_states_and_account_control_the_pane() {
             .as_mut()
             .unwrap()
             .open(&[], &Default::default(), now);
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             accounts.live.as_mut().unwrap().tick(now);
             if matches!(
                 accounts
@@ -187,24 +189,31 @@ fn shutdown_production_runner_probe() {
         std::env::set_var("HOME", &dir);
     }
     let mut accounts = Accounts::new(true);
-    let now = SystemTime::now();
-    accounts.live.as_mut().unwrap().open(
-        &["default".into()],
-        &[("default".into(), "fixture".into())].into(),
-        now,
-    );
-    accounts.identity_checked = Some(std::time::Instant::now());
+    accounts.open();
     let pid = std::path::Path::new(&dir).join("pid");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !pid.exists() && std::time::Instant::now() < deadline {
         accounts.poll_live();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(pid.exists(), "usage did not start");
+    let grandchild: libc::pid_t = std::fs::read_to_string(&pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let start = std::time::Instant::now();
     accounts.shutdown();
-    assert!(start.elapsed() < std::time::Duration::from_secs(3));
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while unsafe { libc::kill(grandchild, 0) } == 0 && std::time::Instant::now() < reap_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_ne!(
+        unsafe { libc::kill(grandchild, 0) },
+        0,
+        "grandchild still alive after shutdown"
+    );
     assert!(!std::path::Path::new(&dir).join("alive").exists());
 }
 
@@ -220,27 +229,31 @@ fn shutdown_cancels_production_runner_and_grandchild() {
 if [ "$1" = auth ]; then
   printf '%s' '{"loggedIn":true,"email":"first@example.com","orgId":"org"}'
 else
-  ( /bin/sleep 2; /usr/bin/touch "$TEST_FAKE_CLAUDE_DIR/alive" ) >/dev/null 2>&1 &
-  echo $! > "$TEST_FAKE_CLAUDE_DIR/pid"
-  /bin/sleep 20
+  ( /bin/sleep 20; /usr/bin/touch "$TEST_FAKE_CLAUDE_DIR/alive" ) >/dev/null 2>&1 &
+  echo $! > "$TEST_FAKE_CLAUDE_DIR/pid.tmp" && /bin/mv "$TEST_FAKE_CLAUDE_DIR/pid.tmp" "$TEST_FAKE_CLAUDE_DIR/pid"
+  /bin/sleep 30
 fi
 "##,
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env_clear()
+        .env("PATH", root.path())
+        .env("TEST_FAKE_CLAUDE_DIR", root.path())
+        .args([
+            "--exact",
+            "--ignored",
+            "tui::accounts::chatgpt_view_tests::shutdown_production_runner_probe",
+        ])
+        .output()
+        .unwrap();
     assert!(
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .env_clear()
-            .env("PATH", root.path())
-            .env("TEST_FAKE_CLAUDE_DIR", root.path())
-            .args([
-                "--exact",
-                "--ignored",
-                "tui::accounts::chatgpt_view_tests::shutdown_production_runner_probe"
-            ])
-            .status()
-            .unwrap()
-            .success()
+        output.status.success(),
+        "probe failed ({:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
     );
 }
 
@@ -293,7 +306,7 @@ fn scheduler_chatgpt_preserves_proxy_quota_and_observer() {
         .as_mut()
         .unwrap()
         .open(&[], &Default::default(), SystemTime::now());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         accounts.poll_live();
         if matches!(

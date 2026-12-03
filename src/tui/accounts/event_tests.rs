@@ -96,10 +96,13 @@ fn confirmation_event_probe() {
 #[test]
 fn confirmation_keys_and_clicks_work_at_80_by_24() {
     let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env_clear()
         .env("HOME", root.path())
         .env("TMPDIR", root.path())
+        .env("PATH", &bin)
         .args([
             "--exact",
             "--ignored",
@@ -108,16 +111,28 @@ fn confirmation_keys_and_clicks_work_at_80_by_24() {
         .arg("--nocapture")
         .output()
         .unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PROBE_COMPLETE"));
+    assert!(
+        output.status.success(),
+        "probe failed ({:?}): stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("PROBE_COMPLETE"),
+        "missing PROBE_COMPLETE: stdout={}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 #[test]
 fn environment_override_prevents_confirmation() {
     let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env_clear()
         .env("HOME", root.path())
         .env("TMPDIR", root.path())
+        .env("PATH", &bin)
         .env("CLAUDE_CONFIG_DIR", root.path().join("override"))
         .args([
             "--exact",
@@ -127,6 +142,15 @@ fn environment_override_prevents_confirmation() {
         ])
         .output()
         .unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PROBE_COMPLETE"));
+    assert!(
+        output.status.success(),
+        "probe failed ({:?}): stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("PROBE_COMPLETE"),
+        "missing PROBE_COMPLETE: stdout={}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }

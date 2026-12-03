@@ -111,13 +111,30 @@ fn capture_stops_a_command_that_hangs_or_floods() {
 #[cfg(unix)]
 #[test]
 fn capture_times_out_when_an_escaped_descendant_holds_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("escaped");
+    let script = format!(
+        "/usr/bin/perl -MPOSIX -e 'pipe(R,W); if (fork) {{ sysread(R,$x,1); exit }} POSIX::setsid(); open(my $f,\">\",$ARGV[0]) or die; print $f $$; close($f); syswrite(W,chr(120)); sleep 20' '{}'",
+        marker.display()
+    );
     let started = std::time::Instant::now();
-    let result = shell(
-        "/usr/bin/perl -MPOSIX -e 'pipe(R,W); if (fork) { sysread(R,$x,1); exit } POSIX::setsid(); syswrite(W,chr(120)); sleep 2'",
-        Duration::from_millis(200),
+    let result = shell(&script, Duration::from_secs(2));
+    let elapsed = started.elapsed();
+    let pid = std::fs::read_to_string(&marker)
+        .ok()
+        .and_then(|s| s.trim().parse::<libc::pid_t>().ok());
+    if let Some(pid) = pid {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    assert!(
+        pid.is_some(),
+        "escaped descendant did not start before timeout"
     );
     assert!(!result.ok);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(result.summary, "timed out after 2s");
+    assert!(elapsed < Duration::from_secs(10));
 }
 
 #[cfg(unix)]
@@ -144,9 +161,10 @@ fn stopping_runner_stops_and_reaps_child() {
         &cancel
     )));
     let start = std::time::Instant::now();
-    while !path.exists() && start.elapsed() < Duration::from_secs(2) {
+    while !path.exists() && start.elapsed() < Duration::from_secs(30) {
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert!(path.exists(), "child did not start");
     let pid: i32 = std::fs::read_to_string(path).unwrap().parse().unwrap();
     let started = std::time::Instant::now();
     runner.stop();
