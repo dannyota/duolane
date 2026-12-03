@@ -306,3 +306,124 @@ async fn oversized_title_only_update_has_missing_details() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn non_review_multi_update_uses_latest_action_and_preserves_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("peer");
+    std::fs::write(
+        &program,
+        r##"#!/usr/bin/python3
+import json, sys
+prompt = json.loads(sys.stdin.readline())
+for u in [
+    {'sessionUpdate':'tool_call_update','toolCallId':'c','rawInput':{},'locations':[{'path':'/old'}]},
+    {'sessionUpdate':'tool_call_update','toolCallId':'c','rawInput':{'path':'/new'},'locations':[{'path':'/new'}]},
+]:
+    print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':u}}), flush=True)
+p = {'sessionId':'s','toolCall':{'toolCallId':'c','rawInput':{'path':'/new'}},'options':[{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}]}
+print(json.dumps({'jsonrpc':'2.0','id':42,'method':'session/request_permission','params':p}), flush=True)
+sys.stdin.readline()
+print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_turn'}}), flush=True)
+"##,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client =
+        acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
+    let task = hub::Task::new("s".into(), true);
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let shown_out = shown.clone();
+    let interaction = async {
+        let mut changes = task.changed.subscribe();
+        loop {
+            let pending = task.permissions.lock().unwrap().front().cloned();
+            if let Some(pending) = pending {
+                *shown_out.lock().unwrap() = pending.details;
+                assert!(task.decide_permission(pending.id, true));
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            run(
+                &mut client,
+                &task,
+                "s",
+                "hello",
+                Duration::from_secs(8),
+                true,
+                false
+            ),
+            interaction
+        )
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let details: Value = serde_json::from_str(&shown.lock().unwrap()).unwrap();
+    assert_eq!(details["rawInput"], json!({"path":"/new"}));
+    assert_eq!(details["locations"], json!([{"path":"/new"}]));
+    client.stop().await.unwrap();
+
+    let mut client =
+        acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), false).unwrap();
+    let task = hub::Task::new("s".into(), false);
+    run(
+        &mut client,
+        &task,
+        "s",
+        "hello",
+        Duration::from_secs(8),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    let events = task.status("id", None).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(events.iter().any(|e| e["kind"] == "permission_resolved"
+        && e["outcome"] == "allowed"
+        && e["reason"] == "automatic"));
+    client.stop().await.unwrap();
+
+    exercise(
+        vec![
+            json!({"toolCallId":"c","rawInput":{"BypassSandbox":true}}),
+            json!({"toolCallId":"c","rawInput":{}}),
+        ],
+        json!({"toolCallId":"c","rawInput":{}}),
+        true,
+        false,
+        "sandbox_bypass",
+    )
+    .await;
+
+    exercise(
+        vec![
+            json!({"toolCallId":"c","rawInput":{"path":"/a"}}),
+            json!({"toolCallId":"c","rawInput":{"data":"x".repeat(65537)}}),
+        ],
+        json!({"toolCallId":"c","rawInput":{"path":"/a"}}),
+        true,
+        false,
+        "too_large",
+    )
+    .await;
+
+    exercise(
+        vec![
+            json!({"toolCallId":"c","rawInput":{"path":"/a"}}),
+            json!({"toolCallId":"c","extra":"x".repeat(65537)}),
+        ],
+        json!({"toolCallId":"c","rawInput":{"path":"/a"}}),
+        true,
+        false,
+        "too_large",
+    )
+    .await;
+}

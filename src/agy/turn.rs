@@ -1,12 +1,12 @@
-use super::{acp, hub, permissions};
+use super::{acp, hub, permissions, review_roots};
+#[path = "tool_cache.rs"]
+mod tool_cache;
 use anyhow::{Result, anyhow};
 use permissions::{Outcome as PermissionOutcome, Reason};
 use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 use tokio::{sync::oneshot, time::Instant};
+use tool_cache::ToolCache;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -23,187 +23,6 @@ fn frame_received() -> Instant {
 pub(super) struct Outcome {
     pub(super) status: &'static str,
     pub(super) stop_reason: Option<String>,
-}
-
-#[derive(Default)]
-struct ToolCache {
-    entries: VecDeque<Value>,
-    flagged: HashSet<String>,
-    unclassifiable: bool,
-    lost: HashMap<String, bool>,
-    loss_overflow: bool,
-}
-
-impl ToolCache {
-    fn observe(&mut self, call: &Value) {
-        if !["rawInput", "args"]
-            .iter()
-            .any(|key| call.get(*key).is_some_and(permissions::bypass_input))
-        {
-            return;
-        }
-        let Some(id) = call
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
-        else {
-            self.unclassifiable = true;
-            return;
-        };
-        if self.flagged.len() < 1024 {
-            self.flagged.insert(id.to_owned());
-        }
-        if self.flagged.len() >= 1024 {
-            self.unclassifiable = true;
-        }
-    }
-
-    fn consistent(&self, request: &Value) -> bool {
-        let Some(call) = request.get("toolCall").filter(|call| call.is_object()) else {
-            return false;
-        };
-        let Some(id) = call
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
-        else {
-            return false;
-        };
-        if request
-            .get("toolCallId")
-            .is_some_and(|outer| outer.as_str() != Some(id))
-        {
-            return false;
-        }
-        let cached = self.entries.iter().find(|item| item["toolCallId"] == id);
-        for key in ["rawInput", "args"] {
-            let own = call.get(key);
-            let previous = cached.and_then(|item| item.get(key));
-            if key == "rawInput"
-                && (own.is_some_and(|v| !v.is_object()) || previous.is_some_and(|v| !v.is_object()))
-            {
-                return false;
-            }
-            if own.zip(previous).is_some_and(|(a, b)| a != b) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn complete(&self, request: &Value) -> bool {
-        if !self.consistent(request) {
-            return false;
-        }
-        let call = &request["toolCall"];
-        let id = call["toolCallId"].as_str().unwrap_or("");
-        call.get("rawInput")
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .find(|item| item["toolCallId"] == id)
-                    .and_then(|item| item.get("rawInput"))
-            })
-            .is_some()
-    }
-
-    fn unsafe_call(&self, request: &Value) -> bool {
-        let call = &request["toolCall"];
-        self.unclassifiable
-            || call
-                .get("toolCallId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| self.flagged.contains(id))
-            || ["rawInput", "args"]
-                .iter()
-                .any(|key| call.get(*key).is_some_and(permissions::bypass_input))
-    }
-
-    fn mark_lost(&mut self, action: &Value) {
-        let Some(id) = action.get("toolCallId").and_then(Value::as_str) else {
-            return;
-        };
-        let input = action.get("rawInput").is_some() || action.get("args").is_some();
-        if let Some(previous) = self.lost.get_mut(id) {
-            *previous |= input;
-        } else if self.lost.len() < 1024 {
-            self.lost.insert(id.to_owned(), input);
-        } else {
-            self.loss_overflow = true;
-        }
-    }
-
-    fn lost_call(&self, request: &Value) -> Option<bool> {
-        request
-            .get("toolCall")?
-            .get("toolCallId")?
-            .as_str()
-            .and_then(|id| self.lost.get(id).copied())
-    }
-
-    fn classifiable(&mut self, request: &Value) -> bool {
-        if let Some(call) = request.get("toolCall") {
-            self.observe(call);
-        }
-        !self.loss_overflow
-            && self.lost_call(request).is_none()
-            && self.complete(request)
-            && !self.unsafe_call(request)
-    }
-
-    fn update(&mut self, value: &Value) {
-        self.observe(value);
-        let Some(id) = value.get("toolCallId").and_then(Value::as_str) else {
-            return;
-        };
-        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
-            return;
-        }
-        let mut action = self
-            .entries
-            .iter()
-            .find(|item| item["toolCallId"] == id)
-            .cloned()
-            .unwrap_or_else(|| json!({"toolCallId":id}));
-        for key in ["title", "kind", "rawInput", "args", "locations", "content"] {
-            if let Some(field) = value.get(key) {
-                action[key] = field.clone();
-            }
-        }
-        self.entries.retain(|item| item["toolCallId"] != id);
-        if permissions::display_action(&action)
-            .is_none_or(|(details, _)| details.len() > permissions::MAX_ACTION_BYTES)
-        {
-            self.mark_lost(&action);
-            return;
-        }
-        if self.entries.len() == 32
-            && let Some(evicted) = self.entries.pop_front()
-        {
-            self.mark_lost(&evicted);
-        }
-        self.entries.push_back(action);
-    }
-
-    fn merge(&self, request: &mut Value) {
-        let Some(call) = request.get_mut("toolCall").and_then(Value::as_object_mut) else {
-            return;
-        };
-        let Some(id) = call.get("toolCallId").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(cached) = self
-            .entries
-            .iter()
-            .find(|item| item["toolCallId"] == id)
-            .and_then(Value::as_object)
-        else {
-            return;
-        };
-        for (key, value) in cached {
-            call.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-    }
 }
 
 struct Pending {
@@ -292,14 +111,15 @@ async fn resolve(
     send(client, &response, grace).await
 }
 
-const REVIEW_NOTICE: &str = "This is a read-only review turn. Every command, every file change, and every read outside the workspace will be rejected. Use only file reads and searches under the workspace.\n\n";
-const REVIEW_CONTINUE: &str = "The previous request was rejected because this is a read-only review turn. Continue the task using only file reads and searches under the workspace, then give your answer.";
+const REVIEW_NOTICE: &str = "This is a read-only review turn. Reads and searches under the workspace and file reads under the repository's other worktrees are allowed. Every other read or search, every command, and every file change will be rejected.\n\n";
+const REVIEW_CONTINUE: &str = "The previous request was rejected because this is a read-only review turn. Continue the task using only reads and searches under the workspace and file reads under the repository's other worktrees, then give your answer.";
 const MAX_REVIEW_FOLLOWUPS: usize = 2;
 
 struct PromptState {
     review: bool,
     review_turn: bool,
     rejected_without_reply: bool,
+    review_roots: Option<Vec<PathBuf>>,
 }
 
 pub(super) async fn run(
@@ -322,6 +142,7 @@ pub(super) async fn run(
         review,
         review_turn,
         rejected_without_reply: false,
+        review_roots: None,
     };
     let mut followups = 0;
     let mut prompt = initial.as_str();
@@ -480,6 +301,29 @@ async fn run_inner(
                                 continue;
                             }
                             if state.review_turn {
+                                let allow = tools.review_read_candidate(&mut request);
+                                let decision = if allow.is_some() {
+                                    review_roots::evaluate_review_read(&request["toolCall"], &task.workspace, &mut state.review_roots, deadline, &mut cancel).await
+                                } else {
+                                    review_roots::ReadDecision::Reject
+                                };
+                                let requested = *cancel.borrow();
+                                if matches!(decision, review_roots::ReadDecision::Interrupted) || grace.is_some() || requested.is_some() || Instant::now() >= deadline {
+                                    if grace.is_none() {
+                                        let started = requested.map_or(deadline, |at| at.min(deadline));
+                                        timed_out = requested.is_none_or(|at| at > deadline);
+                                        grace = Some(started + Duration::from_secs(5));
+                                        retry = Instant::now();
+                                    }
+                                    received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (requested.is_none() && Instant::now() >= deadline) { Reason::Expired } else { Reason::Cancelled }, received);
+                                    send(client, &cancelled(id), grace).await?;
+                                    continue;
+                                }
+                                if matches!(decision, review_roots::ReadDecision::Allow) && let Some(option) = allow {
+                                    received_permission = None; resolved(task, PermissionOutcome::Allowed, Reason::ReviewRead, received);
+                                    send(client, &selected(id, &option), grace).await?;
+                                    continue;
+                                }
                                 let option = rejection(&request);
                                 received_permission = None; resolved(task, if option.is_some() { PermissionOutcome::Rejected } else { PermissionOutcome::Cancelled }, Reason::ReviewTurn, received);
                                 state.rejected_without_reply = true;
@@ -632,6 +476,12 @@ mod clock_tests;
 #[cfg(test)]
 #[path = "turn_reason_tests.rs"]
 mod reason_tests;
+#[cfg(test)]
+#[path = "turn_review_read_tests.rs"]
+mod review_read_tests;
+#[cfg(test)]
+#[path = "turn_review_read_timing_tests.rs"]
+mod review_read_timing_tests;
 #[cfg(test)]
 #[path = "turn_review_tests.rs"]
 mod review_tests;

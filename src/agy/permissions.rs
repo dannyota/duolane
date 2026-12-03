@@ -5,6 +5,7 @@ use serde_json::Value;
 pub(super) enum Reason {
     User,
     Automatic,
+    ReviewRead,
     ReviewTurn,
     UnknownTool,
     InvalidOptions,
