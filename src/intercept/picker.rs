@@ -5,8 +5,10 @@ use std::path::Path;
 use serde::Serialize;
 use serde::de::IgnoredAny;
 
+use crate::config::PinVersion;
 use crate::providers::codex::translate::model_allowlist::{
-    ALLOWED_MODELS, FAMILY_ALIASES, resolve_family_in, split_tier_suffix_with,
+    ALLOWED_MODELS, FAMILY_ALIASES, is_family_alias, resolve_family_in_with_pin,
+    split_tier_suffix_with,
 };
 use crate::providers::codex::translate::model_catalog::{self, CatalogModel, valid_slug};
 
@@ -43,10 +45,19 @@ impl Lineup {
 
 pub(super) fn lineup() -> Option<Lineup> {
     let override_model = crate::config::codex_model();
-    build(&model_catalog::catalog_models(), override_model.as_deref())
+    let pin = crate::config::codex_pin_version();
+    build(
+        &model_catalog::catalog_models(),
+        override_model.as_deref(),
+        pin.as_ref(),
+    )
 }
 
-fn build(catalog: &[CatalogModel], override_model: Option<&str>) -> Option<Lineup> {
+fn build(
+    catalog: &[CatalogModel],
+    override_model: Option<&str>,
+    pin: Option<&PinVersion>,
+) -> Option<Lineup> {
     let is_allowed = |model: &str| {
         ALLOWED_MODELS.contains(&model)
             || catalog
@@ -57,7 +68,12 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>) -> Option<Lineu
         .filter(|model| !model.is_empty())
         .is_none_or(|model| {
             let base = split_tier_suffix_with(model, is_allowed).map_or(model, |(base, _)| base);
-            known_context(base) && is_allowed(base)
+            if is_family_alias(base) {
+                resolve_family_in_with_pin(base, catalog, pin)
+                    .is_some_and(|resolved| known_context(&resolved.model))
+            } else {
+                known_context(base) && is_allowed(base)
+            }
         });
     let mut options: Vec<Row> = if catalog.is_empty() {
         ALLOWED_MODELS
@@ -94,7 +110,7 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>) -> Option<Lineu
             "luna" => "Luna",
             _ => "Astra",
         };
-        let known = resolve_family_in(alias, catalog)
+        let known = resolve_family_in_with_pin(alias, catalog, pin)
             .is_some_and(|resolved| known_context(&resolved.model));
         options.insert(i, row(alias, Some(name), override_known && known));
     }
@@ -330,7 +346,7 @@ mod tests {
             model("gpt-b", 2, true, Some(&long)),
         ];
         catalog.extend((0..MAX_ROWS).map(|index| model(&format!("gpt-x{index}"), 10, true, None)));
-        let options = build(&catalog, None).unwrap().options;
+        let options = build(&catalog, None, None).unwrap().options;
         assert_eq!(options.len(), MAX_ROWS);
         let labels: Vec<(&str, &str)> = options
             .iter()
@@ -355,7 +371,7 @@ mod tests {
                 .all(|row| row.model != "gpt-hidden" && row.model != "gpt-a-fast")
         );
 
-        let fallback = build(&[], None).unwrap().options;
+        let fallback = build(&[], None, None).unwrap().options;
         assert_eq!(fallback.len(), ALLOWED_MODELS.len() + FAMILY_ALIASES.len());
         let newest = ALLOWED_MODELS[ALLOWED_MODELS.len() - 1];
         assert_eq!(fallback[4].model, format!("{newest}[1m]"));
@@ -368,6 +384,7 @@ mod tests {
                 model("gpt-6.2-sol", 1, true, None),
                 model("gpt-6.99-sol", 2, true, None),
             ],
+            None,
             None,
         )
         .unwrap()
@@ -383,9 +400,9 @@ mod tests {
             model("gpt-6.2-sol", 1, true, None),
             model("gpt-6.99-sol", 2, true, None),
         ];
-        let smaller = build(&catalog, Some("gpt-5.4-mini")).unwrap();
+        let smaller = build(&catalog, Some("gpt-5.4-mini"), None).unwrap();
         assert_eq!(smaller.options[4].model, "gpt-6.2-sol");
-        let large = build(&catalog, Some("gpt-5.4-fast")).unwrap();
+        let large = build(&catalog, Some("gpt-5.4-fast"), None).unwrap();
         assert_eq!(large.options[4].model, "gpt-6.2-sol[1m]");
         assert_eq!(large.options[5].model, "gpt-6.99-sol");
     }
@@ -395,13 +412,75 @@ mod tests {
         let mut override_entry = model("gpt-6.2-astra", 2, false, None);
         override_entry.supported_in_api = false;
         for catalog in [vec![row.clone()], vec![row.clone(), override_entry.clone()]] {
-            let lineup = build(&catalog, Some("gpt-6.2-astra")).unwrap();
+            let lineup = build(&catalog, Some("gpt-6.2-astra"), None).unwrap();
             assert_eq!(lineup.options[4].model, "gpt-6.1-sol");
         }
         override_entry.supported_in_api = true;
         for name in ["gpt-6.2-astra", "gpt-6.2-astra-fast"] {
-            let lineup = build(&[row.clone(), override_entry.clone()], Some(name)).unwrap();
+            let lineup = build(&[row.clone(), override_entry.clone()], Some(name), None).unwrap();
             assert_eq!(lineup.options[4].model, "gpt-6.1-sol[1m]");
         }
+    }
+
+    #[test]
+    fn pin_governs_family_and_override_one_million_markers() {
+        let catalog = [
+            model("gpt-6.2-sol", 1, true, None),
+            model("gpt-6.99-sol", 2, true, None),
+        ];
+        let pin = PinVersion::parse("6.2").unwrap().unwrap();
+        let unpinned = build(&catalog, None, None).unwrap();
+        assert_eq!(unpinned.options[1].model, "sol");
+        let pinned = build(&catalog, None, Some(&pin)).unwrap();
+        assert_eq!(pinned.options[1].model, "sol[1m]");
+
+        let unpinned_override = build(&catalog, Some("sol"), None).unwrap();
+        assert_eq!(unpinned_override.options[1].model, "sol");
+        assert_eq!(unpinned_override.options[4].model, "gpt-6.2-sol");
+
+        let pinned_override = build(&catalog, Some("claude-sol-fast"), Some(&pin)).unwrap();
+        assert_eq!(pinned_override.options[1].model, "sol[1m]");
+        assert_eq!(pinned_override.options[4].model, "gpt-6.2-sol[1m]");
+
+        let exact_override = build(&catalog, Some("gpt-6.2-sol"), Some(&pin)).unwrap();
+        assert_eq!(exact_override.options[4].model, "gpt-6.2-sol[1m]");
+    }
+
+    #[test]
+    fn picker_lineup_never_logs_invalid_pin_or_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"codex":{"pinVersion":6.1}}"#,
+        )
+        .unwrap();
+        let prev_cfg = std::env::var_os("DUOLANE_CONFIG_DIR");
+        let prev_state = std::env::var_os("DUOLANE_STATE_DIR");
+        let prev_pin = std::env::var_os("DUOLANE_CODEX_PIN_VERSION");
+        unsafe {
+            std::env::set_var("DUOLANE_CONFIG_DIR", dir.path());
+            std::env::set_var("DUOLANE_STATE_DIR", dir.path());
+            std::env::set_var("DUOLANE_CODEX_PIN_VERSION", "invalid-picker-pin");
+        }
+        assert!(lineup().is_some());
+        unsafe {
+            std::env::set_var("DUOLANE_CODEX_PIN_VERSION", "99.99");
+        }
+        assert!(lineup().is_some());
+        unsafe {
+            match prev_cfg {
+                Some(v) => std::env::set_var("DUOLANE_CONFIG_DIR", v),
+                None => std::env::remove_var("DUOLANE_CONFIG_DIR"),
+            }
+            match prev_state {
+                Some(v) => std::env::set_var("DUOLANE_STATE_DIR", v),
+                None => std::env::remove_var("DUOLANE_STATE_DIR"),
+            }
+            match prev_pin {
+                Some(v) => std::env::set_var("DUOLANE_CODEX_PIN_VERSION", v),
+                None => std::env::remove_var("DUOLANE_CODEX_PIN_VERSION"),
+            }
+        }
+        assert!(!dir.path().join("duolane.log").exists());
     }
 }

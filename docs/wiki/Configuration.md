@@ -33,6 +33,7 @@ not put the token in a URL, screenshot, or bug report.
 | `DUOLANE_CODEX_AUTO_WS_MAX_BYTES`    | `codex.autoWebSocketMaxBytes` | Route eligible full-context requests above this byte limit to HTTP in Auto mode; `4194304` by default, `0` to disable |
 | `DUOLANE_CODEX_PREVIOUS_RESPONSE_ID` | `codex.previousResponseId`    | `on` (default) or `off`: send only the new items of a conversation with `previous_response_id` over WebSocket         |
 | `DUOLANE_CODEX_BASE_INSTRUCTIONS`    | `codex.baseInstructions`      | `on` (default) or `off`: send the Codex catalog's base instructions before Claude Code's system prompt on agent turns |
+| `DUOLANE_CODEX_PIN_VERSION`          | `codex.pinVersion`            | Pin Codex family aliases to a version prefix such as `6.1` (empty env clears a file pin)                              |
 | `DUOLANE_AUTO_REVIEW_MODEL`          | `autoReviewModel`             | Override Claude Code's classifier model                                                                               |
 | `DUOLANE_AUTO_REVIEW_EFFORT`         | `autoReviewEffort`            | `none`, `low`, `medium`, `high`, `xhigh`, or `max` for classifiers routed to Codex                                    |
 

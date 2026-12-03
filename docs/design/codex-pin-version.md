@@ -64,7 +64,9 @@ are not changed.
 
 ## Logging
 
-Through the proxy's log, never standard error:
+Through the proxy's logger. An invalid pin is a warning, which the logger also
+prints to standard error when no dashboard owns the terminal. A family without a
+match is the designed outcome and is informational:
 
 - An invalid pin is logged at start, and again when a request reads an invalid
   value different from the last one logged for that source. The proxy keeps one

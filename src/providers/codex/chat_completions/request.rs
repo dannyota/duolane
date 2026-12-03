@@ -3,8 +3,8 @@ use serde_json::{Map, Value, json};
 
 use crate::providers::codex::translate::{
     model_allowlist::{
-        ResolvedModel, allowed_models_display, family_alias_with_tier, resolve_model_request,
-        service_tier_for_model,
+        PendingPinFallback, ResolvedModel, allowed_models_display, family_alias_with_tier,
+        resolve_model_request_for_request, service_tier_for_model,
     },
     request::{Effort, ServiceTier, resolve_effort_override, to_codex_effort},
 };
@@ -33,6 +33,15 @@ pub struct TranslatedRequest {
     pub stream: bool,
     pub include_usage: bool,
     pub use_responses_lite: bool,
+    pin_fallbacks: Vec<PendingPinFallback>,
+}
+
+impl TranslatedRequest {
+    pub(in crate::providers::codex) fn log_pin_fallbacks(&self) {
+        for fallback in &self.pin_fallbacks {
+            fallback.log();
+        }
+    }
 }
 
 pub fn translate_request(body: Value) -> Result<TranslatedRequest, ChatError> {
@@ -64,11 +73,14 @@ fn translate_with_source(
     reject_unsupported_fields(object)?;
 
     let requested_model = required_string(object, "model")?;
-    let (resolved, use_responses_lite) = if let Some(resolved) = api_resolved {
+    let (mut resolved, use_responses_lite) = if let Some(resolved) = api_resolved {
         (resolved.clone(), false)
     } else {
         let normalized = normalize_incoming_model(&requested_model);
-        let resolved = resolve_model_request(&normalized);
+        let override_model = config::codex_model();
+        let pin = config::codex_pin_version_for_request();
+        let resolved =
+            resolve_model_request_for_request(&normalized, override_model.as_deref(), pin.as_ref());
         resolved.assert_allowed().map_err(|error| {
             ChatError::invalid(
                 format!(
@@ -152,7 +164,7 @@ fn translate_with_source(
     if use_responses_lite {
         upstream.insert("client_metadata".to_string(), json!({"lite":"true"}));
     }
-    if let Some(tier) = resolved.service_tier {
+    if let Some(tier) = resolved.service_tier.take() {
         let tier = if api_resolved.is_some() && tier == ServiceTier::Ultrafast {
             ServiceTier::Priority
         } else if api_resolved.is_none() {
@@ -200,6 +212,7 @@ fn translate_with_source(
         upstream.insert("safety_identifier".to_string(), json!(user));
     }
 
+    let pin_fallbacks = resolved.take_pin_fallbacks();
     Ok(TranslatedRequest {
         upstream: Value::Object(upstream),
         requested_model,
@@ -210,6 +223,7 @@ fn translate_with_source(
         stream,
         include_usage,
         use_responses_lite,
+        pin_fallbacks,
     })
 }
 
@@ -476,6 +490,7 @@ fn validate_sampling_value(param: &'static str, value: &Value) -> Result<(), Cha
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::codex::translate::model_allowlist::resolve_model_request;
 
     fn base() -> Value {
         json!({"model":"gpt-5.6-sol","messages":[{"role":"system","content":"rules"},{"role":"user","content":[{"type":"text","text":"hello"}]}]})

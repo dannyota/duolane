@@ -18,13 +18,13 @@ and the reasoning formats. [Security](security.md) owns credentials and limits.
   syntax.
 - Each Claude alias has an ordered list of Codex targets. The first one the
   account's catalog lists wins, and the first entry applies without a catalog.
-- A Codex family alias selects the highest numeric version of the same family
-  among listed, API-capable entries. A candidate id is `gpt-<version>-<family>`
-  with one to three numeric version components. Missing components count as
-  zero. Ties select the id that sorts first. If there is no candidate for that
-  family, use its highest built-in version. Select once per request and hold the
-  selection across retries. Model overrides keep their existing precedence. A
-  [tier suffix](#service-tiers) on a family alias applies to the selected model.
+- A Codex family alias selects the highest numeric version of that family among
+  listed, API-capable entries (`gpt-<version>-<family>`, one to three numeric
+  components, missing ones zero; ties pick the id that sorts first), or its
+  highest built-in version if none exist. Selection happens once per request and
+  holds across retries; model overrides keep their precedence, and a
+  [tier suffix](#service-tiers) applies to the selected model. A
+  [version pin](codex-pin-version.md) restricts selection to matching versions.
 
 ## Lanes
 

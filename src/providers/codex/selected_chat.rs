@@ -8,7 +8,9 @@ use super::{
     chat_completions::{ChatError, request::translate_api_request},
     source_selector::{self, Selection, SkipReason},
     sources::{CredentialObservation, SkipMark},
-    translate::{model_allowlist::ResolvedModel, model_api::resolve_api_model_with_override},
+    translate::{
+        model_allowlist::ResolvedModel, model_api::resolve_api_model_with_override_and_pin,
+    },
 };
 use crate::{config::codex_auth::AuthSource, provider::RequestContext, registry::Registry};
 
@@ -26,6 +28,7 @@ pub(crate) async fn handle(
         client.refresh_models_if_due_in_background();
     }
     let configured_model = crate::config::codex_model();
+    let pin = crate::config::codex_pin_version_for_request();
     let result = source_selector::select(
         startup.sources(),
         context,
@@ -46,10 +49,11 @@ pub(crate) async fn handle(
                 return None;
             }
             let catalog = api.and_then(|client| client.catalog());
-            resolve_api_model_with_override(
+            resolve_api_model_with_override_and_pin(
                 requested,
                 catalog.as_deref(),
                 configured_model.as_deref(),
+                pin.as_ref(),
             )
             .map(ResolvedModel::from_api)
         },
@@ -58,6 +62,7 @@ pub(crate) async fn handle(
                 Ok(translated) => translated,
                 Err(error) => return Ok(error.response()),
             };
+            resolved.log_pin_fallbacks();
             if let Some(capture) = attempt.context.traffic.as_ref() {
                 capture.write_json("020-upstream-request", &translated.upstream);
             }

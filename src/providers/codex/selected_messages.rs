@@ -46,6 +46,7 @@ pub(crate) async fn handle(
     let configured_model = (!body.bypass_provider_model_override)
         .then(crate::config::codex_model)
         .flatten();
+    let pin = crate::config::codex_pin_version_for_request();
     let hosted = has_hosted_web_search(body) || search::is_standalone_search_request(body);
     let result = source_selector::select(
         startup.sources(),
@@ -68,19 +69,20 @@ pub(crate) async fn handle(
                 {
                     return None;
                 }
-                let resolved =
-                    super::translate::model_allowlist::resolve_model_request_with_config_override(
-                        requested,
-                        !body.bypass_provider_model_override,
-                    );
+                let resolved = super::translate::model_allowlist::resolve_model_request_for_request(
+                    requested,
+                    configured_model.as_deref(),
+                    pin.as_ref(),
+                );
                 resolved.assert_allowed().ok().map(|()| resolved)
             }
             AuthSource::ApiKey => {
                 let catalog = api.and_then(|client| client.catalog());
-                super::translate::model_api::resolve_api_model_with_override(
+                super::translate::model_api::resolve_api_model_with_override_and_pin(
                     requested,
                     catalog.as_deref(),
                     configured_model.as_deref(),
+                    pin.as_ref(),
                 )
                 .map(ResolvedModel::from_api)
             }
@@ -94,6 +96,7 @@ pub(crate) async fn handle(
                 }
                 AuthSource::ApiKey => {
                     let Some(api) = api else { unreachable!() };
+                    resolved.log_pin_fallbacks();
                     if let Some(monitor) = attempt.context.monitor.as_ref() {
                         monitor.model_resolved(&attempt.context.req_id, &resolved.model);
                         monitor.upstream_started(&attempt.context.req_id);

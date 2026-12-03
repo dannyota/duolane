@@ -12,7 +12,7 @@ use super::continuation::continuation_candidate_for_owner;
 use super::continuation::{ContinuationReservation, abort_continuation_for_owner};
 #[cfg(test)]
 use super::translate::model_allowlist::resolve_model_request_with_config_override;
-use super::translate::model_allowlist::{ResolvedModel, full_lane_web_search_model};
+use super::translate::model_allowlist::{ResolvedModel, apply_full_lane_web_search_model};
 #[cfg(test)]
 use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::has_hosted_web_search;
@@ -27,7 +27,7 @@ pub(super) fn apply_model_lane_for_request(
     full_lane: bool,
 ) -> bool {
     if has_hosted_web_search(body) {
-        resolved.model = full_lane_web_search_model(resolved).to_string();
+        apply_full_lane_web_search_model(resolved);
         return false;
     }
     resolved.uses_responses_lite(full_lane)

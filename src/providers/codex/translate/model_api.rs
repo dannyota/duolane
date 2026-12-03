@@ -1,17 +1,18 @@
 use std::collections::BTreeSet;
 
 use super::model_allowlist::{
-    ALLOWED_MODELS, FAMILY_ALIASES, MODEL_ALIASES, compare_family_versions, is_family_alias,
-    version,
+    ALLOWED_MODELS, FAMILY_ALIASES, MODEL_ALIASES, PendingPinFallback, canonical_family,
+    compare_family_versions, is_family_alias, version,
 };
 use super::model_catalog::valid_slug;
 use super::request::ServiceTier;
-use crate::config::codex_auth::AuthSource;
+use crate::config::{PinVersion, codex_auth::AuthSource};
 
 #[derive(Debug, Clone)]
 pub struct ApiResolvedModel {
     pub model: String,
     pub service_tier: Option<ServiceTier>,
+    pub(in crate::providers::codex) pin_fallback: Option<PendingPinFallback>,
 }
 
 impl ApiResolvedModel {
@@ -43,19 +44,53 @@ fn parse_tier(normalized: &str) -> Option<(&str, Option<ServiceTier>)> {
 }
 
 pub fn resolve_api_model(requested: &str, catalog: Option<&[String]>) -> Option<ApiResolvedModel> {
+    let pin = crate::config::codex_pin_version();
+    resolve_api_model_with_pin(requested, catalog, pin.as_ref())
+}
+
+pub(crate) fn resolve_api_model_with_pin(
+    requested: &str,
+    catalog: Option<&[String]>,
+    pin: Option<&PinVersion>,
+) -> Option<ApiResolvedModel> {
     let normalized = crate::registry::normalize_incoming_model(requested);
     let (base, service_tier) = parse_tier(&normalized)?;
     let fallback: Vec<String> = ALLOWED_MODELS.iter().map(|id| (*id).to_string()).collect();
     let candidates = catalog.unwrap_or(&fallback);
-    let model = if is_family_alias(base) {
-        let family = base.strip_prefix("claude-").unwrap_or(base);
+    let mut pin_fallback = None;
+    let model = if let Some(family) = canonical_family(base) {
         let mut models: Vec<_> = candidates
             .iter()
             .filter(|id| valid_id(id))
             .filter_map(|id| version(id, family).map(|v| (id, v)))
             .collect();
-        models.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
-        models.first()?.0.to_string()
+        if models.is_empty() {
+            return None;
+        }
+        if let Some(pin) = pin {
+            let mut matching: Vec<_> = models
+                .iter()
+                .filter(|(_, v)| pin.matches(v))
+                .cloned()
+                .collect();
+            if !matching.is_empty() {
+                matching.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
+                matching[0].0.to_string()
+            } else {
+                models.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
+                let selected = models[0].0.to_string();
+                pin_fallback = Some(PendingPinFallback {
+                    source: AuthSource::ApiKey,
+                    family,
+                    pin: pin.clone(),
+                    selected: selected.clone(),
+                });
+                selected
+            }
+        } else {
+            models.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
+            models[0].0.to_string()
+        }
     } else if let Some((_, targets)) = MODEL_ALIASES.iter().find(|(alias, _)| *alias == base) {
         targets
             .iter()
@@ -70,6 +105,7 @@ pub fn resolve_api_model(requested: &str, catalog: Option<&[String]>) -> Option<
     Some(ApiResolvedModel {
         model,
         service_tier,
+        pin_fallback,
     })
 }
 
@@ -78,10 +114,20 @@ pub fn resolve_api_model_with_override(
     catalog: Option<&[String]>,
     override_model: Option<&str>,
 ) -> Option<ApiResolvedModel> {
+    let pin = crate::config::codex_pin_version();
+    resolve_api_model_with_override_and_pin(requested, catalog, override_model, pin.as_ref())
+}
+
+pub(crate) fn resolve_api_model_with_override_and_pin(
+    requested: &str,
+    catalog: Option<&[String]>,
+    override_model: Option<&str>,
+    pin: Option<&PinVersion>,
+) -> Option<ApiResolvedModel> {
     let Some(override_model) = override_model.filter(|model| !model.is_empty()) else {
-        return resolve_api_model(requested, catalog);
+        return resolve_api_model_with_pin(requested, catalog, pin);
     };
-    let mut resolved = resolve_api_model(override_model, catalog)?;
+    let mut resolved = resolve_api_model_with_pin(override_model, catalog, pin)?;
     let normalized = crate::registry::normalize_incoming_model(requested);
     let (_, requested_tier) = parse_tier(&normalized)?;
     resolved.service_tier = resolved.service_tier.or(requested_tier);
@@ -110,7 +156,7 @@ pub fn source_model_union(
             ids.insert(format!("{id}-ultrafast"));
         }
         for family in FAMILY_ALIASES {
-            if resolve_api_model(family, Some(catalog)).is_some() {
+            if resolve_api_model_with_pin(family, Some(catalog), None).is_some() {
                 ids.insert((*family).to_string());
                 ids.insert(format!("claude-{family}"));
                 ids.insert(format!("{family}-fast"));
@@ -300,5 +346,80 @@ mod tests {
                 .is_none()
         );
         server.abort();
+    }
+
+    #[test]
+    fn pin_selection_for_api_catalog_empty_list_and_builtins() {
+        let p60 = PinVersion::parse("6.0").unwrap().unwrap();
+        let p61 = PinVersion::parse("6.1").unwrap().unwrap();
+        let p65 = PinVersion::parse("6.5").unwrap().unwrap();
+
+        let fetched = vec![
+            "gpt-6-sol".to_string(),
+            "gpt-6.1-sol".to_string(),
+            "gpt-6.1.2-sol".to_string(),
+            "gpt-6.2-sol".to_string(),
+        ];
+        let matched = resolve_api_model_with_pin("sol", Some(&fetched), Some(&p61)).unwrap();
+        assert_eq!(matched.model, "gpt-6.1.2-sol");
+        assert!(matched.pin_fallback.is_none());
+        assert_eq!(
+            resolve_api_model_with_pin("claude-sol-fast", Some(&fetched), Some(&p60))
+                .unwrap()
+                .model,
+            "gpt-6-sol"
+        );
+        let fell_back = resolve_api_model_with_pin("sol", Some(&fetched), Some(&p65)).unwrap();
+        assert_eq!(fell_back.model, "gpt-6.2-sol");
+        assert_eq!(
+            fell_back.pin_fallback,
+            Some(PendingPinFallback {
+                source: AuthSource::ApiKey,
+                family: "sol",
+                pin: p65.clone(),
+                selected: "gpt-6.2-sol".to_string(),
+            })
+        );
+        let no_61 = vec!["gpt-6.2-sol".to_string()];
+        assert_eq!(
+            resolve_api_model_with_pin("sol", Some(&no_61), Some(&p61))
+                .unwrap()
+                .model,
+            "gpt-6.2-sol"
+        );
+        assert!(resolve_api_model_with_pin("terra", Some(&no_61), Some(&p61)).is_none());
+        assert!(resolve_api_model_with_pin("sol", Some(&[]), Some(&p61)).is_none());
+
+        assert_eq!(
+            resolve_api_model_with_pin("sol", None, Some(&p60))
+                .unwrap()
+                .model,
+            "gpt-6-sol"
+        );
+        assert_eq!(
+            resolve_api_model_with_pin("sol", None, Some(&p65))
+                .unwrap()
+                .model,
+            "gpt-6.1-sol"
+        );
+
+        let override_alias = resolve_api_model_with_override_and_pin(
+            "terra-fast",
+            Some(&fetched),
+            Some("claude-sol"),
+            Some(&p60),
+        )
+        .unwrap();
+        assert_eq!(override_alias.model, "gpt-6-sol");
+        assert_eq!(override_alias.service_tier, Some(ServiceTier::Priority));
+
+        let override_exact = resolve_api_model_with_override_and_pin(
+            "sol",
+            Some(&fetched),
+            Some("gpt-6.2-sol"),
+            Some(&p60),
+        )
+        .unwrap();
+        assert_eq!(override_exact.model, "gpt-6.2-sol");
     }
 }

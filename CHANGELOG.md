@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `codex.pinVersion` and `DUOLANE_CODEX_PIN_VERSION` pin the version that the
+  Codex family aliases `terra`, `sol`, `astra`, and `luna` select, for example
+  `6.1`. A family with no model of that version uses its newest model.
+
 ### Fixed
 
 - Selecting a Claude profile no longer fails with a busy lock while the Usage

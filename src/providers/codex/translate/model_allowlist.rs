@@ -1,6 +1,12 @@
-use std::{borrow::Cow, collections::BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    sync::{Mutex, PoisonError},
+};
 
-use crate::config;
+use once_cell::sync::Lazy;
+
+use crate::config::{self, PinVersion, codex_auth::AuthSource};
 
 use super::model_catalog::{CatalogModel, catalog_model, catalog_models};
 use super::request::ServiceTier;
@@ -59,7 +65,15 @@ pub const MODEL_ALIASES: &[(&str, &[&str])] = &[
 pub const FAMILY_ALIASES: &[&str] = &["terra", "sol", "astra", "luna"];
 
 pub fn is_family_alias(model: &str) -> bool {
-    FAMILY_ALIASES.contains(&model.strip_prefix("claude-").unwrap_or(model))
+    canonical_family(model).is_some()
+}
+
+pub(in crate::providers::codex) fn canonical_family(model: &str) -> Option<&'static str> {
+    let stripped = model.strip_prefix("claude-").unwrap_or(model);
+    FAMILY_ALIASES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == stripped)
 }
 
 pub(in crate::providers::codex) fn version(id: &str, family: &str) -> Option<[String; 3]> {
@@ -82,6 +96,63 @@ pub(in crate::providers::codex) fn version(id: &str, family: &str) -> Option<[St
     Some(result)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::providers::codex) struct PendingPinFallback {
+    pub source: AuthSource,
+    pub family: &'static str,
+    pub pin: PinVersion,
+    pub selected: String,
+}
+
+impl PendingPinFallback {
+    pub(in crate::providers::codex) fn log(&self) {
+        log_pin_fallback(self.source, self.family, &self.pin, &self.selected);
+    }
+}
+
+static PIN_FALLBACK_LOG: Lazy<Mutex<[[Option<PinVersion>; 4]; 2]>> =
+    Lazy::new(|| Mutex::new(Default::default()));
+
+fn log_pin_fallback(source: AuthSource, family: &str, pin: &PinVersion, selected: &str) {
+    let source_index = match source {
+        AuthSource::ChatGpt => 0,
+        AuthSource::ApiKey => 1,
+    };
+    let Some(family_index) = FAMILY_ALIASES
+        .iter()
+        .position(|candidate| *candidate == family)
+    else {
+        return;
+    };
+    let should_log = {
+        let mut state = PIN_FALLBACK_LOG
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let slot = &mut state[source_index][family_index];
+        if slot.as_ref() == Some(pin) {
+            false
+        } else {
+            *slot = Some(pin.clone());
+            true
+        }
+    };
+    if should_log {
+        let source_name = match source {
+            AuthSource::ChatGpt => "chatgpt",
+            AuthSource::ApiKey => "api-key",
+        };
+        crate::logging::create_logger("codex").info(
+            "codex_pin_version_fallback",
+            Some(serde_json::Map::from_iter([
+                ("source".to_string(), serde_json::json!(source_name)),
+                ("family".to_string(), serde_json::json!(family)),
+                ("pin".to_string(), serde_json::json!(pin.to_string())),
+                ("model".to_string(), serde_json::json!(selected)),
+            ])),
+        );
+    }
+}
+
 pub fn resolve_alias(model: &str) -> Option<Cow<'static, str>> {
     if !is_family_alias(model) {
         return alias_target(model).map(Cow::Borrowed);
@@ -90,27 +161,41 @@ pub fn resolve_alias(model: &str) -> Option<Cow<'static, str>> {
 }
 
 pub(in crate::providers::codex) fn resolve_family(model: &str) -> Option<ResolvedModel> {
-    if !is_family_alias(model) {
-        return None;
-    }
-    resolve_family_in(model, &catalog_models())
+    let pin = config::codex_pin_version();
+    resolve_family_with_pin(model, pin.as_ref())
 }
 
-pub(crate) fn resolve_family_in(model: &str, catalog: &[CatalogModel]) -> Option<ResolvedModel> {
-    let family = model.strip_prefix("claude-").unwrap_or(model);
-    let mut candidates: Vec<_> = catalog
-        .iter()
-        .filter(|entry| entry.listed && entry.supported_in_api)
-        .filter_map(|entry| {
-            version(&entry.slug, family).map(|v| (entry.slug.clone(), v, entry.use_responses_lite))
-        })
-        .collect();
-    if candidates.is_empty() {
-        candidates = ALLOWED_MODELS
-            .iter()
-            .filter_map(|id| version(id, family).map(|v| ((*id).to_string(), v, false)))
-            .collect();
+fn resolve_family_with_pin(model: &str, pin: Option<&PinVersion>) -> Option<ResolvedModel> {
+    let family = canonical_family(model)?;
+    let (mut resolved, used_fallback) = resolve_family_candidates(family, &catalog_models(), pin)?;
+    if used_fallback && let Some(pin) = pin {
+        resolved.pin_fallbacks.push(PendingPinFallback {
+            source: AuthSource::ChatGpt,
+            family,
+            pin: pin.clone(),
+            selected: resolved.model.clone(),
+        });
     }
+    Some(resolved)
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_family_in(model: &str, catalog: &[CatalogModel]) -> Option<ResolvedModel> {
+    resolve_family_in_with_pin(model, catalog, None)
+}
+
+pub(crate) fn resolve_family_in_with_pin(
+    model: &str,
+    catalog: &[CatalogModel],
+    pin: Option<&PinVersion>,
+) -> Option<ResolvedModel> {
+    let family = model.strip_prefix("claude-").unwrap_or(model);
+    resolve_family_candidates(family, catalog, pin).map(|(resolved, _)| resolved)
+}
+
+fn select_family_candidate(
+    mut candidates: Vec<(String, [String; 3], bool)>,
+) -> Option<ResolvedModel> {
     candidates.sort_by(|a, b| compare_family_versions((&a.0, &a.1), (&b.0, &b.1)));
     candidates.into_iter().next().map(|(model, _, lite)| {
         let family_catalog_lite = (!ALLOWED_MODELS.contains(&model.as_str())).then_some(lite);
@@ -118,8 +203,59 @@ pub(crate) fn resolve_family_in(model: &str, catalog: &[CatalogModel]) -> Option
             model,
             service_tier: None,
             family_catalog_lite,
+            pin: None,
+            pin_fallbacks: Vec::new(),
         }
     })
+}
+
+fn resolve_family_candidates(
+    family: &str,
+    catalog: &[CatalogModel],
+    pin: Option<&PinVersion>,
+) -> Option<(ResolvedModel, bool)> {
+    let catalog_candidates: Vec<_> = catalog
+        .iter()
+        .filter(|entry| entry.listed && entry.supported_in_api)
+        .filter_map(|entry| {
+            version(&entry.slug, family).map(|v| (entry.slug.clone(), v, entry.use_responses_lite))
+        })
+        .collect();
+    let builtin_candidates = || -> Vec<_> {
+        ALLOWED_MODELS
+            .iter()
+            .filter_map(|id| version(id, family).map(|v| ((*id).to_string(), v, false)))
+            .collect()
+    };
+    if let Some(pin) = pin {
+        let matching_catalog: Vec<_> = catalog_candidates
+            .iter()
+            .filter(|(_, v, _)| pin.matches(v))
+            .cloned()
+            .collect();
+        if !matching_catalog.is_empty() {
+            return select_family_candidate(matching_catalog).map(|resolved| (resolved, false));
+        }
+        let matching_builtin: Vec<_> = builtin_candidates()
+            .into_iter()
+            .filter(|(_, v, _)| pin.matches(v))
+            .collect();
+        if !matching_builtin.is_empty() {
+            return select_family_candidate(matching_builtin).map(|resolved| (resolved, false));
+        }
+        let unpinned = if catalog_candidates.is_empty() {
+            builtin_candidates()
+        } else {
+            catalog_candidates
+        };
+        return select_family_candidate(unpinned).map(|resolved| (resolved, true));
+    }
+    let unpinned = if catalog_candidates.is_empty() {
+        builtin_candidates()
+    } else {
+        catalog_candidates
+    };
+    select_family_candidate(unpinned).map(|resolved| (resolved, false))
 }
 
 pub(crate) fn compare_family_versions(
@@ -156,6 +292,8 @@ pub struct ResolvedModel {
     pub model: String,
     pub service_tier: Option<ServiceTier>,
     family_catalog_lite: Option<bool>,
+    pin: Option<PinVersion>,
+    pin_fallbacks: Vec<PendingPinFallback>,
 }
 
 impl ResolvedModel {
@@ -164,7 +302,24 @@ impl ResolvedModel {
             model: model.model,
             service_tier: model.service_tier,
             family_catalog_lite: Some(false),
+            pin: None,
+            pin_fallbacks: model.pin_fallback.into_iter().collect(),
         }
+    }
+
+    pub(in crate::providers::codex) fn with_request_pin(mut self, pin: Option<PinVersion>) -> Self {
+        self.pin = pin;
+        self
+    }
+
+    pub(in crate::providers::codex) fn log_pin_fallbacks(&self) {
+        for fallback in &self.pin_fallbacks {
+            fallback.log();
+        }
+    }
+
+    pub(in crate::providers::codex) fn take_pin_fallbacks(&mut self) -> Vec<PendingPinFallback> {
+        std::mem::take(&mut self.pin_fallbacks)
     }
 
     pub(in crate::providers::codex) fn assert_allowed(&self) -> Result<(), ModelNotAllowedError> {
@@ -271,11 +426,15 @@ pub(in crate::providers::codex) fn resolve_tier_model_alias(model: &str) -> Reso
             model: base.to_string(),
             service_tier: Some(tier),
             family_catalog_lite: None,
+            pin: None,
+            pin_fallbacks: Vec::new(),
         },
         None => ResolvedModel {
             model: model.to_string(),
             service_tier: None,
             family_catalog_lite: None,
+            pin: None,
+            pin_fallbacks: Vec::new(),
         },
     }
 }
@@ -289,7 +448,25 @@ pub fn resolve_model_request_with_config_override(
     apply_config_override: bool,
 ) -> ResolvedModel {
     let override_model = apply_config_override.then(config::codex_model).flatten();
-    resolve_with_model_override(model, override_model.as_deref())
+    let pin = config::codex_pin_version();
+    resolve_with_model_override_and_pin(model, override_model.as_deref(), pin.as_ref())
+}
+
+pub(in crate::providers::codex) fn resolve_model_request_for_request(
+    model: &str,
+    override_model: Option<&str>,
+    pin: Option<&PinVersion>,
+) -> ResolvedModel {
+    resolve_with_model_override_and_pin(model, override_model, pin)
+}
+
+pub(in crate::providers::codex) fn resolve_model_request_for_codex_request(
+    model: &str,
+    apply_config_override: bool,
+) -> ResolvedModel {
+    let override_model = apply_config_override.then(config::codex_model).flatten();
+    let pin = config::codex_pin_version_for_request();
+    resolve_with_model_override_and_pin(model, override_model.as_deref(), pin.as_ref())
 }
 
 pub fn family_alias_with_tier(model: &str) -> Option<(&str, Option<ServiceTier>)> {
@@ -302,25 +479,42 @@ pub fn family_alias_with_tier(model: &str) -> Option<(&str, Option<ServiceTier>)
     }
 }
 
-fn resolve_family_with_tier(model: &str) -> Option<ResolvedModel> {
+fn resolve_family_with_tier_and_pin(
+    model: &str,
+    pin: Option<&PinVersion>,
+) -> Option<ResolvedModel> {
     let (base, tier) = family_alias_with_tier(model)?;
-    let mut resolved = resolve_family(base)?;
+    let mut resolved = resolve_family_with_pin(base, pin)?;
     resolved.service_tier = tier;
     Some(resolved)
 }
 
+#[cfg(test)]
 fn resolve_with_model_override(model: &str, override_model: Option<&str>) -> ResolvedModel {
-    let requested = resolve_family_with_tier(model)
-        .unwrap_or_else(|| resolve_tier_model_alias(alias_target(model).unwrap_or(model)));
-    let requested_tier = requested.service_tier.clone();
+    resolve_with_model_override_and_pin(model, override_model, None)
+}
+
+fn resolve_with_model_override_and_pin(
+    model: &str,
+    override_model: Option<&str>,
+    pin: Option<&PinVersion>,
+) -> ResolvedModel {
     let mut resolved = match override_model {
         Some(val) if !val.is_empty() => {
-            resolve_family_with_tier(val).unwrap_or_else(|| resolve_tier_model_alias(val))
+            let requested_tier = family_alias_with_tier(model)
+                .map(|(_, tier)| tier)
+                .unwrap_or_else(|| {
+                    resolve_tier_model_alias(alias_target(model).unwrap_or(model)).service_tier
+                });
+            let mut resolved = resolve_family_with_tier_and_pin(val, pin)
+                .unwrap_or_else(|| resolve_tier_model_alias(val));
+            resolved.service_tier = resolved.service_tier.or(requested_tier);
+            resolved
         }
-        _ => requested,
+        _ => resolve_family_with_tier_and_pin(model, pin)
+            .unwrap_or_else(|| resolve_tier_model_alias(alias_target(model).unwrap_or(model))),
     };
-
-    resolved.service_tier = resolved.service_tier.or(requested_tier);
+    resolved.pin = pin.cloned();
     resolved
 }
 
@@ -373,17 +567,28 @@ pub fn uses_responses_lite_with_full_lane(model: &str, full_lane: bool) -> bool 
 }
 
 pub fn full_lane_web_search_model(resolved: &ResolvedModel) -> Cow<'_, str> {
-    full_lane_web_search_model_in(resolved, catalog_models)
+    full_lane_web_search_model_in(resolved, catalog_models, resolved.pin.as_ref()).0
 }
 
-fn full_lane_web_search_model_in(
-    resolved: &ResolvedModel,
+pub(in crate::providers::codex) fn apply_full_lane_web_search_model(resolved: &mut ResolvedModel) {
+    let (model, fallback) =
+        full_lane_web_search_model_in(resolved, catalog_models, resolved.pin.as_ref());
+    let next = model.into_owned();
+    resolved.model = next;
+    if let Some(fallback) = fallback {
+        resolved.pin_fallbacks.push(fallback);
+    }
+}
+
+fn full_lane_web_search_model_in<'a>(
+    resolved: &'a ResolvedModel,
     catalog: impl FnOnce() -> Vec<CatalogModel>,
-) -> Cow<'_, str> {
+    pin: Option<&PinVersion>,
+) -> (Cow<'a, str>, Option<PendingPinFallback>) {
     let model = resolved.model.as_str();
     match model {
-        "gpt-5.6-luna" => Cow::Borrowed("gpt-5.6-sol"),
-        "gpt-6-luna" => Cow::Borrowed("gpt-6-sol"),
+        "gpt-5.6-luna" => (Cow::Borrowed("gpt-5.6-sol"), None),
+        "gpt-6-luna" => (Cow::Borrowed("gpt-6-sol"), None),
         _ if version(model, "luna").is_some() && resolved.uses_responses_lite(false) => {
             let sibling = format!("{}-sol", model.strip_suffix("-luna").unwrap_or(model));
             let catalog: Vec<_> = catalog()
@@ -399,14 +604,24 @@ fn full_lane_web_search_model_in(
                     .iter()
                     .any(|entry| entry.slug == sibling && entry.listed && entry.supported_in_api)
             {
-                Cow::Owned(sibling)
+                (Cow::Owned(sibling), None)
             } else {
-                resolve_family_in("sol", &catalog)
-                    .map(|resolved| Cow::Owned(resolved.model))
-                    .unwrap_or(Cow::Borrowed(model))
+                resolve_family_candidates("sol", &catalog, pin)
+                    .map(|(resolved, used_fallback)| {
+                        let fallback = used_fallback.then(|| pin.cloned()).flatten().map(|pin| {
+                            PendingPinFallback {
+                                source: AuthSource::ChatGpt,
+                                family: "sol",
+                                pin,
+                                selected: resolved.model.clone(),
+                            }
+                        });
+                        (Cow::Owned(resolved.model), fallback)
+                    })
+                    .unwrap_or((Cow::Borrowed(model), None))
             }
         }
-        _ => Cow::Borrowed(model),
+        _ => (Cow::Borrowed(model), None),
     }
 }
 
@@ -462,7 +677,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            full_lane_web_search_model_in(&resolved, Vec::new),
+            full_lane_web_search_model_in(&resolved, Vec::new, None).0,
             "gpt-6.1-sol"
         );
     }
@@ -482,7 +697,7 @@ mod tests {
             .collect();
         let resolved = resolve_family_in("luna", &catalog).unwrap();
         assert_eq!(
-            full_lane_web_search_model_in(&resolved, || catalog),
+            full_lane_web_search_model_in(&resolved, || catalog, None).0,
             "gpt-6.2-sol"
         );
     }
@@ -855,5 +1070,166 @@ mod tests {
             assert!(listing.iter().any(|m| m == baseline), "{baseline} missing");
         }
         assert!(allowed_models_display().contains("gpt-6-astra"));
+    }
+
+    fn catalog_entry(slug: &str, lite: bool) -> CatalogModel {
+        CatalogModel {
+            slug: slug.to_string(),
+            use_responses_lite: lite,
+            supported_in_api: true,
+            listed: true,
+            priority: None,
+            display_name: None,
+        }
+    }
+
+    fn pin(raw: &str) -> PinVersion {
+        PinVersion::parse(raw).unwrap().unwrap()
+    }
+
+    #[test]
+    fn pin_selects_chatgpt_catalog_builtin_and_fallback_candidates() {
+        let catalog = [
+            catalog_entry("gpt-6-sol", true),
+            catalog_entry("gpt-6.1-terra", true),
+            catalog_entry("gpt-6.1.5-terra", false),
+            catalog_entry("gpt-6.2-terra", false),
+            catalog_entry("gpt-6.2-sol", false),
+            catalog_entry("gpt-6.2-astra", true),
+            catalog_entry("gpt-7-sol", false),
+        ];
+
+        assert_eq!(
+            resolve_family_in_with_pin("terra", &catalog, Some(&pin("6.1")))
+                .unwrap()
+                .model,
+            "gpt-6.1.5-terra"
+        );
+        assert_eq!(
+            resolve_family_in_with_pin("claude-terra", &catalog, Some(&pin("6.1.0")))
+                .unwrap()
+                .model,
+            "gpt-6.1-terra"
+        );
+        assert_eq!(
+            resolve_family_in_with_pin("terra", &catalog, Some(&pin("6.1.5")))
+                .unwrap()
+                .model,
+            "gpt-6.1.5-terra"
+        );
+        assert_eq!(
+            resolve_family_in_with_pin("sol", &catalog, Some(&pin("6")))
+                .unwrap()
+                .model,
+            "gpt-6.2-sol"
+        );
+        assert_eq!(
+            resolve_family_in_with_pin("sol", &catalog, Some(&pin("6.0")))
+                .unwrap()
+                .model,
+            "gpt-6-sol"
+        );
+        let builtin_match = resolve_family_in_with_pin("sol", &catalog, Some(&pin("6.1"))).unwrap();
+        assert_eq!(builtin_match.model, "gpt-6.1-sol");
+        assert!(builtin_match.uses_responses_lite(false));
+        assert!(!builtin_match.uses_responses_lite(true));
+        assert_eq!(
+            resolve_family_in_with_pin("astra", &catalog, Some(&pin("6.1")))
+                .unwrap()
+                .model,
+            "gpt-6.2-astra"
+        );
+        assert_eq!(
+            resolve_family_in_with_pin("luna", &catalog, Some(&pin("6.1")))
+                .unwrap()
+                .model,
+            "gpt-6-luna"
+        );
+    }
+
+    #[test]
+    fn pin_applies_to_tier_narrowing_overrides_and_luna_web_search() {
+        let p60 = pin("6.0");
+        let p61 = pin("6.1");
+        let p65 = pin("6.5");
+        let sol_ultrafast =
+            resolve_with_model_override_and_pin("claude-sol-ultrafast", None, Some(&p60));
+        assert_eq!(sol_ultrafast.model, "gpt-6-sol");
+        assert!(sol_ultrafast.pin_fallbacks.is_empty());
+        assert_eq!(
+            service_tier_for_model(&sol_ultrafast.model, sol_ultrafast.service_tier.unwrap()),
+            ServiceTier::Priority
+        );
+        let sol_61_ultrafast =
+            resolve_with_model_override_and_pin("sol-ultrafast", None, Some(&p61));
+        assert_eq!(sol_61_ultrafast.model, "gpt-6.1-sol");
+        assert_eq!(
+            service_tier_for_model(
+                &sol_61_ultrafast.model,
+                sol_61_ultrafast.service_tier.unwrap()
+            ),
+            ServiceTier::Ultrafast
+        );
+
+        let sol_fallback = resolve_with_model_override_and_pin("sol", None, Some(&p65));
+        assert_eq!(
+            sol_fallback.pin_fallbacks,
+            vec![PendingPinFallback {
+                source: AuthSource::ChatGpt,
+                family: "sol",
+                pin: p65.clone(),
+                selected: sol_fallback.model.clone(),
+            }]
+        );
+
+        let override_alias =
+            resolve_with_model_override_and_pin("terra", Some("claude-sol-fast"), Some(&p60));
+        assert_eq!(override_alias.model, "gpt-6-sol");
+        assert_eq!(override_alias.service_tier, Some(ServiceTier::Priority));
+
+        let override_exact =
+            resolve_with_model_override_and_pin("terra", Some("gpt-6.1-sol"), Some(&p60));
+        assert_eq!(override_exact.model, "gpt-6.1-sol");
+
+        let claude_alias = resolve_with_model_override_and_pin("opus", None, Some(&p61));
+        assert_eq!(claude_alias.model, "gpt-6-sol");
+
+        let luna_no_sibling =
+            resolve_family_in_with_pin("luna", &[catalog_entry("gpt-99-luna", true)], None)
+                .unwrap();
+        let search_catalog = vec![
+            catalog_entry("gpt-6.2-sol", false),
+            catalog_entry("gpt-6.1-sol", false),
+        ];
+        assert_eq!(
+            full_lane_web_search_model_in(&luna_no_sibling, || search_catalog.clone(), Some(&p61)),
+            (Cow::Owned("gpt-6.1-sol".to_string()), None)
+        );
+        assert_eq!(
+            full_lane_web_search_model_in(&luna_no_sibling, || search_catalog.clone(), Some(&p65)),
+            (
+                Cow::Owned("gpt-6.2-sol".to_string()),
+                Some(PendingPinFallback {
+                    source: AuthSource::ChatGpt,
+                    family: "sol",
+                    pin: p65,
+                    selected: "gpt-6.2-sol".to_string(),
+                })
+            )
+        );
+        assert_eq!(
+            full_lane_web_search_model_in(&luna_no_sibling, || search_catalog, None),
+            (Cow::Owned("gpt-6.2-sol".to_string()), None)
+        );
+        let sibling_catalog = vec![
+            catalog_entry("gpt-6.2-luna", true),
+            catalog_entry("gpt-6.2-sol", true),
+            catalog_entry("gpt-6.1-sol", false),
+        ];
+        let luna_with_sibling = resolve_family_in_with_pin("luna", &sibling_catalog, None).unwrap();
+        assert_eq!(
+            full_lane_web_search_model_in(&luna_with_sibling, || sibling_catalog, Some(&p61)),
+            (Cow::Owned("gpt-6.2-sol".to_string()), None)
+        );
     }
 }
