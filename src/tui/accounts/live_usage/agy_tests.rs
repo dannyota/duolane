@@ -245,8 +245,10 @@ fn close_and_shutdown_kill_and_reap_agy_grandchild() {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n( /bin/sleep 2; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}'\n/bin/sleep 20\n",
+                "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
                 marker.display(),
+                pid_file.display(),
+                pid_file.display(),
                 pid_file.display(),
             ),
         )
@@ -264,27 +266,26 @@ fn close_and_shutdown_kill_and_reap_agy_grandchild() {
         );
         state.open(&[], &BTreeMap::new(), now);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !pid_file.exists() && Instant::now() < deadline {
+        let mut gpid = None;
+        while Instant::now() < deadline {
             state.tick(now);
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+            {
+                gpid = Some(pid);
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(pid_file.exists(), "{mode} child did not start");
-        let gpid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let gpid = gpid.unwrap_or_else(|| panic!("{mode} child did not start"));
         if mode == "close" {
             state.close();
-            let reap_deadline = Instant::now() + Duration::from_secs(3);
-            while unsafe { libc::kill(gpid, 0) } == 0 && Instant::now() < reap_deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert_ne!(unsafe { libc::kill(gpid, 0) }, 0);
+            assert!(crate::agy::live_usage::wait_process_gone(gpid));
             state.shutdown();
         } else {
             state.shutdown();
-            assert_ne!(unsafe { libc::kill(gpid, 0) }, 0);
+            assert!(crate::agy::live_usage::wait_process_gone(gpid));
         }
         assert!(!marker.exists());
     }

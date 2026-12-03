@@ -234,20 +234,29 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
     );
 
     let marker = root.path().join("grandchild-alive");
+    let timeout_pid = root.path().join("timeout-grandchild.pid");
     let timeout_script = fake_agy(
         root.path(),
         &format!(
-            "#!/bin/sh\n( /bin/sleep 2; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\n/bin/sleep 20\n",
-            marker.display()
+            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
+            marker.display(),
+            timeout_pid.display(),
+            timeout_pid.display(),
+            timeout_pid.display(),
         ),
     );
     let started = Instant::now();
     assert_eq!(
-        run_usage_with_timeout(&timeout_script, Duration::from_millis(200), &cancel),
+        run_usage_with_timeout(&timeout_script, Duration::from_millis(500), &cancel),
         Err(LiveAgyFailure::TimedOut)
     );
     assert!(started.elapsed() < Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(250));
+    let gpid: libc::pid_t = std::fs::read_to_string(&timeout_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(wait_process_gone(gpid));
     assert!(!marker.exists());
 
     let cap_script = fake_agy(
@@ -327,7 +336,7 @@ sys.stdout.write(body + " " * (65536 - len(body)))
     let cap_grandchild = fake_agy(
         root.path(),
         &format!(
-            "#!/bin/sh\n( /bin/sleep 2; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}'\n/usr/bin/python3 -c 'import sys; sys.stdout.write(\"a\" * 65537)'\n/bin/sleep 20\n",
+            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}'\n/usr/bin/python3 -c 'import sys; sys.stdout.write(\"a\" * 65537)'\n/bin/sleep 60\n",
             cap_marker.display(),
             cap_pid.display(),
         ),
@@ -336,12 +345,12 @@ sys.stdout.write(body + " " * (65536 - len(body)))
         run_usage_with_timeout(&cap_grandchild, Duration::from_secs(5), &cancel),
         Err(LiveAgyFailure::OutputTooLarge)
     );
-    let gpid: i32 = std::fs::read_to_string(&cap_pid)
+    let gpid: libc::pid_t = std::fs::read_to_string(&cap_pid)
         .unwrap()
         .trim()
         .parse()
         .unwrap();
-    assert_ne!(unsafe { libc::kill(gpid, 0) }, 0);
+    assert!(wait_process_gone(gpid));
     assert!(!cap_marker.exists());
 
     let cancel_marker = root.path().join("cancel-grandchild-alive");
@@ -349,8 +358,10 @@ sys.stdout.write(body + " " * (65536 - len(body)))
     let cancel_script = fake_agy(
         root.path(),
         &format!(
-            "#!/bin/sh\n( /bin/sleep 2; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}'\n/bin/sleep 20\n",
+            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
             cancel_marker.display(),
+            cancel_pid.display(),
+            cancel_pid.display(),
             cancel_pid.display(),
         ),
     );
@@ -361,17 +372,28 @@ sys.stdout.write(body + " " * (65536 - len(body)))
         run_usage_with_timeout(&script_path, Duration::from_secs(10), &worker_flag)
     });
     let wait_deadline = Instant::now() + Duration::from_secs(5);
-    while !cancel_pid.exists() && Instant::now() < wait_deadline {
+    let mut gpid = None;
+    while Instant::now() < wait_deadline {
+        if let Some(pid) = std::fs::read_to_string(&cancel_pid)
+            .ok()
+            .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+        {
+            gpid = Some(pid);
+            break;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(cancel_pid.exists());
+    let gpid = gpid.expect("cancel grandchild did not start");
     flag.store(true, Ordering::Relaxed);
     assert_eq!(handle.join().unwrap(), Err(LiveAgyFailure::Failed));
-    let gpid: i32 = std::fs::read_to_string(&cancel_pid)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_ne!(unsafe { libc::kill(gpid, 0) }, 0);
+    assert!(wait_process_gone(gpid));
     assert!(!cancel_marker.exists());
+}
+
+#[test]
+fn proc_stat_state_reads_state_after_last_paren() {
+    assert_eq!(proc_stat_state("12345 (sh) Z 1 12344 12344"), Some('Z'));
+    assert_eq!(proc_stat_state("12345 (a (b) c) Z 1 12344"), Some('Z'));
+    assert_eq!(proc_stat_state("12345 (sleep) S 1 12344"), Some('S'));
+    assert_eq!(proc_stat_state("malformed"), None);
 }

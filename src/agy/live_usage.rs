@@ -249,5 +249,47 @@ fn run_usage_with_timeout(
 }
 
 #[cfg(test)]
+fn proc_stat_state(stat: &str) -> Option<char> {
+    stat.rsplit_once(')')?.1.trim_start().chars().next()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn is_zombie(pid: libc::pid_t) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .as_deref()
+        .and_then(proc_stat_state)
+        == Some('Z')
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+fn is_zombie(_: libc::pid_t) -> bool {
+    false
+}
+
+#[cfg(test)]
+fn process_gone(pid: libc::pid_t) -> bool {
+    let gone = unsafe { libc::kill(pid, 0) } != 0;
+    gone || is_zombie(pid)
+}
+
+#[cfg(test)]
+pub(crate) fn wait_process_gone(pid: libc::pid_t) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if process_gone(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
 #[path = "live_usage_tests.rs"]
 mod tests;
