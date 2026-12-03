@@ -20,8 +20,9 @@ use crate::traffic::{
 
 use super::client::{CODEX_ACCOUNT_CHANGED_DETAIL, CodexError, CodexHttpClient};
 use super::translate::model_allowlist::{
-    ResolvedModel, alias_target, allowed_models_display, family_alias_with_tier,
-    full_lane_web_search_model, resolve_tier_model_alias, service_tier_for_model,
+    PendingPinFallback, ResolvedModel, alias_target, allowed_models_display,
+    apply_full_lane_web_search_model, family_alias_with_tier, resolve_tier_model_alias,
+    service_tier_for_model,
 };
 use super::translate::request::ServiceTier;
 
@@ -48,6 +49,7 @@ impl CodexNativeBackend {
         prepared: NativePrepared,
         ctx: RequestContext,
     ) -> Response {
+        prepared.log_pin_fallbacks();
         prepared.apply(&mut body);
         if let Some(monitor) = ctx.monitor.as_ref() {
             monitor.model_resolved(&ctx.req_id, &prepared.model);
@@ -72,9 +74,16 @@ pub(crate) struct NativePrepared {
     service_tier: Option<ServiceTier>,
     use_responses_lite: bool,
     stream: bool,
+    pin_fallbacks: Vec<PendingPinFallback>,
 }
 
 impl NativePrepared {
+    fn log_pin_fallbacks(&self) {
+        for fallback in &self.pin_fallbacks {
+            fallback.log();
+        }
+    }
+
     fn apply(&self, body: &mut Value) {
         let object = body
             .as_object_mut()
@@ -113,7 +122,8 @@ pub(crate) fn prepare_native_request(
                 None,
             )
         })?;
-    let mut resolved = resolve_native_model(requested);
+    let pin = crate::config::codex_pin_version_for_request();
+    let mut resolved = resolve_native_model(requested, pin.as_ref());
     if let Err(error) = resolved.assert_allowed() {
         return Err(openai_error(
             StatusCode::BAD_REQUEST,
@@ -129,31 +139,36 @@ pub(crate) fn prepare_native_request(
     }
     let hosted_web_search = has_native_hosted_web_search(object);
     if hosted_web_search {
-        resolved.model = full_lane_web_search_model(&resolved).to_string();
+        apply_full_lane_web_search_model(&mut resolved);
     }
+    let use_responses_lite = !hosted_web_search && resolved.uses_responses_lite(full_lane);
+    let pin_fallbacks = resolved.take_pin_fallbacks();
+    let service_tier = resolved
+        .service_tier
+        .filter(|_| !object.contains_key("service_tier"))
+        .map(|tier| service_tier_for_model(&resolved.model, tier));
     Ok(NativePrepared {
-        use_responses_lite: !hosted_web_search && resolved.uses_responses_lite(full_lane),
-        service_tier: resolved
-            .service_tier
-            .filter(|_| !object.contains_key("service_tier"))
-            .map(|tier| service_tier_for_model(&resolved.model, tier)),
+        use_responses_lite,
+        service_tier,
         model: resolved.model,
         stream: object
             .get("stream")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        pin_fallbacks,
     })
 }
 
-fn resolve_native_model(requested: &str) -> ResolvedModel {
+fn resolve_native_model(requested: &str, pin: Option<&crate::config::PinVersion>) -> ResolvedModel {
     let normalized = normalize_incoming_model(requested);
     if family_alias_with_tier(&normalized).is_some() {
-        return super::translate::model_allowlist::resolve_model_request_with_config_override(
+        return super::translate::model_allowlist::resolve_model_request_for_request(
             &normalized,
-            false,
+            None,
+            pin,
         );
     }
-    let mut resolved = resolve_tier_model_alias(requested);
+    let mut resolved = resolve_tier_model_alias(requested).with_request_pin(pin.cloned());
     if let Some(model) = alias_target(&resolved.model) {
         resolved.model = model.to_string();
     }

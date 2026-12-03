@@ -30,7 +30,9 @@ Each alias selects the latest available version in its family from the source
 handling the request. The ChatGPT login uses the local Codex catalog, falling
 back to built-in models for a family not listed there. The API key source uses
 OpenAI's model list, or built-in models before that list is available. Use a
-full model ID to pin a version.
+full model ID to pin a single request, or set `codex.pinVersion` or
+`DUOLANE_CODEX_PIN_VERSION` to pin every family alias to one version while
+leaving families without it on their latest model.
 
 `claude-terra`, `claude-sol`, `claude-astra`, and `claude-luna` replace the old
 `anthropic-` aliases. Add `-fast` to a family alias or a full Codex model ID, as

@@ -42,6 +42,7 @@ impl ChatCompletionsBackend {
     }
 
     pub async fn handle(&self, request: TranslatedRequest, ctx: RequestContext) -> Response {
+        request.log_pin_fallbacks();
         if let Some(monitor) = ctx.monitor.as_ref() {
             monitor.model_resolved(&ctx.req_id, &request.model);
             monitor.upstream_started(&ctx.req_id);

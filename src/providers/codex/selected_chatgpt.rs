@@ -32,6 +32,7 @@ impl CodexProvider {
                 body,
                 config::codex_full_lane().unwrap_or(true),
             );
+        resolved.log_pin_fallbacks();
         let base = config::codex_base_instructions()
             .then(|| super::translate::model_catalog::base_instructions(&resolved.model))
             .flatten();

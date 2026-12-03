@@ -10,7 +10,7 @@ use crate::provider::RequestContext;
 
 use super::CodexProvider;
 use super::request_state::apply_model_lane_for_request;
-use super::translate::model_allowlist::resolve_model_request_with_config_override;
+use super::translate::model_allowlist::resolve_model_request_for_request;
 use super::translate::request::{
     ResponsesContentPart, ResponsesFunctionCallOutput, ResponsesFunctionCallOutputContentPart,
     ResponsesInputItem, ResponsesRequest, ResponsesTool, TranslateOptions,
@@ -24,8 +24,12 @@ impl CodexProvider {
         ctx: RequestContext,
     ) -> Response {
         let model = body.model.as_deref().unwrap_or("opus");
+        let override_model = (!body.bypass_provider_model_override)
+            .then(config::codex_model)
+            .flatten();
+        let pin = config::codex_pin_version_for_request();
         let mut resolved =
-            resolve_model_request_with_config_override(model, !body.bypass_provider_model_override);
+            resolve_model_request_for_request(model, override_model.as_deref(), pin.as_ref());
         if let Err(e) = resolved.assert_allowed() {
             return json_error(
                 StatusCode::BAD_REQUEST,
@@ -72,6 +76,7 @@ impl CodexProvider {
             }
         };
 
+        resolved.log_pin_fallbacks();
         let tokens = count_translated_tokens(&translated);
         if let Some(monitor) = ctx.monitor.as_ref() {
             monitor.usage_updated(&ctx.req_id, Some(tokens), None);

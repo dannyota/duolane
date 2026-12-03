@@ -71,7 +71,7 @@ use self::live_completion::*;
 use self::live_response::*;
 use self::request_state::*;
 use self::translate::accumulate::accumulate_response_with_traffic;
-use self::translate::model_allowlist::{ResolvedModel, resolve_model_request_with_config_override};
+use self::translate::model_allowlist::{ResolvedModel, resolve_model_request_for_codex_request};
 use self::translate::request::{
     TranslateOptions, is_compact_messages_request, translate_request_with_base,
 };
@@ -121,7 +121,7 @@ impl CodexProvider {
     ) -> Response {
         let model = body.model.as_deref().unwrap_or("opus");
         let resolved =
-            resolve_model_request_with_config_override(model, !body.bypass_provider_model_override);
+            resolve_model_request_for_codex_request(model, !body.bypass_provider_model_override);
         if let Err(e) = resolved.assert_allowed() {
             return json_error(
                 StatusCode::BAD_REQUEST,

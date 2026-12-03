@@ -4,6 +4,10 @@ pub mod codex_auth;
 pub use codex_auth::openai_base_url;
 mod codex_full_lane;
 pub use codex_full_lane::codex_full_lane;
+mod codex_pin_version;
+pub use codex_pin_version::{
+    CODEX_PIN_VERSION_ENV, PinVersion, codex_pin_version, codex_pin_version_for_request,
+};
 mod codex_transport;
 
 pub use codex_transport::{
@@ -96,6 +100,8 @@ struct CodexConfig {
     pub effort: Option<String>,
     #[serde(rename = "model")]
     pub model: Option<String>,
+    #[serde(rename = "pinVersion")]
+    pub pin_version: Option<serde_json::Value>,
     pub transport: Option<String>,
     #[serde(rename = "requestCompression")]
     pub request_compression: Option<String>,
@@ -308,6 +314,14 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
     }
     if let Some(enabled) = codex_base_instructions::file_value(&cfg.config_dir) {
         out.push(format!("codex.baseInstructions: {enabled}"));
+    }
+    if let Some(line) = codex_pin_version::summary_line(
+        &env,
+        file.as_ref()
+            .and_then(|f| f.codex.as_ref())
+            .and_then(|c| c.pin_version.as_ref()),
+    ) {
+        out.push(line);
     }
     if let Some(file_cfg) = file {
         if file_cfg
@@ -705,6 +719,7 @@ mod tests {
             EnvGuard::unset("DUOLANE_CODEX_BASE_INSTRUCTIONS"),
             EnvGuard::unset("DUOLANE_CODEX_RESPONSES_API"),
             EnvGuard::unset("DUOLANE_CODEX_FULL_LANE"),
+            EnvGuard::unset("DUOLANE_CODEX_PIN_VERSION"),
             EnvGuard::unset("DUOLANE_CODEX_IMAGES_API"),
             EnvGuard::unset("DUOLANE_CODEX_IMAGES_BASE_URL"),
             EnvGuard::unset("DUOLANE_CODEX_TRANSCRIPTIONS_API"),
@@ -1378,5 +1393,98 @@ mod tests {
             config_override_summary_lines(&load_config())
                 .contains(&"DUOLANE_CODEX_BASE_INSTRUCTIONS (env)".to_string())
         );
+    }
+
+    #[test]
+    fn codex_pin_version_parsing_precedence_and_summary() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let config = tempfile::TempDir::new().unwrap();
+        let _env = isolated_env(&config);
+        let path = config.path().join("config.json");
+
+        let pin_lines = || {
+            config_override_summary_lines(&load_config())
+                .into_iter()
+                .filter(|line| line.starts_with("codex.pinVersion"))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(codex_pin_version(), None);
+        assert!(pin_lines().is_empty());
+
+        for (raw, expected) in [
+            ("6", Some("6")),
+            ("6.1", Some("6.1")),
+            ("6.1.5", Some("6.1.5")),
+            ("  6.1  ", Some("6.1")),
+            ("06.01.00", Some("6.1.0")),
+            ("00", Some("0")),
+            ("", None),
+            ("   ", None),
+        ] {
+            let parsed = PinVersion::parse(raw).unwrap();
+            assert_eq!(parsed.map(|p| p.to_string()).as_deref(), expected, "{raw}");
+        }
+        for invalid in ["1.2.3.4", "6.1a", "v6.1", ".6", "6.", "6..1", "-6"] {
+            assert!(PinVersion::parse(invalid).is_err(), "{invalid}");
+        }
+
+        for raw in [
+            r#"{"codex":{"pinVersion":null}}"#,
+            r#"{"codex":{"pinVersion":""}}"#,
+            r#"{"codex":{"pinVersion":"   "}}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert_eq!(codex_pin_version(), None);
+            assert!(pin_lines().is_empty());
+        }
+
+        std::fs::write(
+            &path,
+            r#"{"authToken":"toy-token","codex":{"pinVersion":6.1}}"#,
+        )
+        .unwrap();
+        assert!(auth_token().as_deref() == Some("toy-token"));
+        assert!(check_config_file().is_ok());
+        assert_eq!(codex_pin_version(), None);
+        assert!(pin_lines().is_empty());
+
+        std::fs::write(&path, r#"{"codex":{"pinVersion":" 06.1 "}}"#).unwrap();
+        assert_eq!(
+            codex_pin_version().map(|p| p.to_string()).as_deref(),
+            Some("6.1")
+        );
+        assert_eq!(pin_lines(), vec!["codex.pinVersion: 6.1"]);
+
+        for blank in ["", "   "] {
+            let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", blank);
+            assert_eq!(codex_pin_version(), None);
+            assert_eq!(pin_lines(), vec!["codex.pinVersion (env)"]);
+        }
+
+        {
+            let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", " 06.2 ");
+            assert_eq!(
+                codex_pin_version().map(|p| p.to_string()).as_deref(),
+                Some("6.2")
+            );
+            assert_eq!(pin_lines(), vec!["codex.pinVersion (env)"]);
+        }
+
+        {
+            let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", "6.1.2.3");
+            assert_eq!(
+                codex_pin_version().map(|p| p.to_string()).as_deref(),
+                Some("6.1")
+            );
+            assert_eq!(pin_lines(), vec!["codex.pinVersion: 6.1"]);
+        }
+
+        std::fs::write(&path, r#"{"codex":{"pinVersion":"6.1a"}}"#).unwrap();
+        assert_eq!(codex_pin_version(), None);
+        assert!(pin_lines().is_empty());
+        let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", "letters");
+        assert_eq!(codex_pin_version(), None);
+        assert!(pin_lines().is_empty());
     }
 }

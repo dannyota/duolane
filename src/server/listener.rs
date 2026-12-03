@@ -113,6 +113,7 @@ pub async fn serve_listeners_with_registry(
     let local_addr = listener.local_addr()?;
     let policy = crate::inbound_auth::InboundPolicy::from_config(local_addr.ip())?;
     crate::upstream_url::check_upstream_urls()?;
+    let _ = crate::config::codex_pin_version_for_request();
     create_logger("server").info(
         "server listening",
         Some(serde_json::Map::from_iter([

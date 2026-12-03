@@ -259,7 +259,8 @@ impl Registry {
                                 });
                                 chat_available
                                     || api.is_some_and(|catalog| {
-                                        model_api::resolve_api_model(alias, catalog).is_some()
+                                        model_api::resolve_api_model_with_pin(alias, catalog, None)
+                                            .is_some()
                                     })
                             })
                             .map(|alias| (*alias).to_string()),
@@ -292,7 +293,9 @@ impl Registry {
                 {
                     return None;
                 }
-                crate::providers::codex::translate::model_api::resolve_api_model(raw_model, None)?;
+                crate::providers::codex::translate::model_api::resolve_api_model_with_pin(
+                    raw_model, None, None,
+                )?;
                 self.handlers.get("codex").cloned()
             })
     }
