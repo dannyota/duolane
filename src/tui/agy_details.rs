@@ -27,23 +27,33 @@ impl Details {
             positions: Vec::new(),
         }
     }
-    pub fn key(&mut self, key: KeyCode) {
+    pub fn scroll(&mut self, down: bool, lines: usize) {
         let newest = self.total.saturating_sub(self.visible);
-        match key {
-            KeyCode::Up if newest > 0 => {
-                self.offset = Some(self.offset.unwrap_or(newest).saturating_sub(1));
-            }
-            KeyCode::Down => {
-                let next = self.offset.unwrap_or(newest).saturating_add(1);
-                self.offset = (next < newest).then_some(next);
-            }
-            KeyCode::Char('f') => self.offset = None,
-            KeyCode::Char('w') => self.wrapping = !self.wrapping,
-            _ => {}
+        if down {
+            let next = self.offset.unwrap_or(newest).saturating_add(lines);
+            self.offset = (next < newest).then_some(next);
+        } else if newest > 0 {
+            self.offset = Some(self.offset.unwrap_or(newest).saturating_sub(lines));
         }
         self.anchor = self
             .offset
             .and_then(|offset| self.positions.get(offset).copied());
+    }
+    pub fn follow(&mut self) {
+        self.offset = None;
+        self.anchor = None;
+    }
+    pub fn toggle_wrap(&mut self) {
+        self.wrapping = !self.wrapping;
+    }
+    pub fn key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Up => self.scroll(false, 1),
+            KeyCode::Down => self.scroll(true, 1),
+            KeyCode::Char('f') => self.follow(),
+            KeyCode::Char('w') => self.toggle_wrap(),
+            _ => {}
+        }
     }
 }
 
@@ -52,26 +62,26 @@ pub(super) fn footer(
     screen: &Screen,
     details: Option<&Details>,
     area: Rect,
+    compact: bool,
+    targets: &mut Vec<(Rect, mouse::FooterAction)>,
 ) {
     let running = screen
         .tasks
         .iter()
         .any(|task| Some(task.id) == details.map(|d| d.id) && task.status == "running");
-    let line = Line::from(vec![
-        Span::styled(" ↑↓ scroll  f follow  w wrap  ", Style::default().fg(TEAL)),
-        Span::styled(
-            "c cancel",
-            Style::default().fg(if running { TEAL } else { DIM }),
+    let hints = [
+        mouse::FooterHint::label(if compact { "↑↓" } else { "↑↓ scroll" }),
+        mouse::FooterHint::action("f follow", mouse::FooterAction::Follow),
+        mouse::FooterHint::action("w wrap", mouse::FooterAction::Wrap),
+        mouse::FooterHint::action_dimmed("c cancel", mouse::FooterAction::Cancel, !running),
+        mouse::FooterHint::action("? help", mouse::FooterAction::Help),
+        mouse::FooterHint::action("Esc back", mouse::FooterAction::Escape),
+        mouse::FooterHint::action(
+            if compact { "q quit" } else { "q / Ctrl+C quit" },
+            mouse::FooterAction::Quit,
         ),
-        Span::styled(
-            "  ? help  Esc back  q / Ctrl+C quit",
-            Style::default().fg(TEAL),
-        ),
-    ]);
-    frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
-        area,
-    );
+    ];
+    mouse::render_footer_hints(frame, area, &hints, targets);
 }
 
 fn clock(screen: &Screen, instant: Instant) -> String {

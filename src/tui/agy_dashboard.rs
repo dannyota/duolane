@@ -35,6 +35,7 @@ pub(super) struct Dashboard {
     prompt_running: Vec<Uuid>,
     prompt_size: Option<(u16, u16)>,
     drawer: Option<bool>,
+    drawer_height: u16,
     note: Option<String>,
 }
 impl Default for Dashboard {
@@ -52,6 +53,7 @@ impl Default for Dashboard {
             prompt_running: Vec::new(),
             prompt_size: None,
             drawer: None,
+            drawer_height: 7,
             note: None,
         }
     }
@@ -171,6 +173,176 @@ impl Dashboard {
     pub(super) fn confirm_tiny_stop(&mut self, screen: &Screen) -> bool {
         !self.reconcile_quit(screen) && matches!(self.prompt, Some(Prompt::Quit(_)))
     }
+    pub(super) fn has_prompt(&self) -> bool {
+        self.prompt.is_some()
+    }
+    pub(super) fn details_id(&self) -> Option<Uuid> {
+        self.details.as_ref().map(|details| details.id)
+    }
+    pub(super) fn drawer_enabled(&self, size: (u16, u16)) -> bool {
+        size.0 >= 100 && size.1 >= 30 && self.drawer.unwrap_or(true)
+    }
+    pub(super) fn set_drawer_height(&mut self, height: u16) {
+        self.drawer_height = height.max(3);
+    }
+    fn request_quit(&mut self, screen: &Screen) -> Action {
+        let running = running_ids(screen);
+        if running.is_empty() {
+            return Action::Quit;
+        }
+        self.prompt_running = running.clone();
+        self.prompt_size = None;
+        self.prompt = Some(Prompt::Quit(running));
+        Action::None
+    }
+    fn request_cancel(&mut self, screen: &Screen) {
+        if let Some(t) = screen.tasks.iter().find(|t| {
+            Some(t.id) == self.details.as_ref().map(|d| d.id).or(self.selected)
+                && t.status == "running"
+        }) {
+            let project = t
+                .project
+                .file_name()
+                .unwrap_or(t.project.as_os_str())
+                .to_string_lossy();
+            self.prompt_size = None;
+            self.prompt_running = running_ids(screen);
+            self.prompt = Some(Prompt::Cancel(
+                t.id,
+                screen_text(&label(t)),
+                screen_text(&project),
+            ));
+        }
+    }
+    fn toggle_project_filter(&mut self, screen: &Screen) {
+        let path = if self.focus == Focus::Projects {
+            self.project.clone()
+        } else {
+            screen
+                .tasks
+                .iter()
+                .find(|t| Some(t.id) == self.selected)
+                .map(|t| t.project.clone())
+        };
+        self.filter = if self.filter == path { None } else { path };
+    }
+    fn step_projects(&mut self, screen: &Screen, down: bool) {
+        let rows = projects(screen);
+        let i = rows
+            .iter()
+            .position(|p| Some(&p.path) == self.project.as_ref())
+            .unwrap_or(0);
+        let n = if down {
+            (i + 1).min(rows.len().saturating_sub(1))
+        } else {
+            i.saturating_sub(1)
+        };
+        self.project = rows.get(n).map(|p| p.path.clone());
+    }
+    fn step_tasks(&mut self, screen: &Screen, down: bool) {
+        let rows = tasks(screen, self.filter.as_deref());
+        let i = rows
+            .iter()
+            .position(|t| Some(t.id) == self.selected)
+            .unwrap_or(0);
+        let n = if down {
+            (i + 1).min(rows.len().saturating_sub(1))
+        } else {
+            i.saturating_sub(1)
+        };
+        self.selected = rows.get(n).map(|t| t.id);
+    }
+    pub(super) fn click_task(&mut self, id: Uuid, screen: &Screen) {
+        if self.prompt.is_some() || self.help || self.details.is_some() {
+            return;
+        }
+        self.note = None;
+        self.selected = Some(id);
+        self.focus = Focus::Tasks;
+        self.details = Some(details::Details::new(id));
+        self.sync(screen);
+    }
+    pub(super) fn click_project(&mut self, path: PathBuf, screen: &Screen) {
+        if self.prompt.is_some() || self.help || self.details.is_some() {
+            return;
+        }
+        self.note = None;
+        self.project = Some(path.clone());
+        self.filter = Some(path);
+        self.focus = Focus::Tasks;
+        self.sync(screen);
+    }
+    pub(super) fn wheel_details(&mut self, down: bool) {
+        if self.prompt.is_some() || self.help {
+            return;
+        }
+        if let Some(details) = &mut self.details {
+            self.note = None;
+            details.scroll(down, 3);
+        }
+    }
+    pub(super) fn wheel_projects(&mut self, down: bool, screen: &Screen) {
+        if self.prompt.is_some() || self.help || self.details.is_some() || self.compact {
+            return;
+        }
+        self.note = None;
+        self.focus = Focus::Projects;
+        self.step_projects(screen, down);
+        self.sync(screen);
+    }
+    pub(super) fn wheel_tasks(&mut self, down: bool, screen: &Screen) {
+        if self.prompt.is_some() || self.help || self.details.is_some() {
+            return;
+        }
+        self.note = None;
+        self.focus = Focus::Tasks;
+        self.step_tasks(screen, down);
+        self.sync(screen);
+    }
+    pub(super) fn mouse_footer(&mut self, action: mouse::FooterAction, screen: &Screen) -> Action {
+        if self.prompt.is_some() || self.help {
+            return Action::None;
+        }
+        self.note = None;
+        match action {
+            mouse::FooterAction::Quit => return self.request_quit(screen),
+            mouse::FooterAction::Help => self.help = true,
+            mouse::FooterAction::Cancel => self.request_cancel(screen),
+            mouse::FooterAction::Escape => {
+                if self.details.is_some() {
+                    self.details = None;
+                } else {
+                    self.filter = None;
+                }
+            }
+            mouse::FooterAction::Follow => {
+                if let Some(details) = &mut self.details {
+                    details.follow();
+                }
+            }
+            mouse::FooterAction::Wrap => {
+                if let Some(details) = &mut self.details {
+                    details.toggle_wrap();
+                }
+            }
+            mouse::FooterAction::Tab if !self.compact && self.details.is_none() => {
+                self.focus = if self.focus == Focus::Tasks {
+                    Focus::Projects
+                } else {
+                    Focus::Tasks
+                };
+            }
+            mouse::FooterAction::ProjectFilter if self.details.is_none() => {
+                self.toggle_project_filter(screen);
+            }
+            mouse::FooterAction::ToggleDrawer if !self.compact && self.details.is_none() => {
+                self.drawer = Some(!self.drawer.unwrap_or(true));
+            }
+            _ => {}
+        }
+        self.sync(screen);
+        Action::None
+    }
     pub(super) fn note_finished(&mut self) {
         self.note = Some("Task already finished".into());
     }
@@ -200,14 +372,7 @@ impl Dashboard {
         if ctrl_c
             || !self.help && key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE
         {
-            let running = running_ids(screen);
-            if running.is_empty() {
-                return Action::Quit;
-            }
-            self.prompt_running = running.clone();
-            self.prompt_size = None;
-            self.prompt = Some(Prompt::Quit(running));
-            return Action::None;
+            return self.request_quit(screen);
         }
         if self.help {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
@@ -258,63 +423,14 @@ impl Dashboard {
                     self.details = Some(details::Details::new(id));
                 }
             }
-            KeyCode::Char('p') => {
-                let path = if self.focus == Focus::Projects {
-                    self.project.clone()
-                } else {
-                    screen
-                        .tasks
-                        .iter()
-                        .find(|t| Some(t.id) == self.selected)
-                        .map(|t| t.project.clone())
-                };
-                self.filter = if self.filter == path { None } else { path };
-            }
-            KeyCode::Char('c') => {
-                if let Some(t) = screen.tasks.iter().find(|t| {
-                    Some(t.id) == self.details.as_ref().map(|d| d.id).or(self.selected)
-                        && t.status == "running"
-                }) {
-                    let project = t
-                        .project
-                        .file_name()
-                        .unwrap_or(t.project.as_os_str())
-                        .to_string_lossy();
-                    self.prompt_size = None;
-                    self.prompt_running = running_ids(screen);
-                    self.prompt = Some(Prompt::Cancel(
-                        t.id,
-                        screen_text(&label(t)),
-                        screen_text(&project),
-                    ));
-                }
-            }
+            KeyCode::Char('p') => self.toggle_project_filter(screen),
+            KeyCode::Char('c') => self.request_cancel(screen),
             KeyCode::Up | KeyCode::Down => {
                 let down = key.code == KeyCode::Down;
                 if self.focus == Focus::Projects {
-                    let rows = projects(screen);
-                    let i = rows
-                        .iter()
-                        .position(|p| Some(&p.path) == self.project.as_ref())
-                        .unwrap_or(0);
-                    let n = if down {
-                        (i + 1).min(rows.len().saturating_sub(1))
-                    } else {
-                        i.saturating_sub(1)
-                    };
-                    self.project = rows.get(n).map(|p| p.path.clone());
+                    self.step_projects(screen, down);
                 } else {
-                    let rows = tasks(screen, self.filter.as_deref());
-                    let i = rows
-                        .iter()
-                        .position(|t| Some(t.id) == self.selected)
-                        .unwrap_or(0);
-                    let n = if down {
-                        (i + 1).min(rows.len().saturating_sub(1))
-                    } else {
-                        i.saturating_sub(1)
-                    };
-                    self.selected = rows.get(n).map(|t| t.id);
+                    self.step_tasks(screen, down);
                 }
             }
             _ => {}
@@ -399,8 +515,14 @@ pub(super) fn event_color(event: &crate::agy::ScreenEvent) -> ratatui::style::Co
 }
 #[path = "agy_dashboard_view.rs"]
 mod view;
+#[cfg(test)]
 pub(super) use view::render;
+pub(super) use view::render_with_targets;
 
 #[cfg(test)]
 #[path = "agy_dashboard_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agy_dashboard_mouse_tests.rs"]
+mod mouse_tests;

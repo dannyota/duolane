@@ -233,8 +233,11 @@ press `Enter` to allow once, or `Esc` to reject. In that mode unreviewed
 requests are denied, and a bridge without a terminal denies every request. The
 bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
 stop the bridge. If tasks are running it asks for `y` first, then cancels them.
-Antigravity applies its own permission rules, sandbox availability, and
-[plan limits](https://antigravity.google/docs/plans/).
+The screen also takes the mouse: click a task to open its details, click a
+project to filter by it, click an action hint in the footer to use its key, and
+drag the top border of the live drawer to resize it. A permission request is
+answered only from the keyboard. Antigravity applies its own permission rules,
+sandbox availability, and [plan limits](https://antigravity.google/docs/plans/).
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and
 Gemini Enterprise. Model availability, rate limits, and overage credits follow
