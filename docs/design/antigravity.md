@@ -239,15 +239,16 @@ review turn and that a file change is refused.
 
 Antigravity 1.5.22 ends the turn with `end_turn` and no reply as soon as one
 permission request is rejected, even when the prompt asked it to go on. A review
-turn therefore starts its prompt with a fixed notice that commands and file
-changes will be rejected and that only reads and searches are available. When
-the turn still ends with `end_turn`, no agent text since the last rejection, and
-at least one `review_turn` rejection, the bridge sends a fixed follow-up prompt
-in the same session saying the request was rejected because this is a review
-turn and asking it to continue with reads and searches only. It does this at
-most twice per task, within the task's deadline; the follow-ups are recorded as
-task events of kind `review_continue`, and `result` is the agent text of the
-whole task.
+turn therefore starts its prompt with a fixed notice that commands, file
+changes, and reads outside the workspace, which Antigravity also asks permission
+for, will be rejected, and that only reads and searches under the workspace are
+available. When the turn still ends with `end_turn`, no agent text since the
+last rejection, and at least one `review_turn` rejection, the bridge sends a
+fixed follow-up prompt in the same session saying the request was rejected
+because this is a review turn and asking it to continue with reads and searches
+only. It does this at most twice per task, within the task's deadline; the
+follow-ups are recorded as task events of kind `review_continue`, and `result`
+is the agent text of the whole task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,

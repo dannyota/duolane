@@ -292,8 +292,8 @@ async fn resolve(
     send(client, &response, grace).await
 }
 
-const REVIEW_NOTICE: &str = "This is a read-only review turn. Every command and file change will be rejected. Use only file reads and searches.\n\n";
-const REVIEW_CONTINUE: &str = "The previous request was rejected because this is a read-only review turn. Continue the task using only file reads and searches, then give your answer.";
+const REVIEW_NOTICE: &str = "This is a read-only review turn. Every command, every file change, and every read outside the workspace will be rejected. Use only file reads and searches under the workspace.\n\n";
+const REVIEW_CONTINUE: &str = "The previous request was rejected because this is a read-only review turn. Continue the task using only file reads and searches under the workspace, then give your answer.";
 const MAX_REVIEW_FOLLOWUPS: usize = 2;
 
 struct PromptState {
