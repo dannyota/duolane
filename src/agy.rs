@@ -3,6 +3,7 @@ mod bridge;
 mod children;
 mod cli;
 mod hub;
+pub(crate) mod live_usage;
 mod local;
 mod mcp;
 pub(crate) mod permissions;
@@ -14,8 +15,10 @@ mod task;
 mod turn;
 mod wire;
 
+pub(crate) use acp::apply_child_env;
 pub use bridge::{Bridge, CancelOutcome, ProjectActivity};
 pub use cli::{Args, run};
 pub use hub::{Activity, PendingPermission};
+pub(crate) use local::find_program;
 pub use local::{Service, Workspace};
 pub use screen::{Screen, ScreenEvent, ScreenEvents, ScreenProject, ScreenTask};

@@ -1,48 +1,69 @@
 pub(super) fn needed_height(
     area: ratatui::layout::Rect,
-    snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+    local: bool,
     count: usize,
-    now: std::time::SystemTime,
-    zone: jiff::tz::TimeZone,
+    chatgpt: u16,
+    agy_height: u16,
 ) -> u16 {
-    let local = count > 0;
     let claude = if local {
         u16::try_from(count.saturating_add(5)).unwrap_or(u16::MAX)
     } else {
         4
     };
     let horizontal = area.width >= if local { 180 } else { 90 };
-    let width = match (horizontal, local) {
-        (false, _) => area.width,
-        (true, true) => 52,
-        (true, false) => area.width / 2,
-    }
-    .saturating_sub(2);
-    let quota = snapshot
-        .codex_quota
-        .as_ref()
-        .filter(|q| now.duration_since(q.observed_at).is_ok());
-    let lines = vec![
-        ratatui::text::Line::from(quota_summary(quota, now)),
-        super::usage_limits::codex_in_zone(
-            "Primary",
-            quota.and_then(|q| q.primary.as_ref()),
-            now,
-            zone.clone(),
-        ),
-        super::usage_limits::codex_in_zone(
-            "Secondary",
-            quota.and_then(|q| q.secondary.as_ref()),
-            now,
-            zone,
-        ),
-    ];
-    let chatgpt = super::usage_limits::wrapped_height(&lines, width).saturating_add(2);
+    let right = chatgpt.saturating_add(agy_height);
     if horizontal {
-        claude.max(chatgpt)
+        claude.max(right)
     } else {
-        claude.saturating_add(chatgpt)
+        claude.saturating_add(right)
     }
+}
+
+pub(super) fn chatgpt_height(
+    width: u16,
+    snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+    live_status: Option<&str>,
+    note_lines: u16,
+    now: std::time::SystemTime,
+    zone: jiff::tz::TimeZone,
+) -> u16 {
+    let inner_width = width.saturating_sub(2);
+    let body = if live_status.is_some() {
+        1
+    } else {
+        let quota = snapshot
+            .codex_quota
+            .as_ref()
+            .filter(|q| now.duration_since(q.observed_at).is_ok());
+        let lines = vec![
+            ratatui::text::Line::from(quota_summary(quota, now)),
+            super::usage_limits::codex_in_zone(
+                "Primary",
+                quota.and_then(|q| q.primary.as_ref()),
+                now,
+                zone.clone(),
+            ),
+            super::usage_limits::codex_in_zone(
+                "Secondary",
+                quota.and_then(|q| q.secondary.as_ref()),
+                now,
+                zone,
+            ),
+        ];
+        super::usage_limits::wrapped_height(&lines, inner_width).max(1)
+    };
+    body.saturating_add(note_lines).saturating_add(2)
+}
+
+pub(super) fn share_height(available: u16, first: u16, second: u16) -> (u16, u16) {
+    let total = usize::from(first).saturating_add(usize::from(second));
+    let mut top = (usize::from(available) * usize::from(first))
+        .checked_div(total)
+        .map_or(available / 2, |height| height as u16);
+    if available >= 6 {
+        top = top.clamp(3, available - 3);
+    }
+    (top, available.saturating_sub(top))
 }
 
 pub(super) fn quota_summary(

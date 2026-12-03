@@ -124,6 +124,7 @@ fn signed_out_cooldown_is_per_profile() {
         now + Duration::from_secs(29),
     );
     assert_eq!(checks.load(Ordering::SeqCst), 2);
+    state.expire_cooldowns();
     state.refresh(
         &profiles,
         &test_identities(&profiles),
@@ -333,6 +334,7 @@ fn chat_failure_keeps_account_reason_and_cooldown() {
     ));
     state.refresh(&[], &test_identities(&[]), now + Duration::from_secs(29));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    state.expire_cooldowns();
     state.refresh(&[], &test_identities(&[]), now + Duration::from_secs(30));
     pump(&mut state, now + Duration::from_secs(30), |_| {
         calls.load(Ordering::SeqCst) == 2
@@ -346,20 +348,27 @@ fn chat_result_after_close_and_reopen_is_discarded() {
     let gate = release.clone();
     let started = Arc::new(AtomicBool::new(false));
     let seen = started.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
     let mut state = LiveUsage::new(
         |_, _| Err(LiveFailure::SignedOut),
         |_, _, _| Err(LiveFailure::NotAvailable),
         move |_| {
-            seen.store(true, Ordering::SeqCst);
-            while !gate.load(Ordering::SeqCst) {
-                std::thread::yield_now();
+            let call = count.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                seen.store(true, Ordering::SeqCst);
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                Ok(LiveChatGptUsage {
+                    primary: None,
+                    secondary: None,
+                    observed_at: now,
+                    account_tag: "one".into(),
+                })
+            } else {
+                Err(LiveChatGptFailure::NotConfigured.into())
             }
-            Ok(LiveChatGptUsage {
-                primary: None,
-                secondary: None,
-                observed_at: now,
-                account_tag: "one".into(),
-            })
         },
     );
     state.open(&[], &test_identities(&[]), now);
@@ -367,10 +376,12 @@ fn chat_result_after_close_and_reopen_is_discarded() {
     state.close();
     state.open(&[], &test_identities(&[]), now + Duration::from_secs(1));
     release.store(true, Ordering::SeqCst);
-    for _ in 0..100 {
-        state.tick(now + Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    pump(&mut state, now + Duration::from_secs(1), |s| {
+        matches!(
+            s.chatgpt_fresh(None, now),
+            Row::Failed(LiveChatGptFailure::NotConfigured)
+        )
+    });
     assert!(matches!(
         state.chatgpt_fresh(Some("one"), now),
         Row::Unknown
@@ -384,15 +395,22 @@ fn claude_result_from_old_epoch_is_discarded() {
     let release = gate.clone();
     let started = Arc::new(AtomicBool::new(false));
     let seen = started.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
     let observed = value(now);
     let mut state = LiveUsage::new(
         |_, _| Ok(account()),
         move |_, _, _| {
-            seen.store(true, Ordering::SeqCst);
-            while !release.load(Ordering::SeqCst) {
-                std::thread::yield_now();
+            let call = count.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                seen.store(true, Ordering::SeqCst);
+                while !release.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                Ok(observed.clone())
+            } else {
+                Err(LiveFailure::NotAvailable)
             }
-            Ok(observed.clone())
         },
         |_| Err(LiveChatGptFailure::NotConfigured.into()),
     );
@@ -405,11 +423,9 @@ fn claude_result_from_old_epoch_is_discarded() {
         now + Duration::from_secs(1),
     );
     gate.store(true, Ordering::SeqCst);
-    for _ in 0..100 {
-        state.tick(now + Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(matches!(state.fresh("one", now), Row::Unknown));
+    pump(&mut state, now + Duration::from_secs(1), |s| {
+        matches!(s.fresh("one", now), Row::Failed(LiveFailure::NotAvailable))
+    });
 }
 
 #[test]
@@ -486,6 +502,7 @@ fn cooldown_survives_profile_switching_accounts() {
     state.checked(
         "one".into(),
         0,
+        Instant::now(),
         Ok(LiveAccount {
             email: "other".into(),
             organization: "org".into(),

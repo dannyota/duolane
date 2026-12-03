@@ -7,6 +7,8 @@ mod agy;
 pub(crate) mod agy_bridge;
 #[cfg(unix)]
 mod agy_text;
+#[cfg(unix)]
+mod agy_usage;
 mod cells;
 mod chrome;
 mod detail;
@@ -576,7 +578,7 @@ fn render_at(
             area.width,
             root[5].y.saturating_sub(root[1].y),
         );
-        let panes = usage_stats::layout(body, state, app.accounts.count(), now, zone.clone());
+        let panes = usage_stats::layout(body, state, &app.accounts, now, zone.clone());
         app.accounts
             .render_at(frame, panes[0], terminal_state, now, zone);
         usage_stats::render(frame, panes[1], panes[2], terminal_state, &state.recent);

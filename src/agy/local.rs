@@ -126,13 +126,17 @@ impl BindConfig {
     }
 }
 
-fn prepare(config: BindConfig) -> Result<(PathBuf, SocketGuard)> {
-    let program = std::env::split_paths(&config.path)
+pub(crate) fn find_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
         .filter(|path| path.is_absolute())
         .map(|path| path.join("agy"))
         .find(|path| path.is_file() && fs::metadata(path).is_ok_and(|m| m.mode() & 0o111 != 0))
         .and_then(|path| fs::canonicalize(path).ok())
-        .ok_or_else(|| anyhow!("agy executable not found in PATH"))?;
+}
+
+fn prepare(config: BindConfig) -> Result<(PathBuf, SocketGuard)> {
+    let program =
+        find_program(&config.path).ok_or_else(|| anyhow!("agy executable not found in PATH"))?;
     let base = checked_state_dir(config.state_dir)?;
     fs::create_dir_all(&base).map_err(|_| anyhow!("cannot create state directory"))?;
     let dir = base.join("agy");

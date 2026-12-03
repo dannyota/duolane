@@ -9,9 +9,126 @@ impl Drop for LiveUsage {
 pub(super) fn elapsed(now: SystemTime, then: SystemTime) -> Duration {
     now.duration_since(then).unwrap_or_default()
 }
+
 pub(super) fn timestamp_time(value: jiff::Timestamp) -> Option<SystemTime> {
     let seconds = u64::try_from(value.as_second()).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, value.subsec_nanosecond() as u32))
+}
+
+impl LiveUsage {
+    pub(super) fn start_chat(&mut self) {
+        if !self.open
+            || self.chat_running
+            || self.chat_attempt.is_some_and(|at| at.elapsed() < COOLDOWN)
+        {
+            return;
+        }
+        self.chat_workers.retain(|worker| !worker.is_finished());
+        let (sender, receiver) = watch::channel(false);
+        let cancel = receiver.clone();
+        self.chat_cancel = Some(sender);
+        self.chat_running = true;
+        self.chat_tag = None;
+        self.chat_state = Some(ResultState::Refreshing);
+        let (chat, tx, epoch) = (self.chat.clone(), self.tx.clone(), self.epoch);
+        let started_at = Instant::now();
+        self.chat_workers.push(std::thread::spawn(move || {
+            let result = chat(receiver);
+            let cancelled = *cancel.borrow() || cancel.has_changed().is_err();
+            let _ = tx.send(Event::Chat {
+                epoch,
+                started_at,
+                cancelled,
+                result,
+            });
+        }));
+    }
+
+    pub(super) fn start_agy(&mut self) {
+        if !self.open
+            || self.agy_running
+            || self.agy_attempt.is_some_and(|at| at.elapsed() < COOLDOWN)
+        {
+            return;
+        }
+        let Some(program) = self.agy_program.clone() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.agy_cancel = Some(cancel.clone());
+        self.agy_running = true;
+        self.agy_state = Some(ResultState::Refreshing);
+        let (read, tx, epoch) = (self.agy_read.clone(), self.tx.clone(), self.epoch);
+        if let Some(work) = &self.agy_work {
+            let _ = work.send(Box::new(move || {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let started_at = Instant::now();
+                let result = read(&program, &cancel);
+                let cancelled = cancel.load(Ordering::Relaxed);
+                let _ = tx.send(Event::Agy {
+                    epoch,
+                    started_at,
+                    cancelled,
+                    result,
+                });
+            }));
+        }
+    }
+
+    pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
+        self.poll(now);
+        self.start_chat();
+    }
+
+    pub(in crate::tui::accounts) fn refresh_agy(&mut self, now: SystemTime) {
+        self.poll(now);
+        self.start_agy();
+    }
+
+    pub(in crate::tui::accounts) fn agy_enabled(&self) -> bool {
+        self.agy_program.is_some()
+    }
+
+    pub(in crate::tui::accounts) fn shutdown(&mut self) {
+        self.close();
+        self.work.take();
+        self.agy_work.take();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut handles = Vec::new();
+        handles.append(&mut self.workers);
+        handles.append(&mut self.chat_workers);
+        if let Some(worker) = self.agy_worker.take() {
+            handles.push(worker);
+        }
+        for worker in handles {
+            while !worker.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn expire_cooldowns(&mut self) {
+        for attempt in &mut self.attempts {
+            attempt.at -= COOLDOWN;
+        }
+        for profile in self.profiles.values_mut() {
+            if let Some(at) = &mut profile.signed_out_at {
+                *at -= COOLDOWN;
+            }
+        }
+        if let Some(at) = &mut self.chat_attempt {
+            *at -= COOLDOWN;
+        }
+        if let Some(at) = &mut self.agy_attempt {
+            *at -= COOLDOWN;
+        }
+    }
 }
 
 impl LiveUsage {
@@ -90,6 +207,31 @@ impl LiveUsage {
                     });
                 if age < FRESH && !reset {
                     Row::Fresh(value.clone(), tag.clone(), *observed)
+                } else {
+                    Row::Stale { age }
+                }
+            }
+            None => Row::Unknown,
+        }
+    }
+
+    pub(in crate::tui::accounts) fn agy_fresh(
+        &self,
+        now: SystemTime,
+    ) -> Row<LiveAgyUsage, (), LiveAgyFailure> {
+        match self.agy_state.as_ref() {
+            Some(ResultState::Refreshing) => Row::Refreshing,
+            Some(ResultState::Failed(error)) => Row::Failed(*error),
+            Some(ResultState::Value(value, (), observed)) => {
+                let age = elapsed(now, *observed);
+                let reset = value.groups.iter().any(|group| {
+                    [group.five_hour, group.weekly]
+                        .into_iter()
+                        .flatten()
+                        .any(|window| window.reset_at.is_some_and(|time| time <= now))
+                });
+                if age < FRESH && !reset {
+                    Row::Fresh(value.clone(), (), *observed)
                 } else {
                     Row::Stale { age }
                 }
