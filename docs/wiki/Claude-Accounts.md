@@ -11,11 +11,13 @@ duolane accounts use backup
 duolane claude
 ```
 
-`login` runs `claude auth login` for the profile and registers it only after the
-login succeeds. Sign in again with the same name to replace that profile's
-login. `use` saves the choice for the next launch; it does not change an open
-session. `duolane accounts use default` returns to your original login. Without
-a name, `login` asks for one and `use` shows a menu.
+`login` runs `claude auth login` for `default` or a named profile. A named
+profile is registered only after the login succeeds; signing in again with the
+same name replaces that profile's login. `duolane accounts login default` signs
+in to the default login in `~/.claude` without creating a profile directory.
+`use` saves the choice for the next launch; it does not change an open session.
+`duolane accounts use default` returns to your original login. Without a name,
+`login` asks for one (`default` or a profile name) and `use` shows a menu.
 
 After a login, duolane prints the account that signed in. The browser signs in
 whichever claude.ai account is already open, so `login` warns when the new

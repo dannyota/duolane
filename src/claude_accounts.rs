@@ -197,7 +197,7 @@ mod unix {
         reject_auth_overrides()?;
         let name = match name {
             Some(name) => name,
-            None => input("Profile name (lowercase letters, digits, - or _): ")?,
+            None => input("Profile name (default, or lowercase letters, digits, - or _): ")?,
         };
         if name == "default" {
             super::default_login::login(expected.as_deref(), absent)?;
@@ -205,11 +205,8 @@ mod unix {
         }
         let profile = profile_expected(&name, true, expected.as_deref(), absent)?
             .context("profile unavailable")?;
-        let mut command = Command::new("claude");
-        command
-            .args(["auth", "login", "--claudeai"])
-            .env_remove("DUOLANE_OPENAI_API_KEY")
-            .env("CLAUDE_CONFIG_DIR", &profile.path);
+        let mut command = claude_command(Some(&profile.path));
+        command.args(["auth", "login", "--claudeai"]);
         inherit_login_lock(&mut command, &profile._lock)?;
         let result = (|| -> Result<()> {
             let status = command.status()?;
@@ -506,29 +503,37 @@ mod unix {
         identity_expected: Option<&str>,
         require_identity: bool,
     ) -> Result<Option<String>> {
-        let profile = if name == "default" {
-            None
+        save_selection_identity_with(
+            name,
+            expected,
+            identity_expected,
+            require_identity,
+            super::identity::default_identity,
+        )
+    }
+    pub(super) fn save_selection_identity_with(
+        name: &str,
+        expected: Option<&str>,
+        identity_expected: Option<&str>,
+        require_identity: bool,
+        read_default_identity: impl FnMut() -> Option<String>,
+    ) -> Result<Option<String>> {
+        let (id, _profile, _default_lock) = if name == "default" {
+            let (lock, id) = super::default_login::lock_default_identity_with(
+                identity_expected,
+                require_identity,
+                read_default_identity,
+            )?;
+            (id, None, Some(lock))
         } else {
-            Some(
-                profile_expected(name, false, identity_expected, false)?
-                    .context("unknown profile")?,
-            )
-        };
-        if name == "default" {
-            ensure!(
-                identity_expected.is_none_or(|value| super::identity::default_identity()
-                    .as_deref()
-                    == Some(value)),
-                "profile changed or identity unknown; reload and retry"
-            );
-        }
-        let id = if require_identity {
-            match &profile {
-                Some(profile) => identity(&profile.dir)?,
-                None => super::identity::default_identity(),
-            }
-        } else {
-            None
+            let profile = profile_expected(name, false, identity_expected, false)?
+                .context("unknown profile")?;
+            let id = if require_identity {
+                identity(&profile.dir)?
+            } else {
+                None
+            };
+            (id, Some(profile), None)
         };
         ensure!(
             !require_identity || id.is_some(),
@@ -571,9 +576,13 @@ mod unix {
     pub(crate) fn prepare_launch(
         args: &[OsString],
         expected: Option<(&str, Option<&str>)>,
-    ) -> Result<Option<Profile>> {
-        let Some(mut profile) = selected_profile_expected(expected)? else {
-            return Ok(None);
+    ) -> Result<(Option<Profile>, Option<File>)> {
+        let (profile, default_lock) = match expected {
+            None => selected_profile()?,
+            Some(_) => resolve_selection(expected)?,
+        };
+        let Some(mut profile) = profile else {
+            return Ok((None, default_lock));
         };
         reject_auth_overrides()?;
         ensure!(
@@ -612,24 +621,16 @@ mod unix {
             Ok(response == "yes\n" || response == "yes\r\n")
         })?;
         profile.cwd = Some(cwd);
-        Ok(Some(profile))
+        Ok((Some(profile), default_lock))
     }
 
-    pub(crate) fn selected_profile() -> Result<Option<Profile>> {
+    pub(crate) fn selected_profile() -> Result<(Option<Profile>, Option<File>)> {
         if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
-            return Ok(None);
+            return Ok((None, None));
         }
         resolve_selection(None)
     }
-    fn selected_profile_expected(
-        expected: Option<(&str, Option<&str>)>,
-    ) -> Result<Option<Profile>> {
-        if expected.is_none() {
-            return selected_profile();
-        }
-        resolve_selection(expected)
-    }
-    fn read_selection() -> Result<Option<String>> {
+    pub(super) fn read_selection() -> Result<Option<String>> {
         let Some(dir) = selector_dir(false)? else {
             return Ok(None);
         };
@@ -643,7 +644,9 @@ mod unix {
         ensure!(name == "default" || valid_name(name), "invalid selection");
         Ok(Some(name.to_owned()))
     }
-    fn resolve_selection(expected: Option<(&str, Option<&str>)>) -> Result<Option<Profile>> {
+    fn resolve_selection(
+        expected: Option<(&str, Option<&str>)>,
+    ) -> Result<(Option<Profile>, Option<File>)> {
         let selected = read_selection()?;
         if let Some((expected, _)) = expected {
             ensure!(
@@ -651,13 +654,13 @@ mod unix {
                 "selection changed; expected {expected}, nothing was launched"
             );
         }
-        let Some(name) = selected else {
-            return Ok(None);
-        };
+        let name = selected.as_deref().unwrap_or("default");
         if name == "default" {
-            return Ok(None);
+            let lock = super::default_login::resolve_default(expected.and_then(|(_, id)| id))?;
+            return Ok((None, lock));
         }
-        resolve_named_selection_expected(&name, expected.and_then(|(_, id)| id)).map(Some)
+        resolve_named_selection_expected(name, expected.and_then(|(_, id)| id))
+            .map(|profile| (Some(profile), None))
     }
     #[cfg(test)]
     fn resolve_named_selection(name: &str) -> Result<Profile> {

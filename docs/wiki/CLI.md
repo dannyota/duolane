@@ -8,7 +8,7 @@
 | `duolane models`                 | List known model IDs, aliases, and sign-in hints                      |
 | `duolane monitor`                | Attach a read-only monitor to a running proxy                         |
 | `duolane codex auth status`      | Check the Codex CLI login                                             |
-| `duolane accounts login [name]`  | Sign in to a named Claude Code profile                                |
+| `duolane accounts login [name]`  | Sign in to `default` or a named Claude Code profile                   |
 | `duolane accounts use [name]`    | Select the profile for the next `duolane claude` launch               |
 | `duolane accounts list`          | Show each profile's account, plan, and usage                          |
 | `duolane accounts remove <name>` | Sign out of a named profile and delete it                             |
@@ -83,8 +83,7 @@ Click a button or press its key. The line under the buttons shows the result.
 
 Each action asks for confirmation first and runs the matching `duolane accounts`
 command. Sign-in and switch take over the terminal until they end, then return
-to the dashboard; the proxy keeps serving. `default` cannot be signed in again
-or removed here.
+to the dashboard; the proxy keeps serving. `default` cannot be removed here.
 
 An attached monitor stays read-only. It does not show local profile names,
 account emails, or Claude limits, and it runs no action.

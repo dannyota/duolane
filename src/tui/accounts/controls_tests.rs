@@ -13,7 +13,7 @@ mod local {
             .insert("backup".into(), "captured".into());
         accounts
             .identities
-            .insert("default".into(), "default".into());
+            .insert("default".into(), "1:2:3:4".into());
         accounts
     }
 
@@ -117,6 +117,27 @@ mod local {
         app.accounts.focus = 0;
         click(&mut app, "[D Remove]");
         assert!(!app.accounts.confirming());
+        click(&mut app, "[L Sign in]");
+        assert!(app.accounts.confirming());
+        assert_eq!(
+            app.accounts
+                .controls
+                .pending
+                .as_ref()
+                .map(|action| action.kind),
+            Some(Kind::Login)
+        );
+        assert_eq!(
+            app.accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "1:2:3:4".into(),
+            ])
+        );
+        app.accounts.cancel();
         click(&mut app, "[A Add]");
         assert!(app.accounts.typing());
     }
@@ -140,7 +161,35 @@ mod local {
                 "login".into(),
                 "default".into(),
                 "--expect".into(),
+                "1:2:3:4".into(),
+            ])
+        );
+        accounts.controls.cancel();
+        accounts
+            .identities
+            .insert("default".into(), "absent".into());
+        accounts.action_key('l');
+        assert_eq!(
+            accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
                 "default".into(),
+                "--expect".into(),
+                "absent".into(),
+            ])
+        );
+        accounts.controls.cancel();
+        accounts.identities.remove("default");
+        accounts.action_key('l');
+        assert_eq!(
+            accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "unknown".into(),
             ])
         );
         accounts.controls.cancel();

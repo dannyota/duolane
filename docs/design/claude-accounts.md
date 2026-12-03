@@ -6,23 +6,25 @@ switches a running process or falls back on a quota error. Codex is unchanged.
 
 ## Commands
 
-- `duolane accounts login [name]` takes a name, or asks for one, and runs
-  `claude auth login` with `CLAUDE_CONFIG_DIR` set to
-  `<duolane config>/claude-accounts/<name>`. A name is 1–32 lowercase ASCII
-  letters, digits, hyphens, or underscores, starts with a letter or digit, and
-  is not `default`. Reusing a name signs in to that profile again. A new profile
-  is selectable only after the login command succeeds. Close any Claude Code
-  process using that profile before logging in again. After a successful login
-  it prints the account that signed in and warns when another profile holds the
-  same account, because the browser signs in whichever claude.ai account is
-  already open.
-- `duolane accounts login default` signs the default login in again when it has
-  expired or been signed out. It runs the same `claude auth login` without
-  setting `CLAUDE_CONFIG_DIR`, so it targets the login plain `claude` uses in
-  that environment, the one the `default` row of `list` reports. It creates no
-  profile directory and takes the lock `.profile-default.lock` beside the
-  profiles, inherited by the login child as for a named profile. It accepts
-  `--expect default` and refuses any other identity and `--expect-absent`.
+- `duolane accounts login [name]` takes `default` or a profile name, or asks for
+  one. For a named profile it runs `claude auth login` with `CLAUDE_CONFIG_DIR`
+  set to `<duolane config>/claude-accounts/<name>`. A named profile name is 1–32
+  lowercase ASCII letters, digits, hyphens, or underscores, starts with a letter
+  or digit, and is not `default`. Reusing a name signs in to that profile again.
+  A new profile is selectable only after the login command succeeds. Close any
+  Claude Code process using that profile before logging in again. After a
+  successful login it prints the account that signed in and warns when another
+  profile holds the same account, because the browser signs in whichever
+  claude.ai account is already open.
+- `duolane accounts login default` signs in to the default login (first sign-in,
+  or signing in again when it has expired or been signed out). It runs the same
+  `claude auth login` with `CLAUDE_CONFIG_DIR` removed, so it targets
+  `~/.claude`, the default login the `default` row of `list` reports. It creates
+  no profile directory and takes the lock `.profile-default.lock` beside the
+  profiles, inherited by the login child as for a named profile. With
+  `--expect <identity>`, it checks the identity of `~/.claude` under that lock
+  (using `absent` when `~/.claude` does not exist and `HOME` is non-empty) and
+  refuses a mismatch or unknown identity; it always refuses `--expect-absent`.
 - `duolane accounts use [name]` accepts `default` or a registered profile name,
   or offers them in a menu. On a terminal the menu shows each profile's account
   and moves with the arrow keys; Esc leaves the selection unchanged. Without a
@@ -53,13 +55,15 @@ switches a running process or falls back on a quota error. Codex is unchanged.
   [Switch and resume](#switch-and-resume) defines it.
 
 Managed login, selection, launch preparation, and removal take a per-profile
-lock outside the profile directory. Login and logout inherit the lock. If
-duolane is killed, the lock lasts until the child and any descendants still
-holding it exit. On normal completion duolane releases it once the operation is
-complete. Removal and `use` serialize changes to the selector, so removing one
-profile does not undo a choice of another profile made during logout. Launch
-preparation rechecks the selected name after taking its profile lock. A changed
-selection stops the launch instead of opening a different login.
+lock outside the profile directory (including `.profile-default.lock` for
+`default` login, selection, and launch resolution when the accounts store
+exists). Login and logout inherit the lock. If duolane is killed, the lock lasts
+until the child and any descendants still holding it exit. On normal completion
+duolane releases it once the operation is complete. Removal and `use` serialize
+changes to the selector, so removing one profile does not undo a choice of
+another profile made during logout. Launch preparation rechecks the selected
+name after taking its profile lock. A changed selection stops the launch instead
+of opening a different login.
 
 With no selection, or with `default`, startup creates no profile or transcript
 links. Removing the duolane config directory removes the profiles and the
@@ -70,7 +74,7 @@ unchanged on other platforms. First-time transcript linking requires an atomic
 no-replace rename, supported on the macOS and Linux builds.
 
 Claude Code owns login, storage, and refresh. duolane never reads, copies,
-rewrites, or substitutes a Claude credential. Named login and launch refuse
+rewrites, or substitutes a Claude credential. Login and named launch refuse
 explicit authentication overrides inherited from the shell, reporting only
 variable names. A launch is a choice of config directory, not a guarantee of
 billing: Claude Code still applies its own settings and managed policies. Check
@@ -85,8 +89,10 @@ entries.
 ## Profile identity
 
 A profile's identity is the device, inode, and birth time of its directory, so a
-profile removed and created again under the same name gets a new one. Reading it
-needs no credential. `accounts login`, `remove`, and `switch` take a hidden
+profile removed and created again under the same name gets a new one; for
+`default`, an absent `~/.claude` with a non-empty `HOME` has the explicit
+identity `absent` so first sign-in from the monitor succeeds. Reading it needs
+no credential. `accounts login`, `remove`, and `switch` take a hidden
 `--expect <identity>`, and `login` takes `--expect-absent`; each checks it under
 the profile's lock before changing anything and refuses on a mismatch or when
 the file system reports no birth time. `--expect-absent` accepts a profile

@@ -131,9 +131,10 @@ passes the profile name rule.
   are cached by name and identity, so a recreated profile never shows the old
   account.
 - `d` is refused for `default`, which Claude Code manages. `l` on `default` runs
-  `accounts login default --expect default`, which signs the default login in
-  again without creating a profile. `s` is refused for the saved profile and
-  when `CLAUDE_CONFIG_DIR` overrides the selection. `s` resumes in the directory
+  `accounts login default` with its recorded identity (`absent` when `~/.claude`
+  does not exist yet), signing in to the default login in `~/.claude` without
+  creating a profile. `s` is refused for the saved profile and when
+  `CLAUDE_CONFIG_DIR` overrides the selection. `s` resumes in the directory
   where `duolane serve` started, and the confirmation names that directory.
 - Only one action runs at a time. Another action key during a run reports that
   the monitor is busy.
