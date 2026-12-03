@@ -12,6 +12,9 @@ mod local {
             .identities
             .insert("backup".into(), "captured".into());
         accounts
+            .identities
+            .insert("default".into(), "1:2:3:4".into());
+        accounts
     }
 
     fn show(accounts: &mut Accounts) -> String {
@@ -114,6 +117,27 @@ mod local {
         app.accounts.focus = 0;
         click(&mut app, "[D Remove]");
         assert!(!app.accounts.confirming());
+        click(&mut app, "[L Sign in]");
+        assert!(app.accounts.confirming());
+        assert_eq!(
+            app.accounts
+                .controls
+                .pending
+                .as_ref()
+                .map(|action| action.kind),
+            Some(Kind::Login)
+        );
+        assert_eq!(
+            app.accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "1:2:3:4".into(),
+            ])
+        );
+        app.accounts.cancel();
         click(&mut app, "[A Add]");
         assert!(app.accounts.typing());
     }
@@ -122,14 +146,53 @@ mod local {
     fn actions_refuse_default_the_saved_profile_and_an_overridden_selection() {
         let mut accounts = accounts();
         accounts.focus = 0;
-        for key in ['l', 'd'] {
-            accounts.action_key(key);
-            assert!(!accounts.confirming());
-            assert_eq!(
-                accounts.controls.message().as_deref(),
-                Some("default is managed by Claude Code")
-            );
-        }
+        accounts.action_key('d');
+        assert!(!accounts.confirming());
+        assert_eq!(
+            accounts.controls.message().as_deref(),
+            Some("default is managed by Claude Code")
+        );
+        accounts.action_key('l');
+        assert!(accounts.confirming());
+        assert_eq!(
+            accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "1:2:3:4".into(),
+            ])
+        );
+        accounts.controls.cancel();
+        accounts
+            .identities
+            .insert("default".into(), "absent".into());
+        accounts.action_key('l');
+        assert_eq!(
+            accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "absent".into(),
+            ])
+        );
+        accounts.controls.cancel();
+        accounts.identities.remove("default");
+        accounts.action_key('l');
+        assert_eq!(
+            accounts.controls.pending.as_ref().map(Action::args),
+            Some(vec![
+                "accounts".to_owned(),
+                "login".into(),
+                "default".into(),
+                "--expect".into(),
+                "unknown".into(),
+            ])
+        );
+        accounts.controls.cancel();
         accounts.focus = 2;
         accounts.action_key('s');
         assert!(!accounts.confirming());

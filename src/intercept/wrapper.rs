@@ -123,7 +123,7 @@ pub fn run(arguments: Vec<OsString>, expected: Option<(&str, Option<&str>)>) -> 
     let install = Install::new(password)?;
     check_environment(&install)?;
     check_listener(&install, &authorities, &leaf)?;
-    let profile = crate::claude_accounts::prepare_launch(&arguments, expected)?;
+    let (profile, default_lock) = crate::claude_accounts::prepare_launch(&arguments, expected)?;
     let command = child_command(
         &arguments,
         profile.as_ref(),
@@ -133,7 +133,9 @@ pub fn run(arguments: Vec<OsString>, expected: Option<(&str, Option<&str>)>) -> 
     if let Some(profile) = &profile {
         profile.recheck()?;
     }
-    start(command)
+    let result = start(command);
+    drop(default_lock);
+    result
 }
 
 fn child_command(

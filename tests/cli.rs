@@ -325,7 +325,7 @@ fn claude_accounts_help() {
     assert!(help.contains("Show each profile's account, plan, and login"));
     assert!(help.contains("Sign out of a named Claude profile and delete it"));
     for (command, description) in [
-        ("login", "Sign in to a named Claude profile"),
+        ("login", "Sign in to default or a named Claude profile"),
         (
             "use",
             "Choose the profile for the next duolane claude launch",
@@ -371,7 +371,8 @@ fn claude_accounts_named_login_without_stdin() {
             .join("claude-accounts/backup/.duolane-ready")
             .exists()
     );
-    assert!(!run("default").status.success());
+    assert!(run("default").status.success());
+    assert!(!config.join("claude-accounts/default").exists());
     assert!(!run("Bad!").status.success());
 }
 

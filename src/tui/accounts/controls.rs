@@ -208,7 +208,7 @@ impl Accounts {
             _ => return,
         };
         let refusal = match kind {
-            Kind::Login | Kind::Remove if name == "default" => {
+            Kind::Remove if name == "default" => {
                 Some("default is managed by Claude Code".to_owned())
             }
             Kind::Switch if self.overridden => {
@@ -384,7 +384,7 @@ impl Accounts {
         let other = name.is_some_and(|name| *name != self.selected) && !self.overridden;
         let buttons = [
             ("Enter", " Use", KeyCode::Enter, other),
-            ("L", " Sign in", KeyCode::Char('l'), named),
+            ("L", " Sign in", KeyCode::Char('l'), name.is_some()),
             ("D", " Remove", KeyCode::Char('d'), named),
             ("S", " Switch", KeyCode::Char('s'), other),
             ("A", " Add", KeyCode::Char('a'), true),

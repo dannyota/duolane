@@ -80,7 +80,7 @@ A live value belongs to the account, not the profile name.
   removal take, and holds it through three steps: the
   [account details](claude-accounts.md#account-details) check, `/usage`, and the
   check again. It also checks that the profile directory is the same directory
-  before and after. `default` has no lock.
+  before and after. A `default` refresh takes no lock.
 - The value is kept only if both checks report the same email and organization.
   Its observation time is when `/usage` returned, and its reset is checked again
   after the last step. A login changed outside duolane, such as `/login` inside
