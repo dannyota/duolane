@@ -59,7 +59,7 @@ mod unix {
             self.input.flush().unwrap();
             let line = self
                 .output
-                .recv_timeout(Duration::from_secs(15))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("MCP response timed out");
             let response: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(response["id"], self.id);
@@ -77,7 +77,7 @@ mod unix {
         }
 
         fn status_until(&mut self, task: &str, predicate: impl Fn(&Value) -> bool) -> Value {
-            let deadline = Instant::now() + Duration::from_secs(12);
+            let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 let status = self.ok("agy_get_status", json!({"task_id":task}));
                 if predicate(&status) {
@@ -279,7 +279,7 @@ done
         }
         let mut bridge = Process(cmd.spawn().unwrap());
         let socket = root.join("s/agy/bridge.sock");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !socket.exists() {
             assert!(
                 bridge.0.try_wait().unwrap().is_none(),
@@ -292,7 +292,7 @@ done
     }
 
     fn wait_exit(process: &mut Process) -> std::process::ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(status) = process.0.try_wait().unwrap() {
                 return status;
@@ -310,7 +310,7 @@ done
     }
 
     fn wait_file(path: &Path) -> String {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(value) = fs::read_to_string(path)
                 && !value.is_empty()

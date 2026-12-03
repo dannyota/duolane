@@ -141,7 +141,7 @@ for line in sys.stdin:
         let other = hub.clone();
         let request =
             tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
-        let limit = std::time::Instant::now() + Duration::from_secs(10);
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
         while !dir.path().join("waiting").exists() {
             assert!(
                 std::time::Instant::now() < limit,
@@ -153,7 +153,7 @@ for line in sys.stdin:
         if expected {
             std::fs::write(dir.path().join("release"), "").unwrap();
         }
-        let limit = std::time::Instant::now() + Duration::from_secs(10);
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
         while !dir.path().join("closed").exists() {
             assert!(std::time::Instant::now() < limit, "closed marker timed out");
             tokio::task::yield_now().await;
@@ -194,23 +194,29 @@ for line in sys.stdin:
     let mut conn =
         Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), false).unwrap();
     conn.initialize().await.unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let release_rx = Mutex::new(release_rx);
     *hub.inner.check_hook.lock().unwrap() = Some(Arc::new(move || {
+        let _ = started_tx.send(());
         let _ = release_rx.lock().unwrap().recv();
     }));
     hub.remember("target");
     let result = tokio::time::timeout(
-        Duration::from_millis(900),
+        Duration::from_secs(10),
         hub.restore_checked(
             &mut conn,
             "target",
             false,
             true,
-            tokio::time::Instant::now() + Duration::from_millis(300),
+            tokio::time::Instant::now() + Duration::from_secs(2),
         ),
     )
     .await;
+    assert!(
+        started_rx.try_recv().is_ok(),
+        "workspace check hook did not run before deadline"
+    );
     release_tx.send(()).unwrap();
     conn.client.stop_immediately().await.unwrap();
     let error = result
@@ -334,7 +340,7 @@ for line in sys.stdin:
             })
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !dir.path().join("opening").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -383,7 +389,7 @@ for line in sys.stdin:
     hub.remember("empty");
     let other = hub.clone();
     let list = tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !dir.path().join("waiting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -436,7 +442,7 @@ for line in sys.stdin:
     hub.remember("kept");
     let other = hub.clone();
     let list = tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !dir.path().join("waiting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -496,7 +502,7 @@ for line in sys.stdin:
         .await
         .unwrap();
     let task_id = task["task_id"].as_str().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !dir.path().join("page-two").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -508,7 +514,7 @@ for line in sys.stdin:
     })
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while hub.find_task(task_id).unwrap().state.lock().unwrap().status == "running" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

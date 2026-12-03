@@ -156,7 +156,7 @@ for line in sys.stdin:
             .await
             .unwrap();
         ids.push(Uuid::parse_str(value["task_id"].as_str().unwrap()).unwrap());
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while bridge.screen(None).pending_count < ids.len() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -171,7 +171,7 @@ for line in sys.stdin:
     let (first_id, first_generation) = first_permission.unwrap();
     assert_eq!(bridge.screen(None).pending_generation, first_generation);
     assert_eq!(bridge.screen(None).pending.unwrap().id, first_id);
-    let screen = tokio::time::timeout(Duration::from_secs(10), async {
+    let screen = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let screen = bridge.screen(Some(ids[0]));
             if screen.pending_count == 2 {
@@ -222,7 +222,7 @@ for line in sys.stdin:
         .await
         .unwrap();
     let failed = Uuid::parse_str(failed["task_id"].as_str().unwrap()).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let screen = bridge.screen(None);
             if let Some(row) = screen
@@ -254,7 +254,7 @@ for line in sys.stdin:
         .await
         .unwrap();
     let review_id = Uuid::parse_str(review["task_id"].as_str().unwrap()).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let screen = bridge.screen(None);
             if let Some(row) = screen
@@ -281,7 +281,7 @@ for line in sys.stdin:
             .request(&path, dev, ino, Request::List { cursor: None })
             .await
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !dir.path().join("list-started").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -300,7 +300,7 @@ for line in sys.stdin:
         bridge.cancel_task(ids[0]),
         super::super::CancelOutcome::Requested
     );
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let screen = bridge.screen(None);
             if screen

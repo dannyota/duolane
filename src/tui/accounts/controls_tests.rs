@@ -344,13 +344,15 @@ mod local {
         assert!(accounts.take_handoff().is_none());
         accounts.action_key('d');
         assert!(!accounts.confirming());
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             accounts.poll_action();
             if accounts.controls.runner.running().is_none() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        assert!(accounts.controls.runner.running().is_none());
         assert_eq!(
             *seen.lock().unwrap(),
             [

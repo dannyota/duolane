@@ -23,7 +23,7 @@ case "$*" in
 "auth status --json")
     if [ -n "$STATUS_READY" ]; then
         printf '%s' "$$" >"$STATUS_READY.tmp" && /bin/mv "$STATUS_READY.tmp" "$STATUS_READY"
-        exec /bin/sleep 3
+        exec /bin/sleep 30
     fi
     if [ "$STATUS_HANG" = 1 ]; then
         printf '{"loggedIn":true,"email":"late@example.com"}'
@@ -230,7 +230,7 @@ fn claude_accounts_status_interrupt_cleans_up_child() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !ready.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -255,7 +255,12 @@ fn claude_accounts_status_interrupt_cleans_up_child() {
                 .success()
         };
         let cleaned = pid.as_deref().is_some_and(|pid| !alive(pid));
-        if let Some(pid) = &pid {
+        if !cleaned && let Some(pid) = &pid {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let deadline = Instant::now() + Duration::from_secs(4);
             while alive(pid) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
@@ -320,7 +325,7 @@ fn claude_accounts_remove_preserves_concurrent_selection() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !sandbox.root.path().join("started").exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

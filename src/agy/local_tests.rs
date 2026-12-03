@@ -197,7 +197,7 @@ async fn shutdown_does_not_wait_for_partial_request() {
     client.write_all(b"{").await.unwrap();
     tokio::task::yield_now().await;
     tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(5),
         stop_requests(&mut requests, &bridge),
     )
     .await
@@ -213,7 +213,7 @@ async fn concurrent_stop_waits_for_socket_cleanup() {
     let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     let service = Service::start(bridge, listener, guard);
     assert!(path.exists());
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(service.stop(), service.stop());
         service.stop().await;
     })

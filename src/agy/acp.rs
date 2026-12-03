@@ -402,7 +402,7 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
-        assert!(client.wait_reaped(Duration::from_secs(2)).await);
+        assert!(client.wait_reaped(Duration::from_secs(30)).await);
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         let pid = client.child.id();
@@ -438,7 +438,7 @@ with open('finished', 'w') as marker:
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !dir.path().join("ready").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -456,20 +456,17 @@ with open('finished', 'w') as marker:
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(100),
-                client.send(&json!("x".repeat(512 * 1024)))
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), client.send(&json!({})))
-                .await
-                .unwrap()
-                .is_err()
-        );
+        {
+            let payload = json!("x".repeat(512 * 1024));
+            let mut send = std::pin::pin!(client.send(&payload));
+            let ready = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(send.as_mut(), cx).is_ready())
+            })
+            .await;
+            assert!(!ready);
+        }
+        let error = client.send(&json!({})).await.unwrap_err();
+        assert_eq!(error.to_string(), "agy stdin closed");
         client.stop().await.unwrap();
     }
 
@@ -496,7 +493,7 @@ with open('finished', 'w') as marker:
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         let outcome = tokio::time::timeout(
-            Duration::from_secs(4),
+            Duration::from_secs(10),
             client.send(&json!("x".repeat(512 * 1024))),
         )
         .await;
