@@ -64,38 +64,56 @@ the next launch; it never starts a launch or changes a running session.
 
 - The chip follows the view tabs: `●`, the saved profile, and its fuller fresh
   window as a label, a bar of 6 cells, and the percent in the chosen
-  [display](#profile-table). The dot is red when the profile is limited, yellow
-  when it is near its limit, and teal otherwise. The chip is hidden in the
-  attached and demo monitors and when `CLAUDE_CONFIG_DIR` overrides the
-  selection; the server information on the right gives way to it.
-- The switcher lists every profile on one row each: `✓` for the saved profile or
-  `★` for the suggested one, the name, the account in dim text, and the `5H` and
-  `WEEK` windows as bars with percents in the chosen [display](#profile-table).
-  The saved name is teal and bold, a limited one red, and one near its limit
-  yellow; colour never stands alone, because the windows and marks carry the
-  same meaning. A profile never read shows `not checked`. Signed-out profiles
-  follow under a `Signed out` heading and show `not signed in`.
+  [display](#profile-table); with no fresh window it shows the dot and the name
+  only. The dot is red when the profile is limited, yellow when it is near its
+  limit, and teal otherwise. The chip is hidden in the attached and demo
+  monitors and when `CLAUDE_CONFIG_DIR` overrides the selection; the server
+  information on the right gives way to it.
+- Opening the switcher reloads the profiles and the saved selection from disk,
+  so it never lists what another terminal already changed.
+- The switcher lists every profile on one row each under the headers `PROFILE`,
+  `ACCOUNT`, `5H`, and `WEEK`, which follow the table's header rule for the
+  chosen [display](#profile-table): `✓` for the saved profile or `★` for the
+  suggested one, the name, the account in dim text, and the two windows as bars
+  with percents. The saved name is teal and bold, a limited one red, and one
+  near its limit yellow; colour never stands alone, because the windows and
+  marks carry the same meaning. A row shows the same usage labels as the profile
+  table: `not checked`, `stale`, `unknown`, and `-`. Signed-out profiles follow
+  under a `Signed out` heading and show `not signed in`; a profile whose login
+  expired keeps its account and stays in the main list with the table's
+  `expired` label.
 - When the switcher is narrow, the account column goes first, then the `WEEK`
-  window. The mark, the name, and the `5H` window always show.
+  window. The mark, the name, and the `5H` window always show. When the rows do
+  not fit, they scroll to keep the focused row in view. A terminal narrower than
+  the footer with its border, or too short for the border, the header, one row,
+  and the footer, closes the switcher, so every footer button and the `5H`
+  window are always whole.
 - The focus starts on the suggested profile, or on the profile after the saved
   one in table order, skipping the saved profile, profiles with the same
-  account, and signed-out ones. Arrows, `j`, and `k` move through the rows; `n`
-  moves to the next such target.
+  account, and signed-out or expired ones. Arrows, `j`, and `k` move through the
+  rows; `n` moves to the next such target.
+- The focus is a profile name, never a row number. When no target exists and the
+  saved profile is not listed, the focus starts on the first row. An action
+  result that arrives while the switcher closes is still reported. When the
+  profiles are reloaded while the switcher is open and the focused profile is
+  gone, the switcher closes and the message line says that profile no longer
+  exists. `Enter`, `L`, and a click act on the named profile or not at all.
 - `Enter` or a click on a row saves that profile through the checked selector,
-  closes the switcher, and reports the result on the Usage message line. `Esc`
-  or `q` closes without saving.
+  also when it is the one shown as saved, closes the switcher, and reports the
+  result on the Usage message line, or the same fixed refusal text the table's
+  `Enter` uses. `Esc` or `q` closes without saving and never asks to stop the
+  monitor. A click outside the switcher does nothing.
 - The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
   and `A` open Usage and start [sign in](#account-actions) for the focused
   profile or [add](#account-actions); `M` opens Usage.
 - With one profile, the switcher says so and offers only `A` and `Esc`, in the
   footer and as keys, instead of a list.
-- The switcher does not open in the attached and demo monitors, when
-  `CLAUDE_CONFIG_DIR` overrides the selection (the message line says so), or
-  while an account action waits for confirmation. `n` on the profile
-  confirmation of the table closes it and opens the switcher.
-- When the rows do not fit, they scroll to keep the focused row in view. A row
-  shows the same usage labels as the profile table: `not checked`, `stale`,
-  `unknown`, and `-`.
+- The switcher does not open in the attached and demo monitors, while an account
+  action waits for confirmation, or when `CLAUDE_CONFIG_DIR` overrides the
+  selection, which the Usage message line already reports; `n` then does
+  nothing. `n` on the profile confirmation of the table closes it and opens the
+  switcher. While help or setup is open over the switcher, keys and clicks go to
+  them and not to the switcher.
 - A result from the switcher stays on the Usage message line until Usage is next
   shown, also when it was saved from Overview.
 

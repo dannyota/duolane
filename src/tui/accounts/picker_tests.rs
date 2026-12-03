@@ -2,14 +2,18 @@ use super::*;
 use crate::tui::usage_limits::display::UsageDisplay;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-fn accounts() -> Accounts {
+#[path = "picker_behavior_tests.rs"]
+mod behavior;
+
+pub(super) fn accounts() -> Accounts {
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.names = vec!["default".into(), "backup".into(), "work".into()];
     accounts.selected = "work".into();
     accounts
 }
 
-fn press(app: &mut crate::tui::MonitorApp, code: KeyCode) {
+pub(super) fn press(app: &mut crate::tui::MonitorApp, code: KeyCode) {
     let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
     app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &state);
 }
@@ -26,29 +30,21 @@ fn n_opens_the_switcher_in_place_and_moves_through_targets_without_saving() {
     press(&mut app, KeyCode::Down);
     assert_eq!(app.accounts.picker_focus_name(), Some("work"));
     let text = app.accounts.picker_text(100);
-    assert!(
-        text.contains("Claude profile") && text.contains("✓ work"),
-        "{text}"
-    );
-    assert!(
-        text.contains("Enter use  L sign in  A add  M manage  Esc close"),
-        "{text}"
-    );
+    assert!(text.contains("Claude profile") && text.contains("✓ work"));
+    assert!(text.contains("PROFILE") && text.contains("ACCOUNT"));
+    assert!(text.contains("5H") && text.contains("WEEK"));
+    assert!(text.contains("Enter use  L sign in  A add  M manage  Esc close"));
     press(&mut app, KeyCode::Esc);
     assert!(!app.accounts.picker_open());
     assert_eq!(app.accounts.selected, "work");
 }
 
 #[test]
-fn a_row_click_saves_and_manage_opens_usage() {
+fn manage_opens_usage_and_closes_switcher() {
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts());
     app.usage_open = false;
     press(&mut app, KeyCode::Char('n'));
-    app.accounts.picker_text(100);
-    let row = app.accounts.picker.as_ref().unwrap().rows[1].0;
-    let code = app.accounts.picker_click(row.x + 2, row.y);
-    assert_eq!(code, Some(KeyCode::Enter));
-    assert_eq!(app.accounts.picker_focus_name(), Some("backup"));
+    assert!(app.accounts.picker_open());
     press(&mut app, KeyCode::Char('m'));
     assert!(app.usage_open && !app.accounts.picker_open());
 }
@@ -63,10 +59,7 @@ fn the_switcher_stays_closed_when_read_only_overridden_or_busy() {
     overridden.overridden = true;
     overridden.open_picker();
     assert!(!overridden.picker_open());
-    assert_eq!(
-        overridden.status,
-        "CLAUDE_CONFIG_DIR overrides the selection"
-    );
+    assert!(overridden.status.is_empty());
     let mut acting = accounts();
     acting.focus = 1;
     acting.action_key('d');
@@ -75,25 +68,41 @@ fn the_switcher_stays_closed_when_read_only_overridden_or_busy() {
 }
 
 #[test]
-fn narrow_switcher_drops_the_account_then_the_week_column() {
+fn narrow_switcher_drops_account_and_closes_below_footer_width() {
     let mut accounts = accounts();
+    accounts.identities = accounts
+        .names
+        .iter()
+        .map(|name| (name.clone(), "test".into()))
+        .collect();
+    accounts.details.request_with(true, |_| {
+        Some(crate::claude_accounts::profile_state::Roster::from_status(
+            &[(
+                "work",
+                r#"{"loggedIn":true,"email":"engineer@company-example.com","orgId":"org"}"#,
+            )],
+        ))
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        accounts.details.poll();
+        if !accounts.details.checking() {
+            break;
+        }
+        std::thread::yield_now();
+    }
     accounts.open_picker();
     let wide = accounts.picker_text(100);
-    assert!(wide.contains("ACCOUNT") && wide.contains("WEEK"), "{wide}");
-    let medium = accounts.picker_text(45);
-    assert!(
-        !medium.contains("ACCOUNT") && medium.contains("WEEK"),
-        "{medium}"
-    );
-    let narrow = accounts.picker_text(30);
-    assert!(
-        !narrow.contains("WEEK") && narrow.contains("5H"),
-        "{narrow}"
-    );
+    assert!(wide.contains("ACCOUNT") && wide.contains("WEEK") && wide.contains("5H"));
+    let medium = accounts.picker_text(55);
+    assert!(!medium.contains("ACCOUNT") && medium.contains("WEEK") && medium.contains("5H"));
+    let closed = accounts.picker_text(50);
+    assert!(!accounts.picker_open());
+    assert!(closed.trim().is_empty());
 }
 
 #[test]
-fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save_or_override() {
+fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save() {
     let mut accounts = Accounts::new(true);
     accounts.finish(
         "Remove old",
@@ -102,6 +111,7 @@ fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save_or_overr
             summary: "done".into(),
         },
     );
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.names = vec!["default".into(), "work".into()];
     accounts.selected = "default".into();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
@@ -130,7 +140,7 @@ fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save_or_overr
 
     press(&mut app, KeyCode::Char('n'));
     assert!(app.accounts.picker_open());
-    app.accounts.use_focused_with(1, |_, _| Ok(()));
+    app.accounts.use_focused_with("work", |_, _| Ok(()));
     assert!(!app.accounts.picker_open());
     assert!(app.accounts.display_notice.is_none());
     assert!(app.accounts.controls.message().is_none());
@@ -140,29 +150,6 @@ fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save_or_overr
             .note_line(None)
             .to_string()
             .contains("work saved for the next launch")
-    );
-
-    app.accounts.finish(
-        "Remove old",
-        &crate::tui::actions::Finished {
-            ok: true,
-            summary: "done".into(),
-        },
-    );
-    app.accounts.names = vec!["default".into(), "work".into()];
-    app.accounts.selected = "work".into();
-    press(&mut app, KeyCode::Char('%'));
-    assert!(app.accounts.display_notice.is_some());
-    app.accounts.overridden = true;
-    press(&mut app, KeyCode::Char('n'));
-    assert!(!app.accounts.picker_open());
-    assert!(app.accounts.display_notice.is_none());
-    assert!(app.accounts.controls.message().is_none());
-    assert!(
-        app.accounts
-            .note_line(None)
-            .to_string()
-            .contains("CLAUDE_CONFIG_DIR overrides the selection")
     );
 }
 
@@ -181,10 +168,7 @@ fn chip_and_switcher_render_percent_left_with_used_bar_color() {
         crate::tui::render_header(frame, frame.area(), &app, &state);
     });
     let header_text = crate::tui::tests::buffer_text(&header);
-    assert!(
-        header_text.contains("● default  5h █░░░░░  15% left"),
-        "{header_text}"
-    );
+    assert!(header_text.contains("● default  5h █░░░░░  15% left"));
     let chip_bar_x = (0..header.area.width)
         .find(|&x| header[(x, 0)].symbol() == "█")
         .unwrap();
@@ -195,18 +179,9 @@ fn chip_and_switcher_render_percent_left_with_used_bar_color() {
         app.accounts.render_picker(frame, frame.area());
     });
     let picker_text = crate::tui::tests::buffer_text(&picker);
-    assert!(
-        picker_text.contains("5H LEFT") && picker_text.contains("WEEK LEFT"),
-        "{picker_text}"
-    );
-    assert!(
-        picker_text.contains("█░░░░░  15%") && picker_text.contains("█████░  80%"),
-        "{picker_text}"
-    );
-    assert!(
-        picker_text.contains("████░░  70%") && picker_text.contains("███░░░  45%"),
-        "{picker_text}"
-    );
+    assert!(picker_text.contains("5H LEFT") && picker_text.contains("WEEK LEFT"));
+    assert!(picker_text.contains("█░░░░░  15%") && picker_text.contains("█████░  80%"));
+    assert!(picker_text.contains("████░░  70%") && picker_text.contains("███░░░  45%"));
     let row_y = |needle: &str| {
         (0..picker.area.height)
             .find(|&y| {
@@ -240,17 +215,13 @@ fn switcher_result_from_overview_survives_first_usage_open() {
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts());
     app.usage_open = false;
     press(&mut app, KeyCode::Char('n'));
-    app.accounts.use_focused_with(0, |_, _| Ok(()));
+    app.accounts.use_focused_with("default", |_, _| Ok(()));
     assert!(!app.accounts.picker_open());
 
-    app.accounts.load_roster_with(false, || {
-        Ok((
-            vec!["default".into(), "backup".into(), "work".into()],
-            Default::default(),
-            "default".into(),
-            false,
-        ))
-    });
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Esc);
+
+    app.accounts.open();
     assert!(
         app.accounts
             .note_line(None)
@@ -258,36 +229,12 @@ fn switcher_result_from_overview_survives_first_usage_open() {
             .contains("default saved for the next launch")
     );
 
-    app.accounts.load_roster_with(false, || {
-        Ok((
-            vec!["default".into(), "backup".into(), "work".into()],
-            Default::default(),
-            "default".into(),
-            false,
-        ))
-    });
+    app.accounts.open();
     assert!(
         !app.accounts
             .note_line(None)
             .to_string()
             .contains("default saved for the next launch")
-    );
-
-    app.accounts.overridden = true;
-    press(&mut app, KeyCode::Char('n'));
-    app.accounts.load_roster_with(false, || {
-        Ok((
-            vec!["default".into(), "backup".into(), "work".into()],
-            Default::default(),
-            "default".into(),
-            true,
-        ))
-    });
-    assert!(
-        app.accounts
-            .note_line(None)
-            .to_string()
-            .contains("CLAUDE_CONFIG_DIR overrides the selection")
     );
 }
 
@@ -312,6 +259,7 @@ fn switcher_rows_show_table_usage_labels() {
     let held = gate.clone();
 
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.identity_checked = Some(Instant::now() + Duration::from_secs(3600));
     accounts.names = vec![
         "fresh".into(),
@@ -421,23 +369,11 @@ fn switcher_rows_show_table_usage_labels() {
             .find(|row| row.contains(&format!("{name}@example.com")))
             .unwrap()
     };
-    assert!(
-        line("fresh").contains("20%") && line("fresh").contains(" - "),
-        "{text}"
-    );
-    assert!(
-        line("stale").contains("stale") && !line("stale").contains("not checked"),
-        "{text}"
-    );
-    assert!(
-        line("failed").contains("unknown") && !line("failed").contains("not checked"),
-        "{text}"
-    );
-    assert!(
-        line("waiting").contains("refreshing") && !line("waiting").contains("not checked"),
-        "{text}"
-    );
-    assert!(line("unchecked").contains("not checked"), "{text}");
+    assert!(line("fresh").contains("20%") && line("fresh").contains(" - "));
+    assert!(line("stale").contains("stale") && !line("stale").contains("not checked"));
+    assert!(line("failed").contains("unknown") && !line("failed").contains("not checked"));
+    assert!(line("waiting").contains("refreshing") && !line("waiting").contains("not checked"));
+    assert!(line("unchecked").contains("not checked"));
 
     let stale_y = (0..buffer.area.height)
         .find(|&y| {
@@ -472,10 +408,7 @@ fn table_confirmation_omits_n_next_and_n_opens_switcher() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_confirmation(frame, frame.area());
     }));
-    assert!(
-        text.contains("Enter save") && text.contains("Esc cancel") && !text.contains("n next"),
-        "{text}"
-    );
+    assert!(text.contains("Enter save") && text.contains("Esc cancel") && !text.contains("n next"));
     press(&mut app, KeyCode::Char('n'));
     assert!(!app.accounts.confirming());
     assert!(app.accounts.picker_open());
@@ -484,6 +417,7 @@ fn table_confirmation_omits_n_next_and_n_opens_switcher() {
 #[test]
 fn single_profile_switcher_offers_only_add_and_esc() {
     let mut alone = Accounts::new(true);
+    alone.test_roster = quick::TestRoster::InMemory;
     alone.names = vec!["default".into()];
     alone.selected = "default".into();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(alone);
@@ -491,16 +425,12 @@ fn single_profile_switcher_offers_only_add_and_esc() {
     press(&mut app, KeyCode::Char('n'));
     assert!(app.accounts.picker_open());
     let text = app.accounts.picker_text(80);
-    assert!(
-        text.contains("Only one profile. Press A to add another."),
-        "{text}"
-    );
+    assert!(text.contains("Only one profile. Press A to add another."));
     assert!(
         text.contains("A add  Esc close")
             && !text.contains("Enter use")
             && !text.contains("L sign in")
-            && !text.contains("M manage"),
-        "{text}"
+            && !text.contains("M manage")
     );
     assert!(app.accounts.picker.as_ref().unwrap().rows.is_empty());
     for code in [
@@ -535,6 +465,7 @@ fn single_profile_switcher_offers_only_add_and_esc() {
 #[test]
 fn switcher_scrolls_to_focus_and_clicks_drawn_profile_name() {
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.names = (0..8).map(|i| format!("p{i}")).collect();
     accounts.selected = "p0".into();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
@@ -547,7 +478,7 @@ fn switcher_scrolls_to_focus_and_clicks_drawn_profile_name() {
         app.accounts.render_picker(frame, frame.area());
     });
     let text = crate::tui::tests::buffer_text(&buffer);
-    assert!(text.contains("p6") && !text.contains("✓ p0"), "{text}");
+    assert!(text.contains("p6") && !text.contains("✓ p0"));
 
     let (row_rect, row_name) = app
         .accounts

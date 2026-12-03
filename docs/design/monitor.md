@@ -56,10 +56,10 @@ shows the hints that apply to the open view: `Tab` in Overview, `r` in Usage,
 and `n` in the in-process monitor only. The hints for `q`, `?`, `b`, `Tab`, `r`,
 `n`, `1`, and `2` are click targets that act as their keys. The `Enter` and
 navigation hints are not targets, because they act on a selection. A click on a
-tab or a hint is ignored while the help, setup, shutdown, or profile
-confirmation overlay is visible, while a banner covers the footer, and when the
-terminal size differs from the frame the targets came from. Only a table row
-opens a detail.
+tab or a hint is ignored while the help, setup, shutdown, profile confirmation,
+or profile switcher overlay is visible, while a banner covers the footer, and
+when the terminal size differs from the frame the targets came from. Only a
+table row opens a detail.
 
 Dim text uses a color with a contrast of at least 4.5 to 1 on the background.
 

@@ -67,22 +67,32 @@ impl MonitorApp {
                 self.cancel_shutdown_confirmation()
             }
             _ if self.phase == MonitorPhase::ConfirmingShutdown => {}
-            _ if self.accounts.picker_open() => match self.accounts.picker_key(key.code) {
-                accounts::PickerAction::None => {}
-                accounts::PickerAction::Manage => {
-                    self.usage_open = true;
-                    self.detail = None;
-                    self.accounts.open();
-                }
-                accounts::PickerAction::Act(action) => {
-                    if !self.usage_open {
+            _ if self.accounts.picker_open() && !self.show_help && !self.show_setup => {
+                match self.accounts.picker_key(key.code) {
+                    accounts::PickerAction::None => {}
+                    accounts::PickerAction::Manage => {
                         self.usage_open = true;
                         self.detail = None;
                         self.accounts.open();
                     }
-                    self.accounts.action_key(action);
+                    accounts::PickerAction::Add => {
+                        if !self.usage_open {
+                            self.usage_open = true;
+                            self.detail = None;
+                            self.accounts.open();
+                        }
+                        self.accounts.action_key('a');
+                    }
+                    accounts::PickerAction::Login(name) => {
+                        if !self.usage_open {
+                            self.usage_open = true;
+                            self.detail = None;
+                            self.accounts.open();
+                        }
+                        self.accounts.login_named(&name);
+                    }
                 }
-            },
+            }
             _ if self.usage_open
                 && !self.show_help
                 && !self.show_setup
@@ -150,7 +160,8 @@ impl MonitorApp {
             {
                 self.accounts.up()
             }
-            _ if self.usage_open && !matches!(key.code, KeyCode::Esc) => {}
+            _ if (self.usage_open || self.accounts.picker_open())
+                && !matches!(key.code, KeyCode::Esc) => {}
             KeyCode::Tab => self.focus = self.focus.next(),
             KeyCode::Down => self.move_down(state.sessions.len(), state.recent.len(), true),
             KeyCode::Char('j') => self.move_down(state.sessions.len(), state.recent.len(), false),

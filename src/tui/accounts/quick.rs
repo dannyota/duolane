@@ -1,6 +1,44 @@
 use super::Accounts;
 use crate::claude_accounts::profile_state::{ProfileState, Tone};
 
+#[derive(Clone, Copy)]
+pub(super) enum StatusPolicy {
+    Clear,
+    ConsumeUnread,
+    PreserveUnread,
+}
+
+#[cfg(test)]
+pub(super) type RosterResult = anyhow::Result<(
+    Vec<String>,
+    std::collections::BTreeMap<String, String>,
+    String,
+    bool,
+)>;
+
+#[cfg(test)]
+pub(super) enum TestRoster {
+    Disk,
+    InMemory,
+    Custom(Box<dyn FnMut() -> RosterResult>),
+}
+
+pub(in crate::tui) struct Chip {
+    pub(in crate::tui) name: String,
+    pub(in crate::tui) window: Option<(&'static str, u64)>,
+    pub(in crate::tui) tone: Tone,
+}
+
+fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
+    [
+        ("5h", state.five_hour.as_ref()),
+        ("week", state.seven_day.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(label, view)| view.map(|view| (label, view.percent)))
+    .max_by_key(|(_, percent)| *percent)
+}
+
 fn now(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -72,6 +110,102 @@ pub(super) fn detail(
 }
 
 impl Accounts {
+    pub(in crate::tui) fn chip(&self) -> Option<Chip> {
+        if !self.local || self.overridden {
+            return None;
+        }
+        let index = self.names.iter().position(|name| *name == self.selected)?;
+        let states = self.current_states();
+        let state = states.get(index);
+        Some(Chip {
+            name: self.selected.clone(),
+            window: state.and_then(fullest),
+            tone: state.map_or(Tone::Dim, |state| state.status_tone),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_test_roster(&mut self) -> Option<RosterResult> {
+        match &mut self.test_roster {
+            TestRoster::Disk => None,
+            TestRoster::InMemory => Some(Ok((
+                self.names.clone(),
+                self.identities.clone(),
+                self.selected.clone(),
+                self.overridden,
+            ))),
+            TestRoster::Custom(load) => Some(load()),
+        }
+    }
+
+    pub(in crate::tui) fn render_confirmation(
+        &mut self,
+        frame: &mut ratatui::Frame<'_>,
+        area: ratatui::layout::Rect,
+    ) {
+        use ratatui::{
+            layout::{Alignment, Rect},
+            style::{Modifier, Style},
+            text::{Line, Span},
+            widgets::{Block, BorderType, Borders, Clear, Paragraph},
+        };
+        self.confirmation_visible = false;
+        let Some((name, _)) = &self.pending else {
+            return;
+        };
+        let detail = self.pending_detail().filter(|_| area.height >= 6);
+        let width = 60.min(area.width);
+        let height = (5 + u16::from(detail.is_some())).min(area.height);
+        let popup = Rect::new(
+            area.x + area.width.saturating_sub(width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        let inner = usize::from(width.saturating_sub(2));
+        self.confirmation_visible = name.is_ascii() && inner >= name.len().max(22) && height >= 5;
+        let dim = Style::default().fg(crate::tui::DIM_WHITE);
+        let key = Style::default().fg(crate::tui::TEAL);
+        let mut lines = vec![
+            Line::from(Span::styled(
+                "Select profile?",
+                Style::default()
+                    .fg(crate::tui::WHITE)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                name.clone(),
+                Style::default()
+                    .fg(crate::tui::TEAL)
+                    .add_modifier(Modifier::BOLD),
+            )),
+        ];
+        if let Some(detail) = detail {
+            lines.push(Line::from(Span::styled(
+                crate::tui::cells::ellipsize(&detail, inner),
+                dim,
+            )));
+        }
+        lines.push(Line::from(vec![
+            Span::styled("Enter", key),
+            Span::styled(" save  ", dim),
+            Span::styled("Esc", key),
+            Span::styled(" cancel", dim),
+        ]));
+        frame.render_widget(Clear, popup);
+        frame.render_widget(
+            Paragraph::new(lines).alignment(Alignment::Center).block(
+                Block::default()
+                    .title(Span::styled(" Next launch ", key))
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(key)
+                    .style(Style::default().bg(crate::tui::BG)),
+            ),
+            popup,
+        );
+    }
+
     pub(super) fn pending_detail(&self) -> Option<String> {
         let (name, _) = self.pending.as_ref()?;
         let index = self.names.iter().position(|candidate| candidate == name)?;

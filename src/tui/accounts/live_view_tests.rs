@@ -25,6 +25,7 @@ fn fixture(now: SystemTime, percent: u8, has_reset: bool) -> (Accounts, Arc<Atom
     )
     .unwrap();
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.identity_checked = Some(std::time::Instant::now() + Duration::from_secs(3600));
     accounts.names = vec!["fresh".into(), "waiting".into(), "failed".into()];
     accounts.selected = "failed".into();
@@ -120,11 +121,10 @@ fn rows_and_confirmation_use_only_fresh_live_values() {
     assert!(
         text.contains("20%")
             && text.contains("refreshing")
-            && text.contains("unknown · signed out"),
-        "{text}"
+            && text.contains("unknown · signed out")
     );
-    assert!(!text.contains("99%"), "{text}");
-    assert!(text.contains("1 of 3 with fresh usage"), "{text}");
+    assert!(!text.contains("99%"));
+    assert!(text.contains("1 of 3 with fresh usage"));
     accounts.open_picker();
     assert_eq!(accounts.picker_focus_name(), Some("fresh"));
     assert!(accounts.picker_text(100).contains("20%"));
@@ -134,8 +134,8 @@ fn rows_and_confirmation_use_only_fresh_live_values() {
         .lines()
         .find(|line| line.contains("fresh") && line.contains("stale"))
         .unwrap();
-    assert!(!line.contains("20%") && line.contains("unknown"), "{stale}");
-    assert!(stale.contains("0 of 3 with fresh usage"), "{stale}");
+    assert!(!line.contains("20%") && line.contains("unknown"));
+    assert!(stale.contains("0 of 3 with fresh usage"));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }
@@ -213,16 +213,13 @@ fn limited_and_suggestion_disappear_after_values_become_stale() {
         .lines()
         .find(|line| line.contains("fresh") && line.contains("limited"))
         .unwrap();
-    assert!(line.contains("100%"), "{fresh}");
+    assert!(line.contains("100%"));
     let stale = render(&mut accounts, now + Duration::from_secs(901));
     let line = stale
         .lines()
         .find(|line| line.contains("fresh") && line.contains("stale"))
         .unwrap();
-    assert!(
-        !line.contains('★') && !line.contains("limited") && !line.contains('%'),
-        "{stale}"
-    );
+    assert!(!line.contains('★') && !line.contains("limited") && !line.contains('%'));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }
@@ -257,9 +254,9 @@ fn changed_account_hides_unmatched_live_usage() {
         .lines()
         .find(|line| line.contains("fresh") && line.contains("other"))
         .unwrap();
-    assert!(!line.contains("20%"), "{text}");
-    assert!(text.contains("5H 20% used"), "{text}");
-    assert!(text.contains("1 of 3 with fresh usage"), "{text}");
+    assert!(!line.contains("20%"));
+    assert!(text.contains("5H 20% used"));
+    assert!(text.contains("1 of 3 with fresh usage"));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }
@@ -306,7 +303,7 @@ fn recreated_profile_does_not_show_old_usage() {
         .lines()
         .find(|line| line.contains("fresh") && line.contains("new"))
         .unwrap();
-    assert!(!line.contains("20%"), "{text}");
+    assert!(!line.contains("20%"));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }
@@ -604,6 +601,7 @@ fn replaced_named_directory_discards_live_value() {
 fn older_signed_out_details_do_not_cancel_relogin_usage() {
     let now = SystemTime::now();
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.identity_checked = Some(std::time::Instant::now() + Duration::from_secs(3600));
     accounts.names = vec!["fresh".into()];
     accounts.identities.insert("fresh".into(), "test".into());

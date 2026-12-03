@@ -27,40 +27,41 @@ const ALONE_FOOTER: [(&str, &str, KeyCode); 2] = [
 ];
 const ALONE_TEXT: &str = " Only one profile. Press A to add another.";
 
+const MIN_HEIGHT: u16 = 6;
+
 #[derive(Default)]
 pub(in crate::tui) struct Picker {
-    focus: usize,
+    focus: String,
     first: usize,
     pub(super) rows: Vec<(Rect, String)>,
-    buttons: Vec<(Rect, KeyCode)>,
+    pub(super) buttons: Vec<(Rect, KeyCode)>,
 }
 
 pub(in crate::tui) enum PickerAction {
     None,
     Manage,
-    Act(char),
-}
-
-pub(in crate::tui) struct Chip {
-    pub(in crate::tui) name: String,
-    pub(in crate::tui) window: Option<(&'static str, u64)>,
-    pub(in crate::tui) tone: Tone,
+    Add,
+    Login(String),
 }
 
 fn signed_out(state: Option<&ProfileState>) -> bool {
-    state
-        .and_then(|state| state.login.as_ref())
-        .is_some_and(|(_, tone)| *tone == Tone::Bad)
+    state.is_some_and(|state| {
+        state.email.is_none()
+            && state
+                .login
+                .as_ref()
+                .is_some_and(|(_, tone)| *tone == Tone::Bad)
+    })
 }
 
-fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
-    [
-        ("5h", state.five_hour.as_ref()),
-        ("week", state.seven_day.as_ref()),
-    ]
-    .into_iter()
-    .filter_map(|(label, view)| view.map(|view| (label, view.percent)))
-    .max_by_key(|(_, percent)| *percent)
+fn expired(state: Option<&ProfileState>) -> bool {
+    state.is_some_and(|state| {
+        state.email.is_some()
+            && state
+                .login
+                .as_ref()
+                .is_some_and(|(_, tone)| *tone == Tone::Bad)
+    })
 }
 
 pub(in crate::tui) fn used_color(percent: u64) -> Color {
@@ -130,24 +131,10 @@ impl Accounts {
         return roster.states(&self.usage_limits(time), now);
     }
 
-    pub(in crate::tui) fn chip(&self) -> Option<Chip> {
-        if !self.local || self.overridden {
-            return None;
-        }
-        let index = self.names.iter().position(|name| *name == self.selected)?;
-        let states = self.current_states();
-        let state = states.get(index);
-        Some(Chip {
-            name: self.selected.clone(),
-            window: state.and_then(fullest),
-            tone: state.map_or(Tone::Dim, |state| state.status_tone),
-        })
-    }
-
     #[cfg(test)]
     pub(super) fn picker_focus_name(&self) -> Option<&str> {
-        let focus = self.picker.as_ref()?.focus;
-        self.names.get(focus).map(String::as_str)
+        let focus = &self.picker.as_ref()?.focus;
+        (!focus.is_empty()).then_some(focus.as_str())
     }
 
     #[cfg(test)]
@@ -161,25 +148,51 @@ impl Accounts {
         self.picker.is_some()
     }
 
-    pub(in crate::tui) fn open_picker(&mut self) {
-        if !self.local || self.controls.active() {
+    fn report_missing_profile(&mut self, name: &str) {
+        self.display_notice = None;
+        self.controls.clear_message();
+        self.status = format!("{} no longer exists", crate::text::terminal_text(name));
+        self.keep_status = true;
+    }
+
+    pub(super) fn reconcile_picker(&mut self) {
+        let Some(focus) = self.picker.as_ref().map(|picker| picker.focus.clone()) else {
+            return;
+        };
+        if self.overridden {
+            self.picker = None;
             return;
         }
-        if self.names.is_empty() {
-            self.enter();
+        if !focus.is_empty() && !self.names.contains(&focus) {
+            self.picker = None;
+            self.report_missing_profile(&focus);
         }
-        self.cancel();
-        if self.overridden {
-            self.display_notice = None;
-            self.controls.clear_message();
-            self.status = "CLAUDE_CONFIG_DIR overrides the selection".into();
-            self.keep_status = true;
+    }
+
+    pub(in crate::tui) fn login_named(&mut self, name: &str) {
+        if let Some(index) = self.names.iter().position(|candidate| candidate == name) {
+            self.focus = index;
+            self.action_key('l');
+        } else {
+            self.report_missing_profile(name);
+        }
+    }
+
+    pub(in crate::tui) fn open_picker(&mut self) {
+        if !self.local || self.controls.active() || self.overridden {
+            return;
+        }
+        let ok = self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
+        if !ok || self.overridden {
             return;
         }
         let states = self.current_states();
         let focus = super::quick::target(&self.names, &states, &self.selected, None)
             .or_else(|| self.names.iter().position(|name| *name == self.selected))
-            .unwrap_or(0);
+            .and_then(|index| self.names.get(index))
+            .or_else(|| self.names.first())
+            .cloned()
+            .unwrap_or_default();
         self.picker = Some(Picker {
             focus,
             ..Default::default()
@@ -193,7 +206,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn picker_key(&mut self, code: KeyCode) -> PickerAction {
-        let Some(focus) = self.picker.as_ref().map(|picker| picker.focus) else {
+        let Some(focus) = self.picker.as_ref().map(|picker| picker.focus.clone()) else {
             return PickerAction::None;
         };
         if self.names.len() <= 1 {
@@ -204,51 +217,66 @@ impl Accounts {
                 }
                 KeyCode::Char('a' | 'A') => {
                     self.picker = None;
-                    PickerAction::Act('a')
+                    PickerAction::Add
                 }
                 _ => PickerAction::None,
             };
         }
+        if !focus.is_empty() && !self.names.contains(&focus) {
+            self.picker = None;
+            self.report_missing_profile(&focus);
+            return PickerAction::None;
+        }
         let states = self.current_states();
         let order = self.order(&states);
-        let at = order.iter().position(|index| *index == focus).unwrap_or(0);
-        let step =
-            |by: isize| order[(at as isize + by).rem_euclid(order.len().max(1) as isize) as usize];
+        let at = order
+            .iter()
+            .position(|index| self.names[*index] == focus)
+            .unwrap_or(0);
+        let step = |by: isize| {
+            let index = order[(at as isize + by).rem_euclid(order.len().max(1) as isize) as usize];
+            self.names[index].clone()
+        };
         match code {
             KeyCode::Down | KeyCode::Char('j') if !order.is_empty() => self.set_focus(step(1)),
             KeyCode::Up | KeyCode::Char('k') if !order.is_empty() => self.set_focus(step(-1)),
             KeyCode::Char('n' | 'N') => {
-                let after = self.names.get(focus).cloned();
-                if let Some(next) =
-                    super::quick::target(&self.names, &states, &self.selected, after.as_deref())
-                {
-                    self.set_focus(next);
+                if let Some(next) = super::quick::target(
+                    &self.names,
+                    &states,
+                    &self.selected,
+                    (!focus.is_empty()).then_some(focus.as_str()),
+                ) {
+                    self.set_focus(self.names[next].clone());
                 }
             }
-            KeyCode::Enter => self.use_focused(focus),
+            KeyCode::Enter => self.use_focused(&focus),
             KeyCode::Esc | KeyCode::Char('q') => self.picker = None,
             KeyCode::Char('m' | 'M') => {
                 self.picker = None;
                 return PickerAction::Manage;
             }
-            KeyCode::Char(key @ ('l' | 'L' | 'a' | 'A')) => {
+            KeyCode::Char('a' | 'A') => {
                 self.picker = None;
-                self.focus = focus;
-                return PickerAction::Act(key.to_ascii_lowercase());
+                return PickerAction::Add;
+            }
+            KeyCode::Char('l' | 'L') => {
+                self.picker = None;
+                return PickerAction::Login(focus);
             }
             _ => {}
         }
         PickerAction::None
     }
 
-    fn set_focus(&mut self, index: usize) {
+    fn set_focus(&mut self, name: String) {
         if let Some(picker) = &mut self.picker {
-            picker.focus = index;
+            picker.focus = name;
         }
     }
 
-    fn use_focused(&mut self, focus: usize) {
-        self.use_focused_with(focus, |name, expected| {
+    fn use_focused(&mut self, name: &str) {
+        self.use_focused_with(name, |name, expected| {
             #[cfg(unix)]
             {
                 crate::claude_accounts::save_selection(name, Some(expected)).map_err(|_| ())
@@ -263,25 +291,22 @@ impl Accounts {
 
     pub(super) fn use_focused_with(
         &mut self,
-        focus: usize,
+        name: &str,
         save: impl FnOnce(&str, &str) -> Result<(), ()>,
     ) {
         self.picker = None;
-        let Some(name) = self.names.get(focus).cloned() else {
+        if !self.names.iter().any(|candidate| candidate == name) {
+            self.report_missing_profile(name);
             return;
-        };
+        }
         self.display_notice = None;
         self.controls.clear_message();
         self.keep_status = true;
-        if name == self.selected {
-            self.status = format!("{name} is already saved for the next launch");
-            return;
-        }
-        if save(&name, &self.selected).is_ok() {
+        if save(name, &self.selected).is_ok() {
             self.status = format!("{name} saved for the next launch");
-            self.selected = name;
+            self.selected = name.to_owned();
         } else {
-            self.status = "Selection not saved; reload and retry".into();
+            self.status = super::SELECTION_REFUSED.into();
         }
     }
 
@@ -295,9 +320,13 @@ impl Accounts {
                 .map(|(_, name)| name.clone())
         });
         if let Some(name) = clicked {
-            let index = self.names.iter().position(|candidate| *candidate == name)?;
+            if !self.names.contains(&name) {
+                self.picker = None;
+                self.report_missing_profile(&name);
+                return None;
+            }
             if let Some(picker) = &mut self.picker {
-                picker.focus = index;
+                picker.focus = name;
             }
             return Some(KeyCode::Enter);
         }
@@ -319,9 +348,25 @@ impl Accounts {
         area: Rect,
         now: std::time::SystemTime,
     ) {
-        let Some(focus) = self.picker.as_ref().map(|picker| picker.focus) else {
+        let Some(focus) = self.picker.as_ref().map(|picker| picker.focus.clone()) else {
             return;
         };
+        let alone = self.names.len() <= 1;
+        let footer: &[(&str, &str, KeyCode)] = if alone { &ALONE_FOOTER } else { &FOOTER };
+        let footer_width = footer
+            .iter()
+            .map(|(key, label, _)| key.len() + label.len())
+            .sum::<usize>();
+        let min_width = (footer_width.max(ALONE_TEXT.len()) + 3) as u16;
+        if area.width < min_width || area.height < MIN_HEIGHT {
+            self.picker = None;
+            return;
+        }
+        if !alone && !focus.is_empty() && !self.names.contains(&focus) {
+            self.picker = None;
+            self.report_missing_profile(&focus);
+            return;
+        }
         let states = self.current_states_at(now);
         let labels = self.usage_labels(now);
         let order = self.order(&states);
@@ -341,12 +386,6 @@ impl Accounts {
             .max()
             .unwrap_or(7)
             .min(ACCOUNT_MAX);
-        let alone = self.names.len() <= 1;
-        let footer: &[(&str, &str, KeyCode)] = if alone { &ALONE_FOOTER } else { &FOOTER };
-        let footer_width = footer
-            .iter()
-            .map(|(key, label, _)| key.len() + label.len())
-            .sum::<usize>();
         let room = usize::from(area.width.saturating_sub(4));
         let base = 4 + name_width + 2 + WINDOW;
         let week = base + 2 + WINDOW <= room;
@@ -441,7 +480,7 @@ impl Accounts {
                 }
                 let name = &self.names[*index];
                 let saved = *name == self.selected;
-                let row_style = if *index == focus {
+                let row_style = if *name == focus {
                     focused_entry = Some(entries.len());
                     Style::default().bg(SELECTED_BG)
                 } else {
@@ -485,6 +524,12 @@ impl Accounts {
                     .is_none_or(|state| state.five_hour.is_none() && state.seven_day.is_none());
                 if signed_out(state) {
                     spans.push(Span::styled("not signed in", dim));
+                } else if expired(state) {
+                    let text = state
+                        .and_then(|state| state.login.as_ref())
+                        .map(|(text, _)| text.as_str())
+                        .unwrap_or("expired");
+                    spans.push(Span::styled(pad(text, slot), Style::default().fg(RED)));
                 } else if let Some(label) = label
                     && no_windows
                 {
@@ -554,19 +599,23 @@ impl Accounts {
         let mut x = inner.x + 1;
         for &(key, label, code) in footer {
             let key_width = (key.len() as u16).min(inner.right().saturating_sub(x));
-            let rect = Rect::new(x, footer_y, key_width, 1);
-            frame.render_widget(
-                Paragraph::new(key).style(Style::default().fg(TEAL).bg(SELECTED_BG)),
-                rect,
-            );
-            buttons.push((rect, code));
-            x = x.saturating_add(key_width);
+            if key_width > 0 {
+                let rect = Rect::new(x, footer_y, key_width, 1);
+                frame.render_widget(
+                    Paragraph::new(key).style(Style::default().fg(TEAL).bg(SELECTED_BG)),
+                    rect,
+                );
+                buttons.push((rect, code));
+                x = x.saturating_add(key_width);
+            }
             let label_width = (label.len() as u16).min(inner.right().saturating_sub(x));
-            frame.render_widget(
-                Paragraph::new(label).style(dim),
-                Rect::new(x, footer_y, label_width, 1),
-            );
-            x = x.saturating_add(label_width);
+            if label_width > 0 {
+                frame.render_widget(
+                    Paragraph::new(label).style(dim),
+                    Rect::new(x, footer_y, label_width, 1),
+                );
+                x = x.saturating_add(label_width);
+            }
         }
         if let Some(picker) = &mut self.picker {
             picker.first = first;

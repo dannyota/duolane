@@ -74,6 +74,7 @@ pub(super) fn accounts_with_live_usage(
     )
     .unwrap();
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
     accounts.identity_checked = Some(Instant::now() + Duration::from_secs(3600));
     accounts.names = vec!["default".into(), "work".into()];
     accounts.selected = "default".into();
@@ -351,8 +352,8 @@ fn agy_pane_renders_percent_left_with_used_bar_color() {
         );
     });
     let text = crate::tui::tests::buffer_text(&buffer);
-    assert!(text.contains("15.0% left"), "{text}");
-    assert!(text.contains("80.0% left"), "{text}");
+    assert!(text.contains("15.0% left"));
+    assert!(text.contains("80.0% left"));
     let row_5h = (0..buffer.area.height)
         .find(|&y| {
             (0..buffer.area.width)
@@ -415,13 +416,10 @@ fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
         );
     }));
     #[cfg(unix)]
-    assert!(text.contains("100% left  4h59m"), "{text}");
+    assert!(text.contains("100% left  4h59m"));
     #[cfg(unix)]
-    assert!(text.contains("100% left  6d23h"), "{text}");
-    assert!(
-        text.contains("  5h        ██████████ 100.0% left  04"),
-        "{text}"
-    );
+    assert!(text.contains("100% left  6d23h"));
+    assert!(text.contains("  5h        ██████████ 100.0% left  04"));
 
     let wide = crate::tui::tests::buffer_text(&crate::tui::tests::draw(180, 5, |frame| {
         crate::tui::summary::render(
@@ -433,10 +431,7 @@ fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
             jiff::tz::TimeZone::UTC,
         );
     }));
-    assert!(
-        wide.contains("  5h        ██████████ 100.0% left  04:59:00 (in 4h59m)"),
-        "{wide}"
-    );
+    assert!(wide.contains("  5h        ██████████ 100.0% left  04:59:00 (in 4h59m)"));
 }
 
 #[test]

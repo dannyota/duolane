@@ -151,7 +151,7 @@ fn compact_profiles_reserve_names_with_missing_resets() {
         accounts.render(f, f.area(), &state)
     }));
     for name in ["abcdefghijkl", "mnopqrstuvwx", "yzabcdefghij"] {
-        assert!(text.contains(name), "{text}");
+        assert!(text.contains(name));
     }
 }
 
@@ -176,10 +176,7 @@ fn compact_two_line_windows_use_relative_resets() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(100, 10, |f| {
         crate::tui::render_at(f, &mut app, &state, now, jiff::tz::TimeZone::UTC);
     }));
-    assert!(
-        text.contains("120m 42.0% 1h0m") && text.contains("240m 12.0% 2h0m"),
-        "{text}"
-    );
+    assert!(text.contains("120m 42.0% 1h0m") && text.contains("240m 12.0% 2h0m"));
 }
 
 #[test]
@@ -200,10 +197,7 @@ fn compact_missing_lengths_preserve_both_passed_resets() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(90, 8, |f| {
         crate::tui::render_at(f, &mut app, &state, now, jiff::tz::TimeZone::UTC);
     }));
-    assert!(
-        text.contains("P 100.0% passed") && text.contains("S 100.0% passed"),
-        "{text}"
-    );
+    assert!(text.contains("P 100.0% passed") && text.contains("S 100.0% passed"));
 }
 
 #[cfg(unix)]
@@ -244,18 +238,12 @@ fn compact_limits_show_both_windows_for_two_profiles_and_subscription() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(80, 24, |f| {
         crate::tui::render(f, &mut app, &state)
     }));
-    assert!(
-        text.contains("default") && text.contains("backup"),
-        "{text}"
-    );
-    assert_eq!(text.matches("20%").count(), 3, "{text}");
-    assert_eq!(text.matches("40%").count(), 4, "{text}");
-    assert!(text.contains("● default  week ██░░░░  40%"), "{text}");
-    assert!(!text.contains("42.0%") && !text.contains("12.0%"), "{text}");
-    assert!(
-        text.contains("all accounts: 5H 20% used, 7D 40% used"),
-        "{text}"
-    );
+    assert!(text.contains("default") && text.contains("backup"));
+    assert_eq!(text.matches("20%").count(), 3);
+    assert_eq!(text.matches("40%").count(), 4);
+    assert!(text.contains("● default  week ██░░░░  40%"));
+    assert!(!text.contains("42.0%") && !text.contains("12.0%"));
+    assert!(text.contains("all accounts: 5H 20% used, 7D 40% used"));
 }
 
 #[test]
@@ -321,30 +309,17 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 14, |f| {
         accounts.render_at(f, f.area(), &state, time, jiff::tz::TimeZone::UTC)
     }));
-    assert!(text.contains("● Saved: default  ★ Suggested"), "{text}");
+    assert!(text.contains("● Saved: default  ★ Suggested"));
+    assert!(text.contains("●  default  first@example.com  team  ██████ 100% 29m"));
+    assert!(text.contains("limited 29m  now"));
+    assert!(text.contains("   backup   not signed in"));
+    assert!(text.contains("unknown") && text.contains("stale 2h"));
+    assert_eq!(text.matches('★').count(), 1);
     assert!(
-        text.contains("●  default  first@example.com  team  ██████ 100% 29m"),
-        "{text}"
+        text.contains("[Enter Use]  [L Sign in]  [D Remove]  [S Switch]  [A Add]  [R Refresh]")
     );
-    assert!(text.contains("limited 29m  now"), "{text}");
-    assert!(text.contains("   backup   not signed in"), "{text}");
-    assert!(
-        text.contains("unknown") && text.contains("stale 2h"),
-        "{text}"
-    );
-    assert_eq!(text.matches('★').count(), 1, "{text}");
-    assert!(
-        text.contains("[Enter Use]  [L Sign in]  [D Remove]  [S Switch]  [A Add]  [R Refresh]"),
-        "{text}"
-    );
-    assert!(
-        text.contains("default · first@example.com (team) · Accounts checked"),
-        "{text}"
-    );
-    assert!(
-        text.contains("all accounts: 5H 100% used, 7D 10% used"),
-        "{text}"
-    );
+    assert!(text.contains("default · first@example.com (team) · Accounts checked"));
+    assert!(text.contains("all accounts: 5H 100% used, 7D 10% used"));
 }
 
 #[cfg(unix)]
@@ -377,10 +352,7 @@ fn compact_profile_prioritizes_resets_over_bars() {
         .lines()
         .find(|line| line.contains(" default "))
         .unwrap();
-    assert!(
-        row.contains("20% 1h30m") && row.contains("40% 1d12h"),
-        "{text}"
-    );
+    assert!(row.contains("20% 1h30m") && row.contains("40% 1d12h"));
 }
 
 #[cfg(unix)]
@@ -408,7 +380,7 @@ fn compact_profile_with_long_name_keeps_both_windows_visible() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(90, 8, |f| {
         accounts.render(f, f.area(), &state)
     }));
-    assert!(text.contains("20%") && text.contains("40%"), "{text}");
+    assert!(text.contains("20%") && text.contains("40%"));
 }
 
 #[cfg(unix)]
@@ -485,7 +457,7 @@ fn selected_profile_remains_visible_when_list_scrolls() {
         accounts.render(frame, frame.area(), &state)
     });
     let text = crate::tui::tests::buffer_text(&buffer);
-    assert!(text.contains("●  profile-0 "), "{text}");
+    assert!(text.contains("●  profile-0 "));
 }
 
 #[cfg(unix)]

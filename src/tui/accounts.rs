@@ -7,6 +7,8 @@ mod quick;
 
 pub(super) use picker::PickerAction;
 
+const SELECTION_REFUSED: &str = "Selection not saved; reload and retry";
+
 pub(super) fn picker_bar(
     percent: u64,
     display: super::usage_limits::display::UsageDisplay,
@@ -51,6 +53,8 @@ pub(super) struct Accounts {
     display_notice: Option<String>,
     #[cfg(test)]
     display_dir: Option<std::path::PathBuf>,
+    #[cfg(test)]
+    test_roster: quick::TestRoster,
     rows: ratatui::layout::Rect,
     subscription: ratatui::layout::Rect,
     agy_pane: ratatui::layout::Rect,
@@ -99,6 +103,8 @@ impl Accounts {
             display_notice: None,
             #[cfg(test)]
             display_dir: None,
+            #[cfg(test)]
+            test_roster: quick::TestRoster::Disk,
             rows: ratatui::layout::Rect::default(),
             subscription: ratatui::layout::Rect::default(),
             agy_pane: ratatui::layout::Rect::default(),
@@ -170,7 +176,7 @@ impl Accounts {
     }
 
     pub(super) fn open(&mut self) {
-        self.load_roster(false);
+        self.load_roster(false, quick::StatusPolicy::ConsumeUnread);
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.open(&self.names, &self.identities, std::time::SystemTime::now());
@@ -183,7 +189,7 @@ impl Accounts {
 
     pub(super) fn reload(&mut self) {
         self.controls.clear_message();
-        self.load_roster(true);
+        self.load_roster(true, quick::StatusPolicy::Clear);
         self.refresh_limits();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
@@ -237,28 +243,35 @@ impl Accounts {
     }
 
     pub(super) fn enter(&mut self) {
-        self.load_roster(true);
+        self.load_roster(true, quick::StatusPolicy::Clear);
     }
 
-    fn load_roster(&mut self, clamp_panes: bool) {
+    fn load_roster(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
         #[cfg(unix)]
-        self.load_roster_with(clamp_panes, || {
-            let roster = crate::claude_accounts::monitor_roster()?;
-            Ok((
-                roster.names,
-                roster.identities,
-                roster.selected,
-                roster.overridden,
-            ))
-        });
+        {
+            #[cfg(test)]
+            if let Some(result) = self.take_test_roster() {
+                return self.load_roster_policy(clamp_panes, policy, || result);
+            }
+            self.load_roster_policy(clamp_panes, policy, || {
+                let roster = crate::claude_accounts::monitor_roster()?;
+                Ok((
+                    roster.names,
+                    roster.identities,
+                    roster.selected,
+                    roster.overridden,
+                ))
+            })
+        }
         #[cfg(not(unix))]
         {
             self.cancel();
-            let _ = clamp_panes;
+            let _ = (clamp_panes, policy);
+            false
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     fn load_roster_with(
         &mut self,
         clamp_panes: bool,
@@ -269,9 +282,29 @@ impl Accounts {
             bool,
         )>,
     ) {
+        let policy = if clamp_panes {
+            quick::StatusPolicy::Clear
+        } else {
+            quick::StatusPolicy::ConsumeUnread
+        };
+        self.load_roster_policy(clamp_panes, policy, load);
+    }
+
+    #[cfg(unix)]
+    fn load_roster_policy(
+        &mut self,
+        clamp_panes: bool,
+        policy: quick::StatusPolicy,
+        load: impl FnOnce() -> anyhow::Result<(
+            Vec<String>,
+            std::collections::BTreeMap<String, String>,
+            String,
+            bool,
+        )>,
+    ) -> bool {
         self.cancel();
         if !self.local {
-            return;
+            return false;
         }
         self.overridden =
             std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty());
@@ -302,12 +335,22 @@ impl Accounts {
                 if clamp_panes {
                     self.focus = self.focus.min(self.max_focus());
                 }
-                if self.keep_status && !clamp_panes {
-                    self.keep_status = false;
-                } else {
-                    self.status.clear();
-                    self.keep_status = false;
+                match policy {
+                    quick::StatusPolicy::Clear => {
+                        self.status.clear();
+                        self.keep_status = false;
+                    }
+                    quick::StatusPolicy::ConsumeUnread => {
+                        if self.keep_status {
+                            self.keep_status = false;
+                        } else {
+                            self.status.clear();
+                        }
+                    }
+                    quick::StatusPolicy::PreserveUnread => {}
                 }
+                self.reconcile_picker();
+                true
             }
             Err(_) => {
                 if let Some(live) = &mut self.live {
@@ -322,8 +365,10 @@ impl Accounts {
                 if clamp_panes {
                     self.focus = self.focus.min(self.max_focus());
                 }
+                self.picker = None;
                 self.status = "Unable to load local profiles".into();
-                self.keep_status = false;
+                self.keep_status = true;
+                false
             }
         }
     }
@@ -379,7 +424,7 @@ impl Accounts {
                 self.selected = name;
                 self.status = "Saved for next launch".into();
             } else {
-                self.status = "Selection not saved; reload and retry".into();
+                self.status = SELECTION_REFUSED.into();
             }
         } else if self.local
             && !self.overridden
@@ -395,73 +440,6 @@ impl Accounts {
 }
 
 impl Accounts {
-    pub(super) fn render_confirmation(
-        &mut self,
-        frame: &mut ratatui::Frame<'_>,
-        area: ratatui::layout::Rect,
-    ) {
-        use ratatui::{
-            layout::{Alignment, Rect},
-            style::{Modifier, Style},
-            text::{Line, Span},
-            widgets::{Block, BorderType, Borders, Clear, Paragraph},
-        };
-        self.confirmation_visible = false;
-        let Some((name, _)) = &self.pending else {
-            return;
-        };
-        let detail = self.pending_detail().filter(|_| area.height >= 6);
-        let width = 60.min(area.width);
-        let height = (5 + u16::from(detail.is_some())).min(area.height);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(width) / 2,
-            area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height,
-        );
-        let inner = usize::from(width.saturating_sub(2));
-        self.confirmation_visible = name.is_ascii() && inner >= name.len().max(22) && height >= 5;
-        let dim = Style::default().fg(super::DIM_WHITE);
-        let key = Style::default().fg(super::TEAL);
-        let mut lines = vec![
-            Line::from(Span::styled(
-                "Select profile?",
-                Style::default()
-                    .fg(super::WHITE)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(
-                name.clone(),
-                Style::default()
-                    .fg(super::TEAL)
-                    .add_modifier(Modifier::BOLD),
-            )),
-        ];
-        if let Some(detail) = detail {
-            lines.push(Line::from(Span::styled(
-                super::cells::ellipsize(&detail, inner),
-                dim,
-            )));
-        }
-        lines.push(Line::from(vec![
-            Span::styled("Enter", key),
-            Span::styled(" save  ", dim),
-            Span::styled("Esc", key),
-            Span::styled(" cancel", dim),
-        ]));
-        frame.render_widget(Clear, popup);
-        frame.render_widget(
-            Paragraph::new(lines).alignment(Alignment::Center).block(
-                Block::default()
-                    .title(Span::styled(" Next launch ", key))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(key)
-                    .style(Style::default().bg(super::BG)),
-            ),
-            popup,
-        );
-    }
     pub(super) fn click(&mut self, x: u16, y: u16) -> Option<crossterm::event::KeyCode> {
         let at = ratatui::layout::Position::new(x, y);
         if self.confirming() {
