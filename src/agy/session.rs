@@ -207,11 +207,19 @@ fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
     Ok(result)
 }
 
-type ResolutionValue = Option<Result<PathBuf, ()>>;
-type Resolutions =
-    std::collections::HashMap<PathBuf, tokio::sync::watch::Receiver<ResolutionValue>>;
-fn in_flight() -> &'static std::sync::Mutex<Resolutions> {
-    static PATHS: std::sync::OnceLock<std::sync::Mutex<Resolutions>> = std::sync::OnceLock::new();
+pub(super) type ResolutionValue = Option<Result<PathBuf, ()>>;
+#[derive(Default)]
+struct ResolverPool {
+    paths: std::collections::HashMap<PathBuf, tokio::sync::watch::Receiver<ResolutionValue>>,
+    other_jobs: usize,
+}
+impl ResolverPool {
+    fn len(&self) -> usize {
+        self.paths.len() + self.other_jobs
+    }
+}
+fn in_flight() -> &'static std::sync::Mutex<ResolverPool> {
+    static PATHS: std::sync::OnceLock<std::sync::Mutex<ResolverPool>> = std::sync::OnceLock::new();
     PATHS.get_or_init(Default::default)
 }
 struct Resolution(PathBuf);
@@ -220,8 +228,59 @@ impl Drop for Resolution {
         in_flight()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .paths
             .remove(&self.0);
     }
+}
+struct OtherJob;
+impl Drop for OtherJob {
+    fn drop(&mut self) {
+        let mut active = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        active.other_jobs = active.other_jobs.saturating_sub(1);
+    }
+}
+pub(super) fn start_path_resolution<F>(
+    path: PathBuf,
+    resolve: F,
+) -> Option<tokio::sync::watch::Receiver<ResolutionValue>>
+where
+    F: FnOnce(PathBuf) -> std::io::Result<PathBuf> + Send + 'static,
+{
+    let mut active = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = active.paths.get(&path) {
+        return Some(existing.clone());
+    }
+    if active.len() >= 1024 {
+        return None;
+    }
+    let (sender, receiver) = tokio::sync::watch::channel(None);
+    active.paths.insert(path.clone(), receiver.clone());
+    let guard = Resolution(path.clone());
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let result = resolve(path).map_err(|_| ());
+        sender.send_replace(Some(result));
+    });
+    Some(receiver)
+}
+pub(super) fn spawn_resolver_job<T, F>(job: F) -> Option<tokio::sync::oneshot::Receiver<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let mut active = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+    if active.len() >= 1024 {
+        return None;
+    }
+    active.other_jobs += 1;
+    drop(active);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let guard = OtherJob;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let _ = sender.send(job());
+    });
+    Some(receiver)
 }
 
 async fn inventory_entries<F>(
@@ -243,26 +302,9 @@ where
     }
     let mut jobs = tokio::task::JoinSet::new();
     for path in paths {
-        let mut active = in_flight().lock().unwrap_or_else(|e| e.into_inner());
-        let mut receiver = if let Some(existing) = active.get(&path) {
-            existing.clone()
-        } else {
-            if active.len() >= 1024 {
-                continue;
-            }
-            let (sender, receiver) = tokio::sync::watch::channel(None);
-            active.insert(path.clone(), receiver.clone());
-            let guard = Resolution(path.clone());
-            let resolver = resolve.clone();
-            let worker_path = path.clone();
-            tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                let result = resolver(worker_path).map_err(|_| ());
-                sender.send_replace(Some(result));
-            });
-            receiver
+        let Some(mut receiver) = start_path_resolution(path.clone(), resolve.clone()) else {
+            continue;
         };
-        drop(active);
         jobs.spawn(async move {
             let result = receiver
                 .wait_for(Option::is_some)

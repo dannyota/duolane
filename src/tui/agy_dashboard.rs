@@ -366,6 +366,7 @@ pub(super) fn permission_text(event: &crate::agy::ScreenEvent) -> String {
     let reason = match reason {
         Some("user") => "by you",
         Some("automatic") => "bypass mode",
+        Some("review_read") => "worktree read",
         Some("review_turn") => "review turn",
         Some("unknown_tool") => "unknown tool",
         Some("invalid_options") => "invalid options",

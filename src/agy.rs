@@ -7,6 +7,7 @@ mod local;
 mod mcp;
 pub(crate) mod permissions;
 mod registry;
+mod review_roots;
 mod screen;
 mod session;
 mod task;
