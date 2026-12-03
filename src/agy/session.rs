@@ -1,5 +1,13 @@
+#[path = "session_config.rs"]
+mod config;
+
 use super::acp;
 use anyhow::{Result, anyhow, bail};
+pub(super) use config::verify_turn;
+use config::{
+    apply_effort_response, apply_model_response, apply_review_mode_response, checked, optional,
+    parse_config_options,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub(super) const DELETED_SESSION: &str = "session no longer exists in Antigravity; it may have been deleted. List sessions or create a new one.";
@@ -55,120 +63,8 @@ pub(super) struct Connection {
     close_supported: bool,
 }
 
-fn checked(value: &Value, max: usize) -> Option<String> {
-    let value = value.as_str()?;
-    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
-        return None;
-    }
-    Some(value.to_owned())
-}
-
-fn optional(value: Option<&Value>, max: usize) -> Option<String> {
-    value.and_then(|v| checked(v, max))
-}
-
 fn capability(value: Option<&Value>) -> bool {
     value.is_some_and(|v| v.is_object())
-}
-
-#[derive(Default)]
-struct ConfigOptions {
-    model: Option<String>,
-    model_options: Vec<String>,
-    model_config_id: Option<String>,
-    effort: Option<String>,
-    effort_options: Vec<String>,
-    effort_config_id: Option<String>,
-    mode_config_id: Option<String>,
-    mode_config_invalid: bool,
-}
-
-fn select_values(option: &Value, label: &str) -> Result<Vec<String>> {
-    let mut values = Vec::new();
-    if let Some(choices) = option.get("options").and_then(Value::as_array) {
-        if choices.len() > 256 {
-            bail!("too many {label} options");
-        }
-        for choice in choices {
-            if let Some(value) = optional(choice.get("value"), 256) {
-                if values.len() >= 256 {
-                    bail!("too many {label} options");
-                }
-                values.push(value);
-            } else if let Some(group) = choice.get("options").and_then(Value::as_array) {
-                if values.len() + group.len() > 256 {
-                    bail!("too many {label} options");
-                }
-                for item in group {
-                    if let Some(value) = optional(item.get("value"), 256) {
-                        values.push(value);
-                    }
-                }
-            }
-        }
-    }
-    Ok(values)
-}
-
-fn parse_config_options(value: &Value) -> Result<Option<ConfigOptions>> {
-    let Some(options) = value.get("configOptions").and_then(Value::as_array) else {
-        return Ok(None);
-    };
-    if options.len() > 128 {
-        bail!("too many session options");
-    }
-    let mut parsed = ConfigOptions::default();
-    for option in options {
-        if (option.get("category").and_then(Value::as_str) == Some("mode")
-            || option.get("id").and_then(Value::as_str) == Some("mode"))
-            && option
-                .get("options")
-                .and_then(Value::as_array)
-                .is_some_and(|choices| {
-                    choices.iter().any(|choice| {
-                        choice.get("value").and_then(Value::as_str) == Some("default")
-                            || choice.get("options").and_then(Value::as_array).is_some_and(
-                                |group| {
-                                    group.iter().any(|item| {
-                                        item.get("value").and_then(Value::as_str) == Some("default")
-                                    })
-                                },
-                            )
-                    })
-                })
-        {
-            let config = optional(option.get("id"), 256);
-            if parsed.mode_config_id.is_some() || config.is_none() {
-                parsed.mode_config_invalid = true;
-            }
-            parsed.mode_config_id = config;
-        }
-        if option.get("category").and_then(Value::as_str) == Some("model") {
-            if parsed.model_config_id.is_some() {
-                bail!("ambiguous model configuration");
-            }
-            parsed.model_config_id = Some(
-                optional(option.get("id"), 256)
-                    .ok_or_else(|| anyhow!("invalid model configuration"))?,
-            );
-            parsed.model = optional(option.get("currentValue"), 256);
-            parsed.model_options = select_values(option, "model")?;
-        }
-        if option.get("category").and_then(Value::as_str) == Some("thought_level")
-            || option.get("id").and_then(Value::as_str) == Some("thought_level")
-        {
-            if parsed.effort_config_id.is_some() {
-                bail!("ambiguous effort configuration");
-            }
-            parsed.effort_config_id = Some(
-                optional(option.get("id"), 256)
-                    .ok_or_else(|| anyhow!("invalid effort configuration"))?,
-            );
-            parsed.effort = optional(option.get("currentValue"), 256);
-            parsed.effort_options = select_values(option, "effort")?;
-        }
-    }
-    Ok(Some(parsed))
 }
 
 fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
@@ -191,7 +87,7 @@ fn session(id: String, cwd: &Path, value: &Value) -> Result<Session> {
         mode_config_id: None,
         mode_config_invalid: false,
     };
-    if let Some(parsed) = parse_config_options(value)? {
+    if let Some(parsed) = parse_config_options(value, None, None)? {
         result.model = parsed.model;
         result.model_options = parsed.model_options;
         result.model_config_id = parsed.model_config_id;
@@ -517,7 +413,7 @@ impl Connection {
         }
         let config = session
             .model_config_id
-            .as_deref()
+            .clone()
             .ok_or_else(|| anyhow!("model configuration unavailable"))?;
         let response = self
             .client
@@ -526,28 +422,7 @@ impl Connection {
                 json!({"sessionId": session.session_id, "configId": config, "value": model}),
             )
             .await?;
-        if let Some(parsed) = parse_config_options(&response)? {
-            if parsed.model_config_id.is_some() {
-                session.model_config_id = parsed.model_config_id;
-                session.model_options = parsed.model_options;
-            }
-            session.model = parsed.model.or_else(|| Some(model.to_owned()));
-            session.effort = parsed.effort;
-            session.effort_options = parsed.effort_options;
-            session.effort_config_id = parsed.effort_config_id;
-            if parsed.mode_config_invalid {
-                session.mode_config_invalid = true;
-            }
-            if parsed.mode_config_id.is_some() {
-                session.mode_config_id = parsed.mode_config_id;
-            }
-        } else {
-            session.model = Some(model.to_owned());
-            session.effort = None;
-            session.effort_options.clear();
-            session.effort_config_id = None;
-        }
-        Ok(())
+        apply_model_response(session, &config, model, &response)
     }
 
     pub(super) async fn set_effort(&mut self, session: &mut Session, effort: &str) -> Result<()> {
@@ -556,7 +431,7 @@ impl Connection {
         {
             bail!("effort not offered");
         }
-        let Some(config) = session.effort_config_id.as_deref() else {
+        let Some(config) = session.effort_config_id.clone() else {
             bail!("effort not offered");
         };
         let response = self
@@ -566,32 +441,14 @@ impl Connection {
                 json!({"sessionId": session.session_id, "configId": config, "value": effort}),
             )
             .await?;
-        let Ok(Some(parsed)) = parse_config_options(&response) else {
-            bail!("effort confirmation failed");
-        };
-        if parsed.effort_config_id.as_deref() != Some(config)
-            || parsed.effort.as_deref() != Some(effort)
-        {
-            bail!("effort confirmation failed");
-        }
-        session.effort = parsed.effort;
-        if !parsed.effort_options.is_empty() {
-            session.effort_options = parsed.effort_options;
-        }
-        if parsed.mode_config_invalid {
-            session.mode_config_invalid = true;
-        }
-        if parsed.mode_config_id.is_some() {
-            session.mode_config_id = parsed.mode_config_id;
-        }
-        Ok(())
+        apply_effort_response(session, &config, effort, &response)
     }
 
-    pub(super) async fn set_review_mode(&mut self, session: &Session) -> Result<()> {
+    pub(super) async fn set_review_mode(&mut self, session: &mut Session) -> Result<()> {
         if session.mode_config_invalid {
             bail!("invalid mode configuration");
         }
-        if let Some(config) = &session.mode_config_id {
+        if let Some(config) = session.mode_config_id.clone() {
             let response = self
                 .client
                 .call(
@@ -599,18 +456,7 @@ impl Connection {
                     json!({"sessionId":session.session_id,"configId":config,"value":"default"}),
                 )
                 .await?;
-            let matches: Vec<_> = response
-                .get("configOptions")
-                .and_then(Value::as_array)
-                .ok_or_else(|| anyhow!("mode confirmation missing"))?
-                .iter()
-                .filter(|option| option.get("id").and_then(Value::as_str) == Some(config))
-                .collect();
-            if matches.len() != 1
-                || matches[0].get("currentValue").and_then(Value::as_str) != Some("default")
-            {
-                bail!("mode confirmation failed");
-            }
+            apply_review_mode_response(session, &config, &response)?;
         }
         Ok(())
     }
@@ -960,14 +806,192 @@ for line in sys.stdin:
         conn.initialize().await.unwrap();
         let mut session = conn.create().await.unwrap();
         conn.set_effort(&mut session, "medium").await.unwrap();
-        conn.set_review_mode(&session).await.unwrap();
+        conn.set_review_mode(&mut session).await.unwrap();
         conn.set_effort(&mut session, "high").await.unwrap();
         assert_eq!(
-            conn.set_review_mode(&session)
+            conn.set_review_mode(&mut session)
                 .await
                 .unwrap_err()
                 .to_string(),
             "invalid mode configuration"
+        );
+        conn.client.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_model_requires_matching_config_id_and_current_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("peer");
+        std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    params = req.get('params', {})
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {}}}
+    elif method == 'session/new':
+        result = {'sessionId': 'new', 'configOptions': [
+            {'id': 'model', 'category': 'model', 'currentValue': 'small', 'options': [{'value': 'small'}, {'value': 'mismatch'}, {'value': 'empty'}, {'value': 'wrong-id'}, {'value': 'duplicate-id'}, {'value': 'confirmed'}]},
+            {'id': 'thought_level', 'category': 'thought_level', 'currentValue': 'high', 'options': [{'value': 'high'}, {'value': 'xhigh'}]},
+            {'id': 'mode-v1', 'category': 'mode', 'options': [{'value': 'default'}]},
+        ]}
+    elif method == 'session/set_config_option':
+        value = params.get('value')
+        if params.get('configId') == 'mode-v2':
+            result = {'configOptions': [{'id': 'mode-v2', 'currentValue': 'default'}]}
+        elif value == 'mismatch':
+            result = {'configOptions': [{'id': 'model', 'category': 'model', 'currentValue': 'small', 'options': [{'value': 'small'}, {'value': 'mismatch'}]}]}
+        elif value == 'empty':
+            result = {}
+        elif value == 'wrong-id':
+            result = {'configOptions': [{'id': 'other-model', 'category': 'model', 'currentValue': 'wrong-id', 'options': [{'value': 'wrong-id'}]}]}
+        elif value == 'duplicate-id':
+            result = {'configOptions': [
+                {'id': 'model', 'category': 'model', 'currentValue': 'duplicate-id', 'options': [{'value': 'duplicate-id'}]},
+                {'id': 'model', 'currentValue': 'small'},
+            ]}
+        elif value == 'confirmed':
+            result = {'configOptions': [
+                {'id': 'model', 'category': 'model', 'currentValue': 'confirmed', 'options': [{'value': 'small'}, {'value': 'confirmed'}]},
+                {'id': 'thought_level', 'category': 'thought_level', 'currentValue': 'medium', 'options': [{'value': 'low'}, {'value': 'medium'}]},
+                {'id': 'mode-v2', 'category': 'mode', 'options': [{'value': 'default'}]},
+            ]}
+        else:
+            sys.exit(1)
+    else:
+        sys.exit(1)
+    if 'id' in req:
+        print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let mut conn =
+            Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), true).unwrap();
+        conn.initialize().await.unwrap();
+        let mut session = conn.create().await.unwrap();
+        for rejected in ["mismatch", "empty", "wrong-id", "duplicate-id"] {
+            assert_eq!(
+                conn.set_model(&mut session, rejected)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "model confirmation failed"
+            );
+            assert_eq!(session.model.as_deref(), Some("small"));
+            assert_eq!(session.effort.as_deref(), Some("high"));
+            assert_eq!(session.effort_options, ["high", "xhigh"]);
+        }
+        conn.set_model(&mut session, "confirmed").await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("confirmed"));
+        assert_eq!(session.effort.as_deref(), Some("medium"));
+        assert_eq!(session.effort_options, ["low", "medium"]);
+        conn.set_review_mode(&mut session).await.unwrap();
+        conn.client.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn effort_and_review_mode_track_model_effort_and_reject_duplicate_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("peer");
+        std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+mode_step = 0
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    params = req.get('params', {})
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {}}}
+    elif method == 'session/new':
+        result = {'sessionId': 'new', 'configOptions': [
+            {'id': 'model-cfg', 'category': 'model', 'currentValue': 'large', 'options': [{'value': 'small'}, {'value': 'large'}]},
+            {'id': 'effort-cfg', 'category': 'thought_level', 'currentValue': 'high', 'options': [{'value': 'dup'}, {'value': 'delta'}, {'value': 'drift'}]},
+            {'id': 'mode-cfg', 'category': 'mode', 'options': [{'value': 'default'}]},
+        ]}
+    elif method == 'session/set_config_option':
+        if params.get('configId') == 'effort-cfg':
+            value = params.get('value')
+            if value == 'dup':
+                result = {'configOptions': [
+                    {'id': 'effort-cfg', 'category': 'thought_level', 'currentValue': 'dup'},
+                    {'id': 'effort-cfg', 'currentValue': 'high'},
+                ]}
+            elif value == 'delta':
+                result = {'configOptions': [
+                    {'id': 'effort-cfg', 'category': 'thought_level', 'currentValue': 'delta'},
+                ]}
+            elif value == 'drift':
+                result = {'configOptions': [
+                    {'id': 'model-cfg', 'currentValue': 'small'},
+                    {'id': 'effort-cfg', 'category': 'thought_level', 'currentValue': 'drift'},
+                ]}
+            else:
+                sys.exit(1)
+        elif params.get('configId') == 'mode-cfg':
+            mode_step += 1
+            if mode_step == 1:
+                result = {'configOptions': [{'id': 'mode-cfg', 'currentValue': 'default'}]}
+            elif mode_step == 2:
+                result = {'configOptions': [
+                    {'id': 'mode-cfg', 'currentValue': 'default'},
+                    {'id': 'model-cfg', 'currentValue': 'small'},
+                    {'id': 'effort-cfg', 'currentValue': 'high'},
+                ]}
+            else:
+                sys.exit(1)
+        else:
+            sys.exit(1)
+    else:
+        sys.exit(1)
+    if 'id' in req:
+        print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let mut conn =
+            Connection::start(&program, &cwd, &std::fs::File::open(&cwd).unwrap(), true).unwrap();
+        conn.initialize().await.unwrap();
+        let mut session = conn.create().await.unwrap();
+        assert_eq!(
+            conn.set_effort(&mut session, "dup")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "effort confirmation failed"
+        );
+        conn.set_effort(&mut session, "delta").await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("large"));
+        assert_eq!(session.effort.as_deref(), Some("delta"));
+        conn.set_review_mode(&mut session).await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("large"));
+        assert_eq!(session.effort.as_deref(), Some("delta"));
+        assert!(verify_turn(&session, Some("large"), Some("delta")).is_ok());
+
+        conn.set_review_mode(&mut session).await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("small"));
+        assert_eq!(session.effort.as_deref(), Some("high"));
+        assert_eq!(
+            verify_turn(&session, Some("large"), Some("delta"))
+                .unwrap_err()
+                .to_string(),
+            "model confirmation failed"
+        );
+        assert_eq!(
+            verify_turn(&session, Some("small"), Some("delta"))
+                .unwrap_err()
+                .to_string(),
+            "effort confirmation failed"
+        );
+
+        session.model = Some("large".into());
+        conn.set_effort(&mut session, "drift").await.unwrap();
+        assert_eq!(session.model.as_deref(), Some("small"));
+        assert_eq!(
+            verify_turn(&session, Some("large"), Some("drift"))
+                .unwrap_err()
+                .to_string(),
+            "model confirmation failed"
         );
         conn.client.stop().await.unwrap();
     }

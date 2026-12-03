@@ -148,7 +148,11 @@ while IFS= read -r line; do
             case "$line" in
                 *'"configId":"model"'*)
                     printf 'model\n' >> "$HOME/config-order"
-                    if [ -f no-effort ]; then
+                    if [ -f model-mismatch ]; then
+                        result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]}]}'
+                    elif [ -f model-no-options ]; then
+                        result='{}'
+                    elif [ -f no-effort ]; then
                         case "$line" in
                             *'"value":"model-two"'*) result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-two","options":[{"value":"model-one"},{"value":"model-two"}]}]}' ;;
                             *) result='{"configOptions":[{"id":"model","category":"model","currentValue":"model-one","options":[{"value":"model-one"},{"value":"model-two"}]}]}' ;;
@@ -166,7 +170,11 @@ while IFS= read -r line; do
                     printf '%s\n' "$line" > "$HOME/effort-set.tmp" && /bin/mv "$HOME/effort-set.tmp" "$HOME/effort-set"
                     val=${line#*'"value":"'}; val=${val%%'"'*}
                     if [ -f effort-mismatch ]; then val=high; fi
-                    result="{\"configOptions\":[{\"id\":\"thought_level\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"$val\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]}" ;;
+                    if [ -f effort-changes-model ]; then
+                        result="{\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"model-one\",\"options\":[{\"value\":\"model-one\"},{\"value\":\"model-two\"}]},{\"id\":\"thought_level\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"$val\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]}"
+                    else
+                        result="{\"configOptions\":[{\"id\":\"thought_level\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"$val\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]}"
+                    fi ;;
                 *)
                     printf 'mode\n' >> "$HOME/config-order"
                     printf '%s\n' "$line" > "$HOME/mode-set.tmp" && /bin/mv "$HOME/mode-set.tmp" "$HOME/mode-set"
@@ -177,6 +185,8 @@ while IFS= read -r line; do
                     fi
                     if [ -f mode-auto ]; then
                         result='{"configOptions":[{"id":"permission-mode","currentValue":"auto"}]}'
+                    elif [ -f mode-changes-model ]; then
+                        result='{"configOptions":[{"id":"permission-mode","currentValue":"default"},{"id":"model","category":"model","currentValue":"model-one"}]}'
                     else
                         result='{"configOptions":[{"id":"permission-mode","currentValue":"default"}]}'
                     fi ;;
