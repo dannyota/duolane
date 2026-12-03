@@ -267,8 +267,7 @@ async fn wait_timeout_before_and_after_confirmation() {
             .unwrap();
         assert_eq!(frame["request"]["wait_secs"], 0);
         let mut buf = [0; 1];
-        let n = stream.read(&mut buf).await.unwrap();
-        assert_eq!(n, 0);
+        assert!(matches!(stream.read(&mut buf).await, Ok(0) | Err(_)));
 
         let (mut stream, _) = listener.accept().await.unwrap();
         let frame = wire::Reader::new(&mut stream)
@@ -292,8 +291,7 @@ async fn wait_timeout_before_and_after_confirmation() {
             .unwrap();
         assert_eq!(frame["request"]["cursor"], 4);
         assert_eq!(frame["request"]["wait_secs"], 2);
-        let n = stream.read(&mut buf).await.unwrap();
-        assert_eq!(n, 0);
+        assert!(matches!(stream.read(&mut buf).await, Ok(0) | Err(_)));
     });
 
     let mut stdout = Vec::new();

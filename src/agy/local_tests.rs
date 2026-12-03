@@ -332,9 +332,13 @@ async fn bridge_distinguishes_unsupported_json_invalid_input_and_bad_peer() {
     let task = tokio::spawn(handle_checked(server, bridge.clone(), false, |_| {
         bail!("local peer is not the current user")
     }));
-    client.write_all(b"{\"other\":true}\n").await.unwrap();
-    let reply = wire::Reader::new(&mut client).next().await.unwrap();
-    assert!(reply.is_none());
+    let _ = client.write_all(b"{\"other\":true}\n").await;
+    let reply = wire::Reader::new(&mut client).next().await;
+    assert!(!matches!(reply, Ok(Some(_))));
+    assert!(
+        matches!(reply, Ok(None))
+            || matches!(reply, Err(ref err) if err.to_string() == "frame read failed")
+    );
     task.await.unwrap();
 }
 

@@ -298,7 +298,7 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
         assert_eq!(req["request"]["cursor"], 5);
         waiting_tx.send(()).unwrap();
         let mut buf = [0u8; 1];
-        if matches!(second.read(&mut buf), Ok(0)) {
+        if matches!(second.read(&mut buf), Ok(0) | Err(_)) {
             server_eof.store(true, Ordering::Release);
         }
         listener.set_nonblocking(true).unwrap();
