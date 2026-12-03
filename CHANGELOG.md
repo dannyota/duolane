@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Selecting a Claude profile no longer fails with a busy lock while the Usage
+  view is reading that profile's usage.
+- `duolane agy serve` waits up to one second, instead of a quarter, for open
+  requests to finish when it stops.
+
 ## 0.17.0
 
 ### Added

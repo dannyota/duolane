@@ -365,7 +365,7 @@ async fn handle_checked(
 
 async fn stop_requests(requests: &mut JoinSet<()>, bridge: &Bridge) {
     bridge.begin_shutdown();
-    let _ = tokio::time::timeout(Duration::from_millis(250), async {
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
         while requests.join_next().await.is_some() {}
     })
     .await;

@@ -76,8 +76,9 @@ the OAuth login.
 
 A live value belongs to the account, not the profile name.
 
-- A named profile refresh takes that profile's lock, the one managed login and
-  removal take, and holds it through three steps: the
+- A named profile refresh, and the account check when the view opens, take that
+  profile's lock shared, as [Claude accounts](claude-accounts.md) defines. The
+  refresh holds it through three steps: the
   [account details](claude-accounts.md#account-details) check, `/usage`, and the
   check again. It also checks that the profile directory is the same directory
   before and after. A `default` refresh takes no lock.

@@ -135,12 +135,13 @@ mod unix {
         create: bool,
         expected: Option<&str>,
         absent: bool,
+        shared: bool,
     ) -> Result<Option<Profile>> {
         ensure!(valid_name(name), "invalid profile name");
         let Some(parent) = selector_dir(create)? else {
             return Ok(None);
         };
-        let lock = store::lock(&parent, &format!(".profile-{name}.lock"), false)?;
+        let lock = store::lock_profile(&parent, name, shared)?;
         let existing = profile_dir(name, false)?;
         if let (true, Some((_, dir))) = (absent, &existing) {
             ensure!(
@@ -203,7 +204,7 @@ mod unix {
             super::default_login::login(expected.as_deref(), absent)?;
             return Ok(name);
         }
-        let profile = profile_expected(&name, true, expected.as_deref(), absent)?
+        let profile = profile_expected(&name, true, expected.as_deref(), absent, false)?
             .context("profile unavailable")?;
         let mut command = claude_command(Some(&profile.path));
         command.args(["auth", "login", "--claudeai"]);
@@ -351,7 +352,7 @@ mod unix {
     pub fn remove(name: String, yes: bool, expected: Option<String>) -> Result<()> {
         ensure!(valid_name(&name), "invalid profile name");
         let selector = selector_dir(false)?.context("unknown profile")?;
-        let lock = store::lock(&selector, &format!(".profile-{name}.lock"), false)?;
+        let lock = store::lock_profile(&selector, &name, false)?;
         let Some((path, dir)) = profile_dir(&name, false)? else {
             bail!("unknown profile");
         };
@@ -526,7 +527,7 @@ mod unix {
             )?;
             (id, None, Some(lock))
         } else {
-            let profile = profile_expected(name, false, identity_expected, false)?
+            let profile = profile_expected(name, false, identity_expected, false, true)?
                 .context("unknown profile")?;
             let id = if require_identity {
                 identity(&profile.dir)?
@@ -667,7 +668,7 @@ mod unix {
         resolve_named_selection_expected(name, None)
     }
     fn resolve_named_selection_expected(name: &str, expected: Option<&str>) -> Result<Profile> {
-        let profile = profile_expected(name, false, expected, false)?
+        let profile = profile_expected(name, false, expected, false, false)?
             .context("selected profile is not registered")?;
         ensure!(
             read_selection()?.as_deref() == Some(name),

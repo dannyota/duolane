@@ -522,6 +522,14 @@ pub(crate) fn try_lock(dir: &File) -> Result<File> {
 }
 
 pub(super) fn lock(dir: &File, name: &str, blocking: bool) -> Result<File> {
+    lock_mode(dir, name, blocking, false)
+}
+
+pub(super) fn lock_profile(dir: &File, name: &str, shared: bool) -> Result<File> {
+    lock_mode(dir, &format!(".profile-{name}.lock"), false, shared)
+}
+
+fn lock_mode(dir: &File, name: &str, blocking: bool, shared: bool) -> Result<File> {
     check_name(name)?;
     let flags =
         OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
@@ -541,10 +549,11 @@ pub(super) fn lock(dir: &File, name: &str, blocking: bool) -> Result<File> {
     };
     check_private(&file)?;
     loop {
-        let operation = if blocking {
-            fs::FlockOperation::LockExclusive
-        } else {
-            fs::FlockOperation::NonBlockingLockExclusive
+        let operation = match (shared, blocking) {
+            (true, false) => fs::FlockOperation::NonBlockingLockShared,
+            (true, true) => fs::FlockOperation::LockShared,
+            (false, true) => fs::FlockOperation::LockExclusive,
+            (false, false) => fs::FlockOperation::NonBlockingLockExclusive,
         };
         match fs::flock(&file, operation) {
             Ok(()) => return Ok(file),

@@ -301,7 +301,7 @@ pub fn check_profile(
         None
     } else {
         Some(
-            super::unix::profile_expected(name, false, None, false)
+            super::unix::profile_expected(name, false, None, false, true)
                 .map_err(|_| LiveFailure::NotAvailable)?
                 .ok_or(LiveFailure::NotAvailable)?,
         )
@@ -351,7 +351,7 @@ pub fn refresh_profile_for_with_start(
         None
     } else {
         Some(
-            super::unix::profile_expected(name, false, None, false)
+            super::unix::profile_expected(name, false, None, false, true)
                 .map_err(|_| LiveFailure::NotAvailable)?
                 .ok_or(LiveFailure::NotAvailable)?,
         )

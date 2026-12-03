@@ -567,16 +567,16 @@ fn claude_accounts_expect_absent_probe() {
         );
     }
     drop(
-        profile_expected("leftover", true, None, true)
+        profile_expected("leftover", true, None, true, false)
             .unwrap()
             .unwrap(),
     );
-    let profile = profile_expected("leftover", true, None, true)
+    let profile = profile_expected("leftover", true, None, true, false)
         .unwrap()
         .unwrap();
     store::private_replace(&profile.dir, ".duolane-ready", b"ready\n").unwrap();
     drop(profile);
-    assert!(profile_expected("leftover", true, None, true).is_err());
+    assert!(profile_expected("leftover", true, None, true, false).is_err());
 }
 #[test]
 fn claude_accounts_expect_absent_reuses_only_a_profile_that_never_became_ready() {
@@ -663,4 +663,11 @@ fn default_roster_identity_changes_after_directory_replacement() {
         .env("DUOLANE_CONFIG_DIR", root.path().join("config"))
         .args(["--exact", "--ignored", "claude_accounts::unix::tests::default_roster_directory_identity_probe"])
         .status().unwrap().success());
+}
+
+mod lock_mode {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/claude_accounts/lock_mode_tests.rs"
+    ));
 }

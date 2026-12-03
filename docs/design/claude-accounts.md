@@ -57,13 +57,17 @@ switches a running process or falls back on a quota error. Codex is unchanged.
 Managed login, selection, launch preparation, and removal take a per-profile
 lock outside the profile directory (including `.profile-default.lock` for
 `default` login, selection, and launch resolution when the accounts store
-exists). Login and logout inherit the lock. If duolane is killed, the lock lasts
-until the child and any descendants still holding it exit. On normal completion
-duolane releases it once the operation is complete. Removal and `use` serialize
-changes to the selector, so removing one profile does not undo a choice of
-another profile made during logout. Launch preparation rechecks the selected
-name after taking its profile lock. A changed selection stops the launch instead
-of opening a different login.
+exists). Login, launch preparation, removal, and every use of the `default` lock
+take it exclusively. Selection of a managed profile and the
+[live usage](live-usage.md) checks only read the profile and take it shared, so
+a profile can be selected while its usage is being read, and none of them runs
+beside a login, a launch preparation, or a removal. Login and logout inherit the
+lock. If duolane is killed, the lock lasts until the child and any descendants
+still holding it exit. On normal completion duolane releases it once the
+operation is complete. Removal and `use` serialize changes to the selector, so
+removing one profile does not undo a choice of another profile made during
+logout. Launch preparation rechecks the selected name after taking its profile
+lock. A changed selection stops the launch instead of opening a different login.
 
 With no selection, or with `default`, startup creates no profile or transcript
 links. Removing the duolane config directory removes the profiles and the
