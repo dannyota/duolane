@@ -186,4 +186,162 @@ impl Accounts {
         let _ = now;
         (snapshot, Some(("Unknown".into(), false)))
     }
+
+    #[cfg(unix)]
+    pub(super) fn agy_view(&self, now: SystemTime) -> Option<crate::tui::agy_usage::AgyPaneView> {
+        use super::live_usage::Row;
+        use crate::tui::agy_usage::AgyPaneView;
+        if !self.local {
+            return None;
+        }
+        let live = self.live.as_ref()?;
+        if !live.agy_enabled() {
+            return None;
+        }
+        Some(match live.agy_fresh(now) {
+            Row::Fresh(usage, (), observed) => AgyPaneView::Fresh(usage, observed),
+            Row::Refreshing => AgyPaneView::Refreshing,
+            Row::Stale { age } => AgyPaneView::Stale(age),
+            Row::Failed(error) => AgyPaneView::Failed(error.reason()),
+            Row::Unknown => AgyPaneView::Unknown,
+        })
+    }
+
+    pub(in crate::tui) fn agy_visible(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.local
+                && self
+                    .live
+                    .as_ref()
+                    .is_some_and(super::live_usage::LiveUsage::agy_enabled)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    fn chat_note_lines(&self) -> u16 {
+        if self.local {
+            let focus_is_saved = self.names.get(self.focus) == Some(&self.selected);
+            1 + u16::from(self.overridden || focus_is_saved) + u16::from(!self.status.is_empty())
+        } else {
+            1
+        }
+    }
+
+    pub(in crate::tui) fn needed_height(
+        &self,
+        area: ratatui::layout::Rect,
+        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        now: SystemTime,
+        zone: jiff::tz::TimeZone,
+    ) -> u16 {
+        let horizontal = area.width >= if self.local { 180 } else { 90 };
+        let width = match (horizontal, self.local) {
+            (false, _) => area.width,
+            (true, true) => 52,
+            (true, false) => area.width / 2,
+        };
+        let (local_snapshot, live_status) = self.chatgpt_view(snapshot, now);
+        let chatgpt = crate::tui::subscription::chatgpt_height(
+            width,
+            &local_snapshot,
+            live_status.as_ref().map(|(text, _)| text.as_str()),
+            self.chat_note_lines(),
+            now,
+            zone.clone(),
+        );
+        let agy_height = {
+            #[cfg(unix)]
+            {
+                self.agy_view(now).map_or(0, |view| {
+                    crate::tui::agy_usage::needed_height(width, &view, now, zone.clone())
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                0
+            }
+        };
+        crate::tui::subscription::needed_height(area, self.local, self.count(), chatgpt, agy_height)
+    }
+
+    pub(super) fn render_provider_panes(
+        &mut self,
+        frame: &mut ratatui::Frame<'_>,
+        area: ratatui::layout::Rect,
+        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        now: SystemTime,
+        zone: jiff::tz::TimeZone,
+    ) {
+        let (local_snapshot, live_status) = self.chatgpt_view(snapshot, now);
+        let focus_is_saved = self.names.get(self.focus) == Some(&self.selected);
+        let note_lines = self.chat_note_lines();
+        #[cfg(unix)]
+        let (chat_area, agy_area) = if let Some(view) = self.agy_view(now) {
+            let chat_lines = crate::tui::subscription::chatgpt_height(
+                area.width,
+                &local_snapshot,
+                live_status.as_ref().map(|(text, _)| text.as_str()),
+                note_lines,
+                now,
+                zone.clone(),
+            );
+            let agy_lines =
+                crate::tui::agy_usage::needed_height(area.width, &view, now, zone.clone());
+            let (chat_height, agy_height) =
+                crate::tui::subscription::share_height(area.height, chat_lines, agy_lines);
+            let chat_rect = ratatui::layout::Rect::new(area.x, area.y, area.width, chat_height);
+            let agy_rect = ratatui::layout::Rect::new(
+                area.x,
+                area.y.saturating_add(chat_height),
+                area.width,
+                agy_height,
+            );
+            (chat_rect, Some((agy_rect, view)))
+        } else {
+            (area, None)
+        };
+        #[cfg(not(unix))]
+        let chat_area = area;
+        self.subscription = chat_area;
+        crate::tui::subscription::render(
+            frame,
+            chat_area,
+            &local_snapshot,
+            now,
+            zone.clone(),
+            crate::tui::subscription::Notes {
+                live_status: live_status
+                    .as_ref()
+                    .map(|(text, warning)| (text.as_str(), *warning)),
+                focused: self.focus == self.names.len(),
+                local: self.local,
+                saved: &self.selected,
+                overridden: self.overridden,
+                focus_is_saved,
+                status: &self.status,
+            },
+        );
+        #[cfg(unix)]
+        if let Some((agy_rect, view)) = agy_area {
+            self.agy_pane = agy_rect;
+            crate::tui::agy_usage::render(
+                frame,
+                agy_rect,
+                &view,
+                now,
+                zone,
+                self.focus == self.names.len() + 1,
+            );
+        } else {
+            self.agy_pane = ratatui::layout::Rect::default();
+        }
+        #[cfg(not(unix))]
+        {
+            self.agy_pane = ratatui::layout::Rect::default();
+        }
+    }
 }

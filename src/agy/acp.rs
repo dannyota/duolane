@@ -51,6 +51,43 @@ fn arguments(review: bool) -> &'static [&'static str] {
     }
 }
 
+pub(crate) fn apply_child_env(command: &mut Command) {
+    command.env_clear();
+    for key in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "LANG",
+        "LC_ALL",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_CLOUD_QUOTA_PROJECT",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let paths: Vec<_> = std::env::var_os("PATH")
+        .map(|path| {
+            std::env::split_paths(&path)
+                .filter(|p| p.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    let path = if paths.is_empty() {
+        std::ffi::OsString::from("/usr/bin:/bin")
+    } else {
+        std::env::join_paths(paths).unwrap_or_else(|_| std::ffi::OsString::from("/usr/bin:/bin"))
+    };
+    command.env("PATH", path);
+}
+
 impl Client {
     #[cfg(test)]
     pub(super) fn start(program: &Path, cwd: &File, review: bool) -> Result<Self> {
@@ -79,47 +116,13 @@ impl Client {
         unsafe {
             command.pre_exec(move || rustix::process::fchdir(&cwd).map_err(Into::into));
         }
+        apply_child_env(&mut command);
         command
             .args(arguments(review))
-            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
-        for key in [
-            "HOME",
-            "USER",
-            "LOGNAME",
-            "TMPDIR",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_STATE_HOME",
-            "XDG_CACHE_HOME",
-            "LANG",
-            "LC_ALL",
-            "GOOGLE_APPLICATION_CREDENTIALS",
-            "GOOGLE_CLOUD_PROJECT",
-            "GOOGLE_CLOUD_LOCATION",
-            "GOOGLE_CLOUD_QUOTA_PROJECT",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
-        let paths: Vec<_> = std::env::var_os("PATH")
-            .map(|path| {
-                std::env::split_paths(&path)
-                    .filter(|p| p.is_absolute())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let path = if paths.is_empty() {
-            std::ffi::OsString::from("/usr/bin:/bin")
-        } else {
-            std::env::join_paths(paths)
-                .unwrap_or_else(|_| std::ffi::OsString::from("/usr/bin:/bin"))
-        };
-        command.env("PATH", path);
         let mut child = command
             .spawn()
             .map_err(|_| anyhow!("failed to start agy"))?;

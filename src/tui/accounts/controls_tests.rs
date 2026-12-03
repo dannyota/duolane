@@ -142,11 +142,12 @@ mod local {
         accounts.action_key('s');
         assert!(!accounts.confirming());
         accounts.focus = 3;
-        accounts.action_key('d');
-        assert_eq!(
-            accounts.controls.message().as_deref(),
-            Some("Focus a Claude profile first")
-        );
+        accounts.controls.clear_message();
+        for key in ['l', 'd', 's'] {
+            accounts.action_key(key);
+            assert!(!accounts.confirming());
+            assert_eq!(accounts.controls.message(), None);
+        }
     }
 
     #[test]

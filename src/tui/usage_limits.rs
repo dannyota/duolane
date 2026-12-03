@@ -2,7 +2,7 @@ use super::*;
 use ratatui::text::{Line, Span};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn bar(value: Option<f64>, lane: Color, decimals: bool) -> Vec<Span<'static>> {
+pub(super) fn bar(value: Option<f64>, lane: Color, decimals: bool) -> Vec<Span<'static>> {
     let Some(value) = value.filter(|v| v.is_finite() && (0.0..=100.0).contains(v)) else {
         return vec![Span::raw("Unknown")];
     };
@@ -197,6 +197,15 @@ pub(super) fn compact_line(
         });
     }
     let mut required: usize = parts.iter().map(|part| cells::display_width(part)).sum();
+    let name_width = cells::display_width(name);
+    if required > width || (name_width > 0 && width.saturating_sub(required) < name_width.min(2)) {
+        for part in &mut parts {
+            if let Some(rest) = part.strip_prefix(" weekly ") {
+                *part = format!(" week {rest}");
+            }
+        }
+        required = parts.iter().map(|part| cells::display_width(part)).sum();
+    }
     if name.is_empty() && parts.len() == 2 && required > width {
         for (part, (long, short)) in parts
             .iter_mut()
@@ -208,15 +217,20 @@ pub(super) fn compact_line(
         }
         required = parts.iter().map(|part| cells::display_width(part)).sum();
     }
-    let name_width = cells::display_width(name);
-    let minimum = if name_width > 12 { 13 } else { name_width };
-    let available = width
-        .saturating_sub(required)
-        .max(minimum.min(width))
-        .min(name_width);
+    let available = width.saturating_sub(required).min(name_width);
+    if available == 0
+        && required > width
+        && let Some(first) = parts.first_mut()
+        && let Some(rest) = first.strip_prefix(' ')
+    {
+        *first = rest.to_owned();
+        required = parts.iter().map(|part| cells::display_width(part)).sum();
+    }
     let mut result = vec![Span::styled(cells::ellipsize(name, available), style)];
+    let bars_width = bars.len().saturating_mul(5);
     let add_bars = available == name_width
-        && width.saturating_sub(required + available) >= 10
+        && !bars.is_empty()
+        && width.saturating_sub(required.saturating_add(available)) >= bars_width
         && bars.iter().all(|bar| !bar.is_empty());
     for (part, bar) in parts.into_iter().zip(bars) {
         result.push(Span::raw(part));
@@ -237,7 +251,11 @@ pub(super) fn wrapped_height(lines: &[Line<'_>], width: u16) -> u16 {
     if width == 0 {
         return u16::MAX;
     }
-    let area = Rect::new(0, 0, width, 64);
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_mul(8)
+        .clamp(64, 512);
+    let area = Rect::new(0, 0, width, height);
     let mut buffer = Buffer::empty(area);
     Paragraph::new(lines.to_vec())
         .wrap(Wrap { trim: false })
@@ -279,5 +297,64 @@ mod tests {
             assert_eq!(bar(Some(value), TEAL, true)[0].style.fg, Some(expected));
         }
         assert_eq!(bar(Some(101.0), TEAL, true)[0].content, "Unknown");
+    }
+
+    #[test]
+    fn compact_line_shrinks_name_and_weekly_label_to_fit_width() {
+        let now = 1_800_000_000;
+        let now_time = UNIX_EPOCH + Duration::from_secs(now);
+        let five_reset = now + 10 * 3600 + 59 * 60;
+        let week_reset = now + 23 * 3600 + 59 * 60;
+        let make = |label: &str, reset| CompactWindow {
+            label: label.into(),
+            line: codex(
+                label,
+                Some(&crate::monitor::CodexQuotaWindow {
+                    used_percent: Some(100.0),
+                    window_minutes: Some(300),
+                    reset_at: Some(reset),
+                }),
+                now_time,
+            ),
+            reset: Some(reset),
+        };
+        for width in [50, 46, 38] {
+            let line = compact_line(
+                "Claude and GPT models",
+                Style::default(),
+                [make("5h", five_reset), make("weekly", week_reset)],
+                width,
+                now,
+            )
+            .to_string();
+            assert!(
+                cells::display_width(&line) <= width,
+                "width {width}: {line}"
+            );
+            assert!(
+                line.contains("10h59m") && line.contains("23h59m"),
+                "width {width}: {line}"
+            );
+            if width == 38 {
+                assert!(line.contains("week 100.0% 23h59m"), "{line}");
+                assert!(line.starts_with("C…"), "{line}");
+            }
+        }
+        let unnamed = compact_line(
+            "",
+            Style::default(),
+            [make("5h", five_reset), make("weekly", week_reset)],
+            36,
+            now,
+        )
+        .to_string();
+        assert!(cells::display_width(&unnamed) <= 36, "{unnamed}");
+        assert!(unnamed.contains("week 100.0% 23h59m"), "{unnamed}");
+    }
+
+    #[test]
+    fn wrapped_height_counts_beyond_64_rows_for_tall_narrow_panes() {
+        let lines = vec![Line::from("a".repeat(40)); 25];
+        assert_eq!(wrapped_height(&lines, 10), 100);
     }
 }

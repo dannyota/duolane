@@ -192,16 +192,15 @@ impl Accounts {
             self.controls.say(Tone::Warn, busy);
             return;
         }
-        self.controls.message.clear();
         if key == 'a' {
+            self.controls.message.clear();
             self.controls.input = Some(String::new());
             return;
         }
         let Some(name) = self.names.get(self.focus).cloned() else {
-            self.controls
-                .say(Tone::Warn, "Focus a Claude profile first".into());
             return;
         };
+        self.controls.message.clear();
         let kind = match key {
             'l' => Kind::Login,
             'd' => Kind::Remove,
