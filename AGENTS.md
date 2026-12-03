@@ -51,14 +51,15 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |Role|Who|Duty|
 |-|-|-|
 |Primary|The session the owner talks to|Designs, writes documentation, decides, briefs, verifies, owns Git|
-|Implementer|GPT Terra for all work (owner, 2026-11-21)|One bounded task in named paths, with tests; never commits|
-|Reviewer|GPT Sol for Terra's work, GPT Astra for the primary's work|Independent review of designs, ADRs, and code; never edits files or changes Git|
+|Implementer|Antigravity Gemini 4 Neon (owner, 2026-12-02)|One bounded task in named paths, with tests; never commits|
+|Reviewer|Antigravity Gemini 4 Carbon for all work (owner, 2026-12-02)|Independent review of designs, ADRs, and code; never edits files or changes Git|
 
-|GPT model|Model alias|Claude stand-in when GPT is unavailable|
+Run both through the duolane Antigravity bridge: `agy_send_message` with model `gemini-4-neon` for implementation, `agy_send_review` with model `gemini-4-carbon` for review. Use `effort` `xhigh` for Neon on hard work and `high` for Carbon. Name the worktree by absolute path in every implementer brief, because the bridge lets Neon act without asking. Tell Carbon to use only file reads.
+
+|Fallback when the bridge is unavailable|Implementer|Reviewer|
 |-|-|-|
-|Terra|`terra`|Sonnet|
-|Sol|`sol`|Opus|
-|Astra|`astra`|Fable|
+|GPT|Terra (`terra`)|Sol (`sol`) for Terra's work, Astra (`astra`) for the primary's work|
+|Claude stand-in|Sonnet|Opus, or Fable for the primary's work|
 
 Use the family alias, not a pinned id: duolane resolves it to the newest model of that family (owner, 2026-11-18). Astra and Fable design and review only; they never write code. A reviewer always runs on a different model from the author. The owner chooses the primary session's model.
 
