@@ -280,13 +280,15 @@ pub(super) fn extract_read_paths(call: &Value) -> Option<Vec<PathBuf>> {
 
 async fn load_roots_async(
     workspace: PathBuf,
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancel: &mut watch::Receiver<Option<Instant>>,
 ) -> LoadOutcome {
-    if cancel.borrow().is_some() || Instant::now() >= deadline {
+    if cancel.borrow().is_some() || deadline.is_some_and(|end| Instant::now() >= end) {
         return LoadOutcome::Interrupted;
     }
-    let limit = (Instant::now() + ROOT_LOAD_TIMEOUT).min(deadline);
+    let limit = deadline.map_or(Instant::now() + ROOT_LOAD_TIMEOUT, |end| {
+        (Instant::now() + ROOT_LOAD_TIMEOUT).min(end)
+    });
     #[cfg(test)]
     let loader = TEST_ROOT_LOADER.try_with(Clone::clone).ok();
     let Some(receiver) = super::session::spawn_resolver_job(move || {
@@ -305,7 +307,7 @@ async fn load_roots_async(
             Ok(Ok(roots)) => LoadOutcome::Loaded(roots),
             Ok(Err(_)) => LoadOutcome::Loaded(Vec::new()),
             Err(_) => {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|end| Instant::now() >= end) {
                     LoadOutcome::Interrupted
                 } else {
                     LoadOutcome::Loaded(Vec::new())
@@ -313,7 +315,7 @@ async fn load_roots_async(
             }
         },
     };
-    if cancel.borrow().is_some() || Instant::now() >= deadline {
+    if cancel.borrow().is_some() || deadline.is_some_and(|end| Instant::now() >= end) {
         LoadOutcome::Interrupted
     } else {
         outcome
@@ -322,14 +324,16 @@ async fn load_roots_async(
 
 async fn resolve_paths_async(
     paths: Vec<PathBuf>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancel: &mut watch::Receiver<Option<Instant>>,
 ) -> ResolveOutcome {
-    if cancel.borrow().is_some() || Instant::now() >= deadline {
+    if cancel.borrow().is_some() || deadline.is_some_and(|end| Instant::now() >= end) {
         return ResolveOutcome::Interrupted;
     }
     let distinct: HashSet<PathBuf> = paths.into_iter().collect();
-    let limit = (Instant::now() + PATH_RESOLVE_TIMEOUT).min(deadline);
+    let limit = deadline.map_or(Instant::now() + PATH_RESOLVE_TIMEOUT, |end| {
+        (Instant::now() + PATH_RESOLVE_TIMEOUT).min(end)
+    });
     let mut jobs = tokio::task::JoinSet::new();
     for path in distinct.iter().cloned() {
         let Some(mut receiver) =
@@ -358,7 +362,7 @@ async fn resolve_paths_async(
                 Ok(Some(_)) => return ResolveOutcome::Failed,
                 Ok(None) => break,
                 Err(_) => {
-                    return if Instant::now() >= deadline {
+                    return if deadline.is_some_and(|end| Instant::now() >= end) {
                         ResolveOutcome::Interrupted
                     } else {
                         ResolveOutcome::Failed
@@ -367,7 +371,7 @@ async fn resolve_paths_async(
             },
         }
     }
-    if cancel.borrow().is_some() || Instant::now() >= deadline {
+    if cancel.borrow().is_some() || deadline.is_some_and(|end| Instant::now() >= end) {
         return ResolveOutcome::Interrupted;
     }
     if resolved.len() != distinct.len() {
@@ -380,7 +384,7 @@ pub(super) async fn evaluate_review_read(
     call: &Value,
     workspace: &Path,
     roots_slot: &mut Option<Vec<PathBuf>>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancel: &mut watch::Receiver<Option<Instant>>,
 ) -> ReadDecision {
     let Some(paths) = extract_read_paths(call) else {
@@ -394,7 +398,7 @@ pub(super) async fn evaluate_review_read(
     }
     let roots = roots_slot.as_deref().unwrap_or(&[]);
     if roots.is_empty() {
-        return if cancel.borrow().is_some() || Instant::now() >= deadline {
+        return if cancel.borrow().is_some() || deadline.is_some_and(|end| Instant::now() >= end) {
             ReadDecision::Interrupted
         } else {
             ReadDecision::Reject

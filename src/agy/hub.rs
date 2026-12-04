@@ -21,21 +21,17 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
-
 tokio::task_local! {
     static FS_WAITING: std::cell::Cell<bool>;
 }
-
 pub(super) async fn tracked<T>(future: impl std::future::Future<Output = T>) -> T {
     let _ = FS_WAITING.try_with(|waiting| waiting.set(true));
     let result = future.await;
     let _ = FS_WAITING.try_with(|waiting| waiting.set(false));
     result
 }
-
 const TASK_LIMIT: usize = 32;
 pub(super) const RECORD_LIMIT: usize = 1024;
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -72,7 +68,6 @@ pub enum Request {
         task_id: String,
     },
 }
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Activity {
     pub running: u64,
@@ -81,7 +76,6 @@ pub struct Activity {
     pub failed: u64,
     pub cancelled: u64,
 }
-
 #[derive(Clone, Debug)]
 pub struct PendingPermission {
     pub id: Uuid,
@@ -108,6 +102,7 @@ pub(super) struct Inner {
     pub(super) records: Arc<super::registry::RecordStore>,
     interactive: Arc<std::sync::atomic::AtomicBool>,
     review: bool,
+    limits: super::limits::Limits,
     processes: Arc<AtomicUsize>,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
     children: Arc<super::children::Children>,
@@ -135,7 +130,7 @@ struct TurnInput {
     message: String,
     model: Option<String>,
     effort: Option<String>,
-    timeout: Duration,
+    timeout: Option<Duration>,
     review_turn: bool,
 }
 
@@ -171,8 +166,9 @@ impl Hub {
             (
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(super::children::Children::new()),
+                Arc::new(Mutex::new(super::task::PermissionQueue::default())),
             ),
-            Arc::new(Mutex::new(super::task::PermissionQueue::default())),
+            super::limits::Limits::default(),
         )
     }
     pub(super) fn new_shared(
@@ -181,8 +177,12 @@ impl Hub {
         records: Arc<super::registry::RecordStore>,
         interactive_permissions: Arc<std::sync::atomic::AtomicBool>,
         review: bool,
-        process_state: (Arc<AtomicUsize>, Arc<super::children::Children>),
-        permissions: Arc<Mutex<super::task::PermissionQueue>>,
+        process_state: (
+            Arc<AtomicUsize>,
+            Arc<super::children::Children>,
+            Arc<Mutex<super::task::PermissionQueue>>,
+        ),
+        limits: super::limits::Limits,
     ) -> Result<Self> {
         if workspace.path.to_str().is_none() {
             bail!("workspace must be UTF-8");
@@ -203,8 +203,9 @@ impl Hub {
                 records,
                 interactive: interactive_permissions,
                 review,
+                limits,
                 processes: process_state.0,
-                permissions,
+                permissions: process_state.2,
                 children: process_state.1,
                 state: Mutex::new(State {
                     stopping: false,
@@ -339,10 +340,10 @@ impl Hub {
                     || message.len() > 64 * 1024
                     || model.as_ref().is_some_and(|m| !valid(m, 256))
                     || effort.as_ref().is_some_and(|e| !valid(e, 32))
-                    || timeout_secs.is_some_and(|n| n == 0 || n > 1800)
                 {
                     bail!("invalid request");
                 }
+                let timeout = self.inner.limits.timeout(timeout_secs)?;
                 let reservation = self.reserve_with_operation(Some(&session_id), operation)?;
                 let task = Arc::new(self.new_task(session_id.clone()));
                 let id = Uuid::new_v4().to_string();
@@ -372,7 +373,7 @@ impl Hub {
                     message,
                     model,
                     effort,
-                    timeout: Duration::from_secs(timeout_secs.unwrap_or(600)),
+                    timeout,
                     review_turn,
                 };
                 tokio::spawn(async move {

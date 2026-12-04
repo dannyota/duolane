@@ -71,6 +71,14 @@ fn stopping_errors_are_distinct_from_missing_sessions() {
         "invalid cursor; use next_cursor from the last status"
     );
     assert_eq!(safe_error("invalid cursor"), "agy request failed");
+    for bad in [
+        "turn timeout exceeds ceiling of 01800 seconds",
+        "turn timeout exceeds ceiling of 86401 seconds",
+        "turn timeout exceeds ceiling of 1800 seconds\nsecret",
+    ] {
+        assert_eq!(safe_error(bad), "agy request failed");
+        assert_eq!(map_reply_error(Some(bad), "0.18.0"), "agy request failed");
+    }
     assert_eq!(
         safe_error("model confirmation failed"),
         "requested model is unavailable"
@@ -492,4 +500,35 @@ async fn client_maps_version_errors_and_old_client_keeps_generic_fallback() {
         _ => "agy request failed",
     };
     assert_eq!(old_client_message, "agy request failed");
+}
+
+#[tokio::test]
+async fn socket_reports_configured_timeout_ceiling() {
+    let dir = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let socket = dir.path().join("bridge.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let bridge = Bridge::new("/unused".into(), false, false);
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle(stream, bridge, false).await;
+    });
+    let error = request_at(
+        &socket,
+        &workspace,
+        Request::Send {
+            session_id: "missing".into(),
+            message: "hello".into(),
+            model: None,
+            effort: None,
+            timeout_secs: Some(1801),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "turn timeout exceeds ceiling of 1800 seconds"
+    );
+    server.await.unwrap();
 }
