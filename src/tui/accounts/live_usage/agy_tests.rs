@@ -401,7 +401,7 @@ fn completed_before_close_keeps_cooldown_and_discards_result() {
     state.chat_workers.remove(0).join().unwrap();
 
     state.close();
-    state.open(&[], &BTreeMap::new(), now + Duration::from_secs(1));
+    state.open(&[], &identities, now + Duration::from_secs(1));
     state.refresh(&profiles, &identities, now + Duration::from_secs(1));
     let (work_tx, work_rx) = mpsc::channel();
     state
