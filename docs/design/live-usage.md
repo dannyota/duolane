@@ -206,7 +206,9 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
   is not asked again within 30 seconds of the start of its last attempt,
   measured on the monotonic clock, failed or not; an attempt cancelled when
   Usage closed does not count. `r` or a click within that time leaves the source
-  as it is. A result that arrives after Usage closed is discarded.
+  as it is. Opening Usage is the exception for Claude: it asks every Claude
+  profile again, also within that time, and also a profile last found signed out
+  (owner, 2026-12-04). A result that arrives after Usage closed is discarded.
 - At most two `/usage` children run at once, separate from the account details
   checks. Closing Usage cancels queued refreshes and stops the running
   children's process groups. When the monitor exits, it cancels them as shutdown

@@ -523,9 +523,8 @@ fn replaced_directory_usage_probe() {
         accounts.live.as_ref().unwrap().fresh(&name, now),
         live_usage::Row::Unknown
     ));
-    accounts.close();
     accounts.enter();
-    accounts.live.as_mut().unwrap().open(
+    accounts.live.as_mut().unwrap().refresh(
         &accounts.names,
         &accounts.identities,
         now + Duration::from_secs(2),

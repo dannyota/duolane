@@ -1,4 +1,6 @@
 mod extra;
+#[cfg(unix)]
+mod open_refresh;
 
 use super::*;
 use crate::monitor::{CodexQuotaSnapshot, CodexQuotaWindow};
