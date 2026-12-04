@@ -32,10 +32,11 @@ back to built-in models for a family not listed there. The API key source uses
 OpenAI's model list, or built-in models before that list is available. Use a
 full model ID to pin a single request, or set `codex.pinVersion` or
 `DUOLANE_CODEX_PIN_VERSION` to pin family aliases to a version, either one
-version for every family (`6.1`) or per family (`{"*": "6.1", "astra": "6"}` in
-the file, `6.1,astra=6` in the environment). An empty entry (`"luna": ""` or
-`luna=`) leaves one family unpinned. A family without the pinned version stays
-on its latest model.
+version for every family (`6.1`) or per family (`{"*": "6.1", "astra": "6.0"}`
+in the file, `6.1,astra=6.0` in the environment). An empty entry (`"luna": ""`
+or `luna=`) leaves one family unpinned. A pin matches every version that starts
+with it, so `6` picks the newest 6.x and `6.0` picks 6.0 only. A family without
+the pinned version stays on its latest model.
 
 `claude-terra`, `claude-sol`, `claude-astra`, and `claude-luna` replace the old
 `anthropic-` aliases. Add `-fast` to a family alias or a full Codex model ID, as
