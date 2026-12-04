@@ -1,6 +1,37 @@
 use super::*;
 
 impl MonitorApp {
+    pub(super) fn can_switch_session(&self, state: &MonitorSnapshot) -> bool {
+        self.accounts.local
+            && !self.usage_open
+            && self.focus == FocusPane::Sessions
+            && state.sessions.get(self.selected).is_some()
+            && !self.show_help
+            && !self.show_setup
+            && self.detail.is_none()
+            && !self.accounts.picker_open()
+            && !self.accounts.confirming()
+            && self.phase == MonitorPhase::Running
+            && !self.accounts.action_busy()
+    }
+
+    pub(super) fn poll_accounts(&mut self) {
+        if self.accounts.refresh_if_due() {
+            if !self.usage_open
+                && self.phase == MonitorPhase::Running
+                && !self.show_help
+                && !self.show_setup
+                && !self.accounts.picker_open()
+            {
+                self.usage_open = true;
+                self.detail = None;
+                self.accounts.open_for_session_switch();
+            } else {
+                self.accounts.cancel();
+            }
+        }
+    }
+
     pub(super) fn handle_key_query(
         &mut self,
         key: crossterm::event::KeyEvent,
@@ -71,12 +102,14 @@ impl MonitorApp {
                 match self.accounts.picker_key(key.code) {
                     accounts::PickerAction::None => {}
                     accounts::PickerAction::Manage => {
+                        self.accounts.clear_overview_banner();
                         self.usage_open = true;
                         self.detail = None;
                         self.accounts.open();
                     }
                     accounts::PickerAction::Add => {
                         if !self.usage_open {
+                            self.accounts.clear_overview_banner();
                             self.usage_open = true;
                             self.detail = None;
                             self.accounts.open();
@@ -85,6 +118,7 @@ impl MonitorApp {
                     }
                     accounts::PickerAction::Login(name) => {
                         if !self.usage_open {
+                            self.accounts.clear_overview_banner();
                             self.usage_open = true;
                             self.detail = None;
                             self.accounts.open();
@@ -112,13 +146,23 @@ impl MonitorApp {
             KeyCode::Char('?') => self.show_help = !self.show_help,
             KeyCode::Char('b') => self.show_setup = !self.show_setup,
             KeyCode::Char('1') => {
+                self.accounts.clear_overview_banner();
                 self.usage_open = false;
                 self.accounts.close();
                 self.accounts.cancel();
             }
             KeyCode::Char('2') => {
+                self.accounts.clear_overview_banner();
                 self.usage_open = true;
                 self.accounts.open();
+            }
+            KeyCode::Char('n' | 'N')
+                if self.usage_open
+                    && self.accounts.switching_in_place()
+                    && !self.show_help
+                    && !self.show_setup =>
+            {
+                self.accounts.next_in_place();
             }
             KeyCode::Char('n' | 'N')
                 if self.accounts.local && !self.show_help && !self.show_setup =>
@@ -162,6 +206,13 @@ impl MonitorApp {
             }
             _ if (self.usage_open || self.accounts.picker_open())
                 && !matches!(key.code, KeyCode::Esc) => {}
+            KeyCode::Char('s' | 'S') if self.can_switch_session(state) => {
+                let session = state.sessions.get(self.selected);
+                self.accounts.switch_session(
+                    session.and_then(|session| session.session_id.as_deref()),
+                    session.and_then(|session| session.project.as_deref()),
+                );
+            }
             KeyCode::Tab => self.focus = self.focus.next(),
             KeyCode::Down => self.move_down(state.sessions.len(), state.recent.len(), true),
             KeyCode::Char('j') => self.move_down(state.sessions.len(), state.recent.len(), false),
@@ -170,6 +221,7 @@ impl MonitorApp {
             KeyCode::Right => self.focus = FocusPane::Recent,
             KeyCode::Left => self.focus = FocusPane::Sessions,
             KeyCode::Enter => {
+                self.accounts.clear_overview_banner();
                 self.detail = match self.focus {
                     FocusPane::Sessions if !state.sessions.is_empty() => {
                         Some(DetailView::Session(DetailSelection::Keyboard))

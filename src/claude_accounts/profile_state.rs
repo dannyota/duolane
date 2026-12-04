@@ -45,7 +45,7 @@ pub(crate) struct Totals {
     pub(crate) count: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Roster {
     #[cfg(unix)]
     entries: Vec<super::roster::Entry>,

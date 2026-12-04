@@ -58,6 +58,30 @@ fn next_target(entries: &[Entry], current: &str) -> Option<String> {
         .map(|entry| entry.name.clone())
 }
 
+pub fn next_in_place_target(current: &str) -> Result<String> {
+    let profiles = registered()?;
+    let entries = roster::entries(&profiles)?;
+    next_target(&entries, current).context("no other profile with a different account")
+}
+
+pub fn check_in_place_target(target: &str, current: &str) -> Result<()> {
+    let profiles = registered()?;
+    checked_target(target, &profile_names(&profiles))?;
+    ensure!(
+        target != current,
+        "{target} is already in use by this session"
+    );
+    Ok(())
+}
+
+pub fn switch_here(name: Option<String>, next: bool) -> Result<()> {
+    ensure!(
+        !(name.is_some() && next),
+        "give a profile name or --next, not both"
+    );
+    crate::intercept::request_switch(name, next)
+}
+
 fn names_session(arg: &OsString) -> bool {
     let bytes = arg.as_bytes();
     SESSION_FLAGS.iter().any(|flag| {

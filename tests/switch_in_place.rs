@@ -1,0 +1,1111 @@
+#![cfg(unix)]
+
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use duolane::intercept::{InterceptListener, intercept_dir};
+use rustix::termios::{self, LocalModes};
+use tempfile::TempDir;
+
+const WAIT: Duration = Duration::from_secs(20);
+const SESSION: &str = "0b9c2f7e-1d3a-4c5b-8e6f-7a8b9c0d1e2f";
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+case "$1" in auth)
+  printf 'auth-launch:%s\n' "${DUOLANE_LAUNCH-unset}" >> "$FAKE_LOG"
+  exit 1
+;; esac
+if [ -n "$FAKE_CHECK_TTY_ON_RESUME" ]; then
+  case " $* " in *" --resume "*)
+    if stty -g < /dev/tty >/dev/null 2>&1; then
+      state=$(stty -a < /dev/tty 2>/dev/null)
+      case "$state" in
+        *" -echo "*|*" -icanon "*) printf 'tty-restored:no\n' >> "$FAKE_LOG" ;;
+        *) printf 'tty-restored:yes\n' >> "$FAKE_LOG" ;;
+      esac
+    fi
+  ;; esac
+fi
+if [ -n "$FAKE_MANGLE_TTY" ]; then
+  stty -echo -icanon < /dev/tty 2>/dev/null || true
+fi
+for argument in "$@"; do printf 'arg:%s\n' "$argument" >> "$FAKE_LOG"; done
+printf 'launch:%s\nproxy:%s\nconfig:%s\n' "${DUOLANE_LAUNCH-unset}" "$HTTPS_PROXY" "$CLAUDE_CONFIG_DIR" >> "$FAKE_LOG"
+if [ -n "$DUOLANE_LAUNCH" ] && [ -f "$DUOLANE_STATE_DIR/launches/$DUOLANE_LAUNCH/profile" ]; then
+  printf 'meta-profile:%s\n' "$(cat "$DUOLANE_STATE_DIR/launches/$DUOLANE_LAUNCH/profile")" >> "$FAKE_LOG"
+fi
+if [ -n "$FAKE_EXIT_IMMEDIATELY" ]; then
+  printf 'stdout-body\n'
+  exit 0
+fi
+if [ -n "$FAKE_TRAP_TTY_SIGS" ]; then
+  trap 'printf "sig:INT\n" >> "$FAKE_LOG"' INT
+  trap 'printf "sig:QUIT\n" >> "$FAKE_LOG"' QUIT
+  printf 'ready:%s\n' "$$" >> "$FAKE_LOG"
+  while :; do sleep 0.05; done
+fi
+if [ -n "$FAKE_IGNORE_SIGNAL" ]; then
+  trap '' "$FAKE_IGNORE_SIGNAL"
+  printf 'pid:%s\n' "$$" >> "$FAKE_LOG"
+  while :; do sleep 0.05; done
+fi
+if [ -n "$FAKE_SLOW_EXIT_CHECK_REAP" ]; then
+  case " $* " in
+    *" --resume "*)
+      first_pid=$(cat "$FAKE_FIRST_PID_FILE")
+      if kill -0 "$first_pid" 2>/dev/null; then
+        printf 'first-alive:yes\n' >> "$FAKE_LOG"
+      else
+        printf 'first-alive:no\n' >> "$FAKE_LOG"
+      fi
+      printf 'second-start:%s\n' "$$" >> "$FAKE_LOG"
+      exit 7
+      ;;
+    *)
+      printf '%s\n' "$$" > "$FAKE_FIRST_PID_FILE"
+      trap 'sleep 0.3; printf "first-exiting:%s\n" "$$" >> "$FAKE_LOG"; exit 0' TERM
+      printf 'first-ready:%s\n' "$$" >> "$FAKE_LOG"
+      while :; do sleep 0.05; done
+      ;;
+  esac
+fi
+case " $* " in *" --resume "*) exit 7;; esac
+exec sleep 30
+"#;
+
+fn private_dir(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn private_file(path: &Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+struct Pty {
+    master: std::fs::File,
+    output: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Pty {
+    fn open() -> (Self, std::fs::File) {
+        let (master, slave) = unsafe {
+            let mut master = -1;
+            let mut slave = -1;
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            let master = std::fs::File::from_raw_fd(master);
+            let slave = std::fs::File::from_raw_fd(slave);
+            for file in [&master, &slave] {
+                assert_eq!(
+                    libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC),
+                    0
+                );
+            }
+            (master, slave)
+        };
+        let mut reader = master.try_clone().unwrap();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink = output.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => sink.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        (Self { master, output }, slave)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.master.write_all(bytes).unwrap();
+        self.master.flush().unwrap();
+    }
+
+    fn output(&self) -> Vec<u8> {
+        self.output.lock().unwrap().clone()
+    }
+}
+
+fn attach_controlling_terminal(command: &mut Command, slave: &std::fs::File, bind_stdout: bool) {
+    command.stdin(Stdio::from(slave.try_clone().unwrap()));
+    if bind_stdout {
+        command.stdout(Stdio::from(slave.try_clone().unwrap()));
+    }
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn spawn_on_pty(mut command: Command) -> (Child, Pty) {
+    let (pty, slave) = Pty::open();
+    attach_controlling_terminal(&mut command, &slave, true);
+    let child = command.spawn().unwrap();
+    drop(slave);
+    (child, pty)
+}
+
+fn wait_until(predicate: impl Fn() -> bool, detail: &str) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if predicate() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out waiting for {detail}");
+}
+
+struct Sandbox {
+    root: TempDir,
+    config: PathBuf,
+    state: PathBuf,
+    port: u16,
+}
+
+impl Sandbox {
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_duolane"));
+        command
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("HOME", self.path("home"))
+            .env("DUOLANE_CONFIG_DIR", &self.config)
+            .env("DUOLANE_STATE_DIR", &self.state)
+            .env("CODEX_HOME", self.path("codex"))
+            .env("DUOLANE_INTERCEPT_PORT", self.port.to_string())
+            .env("FAKE_LOG", self.path("log"))
+            .current_dir(self.path("project"));
+        command
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.path("log")).unwrap_or_default()
+    }
+
+    fn wait_for(&self, line: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(found) = self.log().lines().find(|text| line(text)) {
+                return found.to_owned();
+            }
+            assert!(Instant::now() < deadline, "wait_for timed out");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn register_profile(&self, name: &str, linked: bool) -> PathBuf {
+        let profile = self.config.join("claude-accounts").join(name);
+        private_dir(&profile);
+        private_file(&profile.join(".duolane-ready"), "ready\n");
+        if linked {
+            link_project(self, &profile);
+        }
+        profile
+    }
+}
+
+fn link_project(sandbox: &Sandbox, profile: &Path) {
+    let cwd = sandbox.path("project").canonicalize().unwrap();
+    let key: String = cwd
+        .to_str()
+        .unwrap()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                b as char
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let source = sandbox.path("home/.claude/projects").join(&key);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(profile.join("projects")).unwrap();
+    private_dir(&profile.join(".duolane-projects"));
+    std::os::unix::fs::symlink(
+        source.canonicalize().unwrap(),
+        profile.join("projects").join(&key),
+    )
+    .unwrap();
+    private_file(
+        &profile.join(".duolane-projects").join(&key),
+        cwd.to_str().unwrap(),
+    );
+}
+
+async fn sandbox() -> Sandbox {
+    let listener = InterceptListener::bind(0).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(listener.serve(axum::Router::new(), std::future::pending()));
+    let root = TempDir::new().unwrap();
+    for dir in ["home", "project", "bin", "codex"] {
+        std::fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    let script = root.path().join("bin/claude");
+    std::fs::write(&script, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = intercept_dir().parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_file(config.join("claude-accounts/.selected"));
+    let state = root.path().join("state");
+    private_dir(&state);
+    let sandbox = Sandbox {
+        root,
+        config,
+        state,
+        port,
+    };
+    sandbox.register_profile("backup", true);
+    sandbox
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_here_restarts_the_session_under_the_profile_and_resumes_it_by_id() {
+    let sandbox = sandbox().await;
+    let mut claude = sandbox.command();
+    claude
+        .args([
+            "claude",
+            "--model",
+            "toy",
+            "--permission-mode",
+            "acceptEdits",
+            "--add-dir",
+            "/tmp/dir-a",
+            "/tmp/dir-b",
+            "--add-dir=/tmp/dir-c",
+            "--dangerously-skip-permissions",
+            "fix the bug",
+            "--",
+            "--add-dir",
+            "/tmp/ignored",
+        ])
+        .stderr(Stdio::piped());
+    let (mut claude, _master) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    assert!(dir.is_dir());
+    assert_eq!(
+        sandbox.wait_for(|line| line.starts_with("meta-profile:")),
+        "meta-profile:default"
+    );
+
+    let here = |launch: &str, target: &str| {
+        let mut command = sandbox.command();
+        command
+            .env("DUOLANE_LAUNCH", launch)
+            .args(["accounts", "switch", "--here", target])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let early = here(&launch, "backup");
+    assert!(!early.status.success());
+    assert!(String::from_utf8_lossy(&early.stderr).contains("has not sent a request"));
+
+    private_file(&dir.join("session"), SESSION);
+    for (hostile, reason) in [
+        (launch.as_str(), "unknown profile"),
+        (
+            "0123456789abcdef0123456789abcdef",
+            "no longer accepts a switch",
+        ),
+    ] {
+        let refused = here(hostile, "nosuch");
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(reason));
+    }
+    assert!(claude.try_wait().unwrap().is_none());
+
+    let accepted = here(&launch, "backup");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert!(String::from_utf8_lossy(&accepted.stdout).contains("Switching to backup"));
+
+    let status = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(7));
+    let log = sandbox.log();
+    let resumed: Vec<&str> = log
+        .rsplit("launch:")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("arg:"))
+        .collect();
+    assert!(resumed.ends_with(&[
+        "--model",
+        "toy",
+        "--permission-mode",
+        "acceptEdits",
+        "--add-dir",
+        "/tmp/dir-a",
+        "/tmp/dir-b",
+        "--add-dir=/tmp/dir-c",
+        "--dangerously-skip-permissions",
+        "--resume",
+        SESSION,
+    ]));
+    assert!(!resumed.contains(&"fix the bug"));
+    assert!(!resumed.contains(&"/tmp/ignored"));
+    assert!(log.lines().any(|line| line == "meta-profile:backup"));
+    let backup = sandbox.config.join("claude-accounts/backup");
+    assert_eq!(
+        sandbox.wait_for(|line| line.starts_with("config:") && line != "config:"),
+        format!("config:{}", backup.canonicalize().unwrap().display())
+    );
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn here_next_uses_launch_profile_and_killed_supervisor_dir_is_dead_and_cleaned() {
+    let sandbox = sandbox().await;
+    sandbox.register_profile("work", true);
+    private_file(
+        &sandbox.config.join("claude-accounts/.selected"),
+        "backup\n",
+    );
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::piped());
+    let (mut claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("profile")).unwrap(),
+        "backup"
+    );
+
+    private_file(
+        &sandbox.config.join("claude-accounts/.selected"),
+        "default\n",
+    );
+    private_file(&dir.join("session"), SESSION);
+
+    let mut killed = sandbox.command();
+    killed.args(["claude"]).stderr(Stdio::null());
+    let (mut victim, _victim_pty) = spawn_on_pty(killed);
+    let victim_launch = sandbox
+        .wait_for(|line| line.starts_with("launch:") && line != format!("launch:{launch}"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let victim_dir = sandbox.state.join("launches").join(&victim_launch);
+    assert!(victim_dir.is_dir());
+    victim.kill().unwrap();
+    let _ = victim.wait().unwrap();
+    assert!(victim_dir.is_dir());
+
+    let dead_here = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &victim_launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!dead_here.status.success());
+    assert!(String::from_utf8_lossy(&dead_here.stderr).contains("no longer running"));
+
+    let mut cleaner = sandbox.command();
+    cleaner
+        .env("FAKE_EXIT_IMMEDIATELY", "1")
+        .args(["claude"])
+        .stderr(Stdio::null());
+    let (mut cleaner_child, _cleaner_pty) = spawn_on_pty(cleaner);
+    let _ = tokio::task::spawn_blocking(move || cleaner_child.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(!victim_dir.exists());
+    assert!(dir.is_dir());
+
+    let next_here = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "--next"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        next_here.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next_here.stderr)
+    );
+    assert!(String::from_utf8_lossy(&next_here.stdout).contains("Switching to work"));
+    let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config.join("claude-accounts/.selected")).unwrap(),
+        "work\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_ctrl_c_and_ctrl_backslash_reach_child_and_keep_supervisor_alive() {
+    let sandbox = sandbox().await;
+    let mut claude = sandbox.command();
+    claude
+        .env("FAKE_TRAP_TTY_SIGS", "1")
+        .args(["claude"])
+        .stderr(Stdio::null());
+    let (mut claude, mut pty) = spawn_on_pty(claude);
+    sandbox.wait_for(|line| line.starts_with("ready:"));
+
+    pty.write(b"\x03");
+    sandbox.wait_for(|line| line == "sig:INT");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(claude.try_wait().unwrap().is_none());
+
+    pty.write(b"\x1c");
+    sandbox.wait_for(|line| line == "sig:QUIT");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(claude.try_wait().unwrap().is_none());
+
+    let log = sandbox.log();
+    assert_eq!(log.lines().filter(|line| *line == "sig:INT").count(), 1);
+    assert_eq!(log.lines().filter(|line| *line == "sig:QUIT").count(), 1);
+
+    let pid = i32::try_from(claude.id()).unwrap();
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let status = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_and_sighup_stop_and_reap_ignoring_child_without_replacement() {
+    let sandbox = sandbox().await;
+    let term_log = sandbox.path("term.log");
+    let hup_log = sandbox.path("hup.log");
+
+    let wait_file = |path: &Path, prefix: &str| -> String {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if let Some(found) = text.lines().find(|line| line.starts_with(prefix)) {
+                return found.trim_start_matches(prefix).to_owned();
+            }
+            assert!(Instant::now() < deadline, "missing {prefix}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    let mut term_cmd = sandbox.command();
+    term_cmd
+        .env("FAKE_LOG", &term_log)
+        .env("FAKE_IGNORE_SIGNAL", "TERM")
+        .args(["claude"])
+        .stderr(Stdio::null());
+    let (mut term_sup, _term_pty) = spawn_on_pty(term_cmd);
+    let term_launch = wait_file(&term_log, "launch:");
+    let term_child_pid: i32 = wait_file(&term_log, "pid:").parse().unwrap();
+
+    let mut hup_cmd = sandbox.command();
+    hup_cmd
+        .env("FAKE_LOG", &hup_log)
+        .env("FAKE_IGNORE_SIGNAL", "HUP")
+        .args(["claude"])
+        .stderr(Stdio::null());
+    let (mut hup_sup, _hup_pty) = spawn_on_pty(hup_cmd);
+    let hup_launch = wait_file(&hup_log, "launch:");
+    let hup_child_pid: i32 = wait_file(&hup_log, "pid:").parse().unwrap();
+
+    private_file(
+        &sandbox
+            .state
+            .join("launches")
+            .join(&term_launch)
+            .join("session"),
+        SESSION,
+    );
+    private_file(
+        &sandbox
+            .state
+            .join("launches")
+            .join(&hup_launch)
+            .join("session"),
+        SESSION,
+    );
+
+    unsafe {
+        libc::kill(i32::try_from(term_sup.id()).unwrap(), libc::SIGTERM);
+        libc::kill(i32::try_from(hup_sup.id()).unwrap(), libc::SIGHUP);
+    }
+
+    let term_wait = tokio::task::spawn_blocking(move || term_sup.wait().unwrap());
+    let hup_wait = tokio::task::spawn_blocking(move || hup_sup.wait().unwrap());
+    let (term_status, hup_status) = tokio::join!(term_wait, hup_wait);
+    assert_eq!(term_status.unwrap().signal(), Some(libc::SIGKILL));
+    assert_eq!(hup_status.unwrap().signal(), Some(libc::SIGKILL));
+
+    assert_eq!(unsafe { libc::kill(term_child_pid, 0) }, -1);
+    assert_eq!(unsafe { libc::kill(hup_child_pid, 0) }, -1);
+    assert_eq!(
+        std::fs::read_to_string(&term_log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("launch:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(&hup_log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("launch:"))
+            .count(),
+        1
+    );
+    assert!(!sandbox.state.join("launches").join(&term_launch).exists());
+    assert!(!sandbox.state.join("launches").join(&hup_launch).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacement_starts_only_after_previous_child_exits_and_is_reaped() {
+    let sandbox = sandbox().await;
+    let pid_file = sandbox.path("first.pid");
+    let mut claude = sandbox.command();
+    claude
+        .env("FAKE_SLOW_EXIT_CHECK_REAP", "1")
+        .env("FAKE_FIRST_PID_FILE", &pid_file)
+        .args(["claude"])
+        .stderr(Stdio::null());
+    let (mut claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    sandbox.wait_for(|line| line.starts_with("first-ready:"));
+    private_file(
+        &sandbox.state.join("launches").join(&launch).join("session"),
+        SESSION,
+    );
+
+    let accepted = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(accepted.status.success());
+
+    let status = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(7));
+
+    let log = sandbox.log();
+    let exiting_pos = log.find("first-exiting:").unwrap();
+    let second_pos = log.find("second-start:").unwrap();
+    assert!(exiting_pos < second_pos);
+    assert!(log.lines().any(|line| line == "first-alive:no"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopped_child_terminal_modes_restored_without_leaking_to_redirected_output() {
+    let sandbox = sandbox().await;
+    sandbox.register_profile("unlinked", false);
+
+    let out_file = sandbox.path("redirect.out");
+    let err_file = sandbox.path("redirect.err");
+    let tty_file = sandbox.path("tty.state");
+    let (pty, slave) = Pty::open();
+    let mut exit_cmd = Command::new("/bin/sh");
+    exit_cmd
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", sandbox.path("bin").display()),
+        )
+        .env("HOME", sandbox.path("home"))
+        .env("DUOLANE_CONFIG_DIR", &sandbox.config)
+        .env("DUOLANE_STATE_DIR", &sandbox.state)
+        .env("CODEX_HOME", sandbox.path("codex"))
+        .env("DUOLANE_INTERCEPT_PORT", sandbox.port.to_string())
+        .env("FAKE_LOG", sandbox.path("log"))
+        .env("FAKE_MANGLE_TTY", "1")
+        .env("FAKE_EXIT_IMMEDIATELY", "1")
+        .env("DUOLANE_BIN", env!("CARGO_BIN_EXE_duolane"))
+        .env("OUT_FILE", &out_file)
+        .env("ERR_FILE", &err_file)
+        .env("TTY_FILE", &tty_file)
+        .current_dir(sandbox.path("project"))
+        .args([
+            "-c",
+            "\"$DUOLANE_BIN\" claude > \"$OUT_FILE\" 2> \"$ERR_FILE\"; rc=$?; stty -a < /dev/tty > \"$TTY_FILE\"; exit $rc",
+        ])
+        .stderr(Stdio::piped());
+    attach_controlling_terminal(&mut exit_cmd, &slave, true);
+    let child = exit_cmd.spawn().unwrap();
+    drop(slave);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let tty_state = std::fs::read_to_string(&tty_file).unwrap();
+    assert!(!tty_state.contains(" -echo "));
+    assert!(!tty_state.contains(" -icanon "));
+    assert!(
+        pty.output()
+            .windows(b"\x1b[?25h".len())
+            .any(|w| w == b"\x1b[?25h")
+    );
+    assert!(!std::fs::read(&out_file).unwrap().contains(&0x1b));
+    assert!(!std::fs::read(&err_file).unwrap().contains(&0x1b));
+    drop(pty);
+
+    let _ = std::fs::remove_file(sandbox.path("log"));
+    let mut switch_cmd = sandbox.command();
+    switch_cmd
+        .env("FAKE_MANGLE_TTY", "1")
+        .env("FAKE_CHECK_TTY_ON_RESUME", "1")
+        .args(["claude"])
+        .stderr(Stdio::null());
+    let (mut child, pty) = spawn_on_pty(switch_cmd);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    private_file(
+        &sandbox.state.join("launches").join(&launch).join("session"),
+        SESSION,
+    );
+    let accepted = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(accepted.status.success());
+    let _ = tokio::task::spawn_blocking(move || child.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(sandbox.log().lines().any(|line| line == "tty-restored:yes"));
+    assert!(
+        pty.output()
+            .windows(b"\x1b[?25h".len())
+            .any(|w| w == b"\x1b[?25h")
+    );
+    drop(pty);
+
+    let _ = std::fs::remove_file(sandbox.path("log"));
+    let _ = std::fs::remove_file(sandbox.config.join("claude-accounts/.selected"));
+    let (mut pty, slave) = Pty::open();
+    let mut decline_cmd = sandbox.command();
+    decline_cmd
+        .env("FAKE_MANGLE_TTY", "1")
+        .args(["claude"])
+        .stderr(Stdio::piped());
+    attach_controlling_terminal(&mut decline_cmd, &slave, true);
+    let child = decline_cmd.spawn().unwrap();
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    private_file(
+        &sandbox.state.join("launches").join(&launch).join("session"),
+        SESSION,
+    );
+    let accepted = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "unlinked"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(accepted.status.success());
+    wait_until(
+        || {
+            let mode = termios::tcgetattr(&slave).unwrap().local_modes;
+            mode.contains(LocalModes::ECHO)
+                && mode.contains(LocalModes::ICANON)
+                && pty
+                    .output()
+                    .windows(b"\x1b[?25h".len())
+                    .any(|w| w == b"\x1b[?25h")
+        },
+        "terminal restore before confirmation",
+    );
+    pty.write(b"no\n");
+    drop(slave);
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    drop(pty);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_refusal_before_stop_keeps_child_running_and_selection_unchanged() {
+    let sandbox = sandbox().await;
+    let bad = sandbox.register_profile("badproj", false);
+    private_file(&bad.join("projects"), "not-a-dir");
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::null());
+    let (mut claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let same = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "default"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!same.status.success());
+
+    let bad_transcript = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "badproj"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!bad_transcript.status.success());
+
+    let lock_path = sandbox
+        .config
+        .join("claude-accounts")
+        .join(".profile-backup.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let busy_lock = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!busy_lock.status.success());
+    assert!(String::from_utf8_lossy(&busy_lock.stderr).contains("busy"));
+    drop(lock);
+
+    assert!(claude.try_wait().unwrap().is_none());
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    unsafe {
+        libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
+    }
+    let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_decline_after_stop_and_busy_confirmation_leave_selection_unchanged() {
+    let sandbox = sandbox().await;
+    sandbox.register_profile("unlinked", false);
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::piped());
+    let (claude, mut pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let accepted = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "unlinked"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(accepted.status.success());
+
+    wait_until(
+        || {
+            pty.output()
+                .windows(b"\x1b[?25h".len())
+                .any(|w| w == b"\x1b[?25h")
+        },
+        "confirmation phase after child stop",
+    );
+    let busy = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!busy.status.success());
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("in progress"));
+
+    pty.write(b"no\n");
+    let output = tokio::task::spawn_blocking(move || claude.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("duolane claude --resume {SESSION}")));
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_second_uuid_check_refuses_corrupted_session_after_stop() {
+    let sandbox = sandbox().await;
+    sandbox.register_profile("unlinked", false);
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::piped());
+    let (claude, mut pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let accepted = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "unlinked"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(accepted.status.success());
+
+    wait_until(
+        || {
+            pty.output()
+                .windows(b"\x1b[?25h".len())
+                .any(|w| w == b"\x1b[?25h")
+        },
+        "confirmation phase before corrupting session",
+    );
+    private_file(&dir.join("session"), "not-a-uuid");
+    pty.write(b"yes\n");
+
+    let output = tokio::task::spawn_blocking(move || claude.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("session id is missing or invalid"));
+    assert!(stderr.contains(&format!("duolane claude --resume {SESSION}")));
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_acceptance_expiry_releases_profile_lock_and_shutdown_during_delivery_aborts() {
+    let sandbox = sandbox().await;
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::null());
+    let (mut claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let first_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private_file(
+        &dir.join("request"),
+        &format!("{{\"id\":\"{first_id}\",\"target\":\"backup\"}}"),
+    );
+    wait_until(|| dir.join("result").exists(), "accepted result written");
+    wait_until(
+        || !dir.join("request").exists() && !dir.join("result").exists(),
+        "acceptance expiry cleanup",
+    );
+    assert!(claude.try_wait().unwrap().is_none());
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+
+    let lock_path = sandbox
+        .config
+        .join("claude-accounts")
+        .join(".profile-backup.lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    drop(lock);
+
+    let second_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private_file(
+        &dir.join("request"),
+        &format!("{{\"id\":\"{second_id}\",\"target\":\"backup\"}}"),
+    );
+    wait_until(|| dir.join("result").exists(), "second accepted result");
+    unsafe {
+        libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
+    }
+    let status = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    assert_eq!(
+        sandbox
+            .log()
+            .lines()
+            .filter(|line| line.starts_with("launch:"))
+            .count(),
+        1
+    );
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn excluded_and_auth_children_remove_launch_env_and_suppress_non_interactive_notices() {
+    let sandbox = sandbox().await;
+    let inherited = "0123456789abcdef0123456789abcdef";
+
+    let run_pty = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(sandbox.path("log"));
+        let mut command = sandbox.command();
+        command
+            .env("DUOLANE_LAUNCH", inherited)
+            .env("FAKE_EXIT_IMMEDIATELY", "1")
+            .args(args)
+            .stderr(Stdio::piped());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let (child, _master) = spawn_on_pty(command);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        (
+            sandbox.log(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    let (log, stderr) = run_pty(&["claude", "-p", "--future-unknown"], &[]);
+    assert!(log.lines().any(|line| line == "launch:unset"));
+    assert!(
+        log.lines()
+            .any(|line| line.starts_with("proxy:") && !line.contains('+'))
+    );
+    assert!(!stderr.contains("switching in place disabled"));
+    assert!(!sandbox.state.join("launches").exists());
+
+    let (log, stderr) = run_pty(&["claude", "doctor"], &[]);
+    assert!(log.lines().any(|line| line == "launch:unset"));
+    assert!(!stderr.contains("switching in place disabled"));
+    assert!(!sandbox.state.join("launches").exists());
+
+    let (log, stderr) = run_pty(&["claude", "--worktree=feat"], &[]);
+    assert!(log.lines().any(|line| line == "launch:unset"));
+    assert!(!stderr.contains("switching in place disabled"));
+    assert!(!sandbox.state.join("launches").exists());
+
+    let explicit_dir = sandbox.path("explicit-claude");
+    std::fs::create_dir_all(&explicit_dir).unwrap();
+    let (log, _) = run_pty(
+        &["claude"],
+        &[("CLAUDE_CONFIG_DIR", explicit_dir.to_str().unwrap())],
+    );
+    assert!(log.lines().any(|line| line == "launch:unset"));
+    assert!(!sandbox.state.join("launches").exists());
+
+    let (log, stderr) = run_pty(&["claude", "--future-unknown"], &[]);
+    assert!(log.lines().any(|line| line == "launch:unset"));
+    assert!(log.lines().any(|line| line == "arg:--future-unknown"));
+    assert!(stderr.contains("switching in place disabled"));
+    assert!(!sandbox.state.join("launches").exists());
+
+    let _ = std::fs::remove_file(sandbox.path("log"));
+    let (pty, slave) = Pty::open();
+    let mut redirected = sandbox.command();
+    redirected
+        .env("DUOLANE_LAUNCH", inherited)
+        .env("FAKE_EXIT_IMMEDIATELY", "1")
+        .args(["claude", "--future-unknown"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    attach_controlling_terminal(&mut redirected, &slave, false);
+    let child = redirected.spawn().unwrap();
+    drop(slave);
+    let output = child.wait_with_output().unwrap();
+    drop(pty);
+    assert!(output.status.success());
+    assert!(sandbox.log().lines().any(|line| line == "launch:unset"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("\x1b[?25h"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("\x1b[?25h"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("switching in place disabled"));
+    assert!(!sandbox.state.join("launches").exists());
+
+    let _ = std::fs::remove_file(sandbox.path("log"));
+    let auth_out = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", inherited)
+        .args(["accounts", "list"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(auth_out.status.success());
+    assert!(
+        sandbox
+            .log()
+            .lines()
+            .any(|line| line == "auth-launch:unset")
+    );
+}

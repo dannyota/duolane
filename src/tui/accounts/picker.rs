@@ -179,7 +179,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn open_picker(&mut self) {
-        if !self.local || self.controls.active() || self.overridden {
+        if !self.local || self.controls.active() || self.action_busy() || self.overridden {
             return;
         }
         let ok = self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);

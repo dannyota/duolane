@@ -1,8 +1,9 @@
 # Claude account selection
 
-`duolane accounts` is an opt-in launcher feature, not a proxy credential pool.
-It selects one Claude Code login for the next `duolane claude` process. It never
-switches a running process or falls back on a quota error. Codex is unchanged.
+`duolane accounts` selects a Claude Code login at launch. It never substitutes
+credentials in a running process or falls back on a quota error.
+[Switch in place](switch-in-place.md) can stop a supervised session and resume
+it under another profile. Codex is unchanged.
 
 ## Commands
 
@@ -52,7 +53,9 @@ switches a running process or falls back on a quota error. Codex is unchanged.
   and bypasses account selection.
 - `duolane accounts switch [name]` saves a new selection and resumes the current
   project's latest session under it in one step.
-  [Switch and resume](#switch-and-resume) defines it.
+  [Switch and resume](#switch-and-resume) defines the manual launch.
+  [`--here`](switch-in-place.md#switch-request) addresses an existing supervised
+  session instead.
 
 Managed login, selection, launch preparation, and removal take a per-profile
 lock outside the profile directory (including `.profile-default.lock` for
@@ -66,8 +69,10 @@ lock. If duolane is killed, the lock lasts until the child and any descendants
 still holding it exit. On normal completion duolane releases it once the
 operation is complete. Removal and `use` serialize changes to the selector, so
 removing one profile does not undo a choice of another profile made during
-logout. Launch preparation rechecks the selected name after taking its profile
-lock. A changed selection stops the launch instead of opening a different login.
+logout. Preparation for a launch using the saved selection rechecks that name
+after taking its profile lock. A changed selection stops that launch instead of
+opening a different login. Explicit target preparation for a supervised switch
+follows the separate [switch order](switch-in-place.md#switch-order).
 
 With no selection, or with `default`, startup creates no profile or transcript
 links. Removing the duolane config directory removes the profiles and the
@@ -122,7 +127,8 @@ as signed in or unknown.
 - The status and logout children run without the authentication override
   variables, so they describe the stored login, not the shell's override. They
   also run without `DUOLANE_OPENAI_API_KEY`, as the login and launch children
-  do.
+  do. Launch id removal for auth children follows the
+  [intercept environment](intercept.md#environment) rules.
 - Each status run has a 10 second limit and a 64 KiB output limit. The child
   must exit within the deadline with the expected status code for its JSON. A
   failed check shows the profile as unknown. On interruption, duolane stops the
@@ -181,12 +187,13 @@ writes to one transcript.
 
 ## Switch and resume
 
-`duolane accounts switch [name] [--next] [-- <claude arguments>]` changes the
-selection and starts `duolane claude` under it. It is a manual step for a login
-that has run out of usage. It never runs on its own and never changes an open
-session. Its menu shows the stored [plan usage](#plan-usage), but neither the
-menu nor `--next` uses it to pick a profile. It is available on Unix, like the
-other accounts commands.
+Without `--here`, `duolane accounts switch [name] [--next] [-- <claude args>]`
+changes the selection and starts `duolane claude` under it. This manual path
+never changes an open session or runs on its own. The
+[`--here` path](switch-in-place.md) defines supervised switching separately. The
+menu shows stored [plan usage](#plan-usage), but neither the menu nor `--next`
+uses it to pick a profile. The command is available on Unix, like the other
+accounts commands.
 
 1. Refuse when `CLAUDE_CONFIG_DIR` is set, because the launch would ignore the
    selection. When `CLAUDECODE` is set, ask for confirmation on a terminal and
@@ -245,13 +252,13 @@ credential to do so.
 - The Claude route reads those headers from each upstream response and forwards
   the response unchanged. It ignores a value that is missing, repeated, not a
   finite number, negative, or above 100.
-- A named launch tells the proxy its profile in the proxy user name:
-  `duolane claude` sets `HTTPS_PROXY` to
-  `http://duolane.<name>:<password>@127.0.0.1:<port>`. `Proxy-Authorization`
-  ends at the proxy listener, so the name never reaches Anthropic and no request
-  changes. Every request on that `CONNECT` belongs to that profile.
-- A connection with the plain user `duolane`, and every request on the plain
-  HTTP listener, counts as `default`. A session started with an explicit
+- A launch tells the proxy its profile through the proxy user name. The
+  [intercept listener](intercept.md#listener) owns the accepted forms, including
+  an optional launch suffix. `Proxy-Authorization` ends there, so neither tag
+  reaches Anthropic. Every request on that `CONNECT` belongs to the tagged
+  profile; the launch suffix does not change usage attribution.
+- A connection without a named profile tag, and every request on the plain HTTP
+  listener, counts as `default`. A session started with an explicit
   `CLAUDE_CONFIG_DIR` therefore also counts as `default`.
 - The proxy keeps the newest values for at most 64 profiles and saves them to
   `claude-usage.json` in the state directory, an owner-only file of at most 64

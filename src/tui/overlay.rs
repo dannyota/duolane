@@ -109,6 +109,7 @@ pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, at
         ("b", "toggle setup"),
         ("1 / 2", "Overview / Usage"),
         ("n", "switch profile for the next launch"),
+        ("s", "switch the selected session in place"),
         ("r", "reload local accounts"),
         ("%", "show % used or % left"),
         ("a l d s", "add / sign in / remove / switch"),

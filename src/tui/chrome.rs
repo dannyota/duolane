@@ -113,10 +113,21 @@ pub(super) fn render_chrome_footer(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     app: &MonitorApp,
+    state: &MonitorSnapshot,
     targets: &mut MouseTargets,
 ) {
     frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
+    if !app.usage_open
+        && let Some(banner) = app.accounts.overview_banner()
+    {
+        frame.render_widget(
+            Paragraph::new(banner).style(Style::default().fg(YELLOW).bg(BG)),
+            area,
+        );
+        return;
+    }
     let usage = app.usage_open;
+    let switch_hint = app.can_switch_session(state) && !app.accounts.overridden();
     let hints = [
         Some((
             "q",
@@ -139,6 +150,7 @@ pub(super) fn render_chrome_footer(
         app.accounts
             .local
             .then_some(("n", " switch profile  ", KeyCode::Char('n'))),
+        switch_hint.then_some(("s", " switch session  ", KeyCode::Char('s'))),
         Some(("1", " overview  ", KeyCode::Char('1'))),
         Some(("2", " usage  ", KeyCode::Char('2'))),
     ];
@@ -146,15 +158,16 @@ pub(super) fn render_chrome_footer(
     for (label, description, key) in hints.into_iter().flatten() {
         let width = (label.len() as u16).min(area.right().saturating_sub(x));
         let rect = Rect::new(x, area.y, width, area.height);
+        let clickable = !matches!(key, KeyCode::Enter | KeyCode::Char('s'));
         frame.render_widget(
-            Paragraph::new(label).style(if key == KeyCode::Enter {
-                Style::default().fg(DIM)
-            } else {
+            Paragraph::new(label).style(if clickable {
                 Style::default().fg(TEAL).bg(SELECTED_BG)
+            } else {
+                Style::default().fg(DIM)
             }),
             rect,
         );
-        if key != KeyCode::Enter {
+        if clickable {
             targets.keys.push((rect, key));
         }
         x = x.saturating_add(width);

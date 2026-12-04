@@ -279,6 +279,69 @@ fn cleanup_new_directory(dir: &File, name: &std::ffi::OsStr, stat: &fs::Stat) ->
     Ok(())
 }
 
+fn check_private_directory(file: &File) -> Result<()> {
+    let stat = fs::fstat(file)?;
+    ensure!(
+        FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+        "unsafe directory type"
+    );
+    ensure!(
+        stat.st_uid == rustix::process::getuid().as_raw(),
+        "directory has wrong owner"
+    );
+    ensure!(
+        stat.st_mode & 0o7777 == 0o700,
+        "unsafe directory permissions (mode {:04o})",
+        stat.st_mode & 0o7777
+    );
+    check_acl(file)?;
+    Ok(())
+}
+
+pub(crate) fn checked_private_child(dir: &File, name: &str, create: bool) -> Result<Option<File>> {
+    check_name(name)?;
+    check_directory(dir, true, false)?;
+    let created = if create {
+        match fs::mkdirat(dir, name, Mode::RWXU) {
+            Ok(()) => Some(fs::statat(dir, name, fs::AtFlags::SYMLINK_NOFOLLOW)?),
+            Err(Errno::EXIST) => None,
+            Err(err) => return Err(err.into()),
+        }
+    } else {
+        None
+    };
+    let child = match fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) if created.is_none() => return Ok(None),
+        Err(err) => {
+            if let Some(stat) = &created {
+                cleanup_new_directory(dir, name.as_ref(), stat)?;
+            }
+            return Err(err.into());
+        }
+    };
+    if created.is_some()
+        && let Err(err) = fs::fchmod(&child, Mode::RWXU)
+    {
+        if let Some(stat) = &created {
+            let _ = cleanup_new_directory(dir, name.as_ref(), stat);
+        }
+        return Err(err.into());
+    }
+    if let Err(err) = check_private_directory(&child) {
+        if let Some(stat) = &created {
+            let _ = cleanup_new_directory(dir, name.as_ref(), stat);
+        }
+        return Err(err);
+    }
+    Ok(Some(child))
+}
+
 pub(super) fn checked_child(dir: &File, name: &str, create: bool) -> Result<Option<File>> {
     check_name(name)?;
     check_directory(dir, true, false)?;
@@ -310,7 +373,7 @@ pub(super) fn checked_child(dir: &File, name: &str, create: bool) -> Result<Opti
     Ok(Some(child))
 }
 
-pub(super) fn private_create(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
+pub(crate) fn private_create(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
     private_create_with(dir, name, |file| {
         file.write_all(contents)?;
         Ok(())
@@ -413,6 +476,19 @@ fn open_private_mode(dir: &File, name: &str, exact: bool) -> Result<Option<File>
 
 fn open_private(dir: &File, name: &str) -> Result<Option<File>> {
     open_private_mode(dir, name, true)
+}
+
+pub(crate) fn open_existing_private_readonly(dir: &File, name: &str) -> Result<Option<File>> {
+    open_private(dir, name)
+}
+
+pub(crate) fn private_remove(dir: &File, name: &str) -> Result<bool> {
+    if open_private(dir, name)?.is_none() {
+        return Ok(false);
+    }
+    fs::unlinkat(dir, name, fs::AtFlags::empty())?;
+    fs::fsync(dir)?;
+    Ok(true)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -529,7 +605,7 @@ pub(super) fn lock_profile(dir: &File, name: &str, shared: bool) -> Result<File>
     lock_mode(dir, &format!(".profile-{name}.lock"), false, shared)
 }
 
-fn lock_mode(dir: &File, name: &str, blocking: bool, shared: bool) -> Result<File> {
+pub(crate) fn open_private_lock(dir: &File, name: &str) -> Result<File> {
     check_name(name)?;
     let flags =
         OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
@@ -548,6 +624,11 @@ fn lock_mode(dir: &File, name: &str, blocking: bool, shared: bool) -> Result<Fil
         Err(err) => return Err(err.into()),
     };
     check_private(&file)?;
+    Ok(file)
+}
+
+fn lock_mode(dir: &File, name: &str, blocking: bool, shared: bool) -> Result<File> {
+    let file = open_private_lock(dir, name)?;
     loop {
         let operation = match (shared, blocking) {
             (true, false) => fs::FlockOperation::NonBlockingLockShared,

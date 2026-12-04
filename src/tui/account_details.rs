@@ -107,6 +107,16 @@ impl Details {
         self.job.is_some()
     }
 
+    #[cfg(unix)]
+    pub(super) fn checked_roster(&self) -> Option<Roster> {
+        self.checked.as_ref().map(|(roster, _, _)| roster.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_checked(&mut self, roster: Roster) {
+        self.checked = Some((roster, Instant::now(), next_sequence()));
+    }
+
     pub(super) fn roster(
         &self,
         names: &[String],
