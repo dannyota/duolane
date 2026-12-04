@@ -10,3 +10,4 @@ and how a decision changes.
 | [0002](0002-claude-and-codex-only.md) | Claude and Codex are the only backends        |
 | [0003](0003-mit-license.md)           | MIT license with inherited copyright retained |
 | [0004](0004-intercept-mode.md)        | Intercept mode keeps Claude Code first-party  |
+| [0005](0005-switch-in-place.md)       | Switch a session to another profile in place  |

@@ -1,11 +1,11 @@
 # Workflow
 
-The primary designs and decides. Implementers change code. Reviewers judge work they did not write.
+The primary decides and briefs. Design authors draft designs and ADRs, implementers change code, and reviewers judge work they did not write, as the [routing table](../AGENTS.md#roles) assigns.
 
 ## Flow
 
 1. Read the relevant design and accepted ADRs. Create one worktree under `.worktrees/` for the task.
-2. A change to architecture, a contract, or a security boundary starts with a design or ADR update that an independent reviewer accepts. Small changes skip this step.
+2. A change to architecture, a contract, or a security boundary starts with a design or ADR update, drafted by the design author and accepted by an independent reviewer. Small changes skip this step.
 3. Brief one implementer per bounded task: objective, authorities to read, owned paths, forbidden actions, numbered decisions, test requirements, gate commands, and the report contract. Include "Do NOT commit". Ask for minimal tests (owner): one test per rule, with a hostile and a legitimate case, and no exhaustive variants. Keep each brief to one to three decisions; a larger task becomes several briefs in sequence, because a direct implementer agent tends to stop early on a long brief.
 4. Failing test first, then the smallest correct change. Hostile input, authorization, races, and bounds belong to the author.
 5. The primary runs the gates, reads the risky parts of the diff, and commits.

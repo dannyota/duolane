@@ -79,6 +79,7 @@ struct Group {
 }
 
 struct Attempt {
+    epoch: u64,
     source: String,
     account: LiveAccount,
     at: Instant,
@@ -93,6 +94,7 @@ enum Event {
         version: u64,
         started_at: Instant,
         cancelled: bool,
+        force: bool,
         result: Result<LiveAccount, LiveFailure>,
     },
     Started {
@@ -356,7 +358,9 @@ impl LiveUsage {
         if self.agy_program.is_none() {
             self.agy_state = None;
         }
-        self.refresh(profiles, identities, now);
+        self.refresh_claude(profiles, identities, now, true);
+        self.start_chat();
+        self.start_agy();
     }
 
     pub(super) fn refresh(
@@ -364,6 +368,18 @@ impl LiveUsage {
         profiles: &[String],
         identities: &BTreeMap<String, String>,
         now: SystemTime,
+    ) {
+        self.refresh_claude(profiles, identities, now, false);
+        self.start_chat();
+        self.start_agy();
+    }
+
+    fn refresh_claude(
+        &mut self,
+        profiles: &[String],
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+        force: bool,
     ) {
         self.poll(now);
         if !self.open {
@@ -380,18 +396,19 @@ impl LiveUsage {
                 .profiles
                 .entry(name.clone())
                 .or_insert_with(Profile::new);
-            if matches!(profile.state, Some(ResultState::Refreshing))
-                || profile
-                    .signed_out_at
-                    .is_some_and(|at| at.elapsed() < COOLDOWN)
-            {
+            if matches!(profile.state, Some(ResultState::Refreshing)) {
                 continue;
             }
-            if profile.account.as_ref().is_some_and(|account| {
-                self.attempts
-                    .iter()
-                    .any(|attempt| attempt.account == *account && attempt.at.elapsed() < COOLDOWN)
-            }) {
+            if !force
+                && (profile
+                    .signed_out_at
+                    .is_some_and(|at| at.elapsed() < COOLDOWN)
+                    || profile.account.as_ref().is_some_and(|account| {
+                        self.attempts.iter().any(|attempt| {
+                            attempt.account == *account && attempt.at.elapsed() < COOLDOWN
+                        })
+                    }))
+            {
                 continue;
             }
             profile.source = None;
@@ -419,13 +436,12 @@ impl LiveUsage {
                         version,
                         started_at,
                         cancelled,
+                        force,
                         result,
                     });
                 }));
             }
         }
-        self.start_chat();
-        self.start_agy();
     }
 
     pub(super) fn is_open(&self) -> bool {
