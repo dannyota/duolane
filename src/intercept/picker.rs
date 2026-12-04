@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde::de::IgnoredAny;
 
-use crate::config::PinVersion;
+use crate::config::PinSet;
 use crate::providers::codex::translate::model_allowlist::{
     ALLOWED_MODELS, FAMILY_ALIASES, is_family_alias, resolve_family_in_with_pin,
     split_tier_suffix_with,
@@ -45,19 +45,15 @@ impl Lineup {
 
 pub(super) fn lineup() -> Option<Lineup> {
     let override_model = crate::config::codex_model();
-    let pin = crate::config::codex_pin_version();
+    let pins = crate::config::codex_pin_version();
     build(
         &model_catalog::catalog_models(),
         override_model.as_deref(),
-        pin.as_ref(),
+        &pins,
     )
 }
 
-fn build(
-    catalog: &[CatalogModel],
-    override_model: Option<&str>,
-    pin: Option<&PinVersion>,
-) -> Option<Lineup> {
+fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) -> Option<Lineup> {
     let is_allowed = |model: &str| {
         ALLOWED_MODELS.contains(&model)
             || catalog
@@ -69,7 +65,7 @@ fn build(
         .is_none_or(|model| {
             let base = split_tier_suffix_with(model, is_allowed).map_or(model, |(base, _)| base);
             if is_family_alias(base) {
-                resolve_family_in_with_pin(base, catalog, pin)
+                resolve_family_in_with_pin(base, catalog, pins)
                     .is_some_and(|resolved| known_context(&resolved.model))
             } else {
                 known_context(base) && is_allowed(base)
@@ -110,7 +106,7 @@ fn build(
             "luna" => "Luna",
             _ => "Astra",
         };
-        let known = resolve_family_in_with_pin(alias, catalog, pin)
+        let known = resolve_family_in_with_pin(alias, catalog, pins)
             .is_some_and(|resolved| known_context(&resolved.model));
         options.insert(i, row(alias, Some(name), override_known && known));
     }
@@ -346,7 +342,8 @@ mod tests {
             model("gpt-b", 2, true, Some(&long)),
         ];
         catalog.extend((0..MAX_ROWS).map(|index| model(&format!("gpt-x{index}"), 10, true, None)));
-        let options = build(&catalog, None, None).unwrap().options;
+        let no_pins = PinSet::default();
+        let options = build(&catalog, None, &no_pins).unwrap().options;
         assert_eq!(options.len(), MAX_ROWS);
         let labels: Vec<(&str, &str)> = options
             .iter()
@@ -371,7 +368,7 @@ mod tests {
                 .all(|row| row.model != "gpt-hidden" && row.model != "gpt-a-fast")
         );
 
-        let fallback = build(&[], None, None).unwrap().options;
+        let fallback = build(&[], None, &no_pins).unwrap().options;
         assert_eq!(fallback.len(), ALLOWED_MODELS.len() + FAMILY_ALIASES.len());
         let newest = ALLOWED_MODELS[ALLOWED_MODELS.len() - 1];
         assert_eq!(fallback[4].model, format!("{newest}[1m]"));
@@ -385,7 +382,7 @@ mod tests {
                 model("gpt-6.99-sol", 2, true, None),
             ],
             None,
-            None,
+            &PinSet::default(),
         )
         .unwrap()
         .options;
@@ -400,9 +397,10 @@ mod tests {
             model("gpt-6.2-sol", 1, true, None),
             model("gpt-6.99-sol", 2, true, None),
         ];
-        let smaller = build(&catalog, Some("gpt-5.4-mini"), None).unwrap();
+        let no_pins = PinSet::default();
+        let smaller = build(&catalog, Some("gpt-5.4-mini"), &no_pins).unwrap();
         assert_eq!(smaller.options[4].model, "gpt-6.2-sol");
-        let large = build(&catalog, Some("gpt-5.4-fast"), None).unwrap();
+        let large = build(&catalog, Some("gpt-5.4-fast"), &no_pins).unwrap();
         assert_eq!(large.options[4].model, "gpt-6.2-sol[1m]");
         assert_eq!(large.options[5].model, "gpt-6.99-sol");
     }
@@ -411,13 +409,15 @@ mod tests {
         let row = model("gpt-6.1-sol", 1, true, None);
         let mut override_entry = model("gpt-6.2-astra", 2, false, None);
         override_entry.supported_in_api = false;
+        let no_pins = PinSet::default();
         for catalog in [vec![row.clone()], vec![row.clone(), override_entry.clone()]] {
-            let lineup = build(&catalog, Some("gpt-6.2-astra"), None).unwrap();
+            let lineup = build(&catalog, Some("gpt-6.2-astra"), &no_pins).unwrap();
             assert_eq!(lineup.options[4].model, "gpt-6.1-sol");
         }
         override_entry.supported_in_api = true;
         for name in ["gpt-6.2-astra", "gpt-6.2-astra-fast"] {
-            let lineup = build(&[row.clone(), override_entry.clone()], Some(name), None).unwrap();
+            let lineup =
+                build(&[row.clone(), override_entry.clone()], Some(name), &no_pins).unwrap();
             assert_eq!(lineup.options[4].model, "gpt-6.1-sol[1m]");
         }
     }
@@ -427,22 +427,42 @@ mod tests {
         let catalog = [
             model("gpt-6.2-sol", 1, true, None),
             model("gpt-6.99-sol", 2, true, None),
+            model("gpt-6.1-terra", 3, true, None),
+            model("gpt-6.99-terra", 4, true, None),
         ];
-        let pin = PinVersion::parse("6.2").unwrap().unwrap();
-        let unpinned = build(&catalog, None, None).unwrap();
+        let no_pins = PinSet::default();
+        let pin = PinSet::parse_env("6.2").unwrap();
+        let unpinned = build(&catalog, None, &no_pins).unwrap();
+        assert_eq!(unpinned.options[0].model, "terra");
         assert_eq!(unpinned.options[1].model, "sol");
-        let pinned = build(&catalog, None, Some(&pin)).unwrap();
+        let pinned = build(&catalog, None, &pin).unwrap();
+        assert_eq!(pinned.options[0].model, "terra");
         assert_eq!(pinned.options[1].model, "sol[1m]");
 
-        let unpinned_override = build(&catalog, Some("sol"), None).unwrap();
+        let per_family = PinSet::parse_env("sol=6.2").unwrap();
+        let per_family_lineup = build(&catalog, None, &per_family).unwrap();
+        assert_eq!(per_family_lineup.options[0].model, "terra");
+        assert_eq!(per_family_lineup.options[1].model, "sol[1m]");
+
+        let wildcard_and_own = PinSet::parse_env("6.1, sol=6.2").unwrap();
+        let wildcard_lineup = build(&catalog, None, &wildcard_and_own).unwrap();
+        assert_eq!(wildcard_lineup.options[0].model, "terra[1m]");
+        assert_eq!(wildcard_lineup.options[1].model, "sol[1m]");
+
+        let unpinned_family = PinSet::parse_env("6.1, terra=").unwrap();
+        let unpinned_lineup = build(&catalog, None, &unpinned_family).unwrap();
+        assert_eq!(unpinned_lineup.options[0].model, "terra");
+        assert_eq!(unpinned_lineup.options[1].model, "sol[1m]");
+
+        let unpinned_override = build(&catalog, Some("sol"), &no_pins).unwrap();
         assert_eq!(unpinned_override.options[1].model, "sol");
         assert_eq!(unpinned_override.options[4].model, "gpt-6.2-sol");
 
-        let pinned_override = build(&catalog, Some("claude-sol-fast"), Some(&pin)).unwrap();
+        let pinned_override = build(&catalog, Some("claude-sol-fast"), &pin).unwrap();
         assert_eq!(pinned_override.options[1].model, "sol[1m]");
         assert_eq!(pinned_override.options[4].model, "gpt-6.2-sol[1m]");
 
-        let exact_override = build(&catalog, Some("gpt-6.2-sol"), Some(&pin)).unwrap();
+        let exact_override = build(&catalog, Some("gpt-6.2-sol"), &pin).unwrap();
         assert_eq!(exact_override.options[4].model, "gpt-6.2-sol[1m]");
     }
 

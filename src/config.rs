@@ -6,7 +6,7 @@ mod codex_full_lane;
 pub use codex_full_lane::codex_full_lane;
 mod codex_pin_version;
 pub use codex_pin_version::{
-    CODEX_PIN_VERSION_ENV, PinVersion, codex_pin_version, codex_pin_version_for_request,
+    CODEX_PIN_VERSION_ENV, PinSet, PinVersion, codex_pin_version, codex_pin_version_for_request,
 };
 mod codex_transport;
 
@@ -101,7 +101,7 @@ struct CodexConfig {
     #[serde(rename = "model")]
     pub model: Option<String>,
     #[serde(rename = "pinVersion")]
-    pub pin_version: Option<serde_json::Value>,
+    pub pin_version: Option<Box<serde_json::value::RawValue>>,
     pub transport: Option<String>,
     #[serde(rename = "requestCompression")]
     pub request_compression: Option<String>,
@@ -319,7 +319,7 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
         &env,
         file.as_ref()
             .and_then(|f| f.codex.as_ref())
-            .and_then(|c| c.pin_version.as_ref()),
+            .and_then(|c| c.pin_version.as_deref()),
     ) {
         out.push(line);
     }
@@ -703,9 +703,9 @@ mod tests {
     use once_cell::sync::Lazy;
     use std::sync::Mutex;
 
-    static ENV_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    pub(super) static ENV_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
-    fn isolated_env(config: &tempfile::TempDir) -> Vec<EnvGuard> {
+    pub(super) fn isolated_env(config: &tempfile::TempDir) -> Vec<EnvGuard> {
         let mut guards = vec![
             EnvGuard::unset("DUOLANE_BIND_ADDRESS"),
             EnvGuard::unset("DUOLANE_CODEX_TRANSPORT"),
@@ -761,13 +761,13 @@ mod tests {
         assert_eq!(load_config_for_env(&env).bind_address, "0.0.0.0");
     }
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         key: &'static str,
         previous: Option<std::ffi::OsString>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        pub(super) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
             let previous = std::env::var_os(key);
             unsafe {
                 std::env::set_var(key, value);
@@ -1409,7 +1409,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(codex_pin_version(), None);
+        assert_eq!(codex_pin_version(), PinSet::default());
         assert!(pin_lines().is_empty());
 
         for (raw, expected) in [
@@ -1423,10 +1423,10 @@ mod tests {
             ("   ", None),
         ] {
             let parsed = PinVersion::parse(raw).unwrap();
-            assert_eq!(parsed.map(|p| p.to_string()).as_deref(), expected, "{raw}");
+            assert_eq!(parsed.map(|p| p.to_string()).as_deref(), expected);
         }
         for invalid in ["1.2.3.4", "6.1a", "v6.1", ".6", "6.", "6..1", "-6"] {
-            assert!(PinVersion::parse(invalid).is_err(), "{invalid}");
+            assert!(PinVersion::parse(invalid).is_err());
         }
 
         for raw in [
@@ -1435,7 +1435,7 @@ mod tests {
             r#"{"codex":{"pinVersion":"   "}}"#,
         ] {
             std::fs::write(&path, raw).unwrap();
-            assert_eq!(codex_pin_version(), None);
+            assert_eq!(codex_pin_version(), PinSet::default());
             assert!(pin_lines().is_empty());
         }
 
@@ -1446,26 +1446,32 @@ mod tests {
         .unwrap();
         assert!(auth_token().as_deref() == Some("toy-token"));
         assert!(check_config_file().is_ok());
-        assert_eq!(codex_pin_version(), None);
+        assert_eq!(codex_pin_version(), PinSet::default());
         assert!(pin_lines().is_empty());
 
         std::fs::write(&path, r#"{"codex":{"pinVersion":" 06.1 "}}"#).unwrap();
         assert_eq!(
-            codex_pin_version().map(|p| p.to_string()).as_deref(),
+            codex_pin_version()
+                .for_family("sol")
+                .map(ToString::to_string)
+                .as_deref(),
             Some("6.1")
         );
         assert_eq!(pin_lines(), vec!["codex.pinVersion: 6.1"]);
 
         for blank in ["", "   "] {
             let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", blank);
-            assert_eq!(codex_pin_version(), None);
+            assert_eq!(codex_pin_version(), PinSet::default());
             assert_eq!(pin_lines(), vec!["codex.pinVersion (env)"]);
         }
 
         {
             let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", " 06.2 ");
             assert_eq!(
-                codex_pin_version().map(|p| p.to_string()).as_deref(),
+                codex_pin_version()
+                    .for_family("sol")
+                    .map(ToString::to_string)
+                    .as_deref(),
                 Some("6.2")
             );
             assert_eq!(pin_lines(), vec!["codex.pinVersion (env)"]);
@@ -1474,17 +1480,20 @@ mod tests {
         {
             let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", "6.1.2.3");
             assert_eq!(
-                codex_pin_version().map(|p| p.to_string()).as_deref(),
+                codex_pin_version()
+                    .for_family("sol")
+                    .map(ToString::to_string)
+                    .as_deref(),
                 Some("6.1")
             );
             assert_eq!(pin_lines(), vec!["codex.pinVersion: 6.1"]);
         }
 
         std::fs::write(&path, r#"{"codex":{"pinVersion":"6.1a"}}"#).unwrap();
-        assert_eq!(codex_pin_version(), None);
+        assert_eq!(codex_pin_version(), PinSet::default());
         assert!(pin_lines().is_empty());
         let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", "letters");
-        assert_eq!(codex_pin_version(), None);
+        assert_eq!(codex_pin_version(), PinSet::default());
         assert!(pin_lines().is_empty());
     }
 }

@@ -27,9 +27,9 @@ impl CodexProvider {
         let override_model = (!body.bypass_provider_model_override)
             .then(config::codex_model)
             .flatten();
-        let pin = config::codex_pin_version_for_request();
+        let pins = config::codex_pin_version_for_request();
         let mut resolved =
-            resolve_model_request_for_request(model, override_model.as_deref(), pin.as_ref());
+            resolve_model_request_for_request(model, override_model.as_deref(), &pins);
         if let Err(e) = resolved.assert_allowed() {
             return json_error(
                 StatusCode::BAD_REQUEST,

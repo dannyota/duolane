@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `codex.pinVersion` also takes an object of per-family pins, such as
+  `{"*": "6.1", "astra": "6"}`, and `DUOLANE_CODEX_PIN_VERSION` the same as
+  `6.1,astra=6`.
+
 ### Changed
 
 - Opening the Usage view asks every Claude profile for its usage again, even one

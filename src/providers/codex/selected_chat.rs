@@ -28,7 +28,7 @@ pub(crate) async fn handle(
         client.refresh_models_if_due_in_background();
     }
     let configured_model = crate::config::codex_model();
-    let pin = crate::config::codex_pin_version_for_request();
+    let pins = crate::config::codex_pin_version_for_request();
     let result = source_selector::select(
         startup.sources(),
         context,
@@ -53,7 +53,7 @@ pub(crate) async fn handle(
                 requested,
                 catalog.as_deref(),
                 configured_model.as_deref(),
-                pin.as_ref(),
+                &pins,
             )
             .map(ResolvedModel::from_api)
         },
