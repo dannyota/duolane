@@ -24,7 +24,11 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
             &task,
             "s",
             "hello",
-            Duration::from_secs(5),
+            if review {
+                None
+            } else {
+                Some(Duration::from_secs(5))
+            },
             review,
             false,
         )
@@ -267,4 +271,52 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
     .unwrap();
     assert_eq!(result.unwrap().stop_reason.as_deref(), Some("no,no,yes"));
     client.stop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unlimited_turn_waits_until_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agy");
+    std::fs::write(&program, r##"#!/usr/bin/python3
+import json, sys
+prompt = json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ready'}}}}), flush=True)
+for line in sys.stdin:
+    if json.loads(line).get('method') == 'session/cancel':
+        print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'cancelled'}}), flush=True)
+        break
+"##).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client =
+        acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), false).unwrap();
+    let task = hub::Task::new("s".into(), false);
+    let mut changes = task.changed.subscribe();
+    let turn = run(&mut client, &task, "s", "hello", None, false, false);
+    tokio::pin!(turn);
+    tokio::select! {
+        result = &mut turn => panic!("turn ended before upstream received prompt: {:?}", result.err()),
+        result = changes.changed() => result.unwrap(),
+    }
+    assert!(
+        task.status("id", None).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "agent_message_chunk")
+    );
+    tokio::time::advance(Duration::from_secs(1801)).await;
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(
+            std::future::Future::poll(turn.as_mut(), cx).is_pending()
+        ))
+        .await
+    );
+    task.cancel();
+    tokio::time::resume();
+    let result = tokio::time::timeout(Duration::from_secs(3), turn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status, "cancelled");
 }

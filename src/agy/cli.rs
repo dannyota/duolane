@@ -33,6 +33,10 @@ pub enum Command {
     Serve {
         #[arg(long, help = "Review each permission request on this terminal")]
         review: bool,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(0..=86400), help = "Default turn timeout in seconds (0 means unlimited)")]
+        turn_timeout_secs: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(0..=86400), help = "Turn timeout ceiling in seconds (0 means unlimited)")]
+        max_turn_timeout_secs: Option<u64>,
     },
     #[command(about = "List workspace sessions")]
     List {
@@ -358,11 +362,20 @@ async fn wait_for_task(workspace: &Workspace, task_id: String) -> Result<()> {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    if let Command::Serve { review } = args.command {
+    if let Command::Serve {
+        review,
+        turn_timeout_secs,
+        max_turn_timeout_secs,
+    } = args.command
+    {
         if args.workspace.is_some() {
             bail!("serve does not take --workspace");
         }
-        return serve(review);
+        let limits =
+            super::limits::Limits::parse(turn_timeout_secs, max_turn_timeout_secs, |name| {
+                std::env::var_os(name)
+            })?;
+        return serve(review, limits);
     }
     if let Command::Wait {
         task_id,
@@ -497,9 +510,10 @@ fn bind_service(
     runtime: &tokio::runtime::Runtime,
     review: bool,
     config: local::BindConfig,
+    limits: super::limits::Limits,
 ) -> Result<Arc<local::Service>> {
     runtime
-        .block_on(local::Service::bind(review, config))
+        .block_on(local::Service::bind(review, config, limits))
         .map(Arc::new)
 }
 
@@ -556,7 +570,7 @@ fn watchdog(
     }
 }
 
-fn serve(review: bool) -> Result<()> {
+fn serve(review: bool, limits: super::limits::Limits) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -597,7 +611,14 @@ fn serve(review: bool) -> Result<()> {
     }
     let (service, (stop, entered, reader_stop, outcome, watchdog_thread, signal_task), interactive) =
         bind_screen(
-            || bind_service(&runtime, review, local::BindConfig::from_environment()),
+            || {
+                bind_service(
+                    &runtime,
+                    review,
+                    local::BindConfig::from_environment(),
+                    limits,
+                )
+            },
             |service| {
                 let stop = Arc::new(AtomicBool::new(false));
                 let signal_stop = stop.clone();
@@ -789,7 +810,11 @@ mod tests {
     fn serve_rejects_workspace() {
         let result = super::run(super::Args {
             workspace: Some("/unused".into()),
-            command: super::Command::Serve { review: false },
+            command: super::Command::Serve {
+                review: false,
+                turn_timeout_secs: None,
+                max_turn_timeout_secs: None,
+            },
         });
         assert_eq!(
             result.unwrap_err().to_string(),
@@ -818,6 +843,7 @@ mod tests {
                         path: dir.path().as_os_str().to_owned(),
                         state_dir: dir.path().join("state"),
                     },
+                    super::super::limits::Limits::default(),
                 )
             },
             |service| {
@@ -881,6 +907,35 @@ mod tests {
             safe_text("first\nsecond\u{1b}[31m\u{202e}"),
             "first\nsecond[31m"
         );
+    }
+
+    #[test]
+    fn serve_parses_timeout_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: super::Args,
+        }
+        let cli = Cli::try_parse_from([
+            "agy",
+            "serve",
+            "--turn-timeout-secs",
+            "0",
+            "--max-turn-timeout-secs",
+            "86400",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.args.command,
+            super::Command::Serve {
+                turn_timeout_secs: Some(0),
+                max_turn_timeout_secs: Some(86400),
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["agy", "serve", "--turn-timeout-secs", "86401"]).is_err());
+        assert!(Cli::try_parse_from(["agy", "serve", "--max-turn-timeout-secs", "bad"]).is_err());
     }
 
     #[test]

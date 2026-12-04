@@ -122,17 +122,28 @@ struct PromptState {
     review_roots: Option<Vec<PathBuf>>,
 }
 
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|end| Instant::now() >= end)
+}
+
 pub(super) async fn run(
     client: &mut acp::Client,
     task: &hub::Task,
     session_id: &str,
     message: &str,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
     review: bool,
     review_turn: bool,
 ) -> Result<Outcome> {
     let cancel = task.cancel_receiver();
-    let deadline = Instant::now() + timeout;
+    let deadline = timeout
+        .into()
+        .map(|timeout| {
+            Instant::now()
+                .checked_add(timeout)
+                .ok_or_else(|| anyhow!("turn timeout is too large"))
+        })
+        .transpose()?;
     let initial = if review_turn {
         format!("{REVIEW_NOTICE}{message}")
     } else {
@@ -149,7 +160,7 @@ pub(super) async fn run(
     loop {
         let outcome = match run_inner(client, task, session_id, prompt, deadline, &mut state).await
         {
-            Err(_) if cancel.borrow().is_some() || Instant::now() >= deadline => {
+            Err(_) if cancel.borrow().is_some() || expired(deadline) => {
                 return Ok(Outcome {
                     status: "cancellation_unconfirmed",
                     stop_reason: None,
@@ -172,7 +183,7 @@ pub(super) async fn run(
                 stop_reason: None,
             });
         }
-        if Instant::now() >= deadline {
+        if expired(deadline) {
             return Ok(Outcome {
                 status: "timed_out",
                 stop_reason: None,
@@ -189,7 +200,7 @@ async fn run_inner(
     task: &hub::Task,
     session_id: &str,
     message: &str,
-    deadline: Instant,
+    deadline: Option<Instant>,
     state: &mut PromptState,
 ) -> Result<Outcome> {
     let mut cancel = task.cancel_receiver();
@@ -199,7 +210,7 @@ async fn run_inner(
             stop_reason: None,
         });
     }
-    if Instant::now() >= deadline {
+    if expired(deadline) {
         return Ok(Outcome {
             status: "timed_out",
             stop_reason: None,
@@ -207,9 +218,10 @@ async fn run_inner(
     }
     let prompt_id = client.next_id();
     let frame = json!({"jsonrpc":"2.0","id":prompt_id,"method":"session/prompt","params":{"sessionId":session_id,"prompt":[{"type":"text","text":message}]}});
-    tokio::time::timeout_at(deadline, client.send(&frame))
-        .await
-        .map_err(|_| anyhow!("prompt write timed out"))??;
+    tokio::select! {
+        result = async { match deadline { Some(end) => tokio::time::timeout_at(end, client.send(&frame)).await.map_err(|_| anyhow!("prompt write timed out"))?, None => client.send(&frame).await } } => result?,
+        _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancellation_unconfirmed", stop_reason: None }),
+    }
     let mut grace = None;
     let mut retry = Instant::now();
     let mut timed_out = false;
@@ -220,9 +232,9 @@ async fn run_inner(
     loop {
         let now = Instant::now();
         let requested = *cancel.borrow();
-        if grace.is_none() && (requested.is_some() || now >= deadline) {
-            let started = requested.map_or(deadline, |at| at.min(deadline));
-            timed_out = requested.is_none_or(|at| at > deadline);
+        if grace.is_none() && (requested.is_some() || deadline.is_some_and(|end| now >= end)) {
+            let started = requested.map_or_else(|| deadline.expect("turn deadline"), |at| deadline.map_or(at, |end| at.min(end)));
+            timed_out = deadline.is_some_and(|end| requested.is_none_or(|at| at > end));
             grace = Some(started + Duration::from_secs(5));
             retry = now;
             if let Some(p) = pending.take() {
@@ -263,9 +275,14 @@ async fn run_inner(
             resolve(client, task, p, Some(false), None, None, Reason::Expired).await?;
         }
         let wake = if let Some(end) = grace {
-            end.min(retry)
+            Some(end.min(retry))
         } else {
-            deadline.min(pending.as_ref().map_or(deadline, |p| p.deadline))
+            match (deadline, pending.as_ref()) {
+                (Some(end), Some(p)) => Some(end.min(p.deadline)),
+                (Some(end), None) => Some(end),
+                (None, Some(p)) => Some(p.deadline),
+                (None, None) => None,
+            }
         };
         tokio::select! {
             biased;
@@ -278,9 +295,9 @@ async fn run_inner(
                         received_permission = Some(received);
                     }
                     let requested = *cancel.borrow();
-                    if grace.is_none() && (requested.is_some() || Instant::now() >= deadline) {
-                        let started = requested.map_or(deadline, |at| at.min(deadline));
-                        timed_out = requested.is_none_or(|at| at > deadline);
+                    if grace.is_none() && (requested.is_some() || expired(deadline)) {
+                        let started = requested.map_or_else(|| deadline.expect("turn deadline"), |at| deadline.map_or(at, |end| at.min(end)));
+                        timed_out = deadline.is_some_and(|end| requested.is_none_or(|at| at > end));
                         grace = Some(started + Duration::from_secs(5));
                         retry = Instant::now();
                         if let Some(p) = pending.take() { resolve(client, task, p, None, grace, Some(received), if timed_out { Reason::Expired } else { Reason::Cancelled }).await?; }
@@ -295,8 +312,8 @@ async fn run_inner(
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
-                            if grace.is_some() || cancel.borrow().is_some() || Instant::now() >= deadline {
-                                received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (cancel.borrow().is_none() && Instant::now() >= deadline) { Reason::Expired } else { Reason::Cancelled }, received);
+                            if grace.is_some() || cancel.borrow().is_some() || expired(deadline) {
+                                received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (cancel.borrow().is_none() && expired(deadline)) { Reason::Expired } else { Reason::Cancelled }, received);
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
@@ -308,14 +325,14 @@ async fn run_inner(
                                     review_roots::ReadDecision::Reject
                                 };
                                 let requested = *cancel.borrow();
-                                if matches!(decision, review_roots::ReadDecision::Interrupted) || grace.is_some() || requested.is_some() || Instant::now() >= deadline {
+                                if matches!(decision, review_roots::ReadDecision::Interrupted) || grace.is_some() || requested.is_some() || expired(deadline) {
                                     if grace.is_none() {
-                                        let started = requested.map_or(deadline, |at| at.min(deadline));
-                                        timed_out = requested.is_none_or(|at| at > deadline);
+                                        let started = requested.map_or_else(|| deadline.expect("turn deadline"), |at| deadline.map_or(at, |end| at.min(end)));
+                                        timed_out = deadline.is_some_and(|end| requested.is_none_or(|at| at > end));
                                         grace = Some(started + Duration::from_secs(5));
                                         retry = Instant::now();
                                     }
-                                    received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (requested.is_none() && Instant::now() >= deadline) { Reason::Expired } else { Reason::Cancelled }, received);
+                                    received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (requested.is_none() && expired(deadline)) { Reason::Expired } else { Reason::Cancelled }, received);
                                     send(client, &cancelled(id), grace).await?;
                                     continue;
                                 }
@@ -438,11 +455,11 @@ async fn run_inner(
             decision = async { match pending.as_mut() { Some(p) => (&mut p.receiver).await.ok(), None => std::future::pending().await } }, if pending.is_some() => {
                 if let Some(p) = pending.take() {
                     let requested = *cancel.borrow();
-                    let (answer, reason) = if requested.is_some_and(|at| at <= deadline) { (None, Reason::Cancelled) } else if Instant::now() >= deadline { (None, Reason::Expired) } else if requested.is_some() { (None, Reason::Cancelled) } else if Instant::now() >= p.deadline { (Some(false), Reason::Expired) } else if !tools.classifiable(&json!({"toolCall":p.action})) { (Some(false), Reason::ActionChanged) } else if let Some(decision) = decision { (Some(decision), Reason::User) } else { (None, Reason::Cancelled) };
+                    let (answer, reason) = if requested.is_some_and(|at| deadline.is_none_or(|end| at <= end)) { (None, Reason::Cancelled) } else if expired(deadline) { (None, Reason::Expired) } else if requested.is_some() { (None, Reason::Cancelled) } else if Instant::now() >= p.deadline { (Some(false), Reason::Expired) } else if !tools.classifiable(&json!({"toolCall":p.action})) { (Some(false), Reason::ActionChanged) } else if let Some(decision) = decision { (Some(decision), Reason::User) } else { (None, Reason::Cancelled) };
                     resolve(client, task, p, answer, grace, None, reason).await?;
                 }
             }
-            _ = tokio::time::sleep_until(wake) => {}
+            _ = async { match wake { Some(end) => tokio::time::sleep_until(end).await, None => std::future::pending().await } } => {}
         }
     }
     Err(anyhow!("cancellation channel closed"))

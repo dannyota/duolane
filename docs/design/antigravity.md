@@ -326,13 +326,21 @@ Antigravity.
 
 Bounds for this interface are 50 simultaneous `agy` processes, 64 projects, 32
 retained tasks for each project, 64 KiB per prompt, 1 MiB per ACP/MCP frame, 256
-KiB of events per task, ten minutes per default turn with a 30-minute ceiling,
-30 seconds for lifecycle calls, 60 seconds for an approval, and five seconds of
-cancellation grace. Report a truncated event window and its next cursor when old
-events are dropped. DuoLane never reads Antigravity credentials. It inherits
-only launch variables needed for local execution and cached login. Use
-`agy acp --login` to sign in. Model availability, quota, and credit settings
-come from the Antigravity plan.
+KiB of events per task, the turn limits below, 30 seconds for lifecycle calls,
+60 seconds for an approval, and five seconds of cancellation grace. Report a
+truncated event window and its next cursor when old events are dropped. DuoLane
+never reads Antigravity credentials. It inherits only launch variables needed
+for local execution and cached login. Use `agy acp --login` to sign in. Model
+availability, quota, and credit settings come from the Antigravity plan.
+
+`duolane agy serve --turn-timeout-secs N` (or `DUOLANE_AGY_TURN_TIMEOUT_SECS`,
+default 600) limits a turn sent without `timeout_secs`;
+`--max-turn-timeout-secs N` (or `DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS`,
+default 1800) caps the `timeout_secs` a client may send. Each takes 0 to 86400,
+0 means no limit, and a default above a non-zero cap stops the bridge at start.
+A client `timeout_secs` of 0 asks for no limit and needs a cap of 0; a value
+above the cap is refused with a message naming the cap. A turn without a limit
+holds its `agy` slot until it finishes, `agy_cancel`, or the bridge stops.
 
 ## Antigravity 1.5.22 observations
 

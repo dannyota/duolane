@@ -70,7 +70,7 @@ fn session_schema() -> Value {
     json!({"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false})
 }
 fn send_schema() -> Value {
-    json!({"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"effort":{"type":"string","description":"Reasoning effort for this turn. Offered levels depend on the model chosen for the turn; use a level from effort_options returned by agy_create_session or agy_get_session, for example high, or xhigh where offered. Omit it to keep the session's current level."},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["session_id","message"],"additionalProperties":false})
+    json!({"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"effort":{"type":"string","description":"Reasoning effort for this turn. Offered levels depend on the model chosen for the turn; use a level from effort_options returned by agy_create_session or agy_get_session, for example high, or xhigh where offered. Omit it to keep the session's current level."},"timeout_secs":{"type":"integer","minimum":0,"description":"Omit for the bridge default; 0 means no limit and requires an unlimited ceiling. Other values must not exceed the bridge ceiling."}},"required":["session_id","message"],"additionalProperties":false})
 }
 fn status_schema() -> Value {
     json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60}},"required":["task_id"],"additionalProperties":false})
@@ -329,6 +329,20 @@ mod tests {
             }
             let request = tool_request(tool.name, Value::Object(args)).unwrap();
             assert_eq!(serde_json::to_value(request).unwrap()["op"], tool.op);
+        }
+    }
+
+    #[test]
+    fn turn_timeout_schema_describes_configurable_limit() {
+        for tool in TOOLS
+            .iter()
+            .filter(|t| t.op == "send" || t.op == "send_review")
+        {
+            let schema = (tool.schema)();
+            let timeout = &schema["properties"]["timeout_secs"];
+            assert_eq!(timeout["minimum"], 0);
+            assert!(timeout.get("maximum").is_none());
+            assert!(timeout["description"].as_str().unwrap().contains("ceiling"));
         }
     }
 

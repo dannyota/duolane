@@ -244,7 +244,10 @@ fn check_peer(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 
-fn safe_error(error: &str) -> &'static str {
+fn safe_error(error: &str) -> &str {
+    if super::limits::is_ceiling_error(error) {
+        return error;
+    }
     let message = error.to_ascii_lowercase();
     if error == super::session::DELETED_SESSION {
         super::session::DELETED_SESSION
@@ -378,9 +381,13 @@ async fn stop_requests(requests: &mut JoinSet<()>, bridge: &Bridge) {
 }
 
 impl Service {
-    pub(super) async fn bind(review: bool, config: BindConfig) -> Result<Self> {
+    pub(super) async fn bind(
+        review: bool,
+        config: BindConfig,
+        limits: super::limits::Limits,
+    ) -> Result<Self> {
         let (program, guard) = tokio::task::spawn_blocking(move || prepare(config)).await??;
-        let bridge = Bridge::new(program, review, false);
+        let bridge = Bridge::with_limits(program, review, false, limits);
         let listener =
             UnixListener::bind(&guard.path).map_err(|_| anyhow!("cannot bind agy socket"))?;
         rustix::fs::chmodat(
@@ -526,6 +533,7 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("invalid request") => {
             "the running bridge does not understand this request; restart duolane agy serve".into()
         }
+        Some(message) if super::limits::is_ceiling_error(message) => message.into(),
         Some(message) => message
             .strip_prefix("unsupported request; bridge ")
             .filter(|version| is_valid_version(version))

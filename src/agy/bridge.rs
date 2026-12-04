@@ -41,6 +41,7 @@ struct State {
 struct Inner {
     program: PathBuf,
     review: bool,
+    limits: super::limits::Limits,
     interactive: Arc<std::sync::atomic::AtomicBool>,
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
@@ -82,13 +83,28 @@ impl Bridge {
     pub(super) fn set_interactive(&self, value: bool) {
         self.inner.interactive.store(value, Ordering::Release);
     }
+    #[cfg(test)]
     pub(super) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
+        Self::with_limits(
+            program,
+            review,
+            interactive,
+            super::limits::Limits::default(),
+        )
+    }
+    pub(super) fn with_limits(
+        program: PathBuf,
+        review: bool,
+        interactive: bool,
+        limits: super::limits::Limits,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 program,
                 started: std::time::Instant::now(),
                 started_wall: std::time::SystemTime::now(),
                 review,
+                limits,
                 interactive: Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
@@ -216,8 +232,12 @@ impl Bridge {
                 records,
                 self.inner.interactive.clone(),
                 self.inner.review,
-                (self.inner.processes.clone(), self.inner.children.clone()),
-                self.inner.permissions.clone(),
+                (
+                    self.inner.processes.clone(),
+                    self.inner.children.clone(),
+                    self.inner.permissions.clone(),
+                ),
+                self.inner.limits,
             )?;
             state.projects.insert(
                 path.to_path_buf(),

@@ -3,6 +3,7 @@ mod bridge;
 mod children;
 mod cli;
 mod hub;
+mod limits;
 pub(crate) mod live_usage;
 mod local;
 mod mcp;
