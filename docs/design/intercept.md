@@ -10,10 +10,10 @@ A [spike](#spike-results) confirmed the behavior this design depends on. The
 
 1. `duolane claude [args]` checks that the proxy listener presents duolane's own
    leaf certificate, then starts `claude` with the [environment](#environment)
-   below and [supervises](switch-in-place.md#supervised-launch) it. The wrapper
-   does not write proxy settings. When a named account is selected, the
-   [account launcher](claude-accounts.md) can link one transcript folder after
-   confirmation.
+   below and, on Unix, [supervises](switch-in-place.md#supervised-launch) the
+   child. The wrapper does not write proxy settings. When a named account is
+   selected, the [account launcher](claude-accounts.md) can link one transcript
+   folder after confirmation.
 2. Claude Code sends `CONNECT host:port` to duolane's proxy listener for each
    host, with the proxy password.
 3. For `api.anthropic.com:443`, duolane answers the TLS handshake with its own
@@ -29,11 +29,24 @@ A [spike](#spike-results) confirmed the behavior this design depends on. The
 - The listener binds to `127.0.0.1` on `interceptPort` or
   `DUOLANE_INTERCEPT_PORT`, by default 18766. The bind address setting does not
   apply to it.
-- It accepts only `CONNECT`. Any other method gets 405, and a `CONNECT` without
-  the proxy password gets 407. The proxy user is `duolane`, or `duolane.`
-  followed by a valid profile name when a named
-  [account](claude-accounts.md#plan-usage) launched the session. Any other user
-  gets 407.
+- It accepts only `CONNECT`. Any other method gets 405. A `CONNECT` needs
+  exactly one `Proxy-Authorization` header using Basic authentication, with the
+  proxy password compared as in the security rules. Missing, repeated,
+  malformed, or wrong credentials get 407.
+- Accepted user names are `duolane`, `duolane.<profile>`, `duolane+<launch-id>`,
+  and `duolane.<profile>+<launch-id>`. The base name is case-sensitive.
+  `<profile>` is `default` or a syntactically valid
+  [profile name](claude-accounts.md#commands); the listener does not require it
+  to be registered. `<launch-id>` is exactly 32 lowercase hexadecimal
+  characters, as
+  [switch in place](switch-in-place.md#launch-identity-and-session) defines. Any
+  other user, including an empty, repeated, or malformed `+` suffix, gets 407.
+  The password is required for every form.
+- The profile and optional launch id are connection metadata, never upstream
+  headers. A syntactically valid launch id needs no directory to authenticate;
+  the [session recorder](switch-in-place.md#control-channel) ignores unknown
+  launches. User names without a launch suffix remain accepted for setup and
+  existing clients. They carry no launch identity.
 - At shutdown it stops accepting, gives open connections 5 seconds, then closes
   them, because tunnels and long polls would otherwise never end.
 - `duolane serve` raises its soft open-file limit to the hard limit, up to
@@ -52,15 +65,25 @@ A [spike](#spike-results) confirmed the behavior this design depends on. The
 
 ## Environment
 
-| Variable                              | Value                                        |
-| ------------------------------------- | -------------------------------------------- |
-| `HTTPS_PROXY` and `https_proxy`       | `http://duolane:<password>@127.0.0.1:<port>` |
-| `NODE_EXTRA_CA_CERTS`                 | Path of `ca.pem`                             |
-| `NO_PROXY` and `no_proxy`             | Loopback names and addresses                 |
-| `CLAUDE_CODE_GZIP_REQUEST_BODIES`     | `0`                                          |
-| `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS` | Above the Codex response header wait         |
-| `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`  | The stream idle limit of the security design |
+| Variable                              | Value                                             |
+| ------------------------------------- | ------------------------------------------------- |
+| `HTTPS_PROXY` and `https_proxy`       | `http://<proxy-user>:<password>@127.0.0.1:<port>` |
+| `NODE_EXTRA_CA_CERTS`                 | Path of `ca.pem`                                  |
+| `NO_PROXY` and `no_proxy`             | Loopback names and addresses                      |
+| `CLAUDE_CODE_GZIP_REQUEST_BODIES`     | `0`                                               |
+| `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS` | Above the Codex response header wait              |
+| `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`  | The stream idle limit of the security design      |
+| `DUOLANE_LAUNCH`                      | Launch id for a switchable child only             |
 
+- `<proxy-user>` follows the [listener](#listener) forms for the resolved
+  profile and optional launch. A
+  [non-switchable launch](switch-in-place.md#supervised-launch) uses no launch
+  suffix and removes any inherited `DUOLANE_LAUNCH`. The wrapper sets a fresh
+  value only after registering a switchable launch. duolane also removes it from
+  every `claude auth` child, including login, logout, and status, so a nested
+  auth command cannot address its parent's session. Proxy settings written by
+  `duolane intercept setup` use the plain `duolane` user and never include
+  `DUOLANE_LAUNCH`.
 - `ANTHROPIC_BASE_URL` is removed from the environment.
 - The wrapper refuses to start when a proxy variable already names another
   proxy, or when `NO_PROXY` would bypass `api.anthropic.com`.
@@ -122,6 +145,8 @@ It is opt-in, because every Claude Code surface then depends on duolane running.
 | A request that asks for a protocol upgrade                              | Refused with 501                               |
 | Any other method or path                                                | Relayed to the Anthropic upstream URL, as sent |
 
+- Before either message route, the proxy observes the session header for
+  [switch in place](switch-in-place.md#launch-identity-and-session).
 - The two message paths match exactly, whatever the query string is, because
   Claude Code sends `?beta=true`. A request is refused with 400 when its target
   is not in origin form, or when its path is not a message path but becomes one
