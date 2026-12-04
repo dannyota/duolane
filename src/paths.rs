@@ -135,6 +135,15 @@ pub fn resolve_state_dir_for_env(
     })
 }
 
+pub fn home_dir() -> anyhow::Result<std::path::PathBuf> {
+    let dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("cannot find the home directory; set HOME"))?;
+    Ok(std::path::absolute(dir)?)
+}
+
 pub fn claude_config_dir() -> anyhow::Result<std::path::PathBuf> {
     let dir = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => std::path::PathBuf::from(dir),

@@ -119,13 +119,16 @@ fn prepare_before_stop(
     }
     let cwd = original_cwd.context("working directory unavailable")?;
     let preview_args = classified.resume_arguments(&pre_stop_session);
-    let _install = super::wrapper::prepare_intercept()?;
+    let install = super::wrapper::prepare_intercept()?;
+    super::settings_env::check_non_user_settings(cwd, &preview_args)?;
     let target = PreparedTarget::prepare_before_stop(
         &request.target,
         current,
         request.identity.as_deref(),
         cwd,
         &preview_args,
+        install.port,
+        &install.password,
     )?;
     let message = format!(
         "Switching to {}; Claude Code restarts and resumes this session.",
@@ -265,8 +268,13 @@ pub(super) fn run(
     original_cwd: Option<PathBuf>,
 ) -> Result<()> {
     install_handlers()?;
+    enum PostSpawn {
+        None,
+        Release(String),
+        DropRegistration,
+    }
     let (mut command, mut current) = first;
-    let mut pending_release: Option<String> = None;
+    let mut post_spawn = PostSpawn::None;
     let mut pending_spawn_recovery: Option<(String, String)> = None;
     loop {
         let mut child = match command.spawn().map_err(super::wrapper::launch_error) {
@@ -284,10 +292,16 @@ pub(super) fn run(
         };
         let _ = pending_spawn_recovery.take();
         drop(command);
-        if let (Some(registration), Some(request_id)) =
-            (registration.as_mut(), pending_release.take())
-        {
-            registration.release_reservation(&request_id, shutdown_pending);
+        match std::mem::replace(&mut post_spawn, PostSpawn::None) {
+            PostSpawn::None => {}
+            PostSpawn::DropRegistration => {
+                drop(registration.take());
+            }
+            PostSpawn::Release(request_id) => {
+                if let Some(registration) = registration.as_mut() {
+                    registration.release_reservation(&request_id, shutdown_pending);
+                }
+            }
         }
         let outcome = match supervise(
             &mut child,
@@ -367,12 +381,48 @@ pub(super) fn run(
                     }
                 };
                 let resume_args = classified.resume_arguments(&resume_session);
+                if let Some(cwd) = original_cwd.as_deref()
+                    && let Err(error) =
+                        super::settings_env::check_non_user_settings(cwd, &resume_args)
+                {
+                    drop(prepared.target);
+                    drop(registration);
+                    return Err(error).with_context(|| {
+                        format!(
+                            "could not restart under {target_name}; run `duolane claude --resume {pre_stop_session}`"
+                        )
+                    });
+                }
+                let target_config = match prepared
+                    .target
+                    .prepare_config_after_stop(install.port, &install.password)
+                {
+                    Ok(config) => config,
+                    Err(error) => {
+                        drop(prepared.target);
+                        drop(registration);
+                        return Err(error).with_context(|| {
+                            format!(
+                                "could not prepare {target_name}; run `duolane claude --resume {pre_stop_session}`"
+                            )
+                        });
+                    }
+                };
+                if let Some(note) = &target_config.cleanup_note {
+                    eprintln!("{note}");
+                }
+                let next_launch = if target_config.disables_switching {
+                    None
+                } else {
+                    id.as_deref()
+                };
                 let next_command = super::wrapper::build_child_command(
                     &resume_args,
                     prepared.target.profile(),
                     &install,
-                    id.as_deref(),
+                    next_launch,
                     original_cwd.as_deref(),
+                    &target_config.extra_no_proxy,
                 );
                 if let Some(reg) = registration.as_ref()
                     && let Err(error) = reg.set_profile(&target_name)
@@ -421,7 +471,11 @@ pub(super) fn run(
                 eprintln!("duolane: resuming session {resume_session} under {target_name}");
                 command = next_command;
                 current = target_name.clone();
-                pending_release = Some(prepared.request_id);
+                post_spawn = if target_config.disables_switching {
+                    PostSpawn::DropRegistration
+                } else {
+                    PostSpawn::Release(prepared.request_id)
+                };
                 pending_spawn_recovery = Some((target_name, resume_session));
             }
         }
