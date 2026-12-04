@@ -85,13 +85,13 @@ what the user sees is not done until its screens match this section.
 
 ### 0. Switch and resume in one step (#152)
 
-**Files:** `src/intercept/wrapper.rs`, a new `src/intercept/supervisor.rs`, `src/claude_accounts/switch.rs`, the proxy user name parsing, `plugin/`, `docs/design/claude-accounts.md`, `docs/design/security.md`, `docs/design/claude-code-plugin.md`.
+Landed in #181 under [ADR 0005](../adr/0005-switch-in-place.md) and the [switch in place design](../design/switch-in-place.md).
 
-- [ ] Spike, no merge: with a fake and then a real Claude Code in a disposable profile, find the signal that ends a turn cleanly and check that `--resume <id>` under a second profile keeps the conversation. Record the versions and results in the design.
-- [ ] Design the supervisor, the launch id in the proxy user name, the control socket and its secret, and the switch sequence. Write an ADR if the intercept launch contract changes. Get review before code.
-- [ ] Failing tests with a fake `claude`: no switch keeps today's behaviour; a switch restarts with `--resume <id>` and the target `CLAUDE_CONFIG_DIR`; a bad secret, an unknown or removed profile, and a second concurrent switch are refused; signals, `Ctrl-Z`, and exit status pass through; the terminal is restored. Then implement.
-- [ ] The monitor marks a `limited` session row with `[S Switch]`; a click or `s` opens the existing profile confirmation on the suggested profile, the switcher overlay once #150 lands, and sends the switch. The plugin adds `/duolane:switch [profile]`.
-- [ ] Smoke test in a disposable pseudo-terminal with a fake `claude` and mock upstream.
+- [x] Spike with Claude Code 2.1.336 in a disposable profile; results are in the design.
+- [x] ADR 0005 and the design, reviewed before code.
+- [x] Supervisor, launch id, owner-only control channel, switch order, and tests with a fake `claude` in a pseudo-terminal.
+- [x] `! duolane accounts switch --here` inside the session and `s` on a monitor session row. A plugin command is dropped: it needs a model turn, which a session that ran out cannot take.
+- [ ] Live check: switch a real session to a second logged-in profile and confirm the conversation resumes. Blocked on the owner running it with two accounts.
 
 ### 1. Near-limit status (#145)
 
