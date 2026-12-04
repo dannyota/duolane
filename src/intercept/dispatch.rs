@@ -65,11 +65,11 @@ pub(super) async fn dispatch(
     if !message_path || request.method() != Method::POST {
         return relay.forward(request).await;
     }
+    if let Some(launch) = caller.launch.as_ref() {
+        super::launch::observe_session(launch, request.headers());
+    }
     if let Some(profile) = caller.profile {
         request.extensions_mut().insert(profile);
-    }
-    if let Some(launch) = caller.launch {
-        request.extensions_mut().insert(launch);
     }
     match app.clone().oneshot(request.map(Body::new)).await {
         Ok(response) => response,

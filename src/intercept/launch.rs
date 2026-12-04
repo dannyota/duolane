@@ -1,11 +1,31 @@
 use std::sync::Arc;
 
 #[cfg(unix)]
-pub(super) use unix::Registration;
-pub(crate) use unix::{answer, launch_for_session, record_session, request_here, send};
+mod client;
+#[cfg(unix)]
+mod control;
+#[cfg(unix)]
+mod records;
+
+#[cfg(unix)]
+pub(crate) use client::{
+    WaitOutcome, live_launches_for_session_in, publish_request_in, request_here, wait_for_result_in,
+};
+#[cfg(unix)]
+pub(crate) use control::DeliveryOutcome;
+#[cfg(unix)]
+pub(super) use control::Registration;
+#[cfg(all(test, unix))]
+pub(crate) use control::{test_publish_result_in, test_read_request_in};
+#[cfg(unix)]
+pub(crate) use records::{SwitchRequest, SwitchStatus};
+
+#[cfg(not(unix))]
+pub(crate) use non_unix::request_here;
 
 pub(crate) const VARIABLE: &str = "DUOLANE_LAUNCH";
-const MAX_SESSION: usize = 64;
+const SESSION_HEADER: &str = "x-claude-code-session-id";
+const AGENT_HEADERS: [&str; 2] = ["x-claude-code-agent-id", "x-claude-code-parent-agent-id"];
 
 #[derive(Clone, Debug)]
 pub(crate) struct LaunchId(pub(crate) Arc<str>);
@@ -17,11 +37,35 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub(crate) fn canonical_session(session: &str) -> Option<String> {
+    uuid::Uuid::parse_str(session)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
+#[cfg(test)]
 pub(crate) fn valid_session(session: &str) -> bool {
-    (1..=MAX_SESSION).contains(&session.len())
-        && session
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    canonical_session(session).is_some()
+}
+
+pub(super) fn observed_session(headers: &http::HeaderMap) -> Option<String> {
+    if AGENT_HEADERS.iter().any(|name| headers.contains_key(*name)) {
+        return None;
+    }
+    let mut values = headers.get_all(SESSION_HEADER).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    canonical_session(value.to_str().ok()?)
+}
+
+pub(super) fn observe_session(launch: &LaunchId, headers: &http::HeaderMap) {
+    if let Some(session) = observed_session(headers) {
+        #[cfg(unix)]
+        unix_recorder::record_session(launch, session);
+        #[cfg(not(unix))]
+        let _ = (launch, session);
+    }
 }
 
 pub(super) fn new_id() -> String {
@@ -29,234 +73,443 @@ pub(super) fn new_id() -> String {
 }
 
 #[cfg(not(unix))]
-mod unix {
-    pub(crate) fn record_session(_: &super::LaunchId, _: &str) {}
-
+mod non_unix {
     pub(crate) fn request_here(_: Option<String>, _: bool) -> anyhow::Result<()> {
         anyhow::bail!("switching in place is unavailable on this platform")
-    }
-
-    pub(crate) fn send(_: &str, _: &str) -> anyhow::Result<()> {
-        anyhow::bail!("switching in place is unavailable on this platform")
-    }
-
-    pub(crate) fn answer(_: &str) -> anyhow::Result<Option<Result<String, String>>> {
-        Ok(None)
-    }
-
-    pub(crate) fn launch_for_session(_: &str) -> Option<String> {
-        None
     }
 }
 
 #[cfg(unix)]
-mod unix {
-    use std::collections::HashMap;
-    use std::fs::File;
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+mod unix_recorder {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::{Arc, LazyLock, Mutex};
 
-    use anyhow::{Context, Result, bail, ensure};
-
-    use super::{LaunchId, MAX_SESSION, VARIABLE, valid_id, valid_session};
+    use super::LaunchId;
+    use super::control::open_launch_dir_in;
     use crate::claude_accounts::store;
 
-    const DIR: &str = "launches";
     const SESSION: &str = "session";
-    const REQUEST: &str = "request";
-    const RESULT: &str = "result";
-    const MAX_MESSAGE: u64 = 512;
-    const MAX_TRACKED: usize = 64;
-    const REPLY_WAIT: Duration = Duration::from_secs(10);
-    const POLL: Duration = Duration::from_millis(100);
-    const NEXT: &str = "--next";
+    pub(super) const MAX_TRACKED: usize = 64;
+    const MAX_PENDING: usize = 64;
 
-    static RECORDED: Mutex<Option<HashMap<Arc<str>, String>>> = Mutex::new(None);
-
-    fn root() -> PathBuf {
-        crate::paths::state_dir().join(DIR)
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum WriteOutcome {
+        Written,
+        Missing,
+        Failed,
     }
 
-    fn open(id: &str, create: bool) -> Result<Option<File>> {
-        ensure!(valid_id(id), "invalid launch id");
-        if create {
-            store::checked_dir(&root(), true)?.context("launch directory unavailable")?;
-        }
-        store::checked_dir(&root().join(id), create)
+    #[derive(Default)]
+    struct RecorderState {
+        remembered: HashMap<Arc<str>, (String, u64)>,
+        pending: VecDeque<(Arc<str>, String)>,
+        in_flight: Option<(Arc<str>, String)>,
+        worker_active: bool,
+        next_seq: u64,
     }
 
-    pub(crate) fn record_session(launch: &LaunchId, session: &str) {
-        if !valid_session(session) {
+    pub(super) struct SessionRecorder {
+        state: Mutex<RecorderState>,
+    }
+
+    impl SessionRecorder {
+        pub(super) fn new() -> Self {
+            Self {
+                state: Mutex::new(RecorderState::default()),
+            }
+        }
+
+        pub(super) fn enqueue(&self, id: Arc<str>, session: String) -> bool {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, queued)) = state.pending.iter_mut().find(|(k, _)| *k == id) {
+                *queued = session;
+            } else {
+                let unchanged = match &state.in_flight {
+                    Some((active_id, active_session)) if *active_id == id => {
+                        *active_session == session
+                    }
+                    _ => state
+                        .remembered
+                        .get(&id)
+                        .is_some_and(|(known, _)| *known == session),
+                };
+                if unchanged {
+                    return false;
+                }
+                if state.pending.len() >= MAX_PENDING {
+                    let known = state.remembered.contains_key(&id);
+                    if let Some(pos) = state
+                        .pending
+                        .iter()
+                        .position(|(k, _)| !state.remembered.contains_key(k))
+                    {
+                        state.pending.remove(pos);
+                    } else if !known {
+                        return false;
+                    } else {
+                        state.pending.pop_front();
+                    }
+                }
+                state.pending.push_back((id, session));
+            }
+            if state.worker_active {
+                false
+            } else {
+                state.worker_active = true;
+                true
+            }
+        }
+
+        pub(super) fn drain(&self, mut writer: impl FnMut(&str, &str) -> WriteOutcome) {
+            struct Reset<'a> {
+                state: &'a Mutex<RecorderState>,
+                active: bool,
+            }
+            impl Drop for Reset<'_> {
+                fn drop(&mut self) {
+                    if self.active {
+                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.in_flight = None;
+                        state.worker_active = false;
+                    }
+                }
+            }
+            let mut reset = Reset {
+                state: &self.state,
+                active: true,
+            };
+            loop {
+                let next = {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some((id, session)) = state.pending.pop_front() else {
+                        state.in_flight = None;
+                        state.worker_active = false;
+                        reset.active = false;
+                        return;
+                    };
+                    if state
+                        .remembered
+                        .get(&id)
+                        .is_some_and(|(known, _)| *known == session)
+                    {
+                        continue;
+                    }
+                    state.in_flight = Some((id.clone(), session.clone()));
+                    (id, session)
+                };
+                let outcome = writer(&next.0, &next.1);
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.in_flight = None;
+                match outcome {
+                    WriteOutcome::Written => {
+                        if !state.remembered.contains_key(&next.0)
+                            && state.remembered.len() >= MAX_TRACKED
+                            && let Some(oldest) = state
+                                .remembered
+                                .iter()
+                                .min_by_key(|(_, (_, seq))| *seq)
+                                .map(|(k, _)| k.clone())
+                        {
+                            state.remembered.remove(&oldest);
+                        }
+                        state.next_seq = state.next_seq.wrapping_add(1);
+                        let seq = state.next_seq;
+                        state.remembered.insert(next.0, (next.1, seq));
+                    }
+                    WriteOutcome::Missing => {
+                        state.remembered.remove(&next.0);
+                    }
+                    WriteOutcome::Failed => {}
+                }
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn remembered_len(&self) -> usize {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remembered
+                .len()
+        }
+
+        #[cfg(test)]
+        pub(super) fn remembered(&self, id: &str) -> Option<String> {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remembered
+                .get(id)
+                .map(|(session, _)| session.clone())
+        }
+    }
+
+    static RECORDER: LazyLock<SessionRecorder> = LazyLock::new(SessionRecorder::new);
+
+    pub(super) fn write_session_in(
+        state_dir: &std::path::Path,
+        id: &str,
+        session: &str,
+    ) -> WriteOutcome {
+        match open_launch_dir_in(state_dir, id, false) {
+            Ok(Some(dir)) => match store::private_replace(&dir, SESSION, session.as_bytes()) {
+                Ok(()) => WriteOutcome::Written,
+                Err(_) => WriteOutcome::Failed,
+            },
+            Ok(None) => WriteOutcome::Missing,
+            Err(_) => WriteOutcome::Failed,
+        }
+    }
+
+    fn write_session(id: &str, session: &str) -> WriteOutcome {
+        write_session_in(&crate::paths::state_dir(), id, session)
+    }
+
+    pub(super) fn record_session(launch: &LaunchId, session: String) {
+        if !RECORDER.enqueue(launch.0.clone(), session) {
             return;
         }
-        let changed = RECORDED.lock().is_ok_and(|mut recorded| {
-            let recorded = recorded.get_or_insert_with(HashMap::new);
-            if recorded
-                .get(&launch.0)
-                .is_some_and(|known| known == session)
-            {
-                return false;
-            }
-            if recorded.len() >= MAX_TRACKED && !recorded.contains_key(&launch.0) {
-                recorded.clear();
-            }
-            recorded.insert(launch.0.clone(), session.to_owned());
-            true
-        });
-        if !changed {
-            return;
-        }
-        let id = launch.0.clone();
-        let session = session.to_owned();
-        let write = move || {
-            let saved = open(&id, false).and_then(|dir| match dir {
-                Some(dir) => store::private_replace(&dir, SESSION, session.as_bytes()),
-                None => Ok(()),
-            });
-            if saved.is_err()
-                && let Ok(mut recorded) = RECORDED.lock()
-                && let Some(recorded) = recorded.as_mut()
-            {
-                recorded.remove(&id);
-            }
-        };
+        let drain = || RECORDER.drain(write_session);
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn_blocking(write);
+                runtime.spawn_blocking(drain);
             }
-            Err(_) => write(),
+            Err(_) => drain(),
         }
     }
+}
 
-    fn read_text(dir: &File, name: &str, limit: u64) -> Result<Option<String>> {
-        Ok(store::private_read(dir, name, limit)?
-            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned()))
+#[cfg(test)]
+mod tests {
+    use http::{HeaderMap, HeaderName, HeaderValue};
+
+    use super::{observed_session, valid_session};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.append(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        map
     }
 
-    pub(crate) struct Registration {
-        id: String,
-        dir: File,
+    #[test]
+    fn session_rejects_non_uuid_values() {
+        assert!(!valid_session("abc-1"));
+        assert!(valid_session("550e8400-e29b-41d4-a716-446655440000"));
     }
 
-    impl Registration {
-        pub(crate) fn create(id: &str) -> Result<Self> {
-            let dir = open(id, true)?.context("launch directory unavailable")?;
-            for name in [SESSION, REQUEST, RESULT] {
-                store::key_remove(&dir, name)?;
-            }
-            Ok(Self {
-                id: id.to_owned(),
-                dir,
-            })
-        }
-
-        pub(crate) fn session(&self) -> Option<String> {
-            read_text(&self.dir, SESSION, MAX_SESSION as u64)
-                .ok()
-                .flatten()
-                .filter(|session| valid_session(session))
-        }
-
-        pub(crate) fn take_request(&self) -> Option<String> {
-            let request = read_text(&self.dir, REQUEST, MAX_MESSAGE).ok().flatten();
-            let _ = store::key_remove(&self.dir, REQUEST);
-            request
-        }
-
-        pub(crate) fn answer(&self, result: Result<&str, &str>) {
-            let text = match result {
-                Ok(message) => format!("ok {message}"),
-                Err(error) => format!("error {error}"),
-            };
-            let _ = store::private_replace(&self.dir, RESULT, text.as_bytes());
-        }
-
-        pub(crate) fn forget_session(&self) {
-            let _ = store::key_remove(&self.dir, SESSION);
-        }
-    }
-
-    impl Drop for Registration {
-        fn drop(&mut self) {
-            for name in [SESSION, REQUEST, RESULT] {
-                let _ = store::key_remove(&self.dir, name);
-            }
-            if let Ok(Some(parent)) = store::checked_dir(&root(), false) {
-                let _ =
-                    rustix::fs::unlinkat(&parent, self.id.as_str(), rustix::fs::AtFlags::REMOVEDIR);
-            }
-        }
-    }
-
-    pub(crate) fn request_here(name: Option<String>, next: bool) -> Result<()> {
-        let id = std::env::var(VARIABLE)
-            .ok()
-            .filter(|id| valid_id(id))
-            .context("not inside a session started by duolane claude")?;
-        let target = match (name, next) {
-            (Some(name), false) => {
-                ensure!(
-                    crate::claude_accounts::valid_profile_tag(&name),
-                    "invalid profile name"
-                );
-                name
-            }
-            (None, true) => NEXT.to_owned(),
-            _ => bail!("give a profile name or --next"),
-        };
-        send(&id, &target)?;
-        let deadline = Instant::now() + REPLY_WAIT;
-        while Instant::now() < deadline {
-            match answer(&id)? {
-                Some(Ok(message)) => {
-                    println!("{message}");
-                    return Ok(());
-                }
-                Some(Err(error)) => bail!("{error}"),
-                None => std::thread::sleep(POLL),
-            }
-        }
-        if let Some(dir) = open(&id, false)? {
-            let _ = store::key_remove(&dir, REQUEST);
-        }
-        bail!("duolane claude did not answer the switch")
-    }
-
-    pub(crate) fn send(id: &str, target: &str) -> Result<()> {
-        ensure!(
-            target == NEXT || crate::claude_accounts::valid_profile_tag(target),
-            "invalid profile name"
+    #[test]
+    fn session_observation_requires_single_uuid_and_ignores_agent_headers() {
+        let uuid_upper = "550E8400E29B41D4A716446655440000";
+        let uuid_canon = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(
+            observed_session(&headers(&[("x-claude-code-session-id", uuid_upper)])).as_deref(),
+            Some(uuid_canon)
         );
-        let dir = open(id, false)?.context("this session no longer accepts a switch")?;
-        store::key_remove(&dir, RESULT)?;
-        store::private_replace(&dir, REQUEST, target.as_bytes())
+        assert_eq!(observed_session(&headers(&[])), None);
+        assert_eq!(
+            observed_session(&headers(&[("x-claude-code-session-id", "not-a-uuid")])),
+            None
+        );
+        assert_eq!(
+            observed_session(&headers(&[
+                ("x-claude-code-session-id", uuid_canon),
+                ("x-claude-code-session-id", uuid_canon),
+            ])),
+            None
+        );
+        assert_eq!(
+            observed_session(&headers(&[
+                ("x-claude-code-session-id", uuid_canon),
+                ("x-claude-code-agent-id", "agent-1"),
+            ])),
+            None
+        );
+        assert_eq!(
+            observed_session(&headers(&[
+                ("x-claude-code-session-id", uuid_canon),
+                ("x-claude-code-parent-agent-id", "parent-1"),
+            ])),
+            None
+        );
     }
 
-    pub(crate) fn answer(id: &str) -> Result<Option<Result<String, String>>> {
-        let dir = open(id, false)?.context("the session ended before it answered")?;
-        let Some(result) = read_text(&dir, RESULT, MAX_MESSAGE)? else {
-            return Ok(None);
-        };
-        let _ = store::key_remove(&dir, RESULT);
-        Ok(Some(match result.strip_prefix("ok ") {
-            Some(message) => Ok(message.to_owned()),
-            None => Err(result.strip_prefix("error ").unwrap_or(&result).to_owned()),
-        }))
+    #[cfg(unix)]
+    #[test]
+    fn session_recorder_keeps_observation_order_across_delayed_writes() {
+        use std::sync::{Arc, Mutex, mpsc};
+
+        use super::unix_recorder::{SessionRecorder, WriteOutcome};
+
+        let recorder = Arc::new(SessionRecorder::new());
+        let launch: Arc<str> = Arc::from("0123456789abcdef0123456789abcdef");
+        let first = "550e8400-e29b-41d4-a716-446655440001";
+        let second = "550e8400-e29b-41d4-a716-446655440002";
+        let third = "550e8400-e29b-41d4-a716-446655440001";
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let written = Arc::new(Mutex::new(Vec::new()));
+
+        assert!(recorder.enqueue(launch.clone(), first.into()));
+        let worker_recorder = recorder.clone();
+        let worker_written = written.clone();
+        let handle = std::thread::spawn(move || {
+            let mut blocked_once = false;
+            worker_recorder.drain(|_, session| {
+                if !blocked_once {
+                    blocked_once = true;
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                worker_written.lock().unwrap().push(session.to_owned());
+                WriteOutcome::Written
+            });
+        });
+
+        entered_rx.recv().unwrap();
+        assert!(!recorder.enqueue(launch.clone(), second.into()));
+        assert!(!recorder.enqueue(launch.clone(), third.into()));
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(*written.lock().unwrap(), vec![first.to_owned()]);
+        assert_eq!(recorder.remembered(&launch).as_deref(), Some(first));
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        written.lock().unwrap().clear();
+        assert!(recorder.enqueue(launch.clone(), second.into()));
+        let worker_recorder = recorder.clone();
+        let worker_written = written.clone();
+        let handle = std::thread::spawn(move || {
+            let mut blocked_once = false;
+            worker_recorder.drain(|_, session| {
+                if !blocked_once {
+                    blocked_once = true;
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                worker_written.lock().unwrap().push(session.to_owned());
+                WriteOutcome::Written
+            });
+        });
+        entered_rx.recv().unwrap();
+        assert!(!recorder.enqueue(launch.clone(), third.into()));
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(
+            *written.lock().unwrap(),
+            vec![second.to_owned(), third.to_owned()]
+        );
+        assert_eq!(recorder.remembered(&launch).as_deref(), Some(third));
     }
 
-    pub(crate) fn launch_for_session(session: &str) -> Option<String> {
-        let entries = std::fs::read_dir(root()).ok()?;
-        entries
-            .take(MAX_TRACKED)
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|id| valid_id(id))
-            .find(|id| {
-                open(id, false)
-                    .ok()
-                    .flatten()
-                    .and_then(|dir| read_text(&dir, SESSION, MAX_SESSION as u64).ok().flatten())
-                    .is_some_and(|recorded| recorded == session)
-            })
+    #[cfg(unix)]
+    #[test]
+    fn session_recorder_does_not_cache_or_evict_on_unknown_or_failed_writes() {
+        use std::sync::Arc;
+
+        use super::unix_recorder::{MAX_TRACKED, SessionRecorder, WriteOutcome};
+
+        let recorder = SessionRecorder::new();
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        for i in 0..MAX_TRACKED {
+            let id: Arc<str> = Arc::from(format!("{i:032x}"));
+            assert!(recorder.enqueue(id, uuid.into()));
+            recorder.drain(|_, _| WriteOutcome::Written);
+        }
+        assert_eq!(recorder.remembered_len(), MAX_TRACKED);
+
+        let unknown: Arc<str> = Arc::from("fffffffffffffffffffffffffffffffe");
+        assert!(recorder.enqueue(unknown.clone(), uuid.into()));
+        recorder.drain(|_, _| WriteOutcome::Missing);
+
+        let failed: Arc<str> = Arc::from("ffffffffffffffffffffffffffffffff");
+        assert!(recorder.enqueue(failed.clone(), uuid.into()));
+        recorder.drain(|_, _| WriteOutcome::Failed);
+
+        assert_eq!(recorder.remembered_len(), MAX_TRACKED);
+        assert!(recorder.remembered(&unknown).is_none());
+        assert!(recorder.remembered(&failed).is_none());
+        let first_real: Arc<str> = Arc::from(format!("{:032x}", 0));
+        assert_eq!(recorder.remembered(&first_real).as_deref(), Some(uuid));
+        assert!(!recorder.enqueue(first_real, uuid.into()));
+        assert!(recorder.enqueue(failed, uuid.into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_writer_refuses_unsafe_launch_dir_and_symlink_session_file() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        use super::unix_recorder::{WriteOutcome, write_session_in};
+
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let launches = state.join("launches");
+        let good = "0123456789abcdef0123456789abcdef";
+        let loose = "1123456789abcdef0123456789abcdef";
+        let link_dir = "2123456789abcdef0123456789abcdef";
+        let sym_session = "3123456789abcdef0123456789abcdef";
+        let missing = "4123456789abcdef0123456789abcdef";
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+
+        std::fs::create_dir_all(launches.join(good)).unwrap();
+        std::fs::create_dir_all(launches.join(loose)).unwrap();
+        std::fs::create_dir_all(launches.join(sym_session)).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&launches, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(launches.join(good), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        std::fs::set_permissions(launches.join(loose), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(
+            launches.join(sym_session),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        symlink(launches.join(good), launches.join(link_dir)).unwrap();
+        let target = root.path().join("outside");
+        std::fs::write(&target, "untouched").unwrap();
+        symlink(&target, launches.join(sym_session).join("session")).unwrap();
+
+        let good_res = write_session_in(&state, good, uuid);
+        let loose_res = write_session_in(&state, loose, uuid);
+        let link_res = write_session_in(&state, link_dir, uuid);
+        let sym_res = write_session_in(&state, sym_session, uuid);
+        let missing_res = write_session_in(&state, missing, uuid);
+
+        assert_eq!(good_res, WriteOutcome::Written);
+        assert_eq!(
+            std::fs::read_to_string(launches.join(good).join("session")).unwrap(),
+            uuid
+        );
+        assert_eq!(
+            std::fs::metadata(launches.join(good).join("session"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(loose_res, WriteOutcome::Failed);
+        assert_eq!(
+            std::fs::metadata(launches.join(loose))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(link_res, WriteOutcome::Failed);
+        assert_eq!(sym_res, WriteOutcome::Failed);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert_eq!(missing_res, WriteOutcome::Missing);
+        assert!(!launches.join(missing).exists());
     }
 }

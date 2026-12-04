@@ -87,6 +87,17 @@ impl Controls {
         self.input.is_some() || self.pending.is_some()
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.runner.running().is_some() || self.handoff.is_some()
+    }
+
+    pub(super) fn running_label(&self) -> Option<String> {
+        self.runner
+            .running()
+            .map(str::to_owned)
+            .or_else(|| self.handoff.as_ref().map(Action::label))
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.pending.is_some() && self.visible
     }
@@ -140,7 +151,7 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 }
 
 impl Accounts {
-    fn say(&mut self, tone: Tone, message: String) {
+    pub(super) fn say(&mut self, tone: Tone, message: String) {
         self.display_notice = None;
         self.controls.say(tone, message);
     }
@@ -192,7 +203,7 @@ impl Accounts {
         if !self.local || self.confirming() {
             return;
         }
-        if let Some(label) = self.controls.runner.running() {
+        if let Some(label) = self.busy_label() {
             let busy = format!("Busy: {label}");
             self.say(Tone::Warn, busy);
             return;
@@ -304,6 +315,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn stop_action(&mut self) {
+        self.stop_session_switch();
         self.controls.handoff = None;
         self.controls.runner.stop();
     }

@@ -17,6 +17,8 @@ pub(crate) mod store;
 #[cfg(unix)]
 mod switch;
 #[cfg(unix)]
+mod switch_target;
+#[cfg(unix)]
 mod transcripts;
 
 fn valid_name(name: &str) -> bool {
@@ -38,11 +40,15 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 
 #[cfg(unix)]
 mod unix {
+    #[cfg(test)]
+    use super::transcripts;
     use super::{
-        auth_overrides::{AUTH_OVERRIDE_PAIR, AUTH_OVERRIDES, reject_auth_overrides},
+        auth_overrides::{reject_auth_overrides, strip_child_env},
         default_login::inherit_login_lock,
         identity::identity,
-        limits, picker, roster, store, transcripts, valid_name,
+        limits, picker, roster, store,
+        switch_target::{check_worktree_args, link_launch, recheck_cwd},
+        valid_name,
     };
     use crate::paths;
     use anyhow::{Context, Result, bail, ensure};
@@ -50,7 +56,6 @@ mod unix {
     use std::fs::File;
     use std::io::IsTerminal;
     use std::io::{BufRead, Read, Write};
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -69,6 +74,9 @@ mod unix {
         }
         pub(crate) fn settings(&self) -> Result<Option<Vec<u8>>> {
             store::settings_read(&self.dir)
+        }
+        pub(super) fn set_cwd(&mut self, cwd: PathBuf) {
+            self.cwd = Some(cwd);
         }
         pub(crate) fn recheck(&self) -> Result<()> {
             let current = store::checked_dir(&self.path, false)?.context("profile missing")?;
@@ -184,11 +192,7 @@ mod unix {
     }
     pub(super) fn claude_command(config: Option<&Path>) -> Command {
         let mut command = Command::new("claude");
-        command.env_remove("DUOLANE_OPENAI_API_KEY");
-        command.env_remove("CLAUDE_CONFIG_DIR");
-        for name in AUTH_OVERRIDES.into_iter().chain(AUTH_OVERRIDE_PAIR) {
-            command.env_remove(name);
-        }
+        strip_child_env(&mut command);
         if let Some(config) = config {
             command.env("CLAUDE_CONFIG_DIR", config);
         }
@@ -553,27 +557,6 @@ mod unix {
         store::private_replace(&dir, ".selected", format!("{name}\n").as_bytes())?;
         Ok(id)
     }
-    fn recheck_cwd(expected: &Path) -> Result<()> {
-        ensure!(
-            std::env::current_dir()?.canonicalize()? == expected,
-            "working directory changed during launch"
-        );
-        Ok(())
-    }
-    fn link_launch(
-        profile: &Profile,
-        default: &Path,
-        cwd: &Path,
-        confirm: impl FnOnce(&Path) -> Result<bool>,
-    ) -> Result<()> {
-        transcripts::link_project(&profile.dir, default, cwd, |source| {
-            let approved = confirm(source)?;
-            recheck_cwd(cwd)?;
-            Ok(approved)
-        })?;
-        recheck_cwd(cwd)
-    }
-
     pub(crate) fn prepare_launch(
         args: &[OsString],
         expected: Option<(&str, Option<&str>)>,
@@ -590,15 +573,7 @@ mod unix {
             !std::env::var_os("CLAUDE_CODE_PROJECT_DIR_NAME").is_some_and(|v| !v.is_empty()),
             "CLAUDE_CODE_PROJECT_DIR_NAME is unsupported"
         );
-        for arg in args.iter().take_while(|arg| *arg != "--") {
-            let bytes = arg.as_os_str().as_bytes();
-            ensure!(
-                bytes != b"--worktree"
-                    && !bytes.starts_with(b"--worktree=")
-                    && !bytes.starts_with(b"-w"),
-                "worktree arguments are unsupported"
-            );
-        }
+        check_worktree_args(args)?;
         let cwd = std::env::current_dir()?.canonicalize()?;
         let default = paths::claude_config_dir()?;
         let default = store::canonical_missing(&default)?;
@@ -686,7 +661,9 @@ mod unix {
 }
 
 #[cfg(unix)]
-pub use switch::{in_place_target, switch, switch_here};
+pub use switch::{check_in_place_target, next_in_place_target, switch, switch_here};
+#[cfg(unix)]
+pub(crate) use switch_target::PreparedTarget;
 #[cfg(unix)]
 use unix::claude_command;
 #[cfg(unix)]

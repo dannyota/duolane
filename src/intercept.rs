@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod certs;
+mod classify;
 mod dispatch;
 mod files;
 mod launch;
@@ -15,13 +16,19 @@ mod renewal;
 mod settings;
 #[cfg(unix)]
 mod supervisor;
+#[cfg(unix)]
+mod terminal;
 mod tunnel;
 mod wrapper;
 
+#[cfg(unix)]
 pub(crate) use launch::{
-    LaunchId, answer as switch_answer, launch_for_session, record_session,
-    request_here as request_switch, send as send_switch,
+    SwitchStatus, WaitOutcome, canonical_session, live_launches_for_session_in, publish_request_in,
+    wait_for_result_in,
 };
+pub(crate) use launch::{VARIABLE as LAUNCH_VARIABLE, request_here as request_switch};
+#[cfg(all(test, unix))]
+pub(crate) use launch::{test_publish_result_in, test_read_request_in};
 pub use listener::InterceptListener;
 pub use renewal::renew;
 pub use settings::{cleanup, setup};

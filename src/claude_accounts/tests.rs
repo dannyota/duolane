@@ -24,7 +24,11 @@ fn claude_default_config_probe() {
 fn claude_default_config_ignores_inherited_override() {
     let root = tempfile::tempdir().unwrap();
     let fake = root.path().join("claude");
-    std::fs::write(&fake, "#!/bin/sh\n[ -z \"${CLAUDE_CONFIG_DIR+x}\" ]\n").unwrap();
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n[ -z \"${CLAUDE_CONFIG_DIR+x}\" ] && [ -z \"${DUOLANE_LAUNCH+x}\" ]\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(
         Command::new(std::env::current_exe().unwrap())
@@ -33,6 +37,7 @@ fn claude_default_config_ignores_inherited_override() {
             .env("PATH", root.path())
             .env("TEST_FAKE_CLAUDE_DIR", root.path())
             .env("CLAUDE_CONFIG_DIR", root.path().join("other"))
+            .env("DUOLANE_LAUNCH", "0123456789abcdef0123456789abcdef")
             .args([
                 "--exact",
                 "--ignored",

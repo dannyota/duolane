@@ -47,8 +47,7 @@ pub(super) struct Accounts {
     overridden: bool,
     pending: Option<(String, String)>,
     picker: Option<picker::Picker>,
-    in_place: Option<session_switch::InPlace>,
-    awaiting: Option<session_switch::Awaiting>,
+    session_switch: session_switch::SessionSwitch,
     confirmation_visible: bool,
     status: String,
     keep_status: bool,
@@ -99,8 +98,7 @@ impl Accounts {
             overridden: false,
             pending: None,
             picker: None,
-            in_place: None,
-            awaiting: None,
+            session_switch: Default::default(),
             confirmation_visible: false,
             status: String::new(),
             keep_status: false,
@@ -205,7 +203,7 @@ impl Accounts {
         }
     }
 
-    pub(super) fn refresh_if_due(&mut self) {
+    pub(super) fn refresh_if_due(&mut self) -> bool {
         self.details.poll();
         #[cfg(unix)]
         {
@@ -224,7 +222,7 @@ impl Accounts {
             }
         }
         self.poll_action();
-        self.poll_in_place();
+        let open_usage = self.poll_in_place();
         if self.local
             && self
                 .refreshed
@@ -232,6 +230,7 @@ impl Accounts {
         {
             self.refresh_limits();
         }
+        open_usage
     }
 
     pub(super) fn close(&mut self) {
@@ -242,6 +241,7 @@ impl Accounts {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.stop_session_switch();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.shutdown();
@@ -392,7 +392,7 @@ impl Accounts {
     pub(super) fn cancel(&mut self) {
         self.controls.cancel();
         self.pending = None;
-        self.in_place = None;
+        self.session_switch.in_place = None;
         self.confirmation_visible = false;
     }
     pub(super) fn down(&mut self) {
@@ -427,14 +427,24 @@ impl Accounts {
             self.controls.clear_message();
             self.keep_status = false;
             self.confirmation_visible = false;
-            if let Some(in_place) = self.in_place.take() {
+            if let Some(in_place) = self.session_switch.in_place.take() {
                 self.send_in_place(&name, in_place);
+            } else if let Some(label) = self.busy_label() {
+                self.say(
+                    crate::claude_accounts::profile_state::Tone::Warn,
+                    format!("Busy: {label}"),
+                );
             } else if save(&name, &expected).is_ok() {
                 self.selected = name;
                 self.status = "Saved for next launch".into();
             } else {
                 self.status = SELECTION_REFUSED.into();
             }
+        } else if let Some(label) = self.busy_label() {
+            self.say(
+                crate::claude_accounts::profile_state::Tone::Warn,
+                format!("Busy: {label}"),
+            );
         } else if self.local
             && !self.overridden
             && let Some(name) = self

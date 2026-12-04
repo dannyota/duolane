@@ -58,21 +58,20 @@ fn next_target(entries: &[Entry], current: &str) -> Option<String> {
         .map(|entry| entry.name.clone())
 }
 
-pub fn in_place_target(request: &str, current: &str) -> Result<(String, Option<String>)> {
+pub fn next_in_place_target(current: &str) -> Result<String> {
     let profiles = registered()?;
     let entries = roster::entries(&profiles)?;
-    let target = if request == "--next" {
-        next_target(&entries, current).context("no other profile with a different account")?
-    } else {
-        checked_target(request, &profile_names(&profiles))?;
-        request.to_owned()
-    };
+    next_target(&entries, current).context("no other profile with a different account")
+}
+
+pub fn check_in_place_target(target: &str, current: &str) -> Result<()> {
+    let profiles = registered()?;
+    checked_target(target, &profile_names(&profiles))?;
     ensure!(
         target != current,
         "{target} is already in use by this session"
     );
-    let summary = roster::describe(&entries, &target).0;
-    Ok((target, summary))
+    Ok(())
 }
 
 pub fn switch_here(name: Option<String>, next: bool) -> Result<()> {

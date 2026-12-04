@@ -52,6 +52,32 @@ fn signed_out(state: &ProfileState) -> bool {
         .is_some_and(|(_, tone)| *tone == Tone::Bad)
 }
 
+pub(super) fn is_candidate(
+    names: &[String],
+    states: &[ProfileState],
+    current: &str,
+    candidate_name: &str,
+) -> bool {
+    if candidate_name == current {
+        return false;
+    }
+    let position = |name: &str| names.iter().position(|candidate| candidate == name);
+    let Some(index) = position(candidate_name) else {
+        return false;
+    };
+    let current_index = position(current);
+    let group = |idx: usize| {
+        states
+            .get(idx)
+            .and_then(|state| state.same_as.as_deref())
+            .and_then(position)
+            .unwrap_or(idx)
+    };
+    Some(index) != current_index
+        && current_index.is_none_or(|cur| group(cur) != group(index))
+        && !states.get(index).is_some_and(signed_out)
+}
+
 pub(super) fn target(
     names: &[String],
     states: &[ProfileState],
@@ -60,18 +86,7 @@ pub(super) fn target(
 ) -> Option<usize> {
     let position = |name: &str| names.iter().position(|candidate| candidate == name);
     let saved_index = position(saved);
-    let group = |index: usize| {
-        states
-            .get(index)
-            .and_then(|state| state.same_as.as_deref())
-            .and_then(position)
-            .unwrap_or(index)
-    };
-    let candidate = |index: usize| {
-        Some(index) != saved_index
-            && saved_index.is_none_or(|saved| group(saved) != group(index))
-            && !states.get(index).is_some_and(signed_out)
-    };
+    let candidate = |index: usize| is_candidate(names, states, saved, &names[index]);
     if after.is_none()
         && let Some(index) = states.iter().position(|state| state.suggested)
         && candidate(index)
@@ -153,9 +168,16 @@ impl Accounts {
         let Some((name, _)) = &self.pending else {
             return;
         };
-        let detail = self.pending_detail().filter(|_| area.height >= 6);
+        let switching = self
+            .session_switch
+            .in_place
+            .as_ref()
+            .map(|value| (value.label.clone(), value.session.clone()));
+        let base_height = 5 + u16::from(switching.is_some());
+        let detail = self.pending_detail().filter(|_| area.height > base_height);
         let width = 60.min(area.width);
-        let height = (5 + u16::from(detail.is_some())).min(area.height);
+        let required_height = base_height + u16::from(detail.is_some());
+        let height = required_height.min(area.height);
         let popup = Rect::new(
             area.x + area.width.saturating_sub(width) / 2,
             area.y + area.height.saturating_sub(height) / 2,
@@ -163,17 +185,27 @@ impl Accounts {
             height,
         );
         let inner = usize::from(width.saturating_sub(2));
-        self.confirmation_visible = name.is_ascii() && inner >= name.len().max(22) && height >= 5;
+        let min_inner = match &switching {
+            Some((_, session)) => name.len().max(session.len()).max(22),
+            None => name.len().max(22),
+        };
+        self.confirmation_visible =
+            name.is_ascii() && inner >= min_inner && height >= required_height;
         let dim = Style::default().fg(crate::tui::DIM_WHITE);
         let key = Style::default().fg(crate::tui::TEAL);
-        let switching = self.in_place.as_ref().map(|value| value.label.clone());
-        let (question, title, verb) = match switching {
-            Some(label) => (
+        let (question, title, verb, session_line) = match switching {
+            Some((label, session)) => (
                 format!("Resume {label} under"),
                 " Switch session ",
                 " switch  ",
+                Some(session),
             ),
-            None => ("Select profile?".to_owned(), " Next launch ", " save  "),
+            None => (
+                "Select profile?".to_owned(),
+                " Next launch ",
+                " save  ",
+                None,
+            ),
         };
         let mut lines = vec![
             Line::from(Span::styled(
@@ -189,28 +221,26 @@ impl Accounts {
                     .add_modifier(Modifier::BOLD),
             )),
         ];
+        if let Some(session) = session_line {
+            lines.push(Line::from(Span::styled(
+                crate::tui::cells::ellipsize(&session, inner),
+                dim,
+            )));
+        }
         if let Some(detail) = detail {
             lines.push(Line::from(Span::styled(
                 crate::tui::cells::ellipsize(&detail, inner),
                 dim,
             )));
         }
+        let is_switch = self.session_switch.in_place.is_some();
         lines.push(Line::from(vec![
             Span::styled("Enter", key),
             Span::styled(verb, dim),
             Span::styled("Esc", key),
-            Span::styled(
-                if self.in_place.is_some() {
-                    " cancel  "
-                } else {
-                    " cancel"
-                },
-                dim,
-            ),
+            Span::styled(if is_switch { " cancel  " } else { " cancel" }, dim),
         ]));
-        if self.in_place.is_some()
-            && let Some(line) = lines.last_mut()
-        {
+        if is_switch && let Some(line) = lines.last_mut() {
             line.spans.push(Span::styled("n", key));
             line.spans.push(Span::styled(" next", dim));
         }

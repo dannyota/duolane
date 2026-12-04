@@ -1,89 +1,60 @@
-use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
 use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-use super::launch::Registration;
+use super::classify::Classification;
+use super::launch::{DeliveryOutcome, Registration, SwitchRequest};
+use super::terminal::Terminal;
+use crate::claude_accounts::PreparedTarget;
 
 const POLL: Duration = Duration::from_millis(100);
-const ANSWER_GRACE: Duration = Duration::from_millis(300);
+const WAIT_STEP: Duration = Duration::from_millis(25);
 const STOP_GRACE: Duration = Duration::from_secs(5);
-const KEPT_FLAGS: [&str; 1] = ["--dangerously-skip-permissions"];
-const KEPT_VALUE_FLAGS: [&str; 3] = ["--model", "--permission-mode", "--add-dir"];
-const PRINT_FLAGS: [&str; 2] = ["-p", "--print"];
-const FORWARDED: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGHUP];
-const WATCHED: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
+const SURVIVED: [libc::c_int; 2] = [libc::SIGINT, libc::SIGQUIT];
+const SHUTDOWN: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGHUP];
 
-static PENDING: AtomicU32 = AtomicU32::new(0);
+static SHUTDOWN_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn note_signal(signal: libc::c_int) {
-    if (0..32).contains(&signal) {
-        PENDING.fetch_or(1 << signal, Ordering::SeqCst);
-    }
+extern "C" fn ignore_signal(_: libc::c_int) {}
+
+extern "C" fn note_shutdown(signal: libc::c_int) {
+    let _ = SHUTDOWN_SIGNAL.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-pub(super) type Prepare = fn(
-    &[OsString],
-    Option<(&str, Option<&str>)>,
-    &str,
-) -> Result<(Command, String, Option<std::fs::File>)>;
+struct PreparedSwitch {
+    request_id: String,
+    pre_stop_session: String,
+    target: PreparedTarget,
+    message: String,
+}
 
-pub(super) enum Outcome {
+enum Outcome {
     Exited(ExitStatus),
-    Switch { target: String, session: String },
-}
-
-pub(super) fn switchable(arguments: &[OsString]) -> bool {
-    std::io::stdin().is_terminal()
-        && !std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty())
-        && !arguments
-            .iter()
-            .take_while(|argument| *argument != "--")
-            .any(|argument| {
-                let bytes = argument.as_encoded_bytes();
-                PRINT_FLAGS.iter().any(|flag| bytes == flag.as_bytes())
-                    || bytes.starts_with(b"--print=")
-            })
-}
-
-pub(super) fn resume_arguments(arguments: &[OsString], session: &str) -> Vec<OsString> {
-    let mut kept = Vec::new();
-    let mut words = arguments.iter().take_while(|argument| *argument != "--");
-    while let Some(argument) = words.next() {
-        let bytes = argument.as_encoded_bytes();
-        if KEPT_FLAGS.iter().any(|flag| bytes == flag.as_bytes()) {
-            kept.push(argument.clone());
-        } else if let Some(flag) = KEPT_VALUE_FLAGS
-            .iter()
-            .find(|flag| bytes == flag.as_bytes())
-        {
-            if let Some(value) = words.next() {
-                kept.push(OsString::from(flag));
-                kept.push(value.clone());
-            }
-        } else if KEPT_VALUE_FLAGS.iter().any(|flag| {
-            bytes
-                .strip_prefix(flag.as_bytes())
-                .is_some_and(|rest| rest.starts_with(b"="))
-        }) {
-            kept.push(argument.clone());
-        }
-    }
-    kept.push(OsString::from("--resume"));
-    kept.push(OsString::from(session));
-    kept
+    Switch(Box<PreparedSwitch>),
 }
 
 fn install_handlers() -> Result<()> {
-    for signal in WATCHED {
+    SHUTDOWN_SIGNAL.store(0, Ordering::SeqCst);
+    for signal in SURVIVED {
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = note_signal as *const () as usize;
+            action.sa_sigaction = ignore_signal as *const () as usize;
             action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+    }
+    for signal in SHUTDOWN {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = note_shutdown as *const () as usize;
+            action.sa_flags = 0;
             libc::sigemptyset(&mut action.sa_mask);
             if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
                 return Err(std::io::Error::last_os_error().into());
@@ -93,108 +64,184 @@ fn install_handlers() -> Result<()> {
     Ok(())
 }
 
-struct Terminal(Option<rustix::termios::Termios>);
-
-impl Terminal {
-    fn save() -> Self {
-        let stdin = std::io::stdin();
-        Self(
-            stdin
-                .is_terminal()
-                .then(|| rustix::termios::tcgetattr(&stdin).ok())
-                .flatten(),
-        )
-    }
-
-    fn restore(&self) {
-        if let Some(saved) = &self.0 {
-            let _ = rustix::termios::tcsetattr(
-                std::io::stdin(),
-                rustix::termios::OptionalActions::Now,
-                saved,
-            );
-            let mut stderr = std::io::stderr();
-            let _ = stderr.write_all(b"\x1b[?25h\r\n");
-            let _ = stderr.flush();
-        }
-    }
+fn shutdown_signal() -> Option<libc::c_int> {
+    let signal = SHUTDOWN_SIGNAL.load(Ordering::SeqCst);
+    (signal != 0).then_some(signal)
 }
 
-fn forward(child: &Child) {
-    let pending = PENDING.swap(0, Ordering::SeqCst);
-    for signal in FORWARDED {
-        if pending & (1 << signal) != 0
-            && let Ok(pid) = i32::try_from(child.id())
-        {
-            unsafe {
-                libc::kill(pid, signal);
-            }
-        }
+fn shutdown_pending() -> bool {
+    shutdown_signal().is_some()
+}
+
+fn stop_child(child: &mut Child, signal: libc::c_int) -> Result<ExitStatus> {
+    if let Some(status) = child.try_wait()? {
+        return Ok(status);
     }
-}
-
-fn decide(registration: &Registration, request: &str, current: &str) -> Result<(String, String)> {
-    let session = registration
-        .session()
-        .context("this session has not sent a request through duolane yet")?;
-    let (target, summary) = crate::claude_accounts::in_place_target(request, current)?;
-    let shown = summary
-        .map(|summary| format!(" ({summary})"))
-        .unwrap_or_default();
-    registration.answer(Ok(&format!(
-        "Switching to {target}{shown}; Claude Code restarts and resumes this session."
-    )));
-    Ok((target, session))
-}
-
-fn stop(child: &mut Child) -> Result<ExitStatus> {
     if let Ok(pid) = i32::try_from(child.id()) {
         unsafe {
-            libc::kill(pid, libc::SIGTERM);
+            libc::kill(pid, signal);
         }
     }
     let deadline = Instant::now() + STOP_GRACE;
-    while Instant::now() < deadline {
+    loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        std::thread::sleep(POLL);
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep(WAIT_STEP.min(deadline.saturating_duration_since(now)));
     }
-    child.kill()?;
+    if let Some(status) = child.try_wait()? {
+        return Ok(status);
+    }
+    let _ = child.kill();
     Ok(child.wait()?)
+}
+
+fn prepare_before_stop(
+    registration: &Registration,
+    request: &SwitchRequest,
+    current: &str,
+    original_cwd: Option<&Path>,
+    classified: &Classification,
+) -> Result<PreparedSwitch> {
+    anyhow::ensure!(!shutdown_pending(), "switch interrupted");
+    let pre_stop_session = registration
+        .session()
+        .context("this session has not sent a request through duolane yet")?;
+    if let Some(expected) = request.session.as_deref() {
+        anyhow::ensure!(
+            pre_stop_session == expected,
+            "session changed before switching"
+        );
+    }
+    let cwd = original_cwd.context("working directory unavailable")?;
+    let preview_args = classified.resume_arguments(&pre_stop_session);
+    let _install = super::wrapper::prepare_intercept()?;
+    let target = PreparedTarget::prepare_before_stop(
+        &request.target,
+        current,
+        request.identity.as_deref(),
+        cwd,
+        &preview_args,
+    )?;
+    let message = format!(
+        "Switching to {}; Claude Code restarts and resumes this session.",
+        target.target()
+    );
+    Ok(PreparedSwitch {
+        request_id: request.id.clone(),
+        pre_stop_session,
+        target,
+        message,
+    })
 }
 
 fn supervise(
     child: &mut Child,
-    registration: Option<&Registration>,
+    mut registration: Option<&mut Registration>,
     current: &str,
+    original_cwd: Option<&Path>,
+    classified: &Classification,
 ) -> Result<Outcome> {
+    let mut next_poll = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Outcome::Exited(status));
         }
-        forward(child);
-        if let Some(registration) = registration
-            && let Some(request) = registration.take_request()
-        {
-            match decide(registration, &request, current) {
-                Ok((target, session)) => {
-                    std::thread::sleep(ANSWER_GRACE);
-                    stop(child)?;
-                    return Ok(Outcome::Switch { target, session });
+        if let Some(signal) = shutdown_signal() {
+            let status = stop_child(child, signal)?;
+            return Ok(Outcome::Exited(status));
+        }
+        let now = Instant::now();
+        if now >= next_poll {
+            next_poll = now + POLL;
+            if let Some(registration) = registration.as_deref_mut()
+                && let Some(request) = registration.poll_request(|| {
+                    shutdown_pending() || child.try_wait().ok().flatten().is_some()
+                })
+            {
+                if let Some(signal) = shutdown_signal() {
+                    let status = stop_child(child, signal)?;
+                    return Ok(Outcome::Exited(status));
                 }
-                Err(error) => registration.answer(Err(&format!("{error:#}"))),
+                match prepare_before_stop(registration, &request, current, original_cwd, classified)
+                {
+                    Ok(prepared) => {
+                        if let Some(status) = child.try_wait()? {
+                            drop(prepared);
+                            return Ok(Outcome::Exited(status));
+                        }
+                        if let Some(signal) = shutdown_signal() {
+                            drop(prepared);
+                            let status = stop_child(child, signal)?;
+                            return Ok(Outcome::Exited(status));
+                        }
+                        let mut exited = None;
+                        let delivery = registration.accept_and_wait_delivery(
+                            &prepared.request_id,
+                            &prepared.message,
+                            || {
+                                if shutdown_pending() {
+                                    return true;
+                                }
+                                if let Ok(Some(status)) = child.try_wait() {
+                                    exited = Some(status);
+                                    return true;
+                                }
+                                false
+                            },
+                        );
+                        if let Some(status) = exited {
+                            drop(prepared);
+                            return Ok(Outcome::Exited(status));
+                        }
+                        match delivery {
+                            DeliveryOutcome::Acknowledged => {
+                                if let Some(signal) = shutdown_signal() {
+                                    drop(prepared);
+                                    let status = stop_child(child, signal)?;
+                                    return Ok(Outcome::Exited(status));
+                                }
+                                stop_child(child, libc::SIGTERM)?;
+                                return Ok(Outcome::Switch(Box::new(prepared)));
+                            }
+                            DeliveryOutcome::TimedOut => {
+                                drop(prepared);
+                            }
+                            DeliveryOutcome::Aborted => {
+                                drop(prepared);
+                                if let Some(signal) = shutdown_signal() {
+                                    let status = stop_child(child, signal)?;
+                                    return Ok(Outcome::Exited(status));
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(signal) = shutdown_signal() {
+                            let status = stop_child(child, signal)?;
+                            return Ok(Outcome::Exited(status));
+                        }
+                        registration.refuse_request(
+                            &request.id,
+                            &format!("{error:#}"),
+                            shutdown_pending,
+                        );
+                    }
+                }
             }
         }
-        std::thread::sleep(POLL);
+        let sleep = WAIT_STEP.min(next_poll.saturating_duration_since(Instant::now()));
+        if !sleep.is_zero() {
+            std::thread::sleep(sleep);
+        }
     }
 }
 
-fn finish(status: ExitStatus) -> ! {
-    if let Some(code) = status.code() {
-        std::process::exit(code);
-    }
-    let signal = status.signal().unwrap_or(libc::SIGTERM);
+fn raise_signal(signal: libc::c_int) -> ! {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
@@ -202,82 +249,181 @@ fn finish(status: ExitStatus) -> ! {
     std::process::exit(128 + signal)
 }
 
+fn finish(status: ExitStatus) -> ! {
+    if let Some(code) = status.code() {
+        std::process::exit(code);
+    }
+    raise_signal(status.signal().unwrap_or(libc::SIGTERM))
+}
+
 pub(super) fn run(
-    arguments: Vec<OsString>,
-    first: (Command, String, Option<std::fs::File>),
-    id: String,
-    prepare: Prepare,
+    classified: Classification,
+    first: (Command, String),
+    mut registration: Option<Registration>,
+    id: Option<String>,
+    terminal: Terminal,
+    original_cwd: Option<PathBuf>,
 ) -> Result<()> {
-    let registration = if switchable(&arguments) {
-        Registration::create(&id)
-            .inspect_err(|error| eprintln!("note: switching in place is unavailable: {error:#}"))
-            .ok()
-    } else {
-        None
-    };
     install_handlers()?;
-    let terminal = Terminal::save();
-    let (mut command, mut current, mut lock) = first;
+    let (mut command, mut current) = first;
+    let mut pending_release: Option<String> = None;
+    let mut pending_spawn_recovery: Option<(String, String)> = None;
     loop {
-        let mut child = command.spawn().map_err(super::wrapper::launch_error)?;
+        let mut child = match command.spawn().map_err(super::wrapper::launch_error) {
+            Ok(child) => child,
+            Err(error) => {
+                terminal.restore();
+                drop(registration);
+                if let Some((target, session)) = pending_spawn_recovery.take() {
+                    return Err(error).with_context(|| {
+                        format!("{target} is now selected; run `duolane claude --resume {session}`")
+                    });
+                }
+                return Err(error);
+            }
+        };
+        let _ = pending_spawn_recovery.take();
         drop(command);
-        drop(lock);
-        match supervise(&mut child, registration.as_ref(), &current)? {
+        if let (Some(registration), Some(request_id)) =
+            (registration.as_mut(), pending_release.take())
+        {
+            registration.release_reservation(&request_id, shutdown_pending);
+        }
+        let outcome = match supervise(
+            &mut child,
+            registration.as_mut(),
+            &current,
+            original_cwd.as_deref(),
+            &classified,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let _ = stop_child(&mut child, libc::SIGTERM);
+                terminal.restore();
+                drop(registration);
+                return Err(error);
+            }
+        };
+        terminal.restore();
+        match outcome {
             Outcome::Exited(status) => {
                 drop(registration);
                 finish(status)
             }
-            Outcome::Switch { target, session } => {
-                terminal.restore();
-                if let Some(registration) = &registration {
-                    registration.forget_session();
+            Outcome::Switch(mut prepared) => {
+                let pre_stop_session = prepared.pre_stop_session;
+                let target_name = prepared.target.target().to_owned();
+                if let Some(signal) = shutdown_signal() {
+                    drop(prepared.target);
+                    eprintln!(
+                        "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
+                    );
+                    drop(registration);
+                    raise_signal(signal);
                 }
-                let resume = || format!("duolane claude --resume {session}");
-                crate::claude_accounts::save_selection(&target, None)
-                    .with_context(|| format!("selection not saved; run `{}`", resume()))?;
-                eprintln!("duolane: resuming session {session} under {target}");
-                (command, current, lock) = prepare(
-                    &resume_arguments(&arguments, &session),
-                    Some((&target, None)),
-                    &id,
-                )
-                .with_context(|| format!("could not restart under {target}; run `{}`", resume()))?;
+                if let Err(error) = prepared.target.finish_after_stop(&shutdown_pending) {
+                    terminal.restore();
+                    drop(prepared.target);
+                    if let Some(signal) = shutdown_signal() {
+                        eprintln!(
+                            "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
+                        );
+                        drop(registration);
+                        raise_signal(signal);
+                    }
+                    drop(registration);
+                    return Err(error).with_context(|| {
+                        format!("switch aborted; run `duolane claude --resume {pre_stop_session}`")
+                    });
+                }
+                if let Some(signal) = shutdown_signal() {
+                    drop(prepared.target);
+                    eprintln!(
+                        "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
+                    );
+                    drop(registration);
+                    raise_signal(signal);
+                }
+                let install = match super::wrapper::prepare_intercept() {
+                    Ok(install) => install,
+                    Err(error) => {
+                        drop(prepared.target);
+                        drop(registration);
+                        return Err(error).with_context(|| {
+                            format!(
+                                "could not restart under {target_name}; run `duolane claude --resume {pre_stop_session}`"
+                            )
+                        });
+                    }
+                };
+                let resume_session = match registration.as_ref().and_then(|reg| reg.session()) {
+                    Some(session) => session,
+                    None => {
+                        drop(prepared.target);
+                        drop(registration);
+                        anyhow::bail!(
+                            "session id is missing or invalid; run `duolane claude --resume {pre_stop_session}`"
+                        );
+                    }
+                };
+                let resume_args = classified.resume_arguments(&resume_session);
+                let next_command = super::wrapper::build_child_command(
+                    &resume_args,
+                    prepared.target.profile(),
+                    &install,
+                    id.as_deref(),
+                    original_cwd.as_deref(),
+                );
+                if let Some(reg) = registration.as_ref()
+                    && let Err(error) = reg.set_profile(&target_name)
+                {
+                    drop(prepared.target);
+                    drop(registration);
+                    return Err(error).with_context(|| {
+                        format!(
+                            "could not update profile; run `duolane claude --resume {pre_stop_session}`"
+                        )
+                    });
+                }
+                if let Some(signal) = shutdown_signal() {
+                    drop(prepared.target);
+                    eprintln!(
+                        "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
+                    );
+                    drop(registration);
+                    raise_signal(signal);
+                }
+                if let Err(error) = prepared
+                    .target
+                    .save_selection_while_locked(&shutdown_pending)
+                {
+                    if let Some(signal) = shutdown_signal() {
+                        eprintln!(
+                            "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
+                        );
+                        drop(registration);
+                        raise_signal(signal);
+                    }
+                    drop(registration);
+                    return Err(error).with_context(|| {
+                        format!(
+                            "selection not saved; run `duolane claude --resume {pre_stop_session}`"
+                        )
+                    });
+                }
+                if let Some(signal) = shutdown_signal() {
+                    eprintln!(
+                        "duolane: {target_name} is now selected; run `duolane claude --resume {resume_session}`"
+                    );
+                    drop(registration);
+                    raise_signal(signal);
+                }
+                eprintln!("duolane: resuming session {resume_session} under {target_name}");
+                command = next_command;
+                current = target_name.clone();
+                pending_release = Some(prepared.request_id);
+                pending_spawn_recovery = Some((target_name, resume_session));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::resume_arguments;
-    use std::ffi::OsString;
-
-    fn words(values: &[&str]) -> Vec<OsString> {
-        values.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn resume_keeps_only_session_neutral_flags_and_resumes_by_id() {
-        let original = words(&[
-            "--model",
-            "opus",
-            "--continue",
-            "--permission-mode=plan",
-            "--dangerously-skip-permissions",
-            "fix the bug",
-            "--",
-            "--model",
-        ]);
-        assert_eq!(
-            resume_arguments(&original, "abc-1"),
-            words(&[
-                "--model",
-                "opus",
-                "--permission-mode=plan",
-                "--dangerously-skip-permissions",
-                "--resume",
-                "abc-1",
-            ])
-        );
     }
 }

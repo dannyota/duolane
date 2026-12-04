@@ -251,7 +251,7 @@ fn run_monitor_events(
         if signal.load(std::sync::atomic::Ordering::Acquire) {
             app.begin_shutdown();
         }
-        app.accounts.refresh_if_due();
+        app.poll_accounts();
         app.accounts.run_handoff(terminal)?;
         let update = snapshot();
         let state = update.snapshot();
@@ -583,7 +583,7 @@ fn render_at(
         app.accounts
             .render_at(frame, panes[0], terminal_state, now, zone);
         usage_stats::render(frame, panes[1], panes[2], terminal_state, &state.recent);
-        chrome::render_chrome_footer(frame, root[5], app, &mut targets);
+        chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
         app.accounts.render_confirmation(frame, area);
         app.accounts.render_action(frame, area);
         app.accounts.render_picker(frame, area);
@@ -651,7 +651,7 @@ fn render_at(
         app.focus == FocusPane::Recent,
     );
     let events = render_events(frame, root[4], &terminal_state.recent);
-    chrome::render_chrome_footer(frame, root[5], app, &mut targets);
+    chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
     app.accounts.render_picker(frame, area);
     if app.show_setup {
         render_setup_overlay(frame, area, &app.setup_text);

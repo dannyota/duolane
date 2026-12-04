@@ -7,9 +7,15 @@
 - `codex.pinVersion` also takes an object of per-family pins, such as
   `{"*": "6.1", "astra": "6.0"}`, and `DUOLANE_CODEX_PIN_VERSION` the same as
   `6.1,astra=6.0`.
+- On Unix, a session that `duolane claude` started can move to another Claude
+  profile in place and resume the same conversation:
+  `! duolane accounts switch --here --next` inside the session, or `s` on a
+  session row in the monitor.
 
 ### Changed
 
+- On Unix, `duolane claude` stays running as the parent of Claude Code instead
+  of replacing itself with it.
 - Opening the Usage view asks every Claude profile for its usage again, even one
   asked less than 30 seconds earlier.
 

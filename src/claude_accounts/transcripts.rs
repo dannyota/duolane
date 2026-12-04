@@ -64,12 +64,18 @@ fn recheck_source(default_dir: &Path, key: &str, original: &[Option<File>; 3]) -
     Ok(())
 }
 
-pub(super) fn link_project(
+struct CheckedProject {
+    key: String,
+    target: std::path::PathBuf,
+    source: [Option<File>; 3],
+    linked: bool,
+}
+
+fn check_project_state(
     profile_dir: &File,
     default_dir: &Path,
     cwd: &Path,
-    confirm: impl FnOnce(&Path) -> Result<bool>,
-) -> Result<()> {
+) -> Result<CheckedProject> {
     let cwd_bytes = cwd.as_os_str().as_bytes();
     ensure!(
         cwd.is_absolute() && cwd_bytes.is_ascii() && cwd_bytes.len() <= 200,
@@ -125,6 +131,37 @@ pub(super) fn link_project(
             link_matches(&projects, &key, &target)?,
             "project link disappeared"
         );
+    }
+    Ok(CheckedProject {
+        key,
+        target,
+        source,
+        linked,
+    })
+}
+
+pub(super) fn check_project_before_stop(
+    profile_dir: &File,
+    default_dir: &Path,
+    cwd: &Path,
+) -> Result<()> {
+    check_project_state(profile_dir, default_dir, cwd).map(|_| ())
+}
+
+pub(super) fn link_project(
+    profile_dir: &File,
+    default_dir: &Path,
+    cwd: &Path,
+    confirm: impl FnOnce(&Path) -> Result<bool>,
+) -> Result<()> {
+    let cwd_bytes = cwd.as_os_str().as_bytes();
+    let CheckedProject {
+        key,
+        target,
+        source,
+        linked,
+    } = check_project_state(profile_dir, default_dir, cwd)?;
+    if linked {
         return Ok(());
     }
     ensure!(confirm(&target)?, "project sharing declined");

@@ -104,16 +104,10 @@ pub(super) fn same_file(value: &str, expected: &Path) -> bool {
 }
 
 pub fn run(arguments: Vec<OsString>, expected: Option<(&str, Option<&str>)>) -> anyhow::Result<()> {
-    let launch = super::launch::new_id();
-    let first = prepare(&arguments, expected, &launch)?;
-    start(arguments, first, launch)
+    run_platform(arguments, expected)
 }
 
-fn prepare(
-    arguments: &[OsString],
-    expected: Option<(&str, Option<&str>)>,
-    launch: &str,
-) -> anyhow::Result<(Command, String, Option<std::fs::File>)> {
+pub(super) fn prepare_intercept() -> anyhow::Result<Install> {
     let dir = super::intercept_dir();
     let required = |name: &str| {
         files::read(&dir.join(name))?
@@ -136,23 +130,28 @@ fn prepare(
     let install = Install::new(password)?;
     check_environment(&install)?;
     check_listener(&install, &authorities, &leaf)?;
-    let (profile, default_lock) = crate::claude_accounts::prepare_launch(arguments, expected)?;
-    let command = child_command(
+    Ok(install)
+}
+
+#[cfg(unix)]
+pub(super) fn build_child_command(
+    arguments: &[OsString],
+    profile: Option<&crate::claude_accounts::Profile>,
+    install: &Install,
+    launch: Option<&str>,
+    cwd: Option<&Path>,
+) -> Command {
+    let mut command = child_command(
         arguments,
-        profile.as_ref(),
-        &install,
+        profile,
+        install,
         super::settings::MANAGED_SETTINGS.map(Path::new),
         launch,
     );
-    if let Some(profile) = &profile {
-        profile.recheck()?;
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
     }
-    let name = profile
-        .as_ref()
-        .and_then(|profile| profile.name())
-        .unwrap_or("default")
-        .to_owned();
-    Ok((command, name, default_lock))
+    command
 }
 
 fn child_command(
@@ -160,7 +159,7 @@ fn child_command(
     profile: Option<&crate::claude_accounts::Profile>,
     install: &Install,
     managed: Option<&Path>,
-    launch: &str,
+    launch: Option<&str>,
 ) -> Command {
     let mut command = Command::new("claude");
     command
@@ -168,15 +167,22 @@ fn child_command(
         .args(arguments)
         .env_remove(BASE_URL_VARIABLE)
         .env_remove("DUOLANE_OPENAI_API_KEY")
-        .envs(child_variables(install))
-        .env(super::launch::VARIABLE, launch);
+        .envs(child_variables(install));
+    match launch {
+        Some(launch) => {
+            command.env(super::launch::VARIABLE, launch);
+        }
+        None => {
+            command.env_remove(super::launch::VARIABLE);
+        }
+    }
     let name = profile.and_then(|profile| {
         command.env("CLAUDE_CONFIG_DIR", profile.path());
         profile
             .name()
             .filter(|name| crate::claude_accounts::valid_profile_tag(name))
     });
-    let url = install.profile_url(name, Some(launch));
+    let url = install.profile_url(name, launch);
     for name in HTTPS_PROXY {
         command.env(name, &url);
     }
@@ -354,22 +360,84 @@ fn read_status(stream: &mut TcpStream, deadline: Instant) -> Option<u16> {
 }
 
 #[cfg(unix)]
-fn start(
+fn run_platform(
     arguments: Vec<OsString>,
-    first: (Command, String, Option<std::fs::File>),
-    launch: String,
+    expected: Option<(&str, Option<&str>)>,
 ) -> anyhow::Result<()> {
-    super::supervisor::run(arguments, first, launch, prepare)
+    let original_cwd = std::env::current_dir()
+        .and_then(|dir| dir.canonicalize())
+        .ok();
+    let classified = super::classify::classify(&arguments);
+    let terminal = super::terminal::Terminal::save();
+    let explicit_config_dir =
+        std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty());
+    if let Some(reason) = super::classify::should_report_notice(
+        terminal.is_interactive_stdio(),
+        explicit_config_dir,
+        &classified,
+    ) {
+        eprintln!("note: switching in place disabled: {reason}");
+    }
+    let want_switch =
+        terminal.is_interactive_stdio() && !explicit_config_dir && classified.switchable();
+    let install = prepare_intercept()?;
+    let (profile, default_lock) = crate::claude_accounts::prepare_launch(&arguments, expected)?;
+    if let Some(profile) = &profile {
+        profile.recheck()?;
+    }
+    let name = profile
+        .as_ref()
+        .and_then(|profile| profile.name())
+        .unwrap_or("default")
+        .to_owned();
+    let (registration, launch_id) = if want_switch {
+        let id = super::launch::new_id();
+        match super::launch::Registration::create(&id, &name) {
+            Ok(registration) => (Some(registration), Some(id)),
+            Err(error) => {
+                eprintln!("note: switching in place is unavailable: {error:#}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+    let command = build_child_command(
+        &arguments,
+        profile.as_ref(),
+        &install,
+        launch_id.as_deref(),
+        None,
+    );
+    drop(profile);
+    drop(default_lock);
+    super::supervisor::run(
+        classified,
+        (command, name),
+        registration,
+        launch_id,
+        terminal,
+        original_cwd,
+    )
 }
 
 #[cfg(not(unix))]
-fn start(
-    _: Vec<OsString>,
-    (mut command, _, lock): (Command, String, Option<std::fs::File>),
-    _: String,
+fn run_platform(
+    arguments: Vec<OsString>,
+    expected: Option<(&str, Option<&str>)>,
 ) -> anyhow::Result<()> {
+    let install = prepare_intercept()?;
+    let (profile, default_lock) = crate::claude_accounts::prepare_launch(&arguments, expected)?;
+    let mut command = child_command(
+        &arguments,
+        profile.as_ref(),
+        &install,
+        super::settings::MANAGED_SETTINGS.map(Path::new),
+        None,
+    );
+    drop(profile);
+    drop(default_lock);
     let mut child = command.spawn().map_err(launch_error)?;
-    drop(lock);
     let status = child.wait()?;
     std::process::exit(status.code().unwrap_or(1))
 }
@@ -379,24 +447,31 @@ mod account_tests {
     use super::*;
 
     #[test]
-    fn intercept_child_removes_openai_key() {
+    fn intercept_child_removes_openai_key_and_unswitchable_launch_env() {
         let install = Install {
             password: "toy".into(),
             port: 1234,
             ca: PathBuf::new(),
         };
-        let command = child_command(
-            &[],
-            None,
-            &install,
-            None,
-            "0123456789abcdef0123456789abcdef",
-        );
+        let command = child_command(&[], None, &install, None, None);
         assert!(
             command
                 .get_envs()
                 .any(|(key, value)| key == "DUOLANE_OPENAI_API_KEY" && value.is_none())
         );
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == super::super::launch::VARIABLE && value.is_none())
+        );
+        let proxy = command
+            .get_envs()
+            .filter(|(key, _)| *key == "HTTPS_PROXY")
+            .last()
+            .and_then(|(_, value)| value)
+            .unwrap()
+            .to_string_lossy();
+        assert_eq!(proxy, "http://duolane:toy@127.0.0.1:1234");
     }
 
     #[test]
@@ -438,7 +513,7 @@ mod account_tests {
             Some(&profile),
             &install,
             Some(&managed),
-            "0123456789abcdef0123456789abcdef",
+            Some("0123456789abcdef0123456789abcdef"),
         );
         let actual: Vec<_> = command.get_args().collect();
         assert_eq!(
@@ -472,7 +547,7 @@ mod account_tests {
             None,
             &install,
             Some(&managed),
-            "0123456789abcdef0123456789abcdef",
+            Some("0123456789abcdef0123456789abcdef"),
         );
         assert_eq!(
             proxy(&unmanaged),
@@ -482,6 +557,16 @@ mod account_tests {
             !unmanaged
                 .get_envs()
                 .any(|(key, _)| key == "CLAUDE_CONFIG_DIR")
+        );
+        let unswitchable = child_command(&args, Some(&profile), &install, Some(&managed), None);
+        assert_eq!(
+            proxy(&unswitchable),
+            ["http://duolane.backup:toy@127.0.0.1:1234"; 2]
+        );
+        assert!(
+            unswitchable
+                .get_envs()
+                .any(|(key, value)| key == super::super::launch::VARIABLE && value.is_none())
         );
     }
 }

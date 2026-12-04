@@ -257,6 +257,7 @@ impl super::MonitorApp {
         match targets.hit(mouse.column, mouse.row) {
             Some(MouseTarget::Session(index)) => {
                 if let Some(session) = state.sessions.get(index) {
+                    self.accounts.clear_overview_banner();
                     self.focus = FocusPane::Sessions;
                     self.selected = index;
                     self.detail = Some(DetailView::Session(DetailSelection::Pinned(

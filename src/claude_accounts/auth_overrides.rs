@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use anyhow::{Result, ensure};
 pub(super) const AUTH_OVERRIDES: [&str; 7] = [
     "ANTHROPIC_API_KEY",
@@ -10,6 +12,16 @@ pub(super) const AUTH_OVERRIDES: [&str; 7] = [
 ];
 pub(super) const AUTH_OVERRIDE_PAIR: [&str; 2] =
     ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"];
+
+pub(super) fn strip_child_env(command: &mut Command) {
+    command
+        .env_remove("DUOLANE_OPENAI_API_KEY")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove(crate::intercept::LAUNCH_VARIABLE);
+    for name in AUTH_OVERRIDES.into_iter().chain(AUTH_OVERRIDE_PAIR) {
+        command.env_remove(name);
+    }
+}
 
 pub(super) fn reject_auth_overrides() -> Result<()> {
     let nonempty = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());

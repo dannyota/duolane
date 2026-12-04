@@ -330,7 +330,7 @@ async fn tagged_connection_records_plan_usage_for_its_profile() {
 #[tokio::test]
 async fn launch_tagged_connection_records_its_session_only_for_a_live_launch() {
     use std::os::unix::fs::PermissionsExt;
-    let (proxy, _) = start().await;
+    let (proxy, upstream) = start().await;
     let state = std::path::PathBuf::from(std::env::var_os("DUOLANE_STATE_DIR").unwrap());
     let live = "0123456789abcdef0123456789abcdef";
     let gone = "fedcba9876543210fedcba9876543210";
@@ -339,38 +339,265 @@ async fn launch_tagged_connection_records_its_session_only_for_a_live_launch() {
     for dir in [launches.clone(), launches.join(live)] {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let message = json!({
+    let claude_message = json!({
         "model": "claude-haiku-5-5",
         "max_tokens": 8,
         "messages": [{"role": "user", "content": "hi"}]
     })
     .to_string();
-    for (user, session) in [
-        (format!("duolane+{live}"), "session-live"),
-        (format!("duolane.backup+{gone}"), "session-gone"),
-    ] {
-        let headers = [
+    let codex_message = json!({
+        "model": "gpt-5.6-terra",
+        "max_tokens": 8,
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+    .to_string();
+    let count_body = json!({
+        "model": "claude-haiku-5-5",
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+    .to_string();
+    let codex_count_body = json!({
+        "model": "gpt-5.6-terra",
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+    .to_string();
+    let file = launches.join(live).join("session");
+    let wait_session = |expected: &'static str| {
+        let file = file.clone();
+        async move {
+            let deadline = Instant::now() + WAIT;
+            while std::fs::read_to_string(&file).ok().as_deref() != Some(expected) {
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+
+    let raw_upper = "550E8400E29B41D4A716446655440000";
+    let mut sender = open_as(&proxy, &format!("duolane+{live}")).await;
+    let send_one = async |sender: &mut SendRequest<Full<Bytes>>, req: Request<Full<Bytes>>| {
+        tokio::time::timeout(WAIT, sender.ready())
+            .await
+            .unwrap()
+            .unwrap();
+        let response = tokio::time::timeout(WAIT, sender.send_request(req))
+            .await
+            .unwrap()
+            .unwrap();
+        let status = response.status();
+        let _ = tokio::time::timeout(WAIT, response.into_body().collect())
+            .await
+            .unwrap()
+            .unwrap();
+        status
+    };
+
+    assert_eq!(
+        send_one(
+            &mut sender,
+            request(
+                "POST",
+                "/v1/messages",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    ("x-claude-code-session-id", raw_upper),
+                ],
+                &claude_message,
+            ),
+        )
+        .await,
+        StatusCode::OK
+    );
+    wait_session("550e8400-e29b-41d4-a716-446655440000").await;
+    assert_eq!(
+        upstream.seen.lock().unwrap()[0].headers["x-claude-code-session-id"],
+        raw_upper
+    );
+
+    let mut gone_sender = open_as(&proxy, &format!("duolane.backup+{gone}")).await;
+    assert_eq!(
+        send_one(
+            &mut gone_sender,
+            request(
+                "POST",
+                "/v1/messages",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    (
+                        "x-claude-code-session-id",
+                        "550e8400-e29b-41d4-a716-446655440001",
+                    ),
+                ],
+                &claude_message,
+            ),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert!(!launches.join(gone).exists());
+
+    assert_eq!(
+        send_one(
+            &mut sender,
+            request(
+                "POST",
+                "/v1/messages/count_tokens",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    (
+                        "x-claude-code-session-id",
+                        "550e8400-e29b-41d4-a716-446655440002",
+                    ),
+                ],
+                &count_body,
+            ),
+        )
+        .await,
+        StatusCode::OK
+    );
+    wait_session("550e8400-e29b-41d4-a716-446655440002").await;
+
+    assert_eq!(
+        send_one(
+            &mut sender,
+            request(
+                "POST",
+                "/v1/messages",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    (
+                        "x-claude-code-session-id",
+                        "550e8400-e29b-41d4-a716-446655440003",
+                    ),
+                ],
+                &codex_message,
+            ),
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    wait_session("550e8400-e29b-41d4-a716-446655440003").await;
+
+    assert_eq!(
+        send_one(
+            &mut sender,
+            request(
+                "POST",
+                "/v1/messages/count_tokens",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    (
+                        "x-claude-code-session-id",
+                        "550e8400-e29b-41d4-a716-446655440004",
+                    ),
+                ],
+                &codex_count_body,
+            ),
+        )
+        .await,
+        StatusCode::OK
+    );
+    wait_session("550e8400-e29b-41d4-a716-446655440004").await;
+
+    let ignored_cases: [&[(&str, &str)]; 4] = [
+        &[
             ("content-type", "application/json"),
             ("authorization", LOGIN),
-            ("x-claude-code-session-id", session),
-        ];
-        let mut sender = open_as(&proxy, &user).await;
-        let response = tokio::time::timeout(
-            WAIT,
-            sender.send_request(request("POST", "/v1/messages", &headers, &message)),
+            (
+                "x-claude-code-session-id",
+                "550e8400-e29b-41d4-a716-446655440005",
+            ),
+            (
+                "x-claude-code-session-id",
+                "550e8400-e29b-41d4-a716-446655440006",
+            ),
+        ],
+        &[
+            ("content-type", "application/json"),
+            ("authorization", LOGIN),
+            (
+                "x-claude-code-session-id",
+                "550e8400-e29b-41d4-a716-446655440007",
+            ),
+            ("x-claude-code-agent-id", "subagent-1"),
+        ],
+        &[
+            ("content-type", "application/json"),
+            ("authorization", LOGIN),
+            (
+                "x-claude-code-session-id",
+                "550e8400-e29b-41d4-a716-446655440008",
+            ),
+            ("x-claude-code-parent-agent-id", "parent-1"),
+        ],
+        &[
+            ("content-type", "application/json"),
+            ("authorization", LOGIN),
+            ("x-claude-code-session-id", "not-a-uuid"),
+        ],
+    ];
+    for headers in ignored_cases {
+        assert_eq!(
+            send_one(
+                &mut sender,
+                request("POST", "/v1/messages", headers, &claude_message),
+            )
+            .await,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        send_one(
+            &mut sender,
+            request(
+                "POST",
+                "/v1/messages",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    (
+                        "x-claude-code-session-id",
+                        "550e8400-e29b-41d4-a716-446655440009",
+                    ),
+                ],
+                &claude_message,
+            ),
         )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-    let file = launches.join(live).join("session");
-    let deadline = Instant::now() + WAIT;
-    while std::fs::read_to_string(&file).ok().as_deref() != Some("session-live") {
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!launches.join(gone).exists());
+        .await,
+        StatusCode::OK
+    );
+    wait_session("550e8400-e29b-41d4-a716-446655440009").await;
+
+    assert_eq!(
+        send_one(
+            &mut sender,
+            request(
+                "POST",
+                "/v1/messages",
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", LOGIN),
+                    (
+                        "x-claude-code-session-id",
+                        "550e8400-e29b-41d4-a716-44665544000a",
+                    ),
+                    ("x-claude-code-agent-id", "subagent-after"),
+                ],
+                &claude_message,
+            ),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "550e8400-e29b-41d4-a716-446655440009"
+    );
 }
 
 #[tokio::test]
