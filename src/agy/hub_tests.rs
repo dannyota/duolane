@@ -664,3 +664,27 @@ async fn status_wait_wakes_on_shutdown() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(status["status"], "running");
 }
+
+#[tokio::test]
+async fn timeout_refusal_comes_from_hub_before_session_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        "/unused".into(),
+        super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        false,
+    )
+    .unwrap();
+    for timeout_secs in [0, 1801] {
+        let error = hub
+            .request(Request::Send {
+                session_id: "missing".into(),
+                message: "hello".into(),
+                model: None,
+                effort: None,
+                timeout_secs: Some(timeout_secs),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("1800"));
+    }
+}

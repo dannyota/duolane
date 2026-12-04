@@ -4,6 +4,9 @@
 
 ### Added
 
+- `duolane agy serve --turn-timeout-secs` and `--max-turn-timeout-secs` set the
+  default Antigravity turn limit and the largest `timeout_secs` a client may
+  send; 0 means no limit.
 - `codex.pinVersion` also takes an object of per-family pins, such as
   `{"*": "6.1", "astra": "6.0"}`, and `DUOLANE_CODEX_PIN_VERSION` the same as
   `6.1,astra=6.0`.
