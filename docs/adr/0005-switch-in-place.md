@@ -1,6 +1,6 @@
 # ADR 0005: Switch a session to another profile in place
 
-Status: proposed 2026-12-04.
+Status: accepted 2026-12-04 by the owner.
 
 ## Context
 
@@ -136,3 +136,4 @@ A spike with a disposable profile checks these before the code merges:
   session id rules, the launch directory rules, the switch order, `default` as a
   target, and the spike; the owner accepted that commands run in the session can
   switch it.
+- 2026-12-04: accepted by the owner.
