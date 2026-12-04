@@ -61,16 +61,17 @@ guide][agy-cli] for session selection, permissions, and live output.
 
 ## Everyday commands
 
-| Command                          | Purpose                                                 |
-| -------------------------------- | ------------------------------------------------------- |
-| `duolane models`                 | Discover model IDs and aliases                          |
-| `duolane monitor`                | Attach a dashboard to the running proxy                 |
-| `duolane agents setup`           | Install opt-in Claude Code subagents for Codex families |
-| `duolane accounts list`          | Show Claude profiles and which one is selected          |
-| `duolane accounts use [name]`    | Pick which Claude login the next `duolane claude` uses  |
-| `duolane accounts remove <name>` | Sign out of a named Claude profile and delete it        |
-| `duolane accounts switch [name]` | Select another Claude login and resume the last session |
-| `duolane --help`                 | Discover commands and options                           |
+| Command                                   | Purpose                                                       |
+| ----------------------------------------- | ------------------------------------------------------------- |
+| `duolane models`                          | Discover model IDs and aliases                                |
+| `duolane monitor`                         | Attach a dashboard to the running proxy                       |
+| `duolane agents setup`                    | Install opt-in Claude Code subagents for Codex families       |
+| `duolane accounts list`                   | Show Claude profiles and which one is selected                |
+| `duolane accounts use [name]`             | Pick which Claude login the next `duolane claude` uses        |
+| `duolane accounts remove <name>`          | Sign out of a named Claude profile and delete it              |
+| `duolane accounts switch [name]`          | Select another Claude login and resume the last session       |
+| `! duolane accounts switch --here --next` | Inside a session that ran out, resume it under the next login |
+| `duolane --help`                          | Discover commands and options                                 |
 
 ## Documentation
 

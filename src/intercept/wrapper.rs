@@ -51,14 +51,17 @@ impl Install {
     }
 
     pub(super) fn proxy_url(&self) -> String {
-        self.profile_url(None)
+        self.profile_url(None, None)
     }
 
-    fn profile_url(&self, profile: Option<&str>) -> String {
-        let user = match profile {
+    fn profile_url(&self, profile: Option<&str>, launch: Option<&str>) -> String {
+        let mut user = match profile {
             Some(name) => format!("{PROXY_USER}.{name}"),
             None => PROXY_USER.to_string(),
         };
+        if let Some(launch) = launch {
+            user = format!("{user}+{launch}");
+        }
         format!("http://{user}:{}@127.0.0.1:{}", self.password, self.port)
     }
 
@@ -101,6 +104,16 @@ pub(super) fn same_file(value: &str, expected: &Path) -> bool {
 }
 
 pub fn run(arguments: Vec<OsString>, expected: Option<(&str, Option<&str>)>) -> anyhow::Result<()> {
+    let launch = super::launch::new_id();
+    let first = prepare(&arguments, expected, &launch)?;
+    start(arguments, first, launch)
+}
+
+fn prepare(
+    arguments: &[OsString],
+    expected: Option<(&str, Option<&str>)>,
+    launch: &str,
+) -> anyhow::Result<(Command, String, Option<std::fs::File>)> {
     let dir = super::intercept_dir();
     let required = |name: &str| {
         files::read(&dir.join(name))?
@@ -123,19 +136,23 @@ pub fn run(arguments: Vec<OsString>, expected: Option<(&str, Option<&str>)>) -> 
     let install = Install::new(password)?;
     check_environment(&install)?;
     check_listener(&install, &authorities, &leaf)?;
-    let (profile, default_lock) = crate::claude_accounts::prepare_launch(&arguments, expected)?;
+    let (profile, default_lock) = crate::claude_accounts::prepare_launch(arguments, expected)?;
     let command = child_command(
-        &arguments,
+        arguments,
         profile.as_ref(),
         &install,
         super::settings::MANAGED_SETTINGS.map(Path::new),
+        launch,
     );
     if let Some(profile) = &profile {
         profile.recheck()?;
     }
-    let result = start(command);
-    drop(default_lock);
-    result
+    let name = profile
+        .as_ref()
+        .and_then(|profile| profile.name())
+        .unwrap_or("default")
+        .to_owned();
+    Ok((command, name, default_lock))
 }
 
 fn child_command(
@@ -143,6 +160,7 @@ fn child_command(
     profile: Option<&crate::claude_accounts::Profile>,
     install: &Install,
     managed: Option<&Path>,
+    launch: &str,
 ) -> Command {
     let mut command = Command::new("claude");
     command
@@ -150,16 +168,17 @@ fn child_command(
         .args(arguments)
         .env_remove(BASE_URL_VARIABLE)
         .env_remove("DUOLANE_OPENAI_API_KEY")
-        .envs(child_variables(install));
-    if let Some(profile) = profile {
+        .envs(child_variables(install))
+        .env(super::launch::VARIABLE, launch);
+    let name = profile.and_then(|profile| {
         command.env("CLAUDE_CONFIG_DIR", profile.path());
-        let name = profile
+        profile
             .name()
-            .filter(|name| crate::claude_accounts::valid_profile_tag(name));
-        let url = install.profile_url(name);
-        for name in HTTPS_PROXY {
-            command.env(name, &url);
-        }
+            .filter(|name| crate::claude_accounts::valid_profile_tag(name))
+    });
+    let url = install.profile_url(name, Some(launch));
+    for name in HTTPS_PROXY {
+        command.env(name, &url);
     }
     command
 }
@@ -335,14 +354,23 @@ fn read_status(stream: &mut TcpStream, deadline: Instant) -> Option<u16> {
 }
 
 #[cfg(unix)]
-fn start(mut command: Command) -> anyhow::Result<()> {
-    use std::os::unix::process::CommandExt;
-    Err(launch_error(command.exec()))
+fn start(
+    arguments: Vec<OsString>,
+    first: (Command, String, Option<std::fs::File>),
+    launch: String,
+) -> anyhow::Result<()> {
+    super::supervisor::run(arguments, first, launch, prepare)
 }
 
 #[cfg(not(unix))]
-fn start(mut command: Command) -> anyhow::Result<()> {
-    let status = command.status().map_err(launch_error)?;
+fn start(
+    _: Vec<OsString>,
+    (mut command, _, lock): (Command, String, Option<std::fs::File>),
+    _: String,
+) -> anyhow::Result<()> {
+    let mut child = command.spawn().map_err(launch_error)?;
+    drop(lock);
+    let status = child.wait()?;
     std::process::exit(status.code().unwrap_or(1))
 }
 
@@ -357,7 +385,13 @@ mod account_tests {
             port: 1234,
             ca: PathBuf::new(),
         };
-        let command = child_command(&[], None, &install, None);
+        let command = child_command(
+            &[],
+            None,
+            &install,
+            None,
+            "0123456789abcdef0123456789abcdef",
+        );
         assert!(
             command
                 .get_envs()
@@ -399,7 +433,13 @@ mod account_tests {
         };
         let args = vec![OsString::from("--resume"), OsString::from("fixture")];
         let managed = root.path().join("managed.json");
-        let command = child_command(&args, Some(&profile), &install, Some(&managed));
+        let command = child_command(
+            &args,
+            Some(&profile),
+            &install,
+            Some(&managed),
+            "0123456789abcdef0123456789abcdef",
+        );
         let actual: Vec<_> = command.get_args().collect();
         assert_eq!(
             &actual[actual.len() - args.len()..],
@@ -425,10 +465,19 @@ mod account_tests {
         };
         assert_eq!(
             proxy(&command),
-            ["http://duolane.backup:toy@127.0.0.1:1234"; 2]
+            ["http://duolane.backup+0123456789abcdef0123456789abcdef:toy@127.0.0.1:1234"; 2]
         );
-        let unmanaged = child_command(&args, None, &install, Some(&managed));
-        assert_eq!(proxy(&unmanaged), ["http://duolane:toy@127.0.0.1:1234"; 2]);
+        let unmanaged = child_command(
+            &args,
+            None,
+            &install,
+            Some(&managed),
+            "0123456789abcdef0123456789abcdef",
+        );
+        assert_eq!(
+            proxy(&unmanaged),
+            ["http://duolane+0123456789abcdef0123456789abcdef:toy@127.0.0.1:1234"; 2]
+        );
         assert!(
             !unmanaged
                 .get_envs()
@@ -437,7 +486,7 @@ mod account_tests {
     }
 }
 
-fn launch_error(error: std::io::Error) -> anyhow::Error {
+pub(super) fn launch_error(error: std::io::Error) -> anyhow::Error {
     if error.kind() == std::io::ErrorKind::NotFound {
         anyhow::anyhow!("claude is not on PATH; install Claude Code or add it to PATH")
     } else {

@@ -22,6 +22,8 @@ use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
 use super::certs::Pair;
+use super::dispatch::Caller;
+use super::launch::{LaunchId, valid_id};
 use super::relay::Relay;
 use super::renewal;
 use super::tunnel::{self, Refusal};
@@ -82,7 +84,7 @@ enum Route {
 struct Handoff {
     upgrade: OnUpgrade,
     route: Route,
-    profile: Option<LaunchProfile>,
+    profile: Caller,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -368,7 +370,7 @@ fn take<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok().and_then(|mut value| value.take())
 }
 
-fn authorized(headers: &HeaderMap, password: &str) -> Option<Option<LaunchProfile>> {
+fn authorized(headers: &HeaderMap, password: &str) -> Option<Caller> {
     let mut values = headers.get_all(header::PROXY_AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return None;
@@ -382,13 +384,25 @@ fn authorized(headers: &HeaderMap, password: &str) -> Option<Option<LaunchProfil
     if !constant_time_eq(candidate, password) {
         return None;
     }
-    if user == PROXY_USER {
-        return Some(None);
-    }
-    user.strip_prefix(PROXY_USER)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .filter(|name| crate::claude_accounts::valid_profile_tag(name))
-        .map(|name| Some(LaunchProfile(name.into())))
+    caller(user)
+}
+
+fn caller(user: &str) -> Option<Caller> {
+    let (user, launch) = match user.split_once('+') {
+        Some((user, launch)) if valid_id(launch) => (user, Some(LaunchId(launch.into()))),
+        Some(_) => return None,
+        None => (user, None),
+    };
+    let profile = if user == PROXY_USER {
+        None
+    } else {
+        let name = user
+            .strip_prefix(PROXY_USER)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|name| crate::claude_accounts::valid_profile_tag(name))?;
+        Some(LaunchProfile(name.into()))
+    };
+    Some(Caller { profile, launch })
 }
 
 fn authority_target(uri: &Uri) -> Option<(String, u16)> {
@@ -404,7 +418,7 @@ fn authority_target(uri: &Uri) -> Option<(String, u16)> {
 async fn intercepted(
     upgrade: OnUpgrade,
     shared: Arc<Shared>,
-    profile: Option<LaunchProfile>,
+    profile: Caller,
     mut stopped: watch::Receiver<bool>,
 ) {
     let Ok(upgraded) = upgrade.await else {
@@ -441,7 +455,26 @@ async fn intercepted(
 
 #[cfg(test)]
 mod tests {
-    use super::pool_sizes;
+    use super::{caller, pool_sizes};
+
+    #[test]
+    fn proxy_user_names_profile_and_launch_or_is_refused() {
+        let launch = "0123456789abcdef0123456789abcdef";
+        let plain = caller(&format!("duolane+{launch}")).unwrap();
+        assert!(plain.profile.is_none());
+        assert_eq!(plain.launch.unwrap().0.as_ref(), launch);
+        let named = caller(&format!("duolane.backup+{launch}")).unwrap();
+        assert_eq!(named.profile.unwrap().0.as_ref(), "backup");
+        assert!(caller("duolane").unwrap().launch.is_none());
+        for hostile in [
+            "duolane+",
+            "duolane+0123",
+            "duolane+0123456789ABCDEF0123456789ABCDEF",
+            "duolane.Bad!+0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(caller(hostile).is_none());
+        }
+    }
 
     #[test]
     fn pools_follow_soft_open_file_limit() {

@@ -139,6 +139,7 @@ pub(super) fn render_chrome_footer(
         app.accounts
             .local
             .then_some(("n", " switch profile  ", KeyCode::Char('n'))),
+        (app.accounts.local && !usage).then_some(("s", " switch session  ", KeyCode::Char('s'))),
         Some(("1", " overview  ", KeyCode::Char('1'))),
         Some(("2", " usage  ", KeyCode::Char('2'))),
     ];

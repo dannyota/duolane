@@ -121,6 +121,14 @@ impl MonitorApp {
                 self.accounts.open();
             }
             KeyCode::Char('n' | 'N')
+                if self.usage_open
+                    && self.accounts.switching_in_place()
+                    && !self.show_help
+                    && !self.show_setup =>
+            {
+                self.accounts.next_in_place();
+            }
+            KeyCode::Char('n' | 'N')
                 if self.accounts.local && !self.show_help && !self.show_setup =>
             {
                 self.accounts.open_picker();
@@ -162,6 +170,18 @@ impl MonitorApp {
             }
             _ if (self.usage_open || self.accounts.picker_open())
                 && !matches!(key.code, KeyCode::Esc) => {}
+            KeyCode::Char('s' | 'S')
+                if self.accounts.local && !self.show_help && !self.show_setup =>
+            {
+                let session = state.sessions.get(self.selected);
+                self.usage_open = true;
+                self.detail = None;
+                self.accounts.open();
+                self.accounts.switch_session(
+                    session.and_then(|session| session.session_id.as_deref()),
+                    session.and_then(|session| session.project.as_deref()),
+                );
+            }
             KeyCode::Tab => self.focus = self.focus.next(),
             KeyCode::Down => self.move_down(state.sessions.len(), state.recent.len(), true),
             KeyCode::Char('j') => self.move_down(state.sessions.len(), state.recent.len(), false),

@@ -166,9 +166,18 @@ impl Accounts {
         self.confirmation_visible = name.is_ascii() && inner >= name.len().max(22) && height >= 5;
         let dim = Style::default().fg(crate::tui::DIM_WHITE);
         let key = Style::default().fg(crate::tui::TEAL);
+        let switching = self.in_place.as_ref().map(|value| value.label.clone());
+        let (question, title, verb) = match switching {
+            Some(label) => (
+                format!("Resume {label} under"),
+                " Switch session ",
+                " switch  ",
+            ),
+            None => ("Select profile?".to_owned(), " Next launch ", " save  "),
+        };
         let mut lines = vec![
             Line::from(Span::styled(
-                "Select profile?",
+                crate::tui::cells::ellipsize(&question, inner),
                 Style::default()
                     .fg(crate::tui::WHITE)
                     .add_modifier(Modifier::BOLD),
@@ -188,15 +197,28 @@ impl Accounts {
         }
         lines.push(Line::from(vec![
             Span::styled("Enter", key),
-            Span::styled(" save  ", dim),
+            Span::styled(verb, dim),
             Span::styled("Esc", key),
-            Span::styled(" cancel", dim),
+            Span::styled(
+                if self.in_place.is_some() {
+                    " cancel  "
+                } else {
+                    " cancel"
+                },
+                dim,
+            ),
         ]));
+        if self.in_place.is_some()
+            && let Some(line) = lines.last_mut()
+        {
+            line.spans.push(Span::styled("n", key));
+            line.spans.push(Span::styled(" next", dim));
+        }
         frame.render_widget(Clear, popup);
         frame.render_widget(
             Paragraph::new(lines).alignment(Alignment::Center).block(
                 Block::default()
-                    .title(Span::styled(" Next launch ", key))
+                    .title(Span::styled(title, key))
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(key)

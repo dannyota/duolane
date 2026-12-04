@@ -1,3 +1,7 @@
+pub fn switch_here(_: Option<String>, _: bool) -> anyhow::Result<()> {
+    anyhow::bail!("Claude accounts are unavailable on this platform")
+}
+
 pub fn switch(
     _: Option<String>,
     _: bool,
