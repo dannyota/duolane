@@ -10,10 +10,11 @@ impl LiveUsage {
                     version,
                     started_at,
                     cancelled,
+                    force,
                     result,
                 } => {
                     if self.open && epoch == self.epoch {
-                        self.checked(name, version, started_at, result, now);
+                        self.checked(name, version, started_at, force, result, now);
                     } else if !cancelled
                         && result.is_err()
                         && let Some(profile) = self
@@ -70,6 +71,7 @@ impl LiveUsage {
                             if let Some(at) = group.started_at {
                                 self.attempts.retain(|a| a.account != group.account);
                                 self.attempts.push(Attempt {
+                                    epoch: group.epoch,
                                     source: name.clone(),
                                     account: group.account.clone(),
                                     at,
@@ -93,11 +95,13 @@ impl LiveUsage {
                                 .find(|a| a.account == group.account)
                             {
                                 if at > existing.at {
+                                    existing.epoch = group.epoch;
                                     existing.at = at;
                                     existing.result = None;
                                 }
                             } else {
                                 self.attempts.push(Attempt {
+                                    epoch: group.epoch,
                                     source: name.clone(),
                                     account: group.account.clone(),
                                     at,
@@ -224,6 +228,7 @@ impl LiveUsage {
         name: String,
         version: u64,
         started_at: Instant,
+        force: bool,
         result: Result<LiveAccount, LiveFailure>,
         now: SystemTime,
     ) {
@@ -253,11 +258,9 @@ impl LiveUsage {
             .find(|g| g.epoch == self.epoch && g.account == account)
         {
             group.profiles.push((name, version));
-        } else if let Some(attempt) = self
-            .attempts
-            .iter()
-            .find(|a| a.account == account && a.at.elapsed() < COOLDOWN)
-        {
+        } else if let Some(attempt) = self.attempts.iter().find(|a| {
+            a.account == account && a.at.elapsed() < COOLDOWN && (!force || a.epoch == self.epoch)
+        }) {
             if let Some(result) = &attempt.result {
                 self.completed(
                     Group {

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Opening the Usage view asks every Claude profile for its usage again, even one
+  asked less than 30 seconds earlier.
+
 ## 0.18.0
 
 ### Added

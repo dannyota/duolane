@@ -168,7 +168,8 @@ fn cancelled_attempt_does_not_count_for_any_source() {
             && agy_calls.load(Ordering::SeqCst) == 1
     });
     state.close();
-    state.open(&profiles, &identities, now + Duration::from_secs(1));
+    state.open(&[], &BTreeMap::new(), now + Duration::from_secs(1));
+    state.refresh(&profiles, &identities, now + Duration::from_secs(1));
     pump(&mut state, now + Duration::from_secs(1), |s| {
         matches!(s.fresh("one", now), Row::Fresh(..))
             && matches!(s.chatgpt_fresh(None, now), Row::Fresh(..))
@@ -400,7 +401,8 @@ fn completed_before_close_keeps_cooldown_and_discards_result() {
     state.chat_workers.remove(0).join().unwrap();
 
     state.close();
-    state.open(&profiles, &identities, now + Duration::from_secs(1));
+    state.open(&[], &BTreeMap::new(), now + Duration::from_secs(1));
+    state.refresh(&profiles, &identities, now + Duration::from_secs(1));
     let (work_tx, work_rx) = mpsc::channel();
     state
         .work
