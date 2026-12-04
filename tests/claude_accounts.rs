@@ -501,3 +501,61 @@ fn claude_accounts_switch_next_allows_unknown_status() {
     assert!(!output.status.success());
     assert_eq!(selected(&sandbox).as_deref(), Some(&b"badexit\n"[..]));
 }
+
+#[test]
+fn claude_accounts_remove_deletes_config_metadata_backups_and_preserves_shared_sources() {
+    let sandbox = Sandbox::new();
+    sandbox.login("backup");
+    let claude = sandbox.root.path().join(".claude");
+    std::fs::create_dir_all(claude.join("agents")).unwrap();
+    std::fs::write(claude.join("agents/shared.md"), b"shared-agent").unwrap();
+    std::fs::create_dir_all(claude.join("skills/alpha")).unwrap();
+    std::fs::write(claude.join("skills/alpha/SKILL.md"), b"shared-skill").unwrap();
+
+    let profile = sandbox.profile("backup");
+    symlink(claude.join("agents"), profile.join("agents")).unwrap();
+    std::fs::create_dir_all(profile.join("skills")).unwrap();
+    symlink(claude.join("skills/alpha"), profile.join("skills/alpha")).unwrap();
+    let backups = profile.join(".duolane-config/backups/migration-toy");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::set_permissions(
+        profile.join(".duolane-config"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        profile.join(".duolane-config/backups"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        profile.join(".duolane-config/copies.json"),
+        b"{\"version\":1,\"files\":{}}\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        profile.join(".duolane-config/copies.json"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::write(backups.join("settings.json"), b"{}\n").unwrap();
+    std::fs::set_permissions(
+        backups.join("settings.json"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    let removed = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert!(removed.status.success());
+    assert!(!profile.exists());
+    assert!(!profile.join(".duolane-config").exists());
+    assert_eq!(
+        std::fs::read(claude.join("agents/shared.md")).unwrap(),
+        b"shared-agent"
+    );
+    assert_eq!(
+        std::fs::read(claude.join("skills/alpha/SKILL.md")).unwrap(),
+        b"shared-skill"
+    );
+}

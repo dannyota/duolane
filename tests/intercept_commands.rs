@@ -847,3 +847,238 @@ async fn claude_accounts_switch_launches_the_selected_profile_with_session_argum
         assert!(output(reset).await.status.success());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_default_with_saved_setup_allows_launch_with_cleanup_note_and_refuses_routing_conflicts()
+ {
+    let (port, password) = listen().await;
+    let sandbox = Sandbox::new(hermetic_config());
+    let home_claude = sandbox.path("home/.claude");
+    std::fs::create_dir_all(&home_claude).unwrap();
+    let setup_settings = json!({
+        "env": {
+            "HTTPS_PROXY": format!("http://duolane:{password}@127.0.0.1:{port}"),
+            "https_proxy": format!("http://duolane:{password}@127.0.0.1:{port}"),
+            "NO_PROXY": "corp.example,localhost,127.0.0.1,::1",
+            "no_proxy": "localhost,127.0.0.1,::1"
+        }
+    });
+    std::fs::write(
+        home_claude.join("settings.json"),
+        setup_settings.to_string(),
+    )
+    .unwrap();
+
+    let mut default_cmd = sandbox.command(port);
+    default_cmd
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .args(["claude", "-p", "hi"]);
+    let allowed = output(default_cmd).await;
+    assert!(allowed.status.success());
+    let stderr = text(&allowed.stderr);
+    assert!(stderr.contains("duolane intercept cleanup"));
+    assert!(!stderr.contains(&password));
+
+    let project_claude = sandbox.path("project/.claude");
+    std::fs::create_dir_all(&project_claude).unwrap();
+    std::fs::write(
+        project_claude.join("settings.json"),
+        r#"{"env":{"ANTHROPIC_BASE_URL":""}}"#,
+    )
+    .unwrap();
+    let mut project_cmd = sandbox.command(port);
+    project_cmd
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .args(["claude", "-p", "hi"]);
+    let refused = output(project_cmd).await;
+    assert!(!refused.status.success());
+    let stderr = text(&refused.stderr);
+    assert!(stderr.contains("ANTHROPIC_BASE_URL"));
+    assert!(stderr.contains(".claude/settings.json"));
+    std::fs::remove_file(project_claude.join("settings.json")).unwrap();
+
+    let mut inline_cmd = sandbox.command(port);
+    inline_cmd.env_remove("CLAUDE_CONFIG_DIR").args([
+        "claude",
+        "--settings",
+        r#"{"env":{"HTTPS_PROXY":"http://untrusted.invalid:8080"}}"#,
+        "-p",
+        "hi",
+    ]);
+    let inline_refused = output(inline_cmd).await;
+    assert!(!inline_refused.status.success());
+    let stderr = text(&inline_refused.stderr);
+    assert!(stderr.contains("HTTPS_PROXY"));
+    assert!(stderr.contains("inline --settings"));
+    assert!(!stderr.contains("untrusted.invalid"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_named_launch_sanitizes_settings_merges_no_proxy_and_shares_config() {
+    use std::os::unix::fs::symlink;
+    let (port, password) = listen().await;
+    let sandbox = Sandbox::new(hermetic_config());
+    let home = sandbox.path("home");
+    let home_claude = home.join(".claude");
+    std::fs::create_dir_all(home_claude.join("agents")).unwrap();
+    std::fs::create_dir_all(home_claude.join("skills/alpha")).unwrap();
+    std::fs::create_dir_all(home_claude.join("skills/synced")).unwrap();
+    std::fs::create_dir_all(home_claude.join("plugins/data")).unwrap();
+    let source_settings = json!({
+        "model": "opus",
+        "env": {
+            "KEEP": "yes",
+            "HTTPS_PROXY": format!("http://duolane:{password}@127.0.0.1:{port}"),
+            "NO_PROXY": "corp.example,localhost,127.0.0.1,::1",
+            "no_proxy": "internal.local"
+        }
+    });
+    let source_settings_text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&source_settings).unwrap()
+    );
+    std::fs::write(home_claude.join("settings.json"), &source_settings_text).unwrap();
+    std::fs::write(home_claude.join("CLAUDE.md"), b"# Shared\n").unwrap();
+    std::fs::write(home_claude.join("statusline.sh"), b"#!/bin/sh\necho ok\n").unwrap();
+    std::fs::set_permissions(
+        home_claude.join("statusline.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"oauthAccount":{"marker":"default-account"},"mcpServers":{"srv":{"command":"tool"}}}"#,
+    )
+    .unwrap();
+
+    let profile = sandbox.config.join("claude-accounts/shared");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(profile.join(".duolane-ready"), b"ready\n").unwrap();
+    std::fs::set_permissions(
+        profile.join(".duolane-ready"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::write(
+        sandbox.config.join("claude-accounts/.selected"),
+        b"shared\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        sandbox.config.join("claude-accounts/.selected"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    let cwd = sandbox.path("project").canonicalize().unwrap();
+    let key: String = cwd
+        .to_str()
+        .unwrap()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                b as char
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let source_proj = home_claude.join("projects").join(&key);
+    std::fs::create_dir_all(&source_proj).unwrap();
+    std::fs::create_dir_all(profile.join("projects")).unwrap();
+    std::fs::create_dir_all(profile.join(".duolane-projects")).unwrap();
+    symlink(
+        source_proj.canonicalize().unwrap(),
+        profile.join("projects").join(&key),
+    )
+    .unwrap();
+    std::fs::write(
+        profile.join(".duolane-projects").join(&key),
+        cwd.to_str().unwrap(),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        profile.join(".duolane-projects").join(&key),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    let mut cmd = sandbox.command(port);
+    cmd.env_remove("CLAUDE_CONFIG_DIR")
+        .env("NO_PROXY", "shell.example")
+        .args(["claude", "-p", "hi"]);
+    let launched = output(cmd).await;
+    assert!(launched.status.success());
+
+    let stdout = text(&launched.stdout);
+    let env: HashMap<&str, &str> = stdout
+        .lines()
+        .skip_while(|line| *line != "env:")
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    assert_eq!(
+        env.get("NO_PROXY"),
+        Some(&"shell.example,corp.example,internal.local,localhost,127.0.0.1,::1")
+    );
+    assert_eq!(
+        env.get("no_proxy"),
+        Some(&"shell.example,corp.example,internal.local,localhost,127.0.0.1,::1")
+    );
+    assert_eq!(
+        std::fs::read_to_string(home_claude.join("settings.json")).unwrap(),
+        source_settings_text
+    );
+    let copied: Value =
+        serde_json::from_slice(&std::fs::read(profile.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(copied["env"]["KEEP"], "yes");
+    assert!(copied["env"].get("HTTPS_PROXY").is_none());
+    assert!(copied["env"].get("NO_PROXY").is_none());
+    assert_eq!(
+        std::fs::metadata(profile.join("statusline.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::read_link(profile.join("agents")).unwrap(),
+        home_claude.canonicalize().unwrap().join("agents")
+    );
+    assert_eq!(
+        std::fs::read_link(profile.join("skills/alpha")).unwrap(),
+        home_claude.canonicalize().unwrap().join("skills/alpha")
+    );
+    assert!(!profile.join("skills/synced").exists());
+    assert!(!profile.join("plugins").exists());
+    let profile_claude_json: Value =
+        serde_json::from_slice(&std::fs::read(profile.join(".claude.json")).unwrap()).unwrap();
+    assert_eq!(profile_claude_json["mcpServers"]["srv"]["command"], "tool");
+    assert!(profile_claude_json.get("oauthAccount").is_none());
+
+    std::fs::remove_file(home_claude.join("settings.json")).unwrap();
+    let mut no_settings_cmd = sandbox.command(port);
+    no_settings_cmd
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("NO_PROXY", "corp.example")
+        .args(["claude", "-p", "hi"]);
+    let relaunched = output(no_settings_cmd).await;
+    assert!(relaunched.status.success());
+    let stdout = text(&relaunched.stdout);
+    let env: HashMap<&str, &str> = stdout
+        .lines()
+        .skip_while(|line| *line != "env:")
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    assert_eq!(
+        env.get("NO_PROXY"),
+        Some(&"corp.example,localhost,127.0.0.1,::1")
+    );
+    assert_eq!(
+        env.get("no_proxy"),
+        Some(&"corp.example,localhost,127.0.0.1,::1")
+    );
+
+    let _ = std::fs::remove_file(sandbox.config.join("claude-accounts/.selected"));
+}

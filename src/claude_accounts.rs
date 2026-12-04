@@ -13,6 +13,8 @@ pub(crate) mod profile_state;
 #[cfg(unix)]
 pub(crate) mod roster;
 #[cfg(unix)]
+pub(crate) mod shared_config;
+#[cfg(unix)]
 pub(crate) mod store;
 #[cfg(unix)]
 mod switch;
@@ -46,8 +48,8 @@ mod unix {
         auth_overrides::{reject_auth_overrides, strip_child_env},
         default_login::inherit_login_lock,
         identity::identity,
-        limits, picker, roster, store,
-        switch_target::{check_worktree_args, link_launch, recheck_cwd},
+        limits, picker, roster, shared_config, store,
+        switch_target::{check_worktree_args, link_launch, recheck_cwd, resolve_default_dir},
         valid_name,
     };
     use crate::paths;
@@ -560,13 +562,14 @@ mod unix {
     pub(crate) fn prepare_launch(
         args: &[OsString],
         expected: Option<(&str, Option<&str>)>,
-    ) -> Result<(Option<Profile>, Option<File>)> {
+        intercept_port: u16,
+    ) -> Result<(Option<Profile>, Option<File>, Vec<String>)> {
         let (profile, default_lock) = match expected {
             None => selected_profile()?,
             Some(_) => resolve_selection(expected)?,
         };
         let Some(mut profile) = profile else {
-            return Ok((None, default_lock));
+            return Ok((None, default_lock, Vec::new()));
         };
         reject_auth_overrides()?;
         ensure!(
@@ -575,13 +578,26 @@ mod unix {
         );
         check_worktree_args(args)?;
         let cwd = std::env::current_dir()?.canonicalize()?;
-        let default = paths::claude_config_dir()?;
-        let default = store::canonical_missing(&default)?;
+        let home = paths::home_dir()?;
+        let default = resolve_default_dir(&home)?;
         let name = profile
             .path
             .file_name()
             .context("profile name missing")?
-            .to_string_lossy();
+            .to_string_lossy()
+            .into_owned();
+        super::transcripts::check_project_before_stop(&profile.dir, &default, &cwd)?;
+        let extra_no_proxy = shared_config::prepare_for_launch(
+            &profile.dir,
+            &profile.path,
+            &name,
+            &home,
+            intercept_port,
+            || {
+                recheck_cwd(&cwd)?;
+                profile.recheck()
+            },
+        )?;
         link_launch(&profile, &default, &cwd, |source| {
             ensure!(
                 std::io::stdin().is_terminal(),
@@ -597,7 +613,7 @@ mod unix {
             Ok(response == "yes\n" || response == "yes\r\n")
         })?;
         profile.cwd = Some(cwd);
-        Ok((Some(profile), default_lock))
+        Ok((Some(profile), default_lock, extra_no_proxy))
     }
 
     pub(crate) fn selected_profile() -> Result<(Option<Profile>, Option<File>)> {

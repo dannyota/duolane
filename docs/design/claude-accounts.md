@@ -43,14 +43,16 @@ it under another profile. Codex is unchanged.
   `claude auth logout`, then deletes its directory. It asks for confirmation on
   a terminal unless `--yes` is given, and refuses `default`. If logout fails,
   the profile stays. If the profile is still selected after logout, removal
-  resets the selection to `default`. Deleting removes the profile's links to
-  shared project folders, never the folders they point to. Close any Claude Code
-  process using the profile first.
+  resets the selection to `default`. Deleting removes profile-local metadata and
+  configuration backups, and unlinks shared configuration and project folders
+  without following their targets. Close any Claude Code process using the
+  profile first.
 - `duolane claude` still uses the intercept wrapper. If a named account is
-  selected, it sets `CLAUDE_CONFIG_DIR` for that child only and considers the
-  selected profile's `settings.json` for the model picker. Plain `claude`
-  ignores the selection. An explicitly set `CLAUDE_CONFIG_DIR` takes precedence
-  and bypasses account selection.
+  selected, it sets `CLAUDE_CONFIG_DIR` for that child only. The
+  [shared user configuration](shared-claude-config.md) supplies the default
+  user's settings to the model picker and Claude Code. Plain `claude` ignores
+  the selection. An explicitly set `CLAUDE_CONFIG_DIR` takes precedence and
+  bypasses account selection and shared configuration preparation.
 - `duolane accounts switch [name]` saves a new selection and resumes the current
   project's latest session under it in one step.
   [Switch and resume](#switch-and-resume) defines the manual launch.
@@ -88,8 +90,8 @@ explicit authentication overrides inherited from the shell, reporting only
 variable names. A launch is a choice of config directory, not a guarantee of
 billing: Claude Code still applies its own settings and managed policies. Check
 `/status` before sending a prompt if those settings override authentication. The
-picker reads only an owned, regular, bounded `settings.json` in the named
-profile, without following a symlink. If it cannot safely inspect that file, it
+picker reads the prepared profile `settings.json` as a regular, owned, bounded
+file without following a symlink. When it cannot safely inspect that file, it
 skips adding the Codex lineup. The
 [Claude Code authentication docs](https://code.claude.com/docs/en/authentication)
 describe separation by configuration directory, including macOS Keychain
@@ -155,7 +157,10 @@ continue it under the selected login without forking. Before the first link,
 confirm in a terminal that the named profile may use the displayed transcript
 folder and everything in it. Without confirmation, no link is created. The link
 and the canonical project path recorded beside it remain for later launches.
-Other profile settings and credentials are not shared.
+User configuration follows the
+[shared configuration contract](shared-claude-config.md); its item matrix and
+migration rules are separate from transcript consent. Login and account state
+stay within the [credential boundary](security.md#credentials).
 
 Use
 [Claude Code's documented project directory naming](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored)

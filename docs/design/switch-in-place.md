@@ -40,9 +40,11 @@ A launch is switchable only when duolane starts an interactive Claude Code
 session through the intercept wrapper. Standard input and output must both refer
 to the verified controlling terminal above. Gateway mode,
 `duolane intercept setup`, Claude Code subcommands, `-p` or `--print`, and an
-explicit `CLAUDE_CONFIG_DIR` in the launch environment are excluded. Worktree
-flags are also excluded: resuming without them could change the transcript
-directory. The
+explicit `CLAUDE_CONFIG_DIR` in the launch environment are excluded. Valid saved
+setup values in the
+[effective user settings](shared-claude-config.md#wrapper-environment) also
+disable switching without refusing the launch. Worktree flags are excluded:
+resuming without them could change the transcript directory. The
 [one transcript per session](claude-accounts.md#one-transcript-per-session)
 checks still apply; a launch they refuse does not become switchable.
 Non-switchable launches create no launch files. Their environment follows
@@ -82,7 +84,7 @@ Each switchable launch has a random 128-bit id, represented by 32 lowercase
 hexadecimal characters. The wrapper passes it through the proxy user name as
 [listener authentication](intercept.md#listener) defines, and in
 `DUOLANE_LAUNCH` for commands run inside the session. The id stays the same
-across replacements.
+across replacements that remain switchable.
 
 On every intercepted message request with a launch id, before dispatch to either
 the Claude or Codex route, the proxy reads `x-claude-code-session-id`. This
@@ -110,14 +112,15 @@ another valid header replaces it. Bounds follow the
 
 The control channel is `launches/<id>/` under the duolane state directory. Only
 `duolane claude` creates a launch directory, and it removes the directory on
-exit. The next launch removes directories whose supervisors are no longer
-running, while leaving live launches alone. Registration and stale cleanup
-serialize under a registration lock. A supervisor holds its launch's exclusive
-liveness lock until cleanup; the child never inherits it. Probe with a separate
-non-blocking shared lock: would-block means live; acquisition means dead, and
-the probe closes at once. Other probe failures mean unavailable. Shared probes
-cannot make a dead launch appear live to each other. Never infer liveness from
-an unchecked PID or the directory's existence alone.
+exit or after a replacement disables switching. The next launch removes
+directories whose supervisors are no longer running, while leaving live launches
+alone. Registration and stale cleanup serialize under a registration lock. A
+supervisor holds its launch's exclusive liveness lock until cleanup; the child
+never inherits it. Probe with a separate non-blocking shared lock: would-block
+means live; acquisition means dead, and the probe closes at once. Other probe
+failures mean unavailable. Shared probes cannot make a dead launch appear live
+to each other. Never infer liveness from an unchecked PID or the directory's
+existence alone.
 
 The proxy, `--here`, monitor, and supervisor validate the launch id before
 opening the directory. They accept only a directory owned by the current user,
@@ -216,17 +219,22 @@ inheritance.
    recorded UUID and a target that is registered or `default` and differs from
    the profile in use. Check any session and target identity from the request.
    Run the target's non-interactive launch checks, including intercept files,
-   environment, listener, working directory, and transcript paths. Acquire the
-   target profile lock exclusively and retain it through preparation. This must
-   not require the target to be saved as the selection. A failure follows the
-   refusal protocol and keeps Claude Code running with selection unchanged.
+   environment, listener, working directory, transcript paths, and
+   [shared configuration](shared-claude-config.md) sources and conflicts.
+   Acquire the target profile lock exclusively and retain it through
+   preparation. This must not require the target to be saved as the selection. A
+   failure follows the refusal protocol and keeps Claude Code running with
+   selection unchanged.
 2. Keep the checked UUID for recovery. Publish acceptance and wait for delivery
    as [one active request](#one-active-request) defines. Then send `SIGTERM` to
    Claude Code, wait up to 5 seconds, kill it if needed, and reap it.
 3. Restore the terminal. Run remaining checks, including any
    [first-link confirmation](claude-accounts.md#one-transcript-per-session).
-   Recheck state that may have changed while stopping or prompting, including
-   target identity under the retained profile lock.
+   Prepare the target's shared configuration before building the replacement. Do
+   not migrate configuration here: step 1 refuses conflicts, and an ordinary
+   target launch owns migration. Recheck state that may have changed while
+   stopping or prompting, including target identity under the retained profile
+   lock.
 4. Read the session again and require a UUID. Finish building the command,
    wrapper environment, and model picker for the target, and atomically update
    the launch's `profile`. Then take only the selector lock and save the target
@@ -235,6 +243,11 @@ inheritance.
    write as `accounts use`. Release both profile and selector locks before
    spawning `claude --resume <session-id>` in the original working directory.
    Only after spawn succeeds release the active request reservation.
+
+A target that permits launch but disables switching remains valid, including
+`default` with saved intercept-setup settings. Start its replacement with the
+non-switchable environment, then remove the control registration after spawn
+succeeds and supervise the child without accepting more switch requests.
 
 If a check fails or confirmation is declined after the stop, leave the selection
 unchanged, exit the launch, and print `duolane claude --resume <id>` using the

@@ -385,6 +385,117 @@ pub(super) fn classify(arguments: &[OsString]) -> Classification {
     out
 }
 
+pub(super) fn settings_arguments(arguments: &[OsString]) -> Vec<OsString> {
+    let mut values = Vec::new();
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = &arguments[index];
+        let bytes = argument.as_encoded_bytes();
+        if bytes == b"--" {
+            break;
+        }
+        if bytes.starts_with(b"--") {
+            let (flag, eq_pos) = match bytes.iter().position(|b| *b == b'=') {
+                Some(pos) => (&bytes[..pos], Some(pos)),
+                None => (bytes, None),
+            };
+            if flag == b"--settings" {
+                if let Some(pos) = eq_pos {
+                    let raw = &bytes[pos + 1..];
+                    values.push(unsafe { OsString::from_encoded_bytes_unchecked(raw.to_vec()) });
+                    index += 1;
+                } else if let Some(val) = arguments.get(index + 1)
+                    && val.as_encoded_bytes() != b"--"
+                {
+                    values.push(val.clone());
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+                continue;
+            }
+            let Some(spec) = long_option(flag) else {
+                index += 1;
+                continue;
+            };
+            if eq_pos.is_some() {
+                index += 1;
+                continue;
+            }
+            match spec.arity {
+                Arity::None => index += 1,
+                Arity::Required => {
+                    if arguments
+                        .get(index + 1)
+                        .is_some_and(|v| v.as_encoded_bytes() != b"--")
+                    {
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                }
+                Arity::Optional => {
+                    if arguments
+                        .get(index + 1)
+                        .is_some_and(|v| v.as_encoded_bytes() != b"--" && !is_option(v))
+                    {
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                }
+                Arity::Variadic => {
+                    let start = index + 1;
+                    let mut end = start;
+                    while let Some(v) = arguments.get(end)
+                        && v.as_encoded_bytes() != b"--"
+                        && !is_option(v)
+                    {
+                        end += 1;
+                    }
+                    index = if end == start { index + 1 } else { end };
+                }
+            }
+            continue;
+        }
+        if bytes.starts_with(b"-") && bytes.len() > 1 {
+            let rest = &bytes[1..];
+            let mut pos = 0;
+            let mut advance = 1;
+            while pos < rest.len() {
+                match rest[pos] {
+                    b'p' | b'c' | b'h' | b'v' => pos += 1,
+                    b'w' | b'd' | b'r' => {
+                        if pos + 1 == rest.len()
+                            && arguments
+                                .get(index + 1)
+                                .is_some_and(|v| v.as_encoded_bytes() != b"--" && !is_option(v))
+                        {
+                            advance = 2;
+                        }
+                        break;
+                    }
+                    b'n' => {
+                        if pos + 1 == rest.len()
+                            && arguments
+                                .get(index + 1)
+                                .is_some_and(|v| v.as_encoded_bytes() != b"--")
+                        {
+                            advance = 2;
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            index += advance;
+            continue;
+        }
+        index += 1;
+    }
+    values
+}
+
 pub(super) fn should_report_notice(
     interactive_stdio: bool,
     explicit_config_dir: bool,

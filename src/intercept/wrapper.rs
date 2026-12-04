@@ -140,6 +140,7 @@ pub(super) fn build_child_command(
     install: &Install,
     launch: Option<&str>,
     cwd: Option<&Path>,
+    extra_no_proxy: &[String],
 ) -> Command {
     let mut command = child_command(
         arguments,
@@ -147,6 +148,7 @@ pub(super) fn build_child_command(
         install,
         super::settings::MANAGED_SETTINGS.map(Path::new),
         launch,
+        extra_no_proxy,
     );
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -160,6 +162,7 @@ fn child_command(
     install: &Install,
     managed: Option<&Path>,
     launch: Option<&str>,
+    extra_no_proxy: &[String],
 ) -> Command {
     let mut command = Command::new("claude");
     command
@@ -167,7 +170,7 @@ fn child_command(
         .args(arguments)
         .env_remove(BASE_URL_VARIABLE)
         .env_remove("DUOLANE_OPENAI_API_KEY")
-        .envs(child_variables(install));
+        .envs(child_variables(install, extra_no_proxy, profile.is_some()));
     match launch {
         Some(launch) => {
             command.env(super::launch::VARIABLE, launch);
@@ -189,15 +192,20 @@ fn child_command(
     command
 }
 
-fn child_variables(install: &Install) -> Vec<(&'static str, String)> {
+fn child_variables(
+    install: &Install,
+    extra_no_proxy: &[String],
+    merge_both_cases: bool,
+) -> Vec<(&'static str, String)> {
     let mut variables = install.fixed();
-    for name in NO_PROXY {
-        let value = match variable(name) {
-            Some(existing) => format!("{existing},{LOOPBACK_NO_PROXY}"),
-            None => LOOPBACK_NO_PROXY.to_string(),
-        };
-        variables.push((name, value));
-    }
+    let (upper, lower) = super::settings_env::merge_no_proxy_values(
+        variable(NO_PROXY[0]).as_deref(),
+        variable(NO_PROXY[1]).as_deref(),
+        extra_no_proxy,
+        merge_both_cases,
+    );
+    variables.push((NO_PROXY[0], upper));
+    variables.push((NO_PROXY[1], lower));
     variables.extend(
         timeouts()
             .into_iter()
@@ -230,7 +238,7 @@ fn check_environment(install: &Install) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn bypasses_intercept(no_proxy: &str) -> bool {
+pub(super) fn bypasses_intercept(no_proxy: &str) -> bool {
     no_proxy
         .split(|character: char| character == ',' || character.is_whitespace())
         .filter(|entry| !entry.is_empty())
@@ -381,10 +389,43 @@ fn run_platform(
     let want_switch =
         terminal.is_interactive_stdio() && !explicit_config_dir && classified.switchable();
     let install = prepare_intercept()?;
-    let (profile, default_lock) = crate::claude_accounts::prepare_launch(&arguments, expected)?;
+    let check_cwd = match &original_cwd {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir()?,
+    };
+    super::settings_env::check_non_user_settings(&check_cwd, &arguments)?;
+    let (profile, default_lock, extra_no_proxy) =
+        crate::claude_accounts::prepare_launch(&arguments, expected, install.port)?;
     if let Some(profile) = &profile {
         profile.recheck()?;
     }
+    let user_check = if let Some(profile) = &profile {
+        match profile.settings()? {
+            Some(bytes) => super::settings_env::check_effective_user_settings_bytes(
+                &bytes,
+                &profile.path().join("settings.json").display().to_string(),
+                install.port,
+                &install.password,
+                false,
+            )?,
+            None => super::settings_env::EffectiveUserCheck {
+                disables_switching: false,
+                cleanup_note: None,
+            },
+        }
+    } else {
+        let user_path = super::settings::settings_path()?;
+        super::settings_env::check_effective_user_settings_file(
+            &user_path,
+            install.port,
+            &install.password,
+            explicit_config_dir,
+        )?
+    };
+    if let Some(note) = &user_check.cleanup_note {
+        eprintln!("{note}");
+    }
+    let want_switch = want_switch && !user_check.disables_switching;
     let name = profile
         .as_ref()
         .and_then(|profile| profile.name())
@@ -408,6 +449,7 @@ fn run_platform(
         &install,
         launch_id.as_deref(),
         None,
+        &extra_no_proxy,
     );
     drop(profile);
     drop(default_lock);
@@ -426,14 +468,30 @@ fn run_platform(
     arguments: Vec<OsString>,
     expected: Option<(&str, Option<&str>)>,
 ) -> anyhow::Result<()> {
+    let explicit_config_dir =
+        std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty());
     let install = prepare_intercept()?;
-    let (profile, default_lock) = crate::claude_accounts::prepare_launch(&arguments, expected)?;
+    let cwd = std::env::current_dir()?;
+    super::settings_env::check_non_user_settings(&cwd, &arguments)?;
+    let (profile, default_lock, extra_no_proxy) =
+        crate::claude_accounts::prepare_launch(&arguments, expected, install.port)?;
+    let user_path = super::settings::settings_path()?;
+    let user_check = super::settings_env::check_effective_user_settings_file(
+        &user_path,
+        install.port,
+        &install.password,
+        explicit_config_dir,
+    )?;
+    if let Some(note) = &user_check.cleanup_note {
+        eprintln!("{note}");
+    }
     let mut command = child_command(
         &arguments,
         profile.as_ref(),
         &install,
         super::settings::MANAGED_SETTINGS.map(Path::new),
         None,
+        &extra_no_proxy,
     );
     drop(profile);
     drop(default_lock);
@@ -453,7 +511,7 @@ mod account_tests {
             port: 1234,
             ca: PathBuf::new(),
         };
-        let command = child_command(&[], None, &install, None, None);
+        let command = child_command(&[], None, &install, None, None, &[]);
         assert!(
             command
                 .get_envs()
@@ -514,6 +572,7 @@ mod account_tests {
             &install,
             Some(&managed),
             Some("0123456789abcdef0123456789abcdef"),
+            &[],
         );
         let actual: Vec<_> = command.get_args().collect();
         assert_eq!(
@@ -548,6 +607,7 @@ mod account_tests {
             &install,
             Some(&managed),
             Some("0123456789abcdef0123456789abcdef"),
+            &[],
         );
         assert_eq!(
             proxy(&unmanaged),
@@ -558,7 +618,8 @@ mod account_tests {
                 .get_envs()
                 .any(|(key, _)| key == "CLAUDE_CONFIG_DIR")
         );
-        let unswitchable = child_command(&args, Some(&profile), &install, Some(&managed), None);
+        let unswitchable =
+            child_command(&args, Some(&profile), &install, Some(&managed), None, &[]);
         assert_eq!(
             proxy(&unswitchable),
             ["http://duolane.backup:toy@127.0.0.1:1234"; 2]

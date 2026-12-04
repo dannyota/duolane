@@ -1109,3 +1109,217 @@ async fn excluded_and_auth_children_remove_launch_env_and_suppress_non_interacti
             .any(|line| line == "auth-launch:unset")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_in_place_refuses_migration_conflicts_before_stopping_child_and_ordinary_launch_migrates_once()
+ {
+    let sandbox = sandbox().await;
+    let home_claude = sandbox.path("home/.claude");
+    std::fs::create_dir_all(home_claude.join("agents")).unwrap();
+    std::fs::write(home_claude.join("settings.json"), b"{\"model\":\"opus\"}\n").unwrap();
+
+    let backup = sandbox.config.join("claude-accounts/backup");
+    std::fs::create_dir_all(backup.join("agents")).unwrap();
+    std::fs::write(backup.join("agents/old.md"), b"old-agent").unwrap();
+    std::fs::write(backup.join("settings.json"), b"{\"model\":\"old\"}\n").unwrap();
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::null());
+    let (mut claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let refused = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("migration"));
+    assert!(claude.try_wait().unwrap().is_none());
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    assert_eq!(
+        std::fs::read(backup.join("settings.json")).unwrap(),
+        b"{\"model\":\"old\"}\n"
+    );
+
+    unsafe {
+        libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
+    }
+    let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+
+    private_file(
+        &sandbox.config.join("claude-accounts/.selected"),
+        "backup\n",
+    );
+    let mut migrate_cmd = sandbox.command();
+    migrate_cmd
+        .env("FAKE_EXIT_IMMEDIATELY", "1")
+        .args(["claude"])
+        .stderr(Stdio::piped());
+    let (child, mut pty) = spawn_on_pty(migrate_cmd);
+    pty.write(b"yes\n");
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(".duolane-config/backups"));
+    assert!(!stderr.contains("old-agent"));
+    assert!(
+        std::fs::symlink_metadata(backup.join("agents"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read(backup.join("settings.json")).unwrap(),
+        b"{\"model\":\"opus\"}\n"
+    );
+    assert_eq!(
+        std::fs::read_dir(backup.join(".duolane-config/backups"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let _ = std::fs::remove_file(sandbox.config.join("claude-accounts/.selected"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_in_place_to_default_with_saved_setup_disables_switching_and_cleans_registration() {
+    let sandbox = sandbox().await;
+    let password = std::fs::read_to_string(intercept_dir().join("proxy-password")).unwrap();
+    let home_claude = sandbox.path("home/.claude");
+    std::fs::create_dir_all(&home_claude).unwrap();
+    let setup_json = serde_json::json!({
+        "env": {
+            "HTTPS_PROXY": format!("http://duolane:{password}@127.0.0.1:{}", sandbox.port),
+            "https_proxy": format!("http://duolane:{password}@127.0.0.1:{}", sandbox.port),
+            "NO_PROXY": "localhost,127.0.0.1,::1",
+            "no_proxy": "localhost,127.0.0.1,::1"
+        }
+    });
+    std::fs::write(home_claude.join("settings.json"), setup_json.to_string()).unwrap();
+    private_file(
+        &sandbox.config.join("claude-accounts/.selected"),
+        "backup\n",
+    );
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::piped());
+    let (claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    assert_ne!(launch, "unset");
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let switched = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "default"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(switched.status.success());
+
+    let out = tokio::task::spawn_blocking(move || claude.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("duolane intercept cleanup"));
+    assert!(!stderr.contains(&password));
+    assert!(!dir.exists());
+
+    let log = sandbox.log();
+    let launches: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("launch:"))
+        .collect();
+    assert_eq!(launches.len(), 2);
+    assert_eq!(launches[1], "launch:unset");
+    let proxies: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("proxy:"))
+        .collect();
+    assert_eq!(proxies.len(), 2);
+    assert!(proxies[0].contains(&format!("duolane.backup+{launch}:")));
+    assert!(!proxies[1].contains('+'));
+    assert!(proxies[1].contains("http://duolane:"));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config.join("claude-accounts/.selected")).unwrap(),
+        "default\n"
+    );
+    let _ = std::fs::remove_file(sandbox.config.join("claude-accounts/.selected"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_in_place_refuses_bad_kept_profile_settings_before_stopping_child() {
+    let sandbox = sandbox().await;
+    let backup = sandbox.config.join("claude-accounts/backup");
+    std::fs::write(
+        backup.join("settings.json"),
+        b"{\"env\":{\"ANTHROPIC_BASE_URL\":\"\"}}\n",
+    )
+    .unwrap();
+
+    let mut claude = sandbox.command();
+    claude.args(["claude"]).stderr(Stdio::null());
+    let (mut claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let refused_base_url = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused_base_url.status.success());
+    assert!(String::from_utf8_lossy(&refused_base_url.stderr).contains("ANTHROPIC_BASE_URL"));
+    assert!(claude.try_wait().unwrap().is_none());
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+
+    std::fs::write(backup.join("settings.json"), b"{invalid-json").unwrap();
+    let refused_invalid = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused_invalid.status.success());
+    assert!(claude.try_wait().unwrap().is_none());
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    assert_eq!(
+        sandbox
+            .log()
+            .lines()
+            .filter(|line| line.starts_with("launch:"))
+            .count(),
+        1
+    );
+
+    unsafe {
+        libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
+    }
+    let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+}

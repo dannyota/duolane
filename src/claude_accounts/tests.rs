@@ -382,10 +382,11 @@ fn claude_accounts_launch_probe() {
         expected_profile
             .as_deref()
             .map(|name| (name, expected_identity.as_deref())),
+        18766,
     );
     match std::env::var("EXPECTED").unwrap().as_str() {
-        "none" => assert!(matches!(result, Ok((None, _)))),
-        "some" => assert!(matches!(result, Ok((Some(_), None)))),
+        "none" => assert!(matches!(result, Ok((None, _, _)))),
+        "some" => assert!(matches!(result, Ok((Some(_), None, _)))),
         reason => assert_eq!(
             result.err().map(|error| error.to_string()).as_deref(),
             Some(reason)

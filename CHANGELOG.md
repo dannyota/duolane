@@ -14,6 +14,9 @@
   profile in place and resume the same conversation:
   `! duolane accounts switch --here --next` inside the session, or `s` on a
   session row in the monitor.
+- Named Claude profiles share user configuration from `~/.claude` and user-scope
+  `mcpServers` from `~/.claude.json` at launch, with one-time migration backups
+  and top-level settings `env` routing checks.
 
 ### Changed
 

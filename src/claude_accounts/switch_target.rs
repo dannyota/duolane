@@ -12,6 +12,7 @@ use rustix::io::Errno;
 use super::auth_overrides::reject_auth_overrides;
 use super::default_login;
 use super::identity::{default_identity, identity};
+use super::shared_config;
 use super::store;
 use super::transcripts;
 use super::unix::{
@@ -24,6 +25,14 @@ use crate::paths;
 const CONFIRM_POLL_MS: libc::c_int = 50;
 const SELECTOR_LOCK_WAIT: Duration = Duration::from_secs(5);
 const SELECTOR_LOCK_RETRY: Duration = Duration::from_millis(25);
+
+pub(super) fn resolve_default_dir(home: &Path) -> Result<PathBuf> {
+    let default = home.join(".claude");
+    match store::checked_canonical_dir(&default, false)? {
+        Some(canonical) => Ok(canonical),
+        None => store::canonical_missing(&default),
+    }
+}
 
 pub(super) fn recheck_cwd(expected: &Path) -> Result<()> {
     ensure!(
@@ -162,9 +171,16 @@ enum TargetKind {
     Named(Profile),
 }
 
+pub(crate) struct PreparedTargetConfig {
+    pub(crate) extra_no_proxy: Vec<String>,
+    pub(crate) disables_switching: bool,
+    pub(crate) cleanup_note: Option<String>,
+}
+
 pub(crate) struct PreparedTarget {
     target: String,
     cwd: PathBuf,
+    home: PathBuf,
     default_dir: PathBuf,
     expected_identity: Option<String>,
     initial_identity: Option<String>,
@@ -178,6 +194,8 @@ impl PreparedTarget {
         expected_identity: Option<&str>,
         cwd: &Path,
         args: &[OsString],
+        intercept_port: u16,
+        intercept_password: &str,
     ) -> Result<Self> {
         ensure!(
             !std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()),
@@ -190,7 +208,8 @@ impl PreparedTarget {
             target != current,
             "{target} is already in use by this session"
         );
-        let default_dir = store::canonical_missing(&paths::claude_config_dir()?)?;
+        let home = paths::home_dir()?;
+        let default_dir = resolve_default_dir(&home)?;
         if target == "default" {
             let lock = default_login::lock_default(true)?.context("selector unavailable")?;
             let actual = default_identity();
@@ -200,9 +219,16 @@ impl PreparedTarget {
                     "profile changed or identity unknown; reload and retry"
                 );
             }
+            let _ = crate::intercept::settings_env::check_effective_user_settings_file(
+                &home.join(".claude/settings.json"),
+                intercept_port,
+                intercept_password,
+                false,
+            )?;
             return Ok(Self {
                 target: target.to_owned(),
                 cwd: cwd.to_path_buf(),
+                home,
                 default_dir,
                 expected_identity: expected_identity.map(str::to_owned),
                 initial_identity: actual,
@@ -220,10 +246,19 @@ impl PreparedTarget {
         let initial_identity = identity(&profile.dir)?;
         profile.recheck()?;
         transcripts::check_project_before_stop(&profile.dir, &default_dir, cwd)?;
+        shared_config::check_before_stop(
+            &profile.dir,
+            profile.path(),
+            target,
+            &home,
+            intercept_port,
+            intercept_password,
+        )?;
         profile.set_cwd(cwd.to_path_buf());
         Ok(Self {
             target: target.to_owned(),
             cwd: cwd.to_path_buf(),
+            home,
             default_dir,
             expected_identity: expected_identity.map(str::to_owned),
             initial_identity,
@@ -286,6 +321,74 @@ impl PreparedTarget {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn prepare_config_after_stop(
+        &self,
+        intercept_port: u16,
+        intercept_password: &str,
+    ) -> Result<PreparedTargetConfig> {
+        recheck_cwd(&self.cwd)?;
+        match &self.kind {
+            TargetKind::Default { .. } => {
+                let actual = default_identity();
+                self.verify_identity(actual.as_deref())?;
+                let check = crate::intercept::settings_env::check_effective_user_settings_file(
+                    &self.home.join(".claude/settings.json"),
+                    intercept_port,
+                    intercept_password,
+                    false,
+                )?;
+                Ok(PreparedTargetConfig {
+                    extra_no_proxy: Vec::new(),
+                    disables_switching: check.disables_switching,
+                    cleanup_note: check.cleanup_note,
+                })
+            }
+            TargetKind::Named(profile) => {
+                profile.recheck()?;
+                ensure!(
+                    store::private_read(&profile.dir, ".duolane-ready", 64)?.is_some(),
+                    "unknown profile"
+                );
+                let before = identity(&profile.dir)?;
+                self.verify_identity(before.as_deref())?;
+                let extra_no_proxy = shared_config::prepare_for_switch(
+                    &profile.dir,
+                    profile.path(),
+                    &self.target,
+                    &self.home,
+                    intercept_port,
+                )?;
+                let check = match profile.settings()? {
+                    Some(bytes) => {
+                        crate::intercept::settings_env::check_effective_user_settings_bytes(
+                            &bytes,
+                            &profile.path().join("settings.json").display().to_string(),
+                            intercept_port,
+                            intercept_password,
+                            false,
+                        )?
+                    }
+                    None => crate::intercept::settings_env::EffectiveUserCheck {
+                        disables_switching: false,
+                        cleanup_note: None,
+                    },
+                };
+                profile.recheck()?;
+                ensure!(
+                    store::private_read(&profile.dir, ".duolane-ready", 64)?.is_some(),
+                    "unknown profile"
+                );
+                let after = identity(&profile.dir)?;
+                self.verify_identity(after.as_deref())?;
+                Ok(PreparedTargetConfig {
+                    extra_no_proxy,
+                    disables_switching: check.disables_switching,
+                    cleanup_note: check.cleanup_note,
+                })
+            }
+        }
     }
 
     pub(crate) fn save_selection_while_locked(self, interrupted: &dyn Fn() -> bool) -> Result<()> {
@@ -397,8 +500,16 @@ mod tests {
         )
         .unwrap();
 
-        let mut prepared =
-            PreparedTarget::prepare_before_stop("backup", "default", None, &project, &[]).unwrap();
+        let mut prepared = PreparedTarget::prepare_before_stop(
+            "backup",
+            "default",
+            None,
+            &project,
+            &[],
+            18766,
+            "toy",
+        )
+        .unwrap();
         let accounts_dir = selector_dir(false).unwrap().unwrap();
         assert_eq!(
             store::lock_profile(&accounts_dir, "backup", false)
@@ -431,8 +542,16 @@ mod tests {
         )
         .unwrap();
 
-        let timed_out_target =
-            PreparedTarget::prepare_before_stop("default", "backup", None, &project, &[]).unwrap();
+        let timed_out_target = PreparedTarget::prepare_before_stop(
+            "default",
+            "backup",
+            None,
+            &project,
+            &[],
+            18766,
+            "toy",
+        )
+        .unwrap();
         let err = timed_out_target
             .save_selection_while_locked_with(
                 Duration::from_millis(60),
@@ -447,8 +566,16 @@ mod tests {
         );
         assert!(default_login::lock_default(false).unwrap().is_some());
 
-        let interrupted_target =
-            PreparedTarget::prepare_before_stop("default", "backup", None, &project, &[]).unwrap();
+        let interrupted_target = PreparedTarget::prepare_before_stop(
+            "default",
+            "backup",
+            None,
+            &project,
+            &[],
+            18766,
+            "toy",
+        )
+        .unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let trigger = stop.clone();
         let stopper = std::thread::spawn(move || {
@@ -473,8 +600,16 @@ mod tests {
         assert!(default_login::lock_default(false).unwrap().is_some());
         drop(held_selector);
 
-        let mut back =
-            PreparedTarget::prepare_before_stop("default", "backup", None, &project, &[]).unwrap();
+        let mut back = PreparedTarget::prepare_before_stop(
+            "default",
+            "backup",
+            None,
+            &project,
+            &[],
+            18766,
+            "toy",
+        )
+        .unwrap();
         assert_eq!(
             default_login::lock_default(false)
                 .err()
