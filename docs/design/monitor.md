@@ -53,13 +53,22 @@ The header shows two tabs, `1 Overview` and `2 Usage`, with the open one
 highlighted, then the [profile chip](monitor-accounts.md#quick-switch) in the
 in-process monitor. The key or a left click on a tab opens that view. The footer
 shows the hints that apply to the open view: `Tab` in Overview, `r` in Usage,
-and `n` in the in-process monitor only. The hints for `q`, `?`, `b`, `Tab`, `r`,
-`n`, `1`, and `2` are click targets that act as their keys. The `Enter` and
-navigation hints are not targets, because they act on a selection. A click on a
-tab or a hint is ignored while the help, setup, shutdown, profile confirmation,
-or profile switcher overlay is visible, while a banner covers the footer, and
-when the terminal size differs from the frame the targets came from. Only a
-table row opens a detail.
+and `n` in the in-process monitor. The hints for `q`, `?`, `b`, `Tab`, `r`, `n`,
+`1`, and `2` are click targets that act as their keys. `Enter` and navigation
+hints are not targets, because they act on a selection.
+
+In the in-process Unix monitor, `s` asks to
+[switch the selected session](monitor-accounts.md#switch-a-session-in-place)
+only when Overview has Sessions focus, a session row is selected, no overlay is
+open, and no account action is active. Show its hint only under those conditions
+and when `CLAUDE_CONFIG_DIR` does not disable profile controls. The `s` hint is
+not clickable. The attached and demo monitors never show or handle this
+shortcut.
+
+A click on a tab or hint is ignored while help, setup, shutdown, profile
+confirmation, or the profile switcher overlay is visible, while a banner covers
+the footer, and when the terminal size differs from the frame the targets came
+from. Only a table row opens a detail.
 
 Dim text uses a color with a contrast of at least 4.5 to 1 on the background.
 
@@ -235,11 +244,14 @@ and the two panes share the column's height by their line counts.
 Only the in-process monitor on Unix can change the profile. It reuses the
 checked selector and locks from [`accounts use`](claude-accounts.md#commands)
 and rejects a confirmation if the selection changed since it was displayed. It
-never changes a running session, bypasses `CLAUDE_CONFIG_DIR`, rotates accounts,
-or changes Codex source order. Disable the choice if that variable is set in the
-monitor's environment and explain the override. The attached and demo monitors
-do not read or modify the local account store. They do not receive profile names
-or selection state over HTTP.
+changes only the next launch's selection through those controls. A running
+session uses the separate
+[session switch](monitor-accounts.md#switch-a-session-in-place). Neither path
+bypasses `CLAUDE_CONFIG_DIR`, rotates accounts automatically, or changes Codex
+source order. Disable the choice if that variable is set in the monitor's
+environment and explain the override. The attached and demo monitors do not read
+or modify the local account store. They do not receive profile names or
+selection state over HTTP.
 
 `r` reloads the local names and saved choice. Entering Usage also reads the
 local roster. These reads make no provider request. A registered profile is not

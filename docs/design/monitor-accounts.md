@@ -108,14 +108,64 @@ the next launch; it never starts a launch or changes a running session.
   profile or [add](#account-actions); `M` opens Usage.
 - With one profile, the switcher says so and offers only `A` and `Esc`, in the
   footer and as keys, instead of a list.
-- The switcher does not open in the attached and demo monitors, while an account
-  action waits for confirmation, or when `CLAUDE_CONFIG_DIR` overrides the
-  selection, which the Usage message line already reports; `n` then does
-  nothing. `n` on the profile confirmation of the table closes it and opens the
-  switcher. While help or setup is open over the switcher, keys and clicks go to
-  them and not to the switcher.
+- The switcher does not open in the attached and demo monitors, during an
+  account command's run or confirmation, or when `CLAUDE_CONFIG_DIR` overrides
+  the selection. `n` on the ordinary profile confirmation closes it and opens
+  the switcher; on `Switch session` it changes the target as
+  [session switching](#switch-a-session-in-place) defines. In other blocked
+  states `n` does nothing. While help or setup is open over the switcher, keys
+  and clicks go to them and not to the switcher.
 - A result from the switcher stays on the Usage message line until Usage is next
   shown, also when it was saved from Overview.
+
+## Switch a session in place
+
+The [Overview shortcut](monitor.md#views) asks the selected session's launch to
+[switch in place](switch-in-place.md). This is separate from the Usage table's
+[switch and resume action](#account-actions).
+
+- Parse the selected row's session UUID and canonicalize it to the form in
+  [session recording](switch-in-place.md#launch-identity-and-session) before
+  matching the `session` file. Refuse an invalid UUID or zero or multiple live
+  launch matches. Read the launch's `profile` and reload the local roster. Apply
+  the [control channel](switch-in-place.md#control-channel) checks to every
+  file.
+- Candidates are registered profiles or `default`, excluding the launch's
+  profile in use, a profile known to hold the same account, and signed-out or
+  expired profiles. Use the suggested profile only if it qualifies; otherwise
+  start after the launch's profile in table order and wrap. `n` advances through
+  these candidates from the current target, updating both the displayed target
+  and its recorded name and identity for the Enter check. The saved next-launch
+  selection never determines which profile is skipped. With no candidate, refuse
+  before opening a confirmation.
+- During lookup, or on a refusal before confirmation, use a one-line banner at
+  the bottom of Overview in place of the footer. A refusal opens no view or
+  overlay. It stays until another session action or view change; a connection
+  error takes priority. Terminal-safe text and the monitor field limit apply.
+- With a target, open Usage and a confirmation titled `Switch session`, naming
+  the project folder, session UUID, and target profile. Record the launch id,
+  UUID, and target [profile identity](claude-accounts.md#profile-identity).
+  `Esc` cancels. `Enter` requires the confirmation's terminal size to still
+  match, then rechecks that the launch is live, still records that UUID, and is
+  its unique live launch. Reload the roster, require the target to remain
+  registered or `default`, eligible, and unchanged in identity. A failed recheck
+  sends nothing and reports the refusal on the Usage message line.
+- Publish a request carrying the confirmed session and identity as correlation
+  metadata. The supervisor rechecks both before stopping. The monitor never
+  saves the selection; the supervisor owns the
+  [switch order](switch-in-place.md#switch-order).
+- Lookup, rechecks, publication, and the result wait run on a cancellable worker
+  as one active account action. They never block drawing. Other account actions
+  report busy until it finishes. On monitor exit, cancel and join the worker;
+  cancellation follows the
+  [request protocol](switch-in-place.md#one-active-request) and cannot undo a
+  switch already acknowledged.
+- While waiting, the Usage message line shows
+  `Switching <project> to <profile>…`, then a refusal, acceptance, liveness
+  failure, or missing answer within 10 seconds. Acceptance means the supervisor
+  will stop the child and continue checks in its terminal; it does not claim the
+  session resumed. Later failures or declined confirmations appear in that
+  terminal with the recovery command.
 
 ## Profile state
 

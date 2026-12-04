@@ -12,6 +12,7 @@ These documents describe the intended product. Where the code differs, the
 | [Security](security.md)                         | Trust boundaries, inbound rules, credentials, limits           |
 | [Intercept mode](intercept.md)                  | TLS interception for the Claude Code API host                  |
 | [Claude accounts](claude-accounts.md)           | Named Claude Code login selection and local history            |
+| [Switch in place](switch-in-place.md)           | Supervised session restart under another Claude profile        |
 | [OpenAI API key](openai-api-key.md)             | Codex credential sources, their order, and key storage         |
 | [Monitor controls](monitor.md)                  | Dashboard input and terminal ownership                         |
 | [Monitor accounts](monitor-accounts.md)         | Claude profiles, account details, and actions in Usage         |

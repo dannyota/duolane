@@ -80,6 +80,25 @@ processes, projects, messages, and retained events. Antigravity manages its own
 login, tool rules, and terminal sandbox; the bridge rejects every request to
 bypass that sandbox, in both modes.
 
+## Session switching
+
+[Switch in place](switch-in-place.md) owns the launch directory, file checks,
+and stop-and-resume order. The owner accepts that a command run by Claude Code
+on the model's behalf can send `duolane accounts switch --here` (2026-12-04).
+Bash tools, hooks, MCP servers, and other owner processes can therefore request
+a stop, selection change, and resume under another registered profile or
+`default`. The control channel grants no ability to add a profile or supply a
+command, path, or Claude argument.
+
+A sandboxed subprocess that receives `HTTPS_PROXY` and can reach the listener
+also holds the launch id. It can forge a session header for that launch, causing
+a later switch to resume another conversation of the same user. A launch id
+correlates requests; it is not a separate credential or proof of which
+conversation Claude Code has open. The proxy password still authenticates the
+connection as [intercept mode](intercept.md#listener) defines. These risks are
+accepted under the single-user threat model in
+[ADR 0005](../adr/0005-switch-in-place.md#consequences).
+
 ## Credentials
 
 - The Claude login passes through in transit and is never stored or logged.
@@ -160,6 +179,9 @@ bypass that sandbox, in both modes.
 | Error captures kept                 | Newest 200, up to 7 days  |
 | Claude plan usage profiles          | 64                        |
 | Claude plan usage file              | 64 KiB                    |
+| Launch session file                 | 64 bytes                  |
+| Other launch control files          | 512 bytes each            |
+| Launches with a remembered session  | 64                        |
 
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged
@@ -189,6 +211,10 @@ per slot of its pools. Sockets in use are not counted.
 - Under a credential key name, the whole value is replaced whatever its type.
   Header names, body keys, and query parameters share one matcher, which also
   covers names ending in `token`, `secret`, or `password`.
+
+Launch session ids, current profiles, and switch requests live only in the
+[launch control channel](switch-in-place.md#control-channel). That design owns
+their checks and lifetime.
 
 ## Terminal output
 
