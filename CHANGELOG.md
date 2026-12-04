@@ -5,8 +5,8 @@
 ### Added
 
 - `codex.pinVersion` also takes an object of per-family pins, such as
-  `{"*": "6.1", "astra": "6"}`, and `DUOLANE_CODEX_PIN_VERSION` the same as
-  `6.1,astra=6`.
+  `{"*": "6.1", "astra": "6.0"}`, and `DUOLANE_CODEX_PIN_VERSION` the same as
+  `6.1,astra=6.0`.
 
 ### Changed
 

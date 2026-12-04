@@ -29,16 +29,16 @@ one setting that pins the version every family alias selects (owner,
   an object. An object's keys are `*`, the pin for every family without its own
   entry, and the family names `terra`, `sol`, `astra`, and `luna`, written in
   lower case without spaces. Each value is a pin, or `null`, `""`, or a string
-  of only spaces for no pin. `{"*": "6.1", "astra": "6"}` pins Astra to 6 and
-  the other families to 6.1, and `{"*": "6.1", "luna": ""}` leaves Luna
+  of only spaces for no pin. `{"*": "6.1", "astra": "6.0"}` pins Astra to 6.0
+  and the other families to 6.1, and `{"*": "6.1", "luna": ""}` leaves Luna
   unpinned.
 - `DUOLANE_CODEX_PIN_VERSION` holds the same setting as a comma-separated list.
   Surrounding whitespace on the whole value is trimmed first; an empty result
   clears the pin from the file. Otherwise the value is split on `,`. An item
   without `=` is the `*` pin, and `family=pin` is one family's pin, with an
-  empty pin meaning no pin: `6.1,astra=6,luna=`. Whitespace around items, names,
-  and pins is trimmed, and family names compare without case. `*` is written
-  only without `=`.
+  empty pin meaning no pin: `6.1,astra=6.0,luna=`. Whitespace around items,
+  names, and pins is trimmed, and family names compare without case. `*` is
+  written only without `=`.
 - The environment variable wins when it is set, as a whole: the file's entries
   are not merged into it.
 - A value is invalid as a whole when any part of it is: an unknown family name
@@ -60,7 +60,7 @@ one setting that pins the version every family alias selects (owner,
   that pins at least one family, it shows `codex.pinVersion: <pins>`: the `*`
   pin if set, then `family=pin` or `family=none` for each family with its own
   entry in the order `terra`, `sol`, `astra`, `luna`, joined by a comma and a
-  space, such as `6.1, astra=6, luna=none`. An invalid value, or one that pins
+  space, such as `6.1, astra=6.0, luna=none`. An invalid value, or one that pins
   no family, shows no line.
 
 The family's effective pin applies wherever a Codex family alias is resolved:
