@@ -164,7 +164,81 @@ fn reopen_within_cooldown_refreshes_claude_profile() {
     });
     assert_eq!(checks.load(Ordering::SeqCst), 2);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+    let live_usage::Row::Fresh(usage, ..) = app
+        .accounts
+        .live
+        .as_ref()
+        .unwrap()
+        .fresh("one", SystemTime::now())
+    else {
+        panic!("expected fresh usage");
+    };
+    assert!(usage.five_hour.unwrap().used_percent == 20);
     app.accounts.shutdown();
+}
+
+#[test]
+fn rapid_reopen_cancels_inflight_read_and_settles_on_new_usage() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (read_calls, active, maximum, observed_cancel) = (
+        reads.clone(),
+        running.clone(),
+        peak.clone(),
+        cancelled.clone(),
+    );
+    let live = live_usage::LiveUsage::new(
+        |_, _| Ok(account("a@example.test")),
+        move |_, _, cancel| {
+            let count = read_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+            maximum.fetch_max(current, Ordering::SeqCst);
+            if count == 1 {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                observed_cancel.store(cancel.load(Ordering::Relaxed), Ordering::SeqCst);
+            }
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok(claude_usage(SystemTime::now(), (count as u8) * 10))
+        },
+        |_| Err(LiveChatGptFailure::NotConfigured.into()),
+    );
+    let mut app = monitor_app(&["one"], live);
+
+    press(&mut app, '2');
+    wait_until(&mut app, |_| reads.load(Ordering::SeqCst) == 1);
+    press(&mut app, '1');
+    press(&mut app, '2');
+    wait_until(&mut app, |app| {
+        reads.load(Ordering::SeqCst) == 2
+            && cancelled.load(Ordering::SeqCst)
+            && matches!(
+                app.accounts
+                    .live
+                    .as_ref()
+                    .unwrap()
+                    .fresh("one", SystemTime::now()),
+                live_usage::Row::Fresh(..)
+            )
+    });
+    let live_usage::Row::Fresh(usage, ..) = app
+        .accounts
+        .live
+        .as_ref()
+        .unwrap()
+        .fresh("one", SystemTime::now())
+    else {
+        panic!("expected fresh usage");
+    };
+    assert!(usage.five_hour.unwrap().used_percent == 20);
+    app.accounts.shutdown();
+    assert!(peak.load(Ordering::SeqCst) <= 2);
+    assert!(cancelled.load(Ordering::SeqCst));
+    assert!(reads.load(Ordering::SeqCst) == 2);
 }
 
 #[test]
