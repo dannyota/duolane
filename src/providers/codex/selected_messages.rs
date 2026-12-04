@@ -46,7 +46,7 @@ pub(crate) async fn handle(
     let configured_model = (!body.bypass_provider_model_override)
         .then(crate::config::codex_model)
         .flatten();
-    let pin = crate::config::codex_pin_version_for_request();
+    let pins = crate::config::codex_pin_version_for_request();
     let hosted = has_hosted_web_search(body) || search::is_standalone_search_request(body);
     let result = source_selector::select(
         startup.sources(),
@@ -72,7 +72,7 @@ pub(crate) async fn handle(
                 let resolved = super::translate::model_allowlist::resolve_model_request_for_request(
                     requested,
                     configured_model.as_deref(),
-                    pin.as_ref(),
+                    &pins,
                 );
                 resolved.assert_allowed().ok().map(|()| resolved)
             }
@@ -82,7 +82,7 @@ pub(crate) async fn handle(
                     requested,
                     catalog.as_deref(),
                     configured_model.as_deref(),
-                    pin.as_ref(),
+                    &pins,
                 )
                 .map(ResolvedModel::from_api)
             }

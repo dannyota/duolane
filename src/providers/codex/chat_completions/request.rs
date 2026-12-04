@@ -78,9 +78,9 @@ fn translate_with_source(
     } else {
         let normalized = normalize_incoming_model(&requested_model);
         let override_model = config::codex_model();
-        let pin = config::codex_pin_version_for_request();
+        let pins = config::codex_pin_version_for_request();
         let resolved =
-            resolve_model_request_for_request(&normalized, override_model.as_deref(), pin.as_ref());
+            resolve_model_request_for_request(&normalized, override_model.as_deref(), &pins);
         resolved.assert_allowed().map_err(|error| {
             ChatError::invalid(
                 format!(

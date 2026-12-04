@@ -122,8 +122,8 @@ pub(crate) fn prepare_native_request(
                 None,
             )
         })?;
-    let pin = crate::config::codex_pin_version_for_request();
-    let mut resolved = resolve_native_model(requested, pin.as_ref());
+    let pins = crate::config::codex_pin_version_for_request();
+    let mut resolved = resolve_native_model(requested, &pins);
     if let Err(error) = resolved.assert_allowed() {
         return Err(openai_error(
             StatusCode::BAD_REQUEST,
@@ -159,16 +159,16 @@ pub(crate) fn prepare_native_request(
     })
 }
 
-fn resolve_native_model(requested: &str, pin: Option<&crate::config::PinVersion>) -> ResolvedModel {
+fn resolve_native_model(requested: &str, pins: &crate::config::PinSet) -> ResolvedModel {
     let normalized = normalize_incoming_model(requested);
     if family_alias_with_tier(&normalized).is_some() {
         return super::translate::model_allowlist::resolve_model_request_for_request(
             &normalized,
             None,
-            pin,
+            pins,
         );
     }
-    let mut resolved = resolve_tier_model_alias(requested).with_request_pin(pin.cloned());
+    let mut resolved = resolve_tier_model_alias(requested).with_request_pin(pins.clone());
     if let Some(model) = alias_target(&resolved.model) {
         resolved.model = model.to_string();
     }

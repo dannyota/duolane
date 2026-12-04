@@ -238,7 +238,7 @@ async fn pin_applies_to_messages_chat_completions_native_responses_and_auto_revi
 
     std::fs::write(
         dir.path().join("config.json"),
-        r#"{"codex":{"pinVersion":"6.1"}}"#,
+        r#"{"codex":{"pinVersion":{"*":"6.2","luna":"99","sol":"6.1"}}}"#,
     )
     .unwrap();
     post_json(
@@ -249,6 +249,18 @@ async fn pin_applies_to_messages_chat_completions_native_responses_and_auto_revi
             "messages": [{"role": "user", "content": "search"}],
             "tools": [{"type": "web_search_20250305", "name": "web_search"}]
         }),
+    )
+    .await;
+
+    std::fs::write(
+        dir.path().join("config.json"),
+        r#"{"codex":{"pinVersion":{"*":"6.1","terra":""}}}"#,
+    )
+    .unwrap();
+    post_json(
+        &chat_app,
+        "/v1/messages",
+        json!({"model": "terra", "messages": [{"role": "user", "content": "hi"}]}),
     )
     .await;
 
@@ -274,6 +286,7 @@ async fn pin_applies_to_messages_chat_completions_native_responses_and_auto_revi
             ("gpt-6-sol".to_string(), None),
             ("gpt-6.2-sol".to_string(), None),
             ("gpt-6.1-sol".to_string(), None),
+            ("gpt-6.2-terra".to_string(), None),
             ("gpt-6.1-sol".to_string(), None),
             ("gpt-6.1-sol".to_string(), None),
         ]
@@ -426,7 +439,7 @@ async fn invalid_pin_and_fallback_logging_are_bounded_and_silent_on_models() {
     );
     let auth = write_auth(dir.path());
     let config_path = dir.path().join("config.json");
-    let env_secret = "toy-env-secret-pin";
+    let env_secret = "secret=6.1";
     let file_secret_1 = "toy-file-secret-pin-1";
     let file_secret_2 = "toy-file-secret-pin-2";
     std::fs::write(
@@ -533,7 +546,7 @@ async fn invalid_pin_and_fallback_logging_are_bounded_and_silent_on_models() {
     let (raw, entries) = log_entries(dir.path());
     assert_eq!(count_invalid(&entries, "DUOLANE_CODEX_PIN_VERSION"), 1);
     assert_eq!(count_invalid(&entries, "codex.pinVersion"), 1);
-    assert!(!raw.contains(env_secret));
+    assert!(!raw.contains("secret"));
     assert!(!raw.contains(file_secret_1));
 
     let router = app_with_options(registry, None, false);
@@ -578,7 +591,7 @@ async fn invalid_pin_and_fallback_logging_are_bounded_and_silent_on_models() {
     let (raw, entries) = log_entries(dir.path());
     assert_eq!(count_invalid(&entries, "DUOLANE_CODEX_PIN_VERSION"), 1);
     assert_eq!(count_invalid(&entries, "codex.pinVersion"), 1);
-    assert!(!raw.contains(env_secret));
+    assert!(!raw.contains("secret"));
     assert!(!raw.contains(file_secret_1));
 
     std::fs::write(
@@ -636,6 +649,18 @@ async fn invalid_pin_and_fallback_logging_are_bounded_and_silent_on_models() {
     let (raw, entries) = log_entries(dir.path());
     assert_eq!(count_invalid(&entries, "codex.pinVersion"), 3);
     assert!(!raw.contains(file_secret_2));
+
+    unsafe {
+        std::env::set_var("DUOLANE_CODEX_PIN_VERSION", "6.1");
+    }
+    send_msg(router.clone(), "sol").await;
+    unsafe {
+        std::env::set_var("DUOLANE_CODEX_PIN_VERSION", env_secret);
+    }
+    send_msg(router.clone(), "sol").await;
+    let (raw, entries) = log_entries(dir.path());
+    assert_eq!(count_invalid(&entries, "DUOLANE_CODEX_PIN_VERSION"), 2);
+    assert!(!raw.contains("secret"));
 
     chat_server.abort();
     api_server.abort();
