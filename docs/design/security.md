@@ -102,6 +102,24 @@ accepted under the single-user threat model in
 ## Credentials
 
 - The Claude login passes through in transit and is never stored or logged.
+- Named Claude profiles share only the items in the
+  [shared configuration design](shared-claude-config.md). Keychain entries,
+  `.credentials.json`, MCP OAuth state, sensitive plugin options, and all
+  `.claude.json` members except top-level `mcpServers` stay per profile. This
+  includes `oauthAccount`, other account keys, onboarding, project trust, local
+  MCP state under `projects`, telemetry identifiers, and unknown fields. duolane
+  preserves these members as opaque JSON without interpreting them.
+- Profile history, sessions, runtime caches, logs, statsig and telemetry state,
+  `agent-memory/`, and remote policy caches stay private. Account-synced
+  `skills/synced/`, `skills/.trash/`, and the entire profile `plugins/`
+  directory stay private, including code caches, native records, runtime data,
+  sensitive options, and account-backed downloads. Only the approved
+  current-project transcript link may share session content and project auto
+  memory, as [Claude accounts](claude-accounts.md#one-transcript-per-session)
+  defines.
+- Sharing owner-authored executable configuration fits the single-user boundary
+  above: each owner uses their own laptop. It creates no isolation from commands
+  running as that owner and grants no account access to another OS user.
 - An OpenAI API key follows
   [OpenAI API key storage](openai-api-key.md#key-storage).
 - The Codex login is read from `$CODEX_HOME/auth.json`, by default
@@ -179,6 +197,10 @@ accepted under the single-user threat model in
 | Error captures kept                 | Newest 200, up to 7 days  |
 | Claude plan usage profiles          | 64                        |
 | Claude plan usage file              | 64 KiB                    |
+| Shared `settings.json`              | 1 MiB                     |
+| Other shared file copy              | 1 MiB each                |
+| Native `.claude.json` input/output  | 8 MiB each                |
+| Copied-file hash metadata           | 64 KiB                    |
 | Launch session file                 | 64 bytes                  |
 | Other launch control files          | 512 bytes each            |
 | Launches with a remembered session  | 64                        |

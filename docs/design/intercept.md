@@ -99,6 +99,10 @@ A [spike](#spike-results) confirmed the behavior this design depends on. The
 For background agents that the wrapper cannot reach, `duolane intercept setup`
 writes the same variables to the `env` block of the user settings file instead.
 It is opt-in, because every Claude Code surface then depends on duolane running.
+Wrapper launches, including `default`, apply the
+[settings environment checks](shared-claude-config.md#wrapper-environment) to
+validate saved setup values and decide whether the launch can switch in place.
+Valid setup settings allow a launch while disabling switching in place.
 
 ## Model picker
 
