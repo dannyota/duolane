@@ -50,18 +50,21 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 
 |Role|Who|Duty|
 |-|-|-|
-|Primary|The session the owner talks to|Designs, writes documentation, decides, briefs, verifies, owns Git|
-|Implementer|Antigravity Gemini 4 Neon (owner, 2026-12-02)|One bounded task in named paths, with tests; never commits|
-|Reviewer|Antigravity Gemini 4 Carbon for all work (owner, 2026-12-02)|Independent review of designs, ADRs, and code; never edits files or changes Git|
+|Primary|The session the owner talks to|Decides, briefs, verifies, writes the remaining documentation, owns Git|
+|Design author|See the routing table|Writes a design or ADR draft the primary briefs; never changes Git|
+|Implementer|See the routing table|One bounded task in named paths, with tests; never commits|
+|Reviewer|See the routing table|Independent review of designs, ADRs, and code; never edits files or changes Git|
 
-Run both through the duolane Antigravity bridge: `agy_send_message` with model `gemini-4-neon` for implementation, `agy_send_review` with model `gemini-4-carbon` for review. Use `effort` `xhigh` for Neon on hard work and `high` for Carbon. Name the worktree by absolute path in every implementer brief, because the bridge lets Neon act without asking. Tell Carbon to use only file reads.
+|Work|First|Fallback|Claude stand-in|
+|-|-|-|-|
+|Write a design|Sol (`sol`)|Neon (`gemini-4-neon`)|Opus|
+|Review a design or ADR|Carbon (`gemini-4-carbon`)|Astra (`astra`)|Fable|
+|Implement|Terra (`terra`)|Neon (`gemini-4-neon`)|Sonnet|
+|Review code|Sol (`sol`)|Carbon (`gemini-4-carbon`)|Opus|
 
-|Fallback when the bridge is unavailable|Implementer|Reviewer|
-|-|-|-|
-|GPT|Terra (`terra`)|Sol (`sol`) for Terra's work, Astra (`astra`) for the primary's work|
-|Claude stand-in|Sonnet|Opus, or Fable for the primary's work|
+The owner set this routing on 2026-12-04. Use the next column when the first is unavailable or fails. Run GPT models directly and Gemini models through the duolane Antigravity bridge: `agy_send_message` for writing and implementing, `agy_send_review` for review. Use `effort` `xhigh` for Neon on hard work and `high` for Carbon. Name the worktree by absolute path in every writing or implementing brief, because the bridge lets Neon act without asking. Tell every reviewer to use only file reads.
 
-Use the family alias, not a pinned id: duolane resolves it to the newest model of that family (owner, 2026-11-18). Astra and Fable design and review only; they never write code. A reviewer always runs on a different model from the author. The owner chooses the primary session's model.
+Use the family alias, not a pinned id: duolane resolves it to the newest model of that family, or to the version `codex.pinVersion` pins (owner, 2026-11-18). Astra and Fable design and review only; they never write code. A reviewer always runs on a different model from the author; when the first reviewer wrote the work, use the fallback. The owner chooses the primary session's model.
 
 ## Rules for every task
 
