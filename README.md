@@ -75,6 +75,11 @@ applied level. Recognized quota notices fail the task.
 | `! duolane accounts switch --here --next` | Inside a session that ran out, resume it under the next login |
 | `duolane --help`                          | Discover commands and options                                 |
 
+Drag visible text in monitor detail and Usage panes, or Antigravity task panes,
+to select it. Release requests a terminal clipboard copy; `Esc` clears the
+selection. See [monitor controls][cli] for supported panes and clipboard
+settings.
+
 ## Documentation
 
 - [Getting Started][start]: installation, login, and the first request.

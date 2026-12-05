@@ -2,7 +2,10 @@ use super::*;
 use crate::agy::live_usage::{LiveAgyFailure, LiveAgyGroup, LiveAgyUsage, LiveAgyWindow};
 use crate::claude_accounts::live_usage::LiveFailure;
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+#[path = "agy_click_test.rs"]
+mod click_test;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -159,9 +162,8 @@ fn focus_order_clicks_single_source_refresh_and_overlay_guards() {
         press(&mut app, code);
         assert!(!app.accounts.confirming());
     }
-    let mut targets = Default::default();
     let screen = crate::tui::tests::draw(190, 32, |frame| {
-        targets = crate::tui::render_at(frame, &mut app, &state, now, jiff::tz::TimeZone::UTC);
+        crate::tui::render_at(frame, &mut app, &state, now, jiff::tz::TimeZone::UTC);
     });
     for label in ["[Enter Use]", "[L Sign in]", "[D Remove]", "[S Switch]"] {
         let (column, row) = crate::tui::tests::placeholder_position(&screen, label).unwrap();
@@ -186,19 +188,13 @@ fn focus_order_clicks_single_source_refresh_and_overlay_guards() {
         app.accounts.subscription.y + 1,
     );
     let agy_pos = (app.accounts.agy_pane.x + 1, app.accounts.agy_pane.y + 1);
-    let left_click = |(column, row)| MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column,
-        row,
-        modifiers: KeyModifiers::NONE,
-    };
 
-    app.handle_mouse(left_click(chat_pos), &state, &targets);
+    click_test::left_click(&mut app, &state, now, chat_pos);
     assert_eq!(app.accounts.focus, 2);
     assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
-    app.handle_mouse(left_click(chat_pos), &state, &targets);
+    click_test::left_click(&mut app, &state, now, chat_pos);
     for _ in 0..1000 {
         app.accounts.live.as_mut().unwrap().tick(now);
         if chat_calls.load(Ordering::SeqCst) == 2 {
@@ -210,7 +206,7 @@ fn focus_order_clicks_single_source_refresh_and_overlay_guards() {
     assert_eq!(agy_calls.load(Ordering::SeqCst), 1);
     assert_eq!(claude_calls.load(Ordering::SeqCst), 2);
 
-    app.handle_mouse(left_click(agy_pos), &state, &targets);
+    click_test::left_click(&mut app, &state, now, agy_pos);
     for _ in 0..1000 {
         app.accounts.live.as_mut().unwrap().tick(now);
         if agy_calls.load(Ordering::SeqCst) == 2 {
@@ -225,7 +221,7 @@ fn focus_order_clicks_single_source_refresh_and_overlay_guards() {
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
     app.show_help = true;
-    app.handle_mouse(left_click(chat_pos), &state, &targets);
+    click_test::left_click(&mut app, &state, now, chat_pos);
     assert_eq!(app.accounts.focus, 3);
     assert_eq!(chat_calls.load(Ordering::SeqCst), 2);
     app.show_help = false;
@@ -233,7 +229,7 @@ fn focus_order_clicks_single_source_refresh_and_overlay_guards() {
     app.accounts.focus = 1;
     press(&mut app, KeyCode::Enter);
     assert!(app.accounts.confirming());
-    app.handle_mouse(left_click(agy_pos), &state, &targets);
+    click_test::left_click(&mut app, &state, now, agy_pos);
     assert_eq!(app.accounts.focus, 1);
     assert_eq!(agy_calls.load(Ordering::SeqCst), 2);
 }

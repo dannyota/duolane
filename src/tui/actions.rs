@@ -424,12 +424,10 @@ fn run_handoff_ready(
     tty: std::fs::File,
 ) -> std::io::Result<Finished> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-    use crossterm::terminal::{
-        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-    };
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     use std::io::Write;
     let mut stdout = std::io::stdout();
-    crossterm::execute!(stdout, event::DisableMouseCapture, LeaveAlternateScreen)?;
+    leave_dashboard(&mut stdout)?;
     disable_raw_mode()?;
     terminal.show_cursor()?;
     println!("\n$ duolane {}\n", args.join(" "));
@@ -453,10 +451,28 @@ fn run_handoff_ready(
             break;
         }
     }
-    crossterm::execute!(stdout, EnterAlternateScreen, event::EnableMouseCapture)?;
+    enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
     Ok(finished)
+}
+
+fn leave_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    crossterm::execute!(
+        writer,
+        crossterm::event::DisableFocusChange,
+        crossterm::event::DisableMouseCapture,
+        crossterm::terminal::LeaveAlternateScreen
+    )
+}
+
+fn enter_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    crossterm::execute!(
+        writer,
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableMouseCapture,
+        crossterm::event::EnableFocusChange
+    )
 }
 
 struct Job {

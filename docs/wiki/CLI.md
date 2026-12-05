@@ -51,6 +51,17 @@ model before you run Claude Code without duolane.
 
 Press `2` or click the `2 Usage` tab in the monitor to open Usage, and `1` or
 the `1 Overview` tab to return. The key hints in the footer can be clicked too.
+Drag text in Session detail, Request detail, or Usage account and provider panes
+to select it; release sends it to the terminal clipboard. This includes visible
+profile emails. A drag never changes the selected profile or refreshes a
+provider. A click without movement keeps its usual action.
+
+Selection stays within one pane and freezes that pane until cleared. Press
+`Esc`, scroll, or change views to clear it. Only displayed text is copied;
+wrapped rows become separate lines. `Copy sent to terminal` means an OSC 52
+request was sent, so terminal clipboard settings must permit it. Selections
+larger than 64 KiB are not sent.
+
 Usage shows each account's five hour and weekly limits as bars with their reset
 times, the speed of each model over the recent requests, and the tokens each
 session used. A limit that was not reported is `Unknown`, and the ChatGPT report
@@ -247,9 +258,12 @@ bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
 stop the bridge. If tasks are running it asks for `y` first, then cancels them.
 The screen also takes the mouse: click a task to open its details, click a
 project to filter by it, click an action hint in the footer to use its key, and
-drag the top border of the live drawer to resize it. A permission request is
-answered only from the keyboard. Antigravity applies its own permission rules,
-sandbox availability, and [plan limits](https://antigravity.google/docs/plans/).
+drag the top border of the live drawer to resize it. Drag text inside Live or
+the metadata, Outcome, and Events sections of Task details to select and copy
+it, using the same clipboard controls as the monitor. Permission dialogs do not
+allow selection; a permission request is answered only from the keyboard.
+Antigravity applies its own permission rules, sandbox availability, and
+[plan limits](https://antigravity.google/docs/plans/).
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and
 Gemini Enterprise; Claude models need a paid Google AI Pro, Ultra, or Enterprise

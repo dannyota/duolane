@@ -126,6 +126,20 @@ pub(super) fn render_chrome_footer(
         );
         return;
     }
+    if app.phase == MonitorPhase::Running
+        && !app.show_help
+        && !app.show_setup
+        && !app.accounts.confirming()
+        && !app.accounts.picker_open()
+        && !app.accounts.suppress_copy_notice()
+        && let Some(notice) = app.active_resize.selection.notice()
+    {
+        frame.render_widget(
+            Paragraph::new(notice).style(Style::default().fg(TEAL).bg(BG)),
+            area,
+        );
+        return;
+    }
     let usage = app.usage_open;
     let switch_hint = app.can_switch_session(state) && !app.accounts.overridden();
     let hints = [

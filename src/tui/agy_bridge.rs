@@ -9,8 +9,12 @@ mod details;
 mod input;
 #[path = "agy_mouse.rs"]
 mod mouse;
+#[path = "agy_output.rs"]
+mod output;
 #[path = "agy_bridge_loop.rs"]
 pub(super) mod screen_loop;
+#[path = "agy_selection.rs"]
+mod selection;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,10 +80,22 @@ fn restore_once(entered: &AtomicBool, restore: impl FnOnce()) {
 }
 
 fn restore_terminal_output(entered: &AtomicBool, writer: &mut impl io::Write) {
-    restore_once(entered, || {
+    restore_terminal_output_with(entered, writer, || {
         let _ = disable_raw_mode();
+    });
+}
+
+fn restore_terminal_output_with(
+    entered: &AtomicBool,
+    writer: &mut impl io::Write,
+    disable: impl FnOnce(),
+) {
+    restore_once(entered, || {
+        disable();
+        let _output = output::lock();
         let _ = execute!(
             writer,
+            event::DisableFocusChange,
             event::DisableMouseCapture,
             event::DisableBracketedPaste,
             crossterm::cursor::Show,
@@ -329,17 +345,29 @@ pub(super) fn run(
         source: None,
         entered,
     };
-    enable_raw_mode()?;
-    entered.store(true, Ordering::Release);
-    execute!(
-        io::stdout(),
-        EnterAlternateScreen,
-        event::EnableMouseCapture,
-        event::EnableBracketedPaste
-    )?;
-    guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
-        CrosstermBackend::new(io::stdout()),
-    )?));
+    let setup = (|| -> Result<(), anyhow::Error> {
+        let _output = output::lock();
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        enable_raw_mode()?;
+        entered.store(true, Ordering::Release);
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            event::EnableMouseCapture,
+            event::EnableFocusChange,
+            event::EnableBracketedPaste
+        )?;
+        guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
+            CrosstermBackend::new(io::stdout()),
+        )?));
+        Ok(())
+    })();
+    setup?;
+    if !entered.load(Ordering::Acquire) {
+        return Ok(());
+    }
     guard.source = Some(input::EventSource::terminal(reader_stop));
     let terminal = guard
         .terminal
@@ -349,13 +377,14 @@ pub(super) fn run(
         .source
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
-    screen_loop::run_loop(
+    output::run_loop_owned(
         &hub,
         stop,
         terminal,
         source,
         &screen_loop::RealClock,
         &mut screen_loop::RealSize(std::io::stdin()),
+        entered,
     )
 }
 

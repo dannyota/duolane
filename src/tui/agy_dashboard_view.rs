@@ -397,6 +397,22 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
                 area: da,
                 available: remaining,
             });
+            if let Some(id) = state
+                .selected
+                .filter(|id| screen.tasks.iter().any(|task| task.id == *id))
+            {
+                selection::register(
+                    &mut targets.selection,
+                    selection::RegionId::Live(id),
+                    Rect::new(
+                        da.x + 2,
+                        da.y + 1,
+                        da.width.saturating_sub(4),
+                        da.height.saturating_sub(2),
+                    ),
+                    da,
+                );
+            }
         }
         frame.render_widget(cells::panel("Live", false), da);
         if let Some(events) = screen
@@ -416,7 +432,13 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
         }
     }
     if let Some(details) = &mut state.details {
-        details::render(frame, screen, details, state.home.as_deref());
+        details::render_with_targets(
+            frame,
+            screen,
+            details,
+            state.home.as_deref(),
+            &mut targets.selection,
+        );
     }
     state.prompt_size = None;
     let footer = match &state.prompt {

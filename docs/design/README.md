@@ -15,6 +15,7 @@ These documents describe the intended product. Where the code differs, the
 | [Switch in place](switch-in-place.md)             | Supervised session restart under another Claude profile        |
 | [OpenAI API key](openai-api-key.md)               | Codex credential sources, their order, and key storage         |
 | [Monitor controls](monitor.md)                    | Dashboard input and terminal ownership                         |
+| [TUI text selection](tui-selection.md)            | Pane selection and OSC 52 clipboard requests on both screens   |
 | [Monitor accounts](monitor-accounts.md)           | Claude profiles, account details, and actions in Usage         |
 | [Live usage](live-usage.md)                       | Asking the providers for current plan usage                    |
 | [Release publishing](release.md)                  | GitHub Release and crates.io publishing gates                  |

@@ -10,7 +10,9 @@ known input token count, including active requests, with ties resolved by latest
 start time; if all counts are unknown, use the latest request with a model, or
 the latest request if none has a model.
 
-## Approach
+## Mouse
+
+[TUI text selection](tui-selection.md) owns pane selection and clipboard copy.
 
 Use the existing detail panes and add mouse input to the dashboard. Keeping
 clicks separate from keyboard navigation would duplicate selection logic. Single
@@ -193,6 +195,11 @@ session. The in-process monitor adds the
 [account details](monitor-accounts.md#account-details), and the
 [account actions](monitor-accounts.md#account-actions).
 
+[TUI text selection](tui-selection.md#selectable-panes) covers visible
+profile/account text and emails, the message line, and text in the Claude,
+ChatGPT subscription, and Antigravity plan panes. Buttons remain separate
+controls; Speed by model and Tokens by session remain outside selection.
+
 - A limit window is a bar with its percent used and reset time. The bar is
   yellow from 50% and red from 80%.
 - The in-process monitor shows [live usage](live-usage.md) for the Claude
@@ -230,16 +237,18 @@ session. The in-process monitor adds the
   and the `CLAUDE_CONFIG_DIR` message.
 
 Arrow keys or a row click move the focus without changing the selected profile.
-`Enter` opens a confirmation for a different Claude profile; `Enter` confirms it
-and `Esc` cancels. Display both the focused row and the profile selected for the
-next launch. Keep the existing shutdown and help controls in both views. At
-narrow widths the Claude profiles and the ChatGPT subscription stack; at wide
-widths they sit side by side. The read-only monitors sit side by side from 90
-cells. The in-process monitor does so from 180 cells, because its table needs
-the width, and gives the ChatGPT pane 52 cells. When the in-process monitor
-shows the [Antigravity pane](live-usage.md#antigravity-plan), it sits below the
-ChatGPT pane in that 52-cell column, or below it in the stack at narrow widths,
-and the two panes share the column's height by their line counts.
+On selectable text, an unmoved release completes the click; dragging only
+selects text, as the [gesture contract](tui-selection.md#gesture-and-click)
+defines. `Enter` opens a confirmation for a different Claude profile; `Enter`
+confirms it and `Esc` cancels. Display both the focused row and the profile
+selected for the next launch. Keep the existing shutdown and help controls in
+both views. At narrow widths the Claude profiles and the ChatGPT subscription
+stack; at wide widths they sit side by side. The read-only monitors sit side by
+side from 90 cells. The in-process monitor does so from 180 cells, because its
+table needs the width, and gives the ChatGPT pane 52 cells. When the in-process
+monitor shows the [Antigravity pane](live-usage.md#antigravity-plan), it sits
+below the ChatGPT pane in that 52-cell column, or below it in the stack at
+narrow widths, and the two panes share the column's height by their line counts.
 
 Only the in-process monitor on Unix can change the profile. It reuses the
 checked selector and locks from [`accounts use`](claude-accounts.md#commands)

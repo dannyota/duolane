@@ -53,6 +53,40 @@ fn detail_text(app: &mut MonitorApp, state: &MonitorSnapshot) -> String {
 }
 
 #[test]
+fn detail_selection_freezes_until_escape_then_shows_latest_snapshot() {
+    let mut state: MonitorSnapshot = mock_state().into();
+    state.sessions[0].project = Some("first-project".into());
+    let mut app = app();
+    app.detail = Some(DetailView::Session(DetailSelection::Keyboard));
+    let mut targets = MouseTargets::default();
+    let screen = draw(120, 48, |frame| targets = render(frame, &mut app, &state));
+    let event = left_click(&screen, "first-project");
+    app.handle_mouse(event, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: event.column + 4,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    state.sessions[0].project = Some("new-project".into());
+    let frozen = buffer_text(&draw(120, 48, |frame| {
+        targets = render(frame, &mut app, &state)
+    }));
+    assert!(frozen.contains("first-project") && !frozen.contains("new-project"));
+    assert!(frozen.contains("SELECTING · frozen"));
+    app.handle_key(
+        crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &state,
+    );
+    let latest = detail_text(&mut app, &state);
+    assert!(latest.contains("new-project") && !latest.contains("SELECTING · frozen"));
+    assert!(app.detail.is_some());
+}
+
+#[test]
 fn tabs_switch_views_and_ignore_overlay_clicks() {
     let state: MonitorSnapshot = mock_state().into();
     let mut app = app();
@@ -583,4 +617,65 @@ fn mouse_size_query_failure_does_not_interrupt_monitor() {
             .is_none()
     );
     assert!(app.usage_open);
+}
+
+#[test]
+fn repeated_detail_selection_highlights_only_new_range() {
+    let mut state: MonitorSnapshot = mock_state().into();
+    state.sessions[0].project = Some("first-project".into());
+    state.sessions[0].model = Some("toy-model".into());
+    let mut app = app();
+    app.detail = Some(DetailView::Session(DetailSelection::Keyboard));
+    let mut targets = MouseTargets::default();
+    let screen = draw(120, 48, |frame| targets = render(frame, &mut app, &state));
+    let first = left_click(&screen, "first-project");
+    app.handle_mouse(first, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: first.column + 4,
+            ..first
+        },
+        &state,
+        &targets,
+    );
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: first.column + 4,
+            ..first
+        },
+        &state,
+        &targets,
+    );
+    let screen = draw(120, 48, |frame| targets = render(frame, &mut app, &state));
+    let second = left_click(&screen, "toy-model");
+    app.handle_mouse(second, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: second.column + 2,
+            ..second
+        },
+        &state,
+        &targets,
+    );
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: second.column + 2,
+            ..second
+        },
+        &state,
+        &targets,
+    );
+    let screen = draw(120, 48, |frame| {
+        render(frame, &mut app, &state);
+    });
+    assert_ne!(screen[(first.column, first.row)].bg, TEAL);
+    for x in second.column..=second.column + 2 {
+        assert_eq!(screen[(x, second.row)].bg, TEAL);
+    }
+    assert_ne!(screen[(second.column + 3, second.row)].bg, TEAL);
+    assert_eq!(app.active_resize.selection.pending.as_deref(), Some("toy"));
 }

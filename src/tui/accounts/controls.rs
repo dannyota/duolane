@@ -91,6 +91,10 @@ impl Controls {
         self.runner.running().is_some() || self.handoff.is_some()
     }
 
+    pub(super) fn has_message(&self) -> bool {
+        !self.message.is_empty()
+    }
+
     pub(super) fn running_label(&self) -> Option<String> {
         self.runner
             .running()
@@ -322,6 +326,10 @@ impl Accounts {
 
     pub(in crate::tui) fn take_handoff(&mut self) -> Option<Action> {
         self.controls.handoff.take()
+    }
+
+    pub(in crate::tui) fn handoff_pending(&self) -> bool {
+        self.controls.handoff.is_some()
     }
 
     pub(in crate::tui) fn run_handoff(

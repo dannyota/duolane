@@ -46,6 +46,7 @@ impl MonitorApp {
             && !self.show_setup
             && self.accounts.confirmation_visible()
         {
+            self.active_resize.selection.clear();
             return Ok(match size() {
                 Ok(size) => self.handle_key_sized(key, state, size, frame_size),
                 Err(_) => None,
@@ -76,6 +77,11 @@ impl MonitorApp {
         key: crossterm::event::KeyEvent,
         state: &MonitorSnapshot,
     ) -> Option<MonitorExit> {
+        let had_selection = self.active_resize.selection.selection.region().is_some();
+        self.active_resize.selection.clear();
+        if had_selection && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+            return None;
+        }
         match key.code {
             KeyCode::Char('q') if self.is_attached() => return Some(MonitorExit::Detached),
             KeyCode::Char('c')

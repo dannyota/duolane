@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn handoff_disables_focus_reporting_and_reentry_enables_it() {
+    let mut output = Vec::new();
+    leave_dashboard(&mut output).unwrap();
+    assert!(output.starts_with(b"\x1b[?1004l"));
+    assert!(output.ends_with(b"\x1b[?1049l"));
+    output.clear();
+    enter_dashboard(&mut output).unwrap();
+    assert!(output.starts_with(b"\x1b[?1049h"));
+    assert!(output.ends_with(b"\x1b[?1004h"));
+}
+
+#[test]
+fn copy_failure_closes_sequence_requests_redraw_and_is_not_retried() {
+    struct Partial {
+        bytes: Vec<u8>,
+        failed: bool,
+    }
+    impl std::io::Write for Partial {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if !self.failed && !self.bytes.is_empty() {
+                self.failed = true;
+                return Err(std::io::Error::other("write failure"));
+            }
+            let count = if self.failed {
+                bytes.len()
+            } else {
+                bytes.len().min(3)
+            };
+            self.bytes.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut selection = crate::tui::monitor_selection::MonitorSelection::default();
+    selection.pending = Some("hello".into());
+    let mut output = Partial {
+        bytes: Vec::new(),
+        failed: false,
+    };
+    assert!(selection.send_pending(&mut output));
+    assert_eq!(output.bytes, b"\x1b]5\x1b\\");
+    assert_eq!(selection.notice(), Some("Copy request failed"));
+    assert!(!selection.send_pending(&mut output));
+    assert_eq!(output.bytes, b"\x1b]5\x1b\\");
+}
+
+#[test]
 fn foreground_errors_remain_identifiable_when_wrapped_in_io_error() {
     let error = anyhow::Error::from(std::io::Error::other(TerminalHandoffError(
         std::io::Error::other("foreground unavailable"),

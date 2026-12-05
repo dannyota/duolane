@@ -11,9 +11,13 @@ mod agy_text;
 mod agy_usage;
 mod cells;
 mod chrome;
+mod clipboard;
+#[cfg(test)]
+mod clipboard_tests;
 mod detail;
 mod key;
 mod layout;
+mod monitor_selection;
 mod mouse;
 #[cfg(test)]
 mod mouse_tests;
@@ -28,6 +32,9 @@ mod pointer_tests;
 mod profile_table;
 mod request_phases;
 mod requests;
+mod selection;
+#[cfg(test)]
+mod selection_tests;
 mod session_config;
 mod sessions;
 mod subscription;
@@ -53,11 +60,14 @@ use std::{
 #[cfg(test)]
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use crossterm::{
-    event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    },
+    event::{self, EnableFocusChange, EnableMouseCapture, KeyCode, KeyModifiers},
     execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    terminal::{EnterAlternateScreen, enable_raw_mode},
+};
+#[cfg(unix)]
+use crossterm::{
+    event::{Event, KeyEventKind},
+    terminal::{LeaveAlternateScreen, disable_raw_mode},
 };
 use ratatui::{
     Terminal,
@@ -252,7 +262,7 @@ fn run_monitor_events(
             app.begin_shutdown();
         }
         app.poll_accounts();
-        app.accounts.run_handoff(terminal)?;
+        monitor_selection::handoff(app, terminal)?;
         let update = snapshot();
         let state = update.snapshot();
         app.clamp_selection(state.sessions.len(), state.recent.len());
@@ -271,23 +281,11 @@ fn run_monitor_events(
             return Ok(MonitorExit::ShutdownComplete);
         }
         if event::poll(Duration::from_millis(250))? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if let Some(exit) =
-                        app.handle_key_query(key, state, targets.size, crossterm::terminal::size)?
-                    {
-                        return Ok(exit);
-                    }
-                }
-                Event::Mouse(mouse) => {
-                    let exit =
-                        app.handle_mouse_query(mouse, state, &targets, crossterm::terminal::size);
-                    app.refresh_pointer(pointer, terminal.backend_mut(), &targets);
-                    if let Some(exit) = exit {
-                        return Ok(exit);
-                    }
-                }
-                _ => {}
+            let input = event::read()?;
+            if let Some(exit) =
+                monitor_selection::handle_event(input, app, state, &targets, pointer, terminal)?
+            {
+                return Ok(exit);
             }
         }
     }
@@ -473,21 +471,6 @@ struct TerminalGuard {
     pointer: pointer::Pointer,
 }
 
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        if self.suspended {
-            return;
-        }
-        pointer::restore(&mut self.pointer, &mut io::stdout(), |writer| {
-            if self.mouse_capture_attempted {
-                let _ = execute!(writer, DisableMouseCapture);
-            }
-            let _ = execute!(writer, LeaveAlternateScreen);
-            let _ = disable_raw_mode();
-        });
-    }
-}
-
 fn setup_terminal(
     pointer_supported: bool,
 ) -> Result<(TerminalGuard, Terminal<CrosstermBackend<Stdout>>), anyhow::Error> {
@@ -499,7 +482,7 @@ fn setup_terminal(
     };
     execute!(io::stdout(), EnterAlternateScreen)?;
     guard.mouse_capture_attempted = true;
-    execute!(io::stdout(), EnableMouseCapture)?;
+    execute!(io::stdout(), EnableMouseCapture, EnableFocusChange)?;
     let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     Ok((guard, terminal))
 }
@@ -582,6 +565,7 @@ fn render_at(
         let panes = usage_stats::layout(body, state, &app.accounts, now, zone.clone());
         app.accounts
             .render_at(frame, panes[0], terminal_state, now, zone);
+        monitor_selection::register_usage(app, &mut targets);
         usage_stats::render(frame, panes[1], panes[2], terminal_state, &state.recent);
         chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
         app.accounts.render_confirmation(frame, area);
@@ -598,6 +582,7 @@ fn render_at(
             MonitorPhase::ConfirmingShutdown => render_shutdown_confirmation(frame, area),
             MonitorPhase::ShuttingDown => render_shutdown_overlay(frame, area, app.tick),
         }
+        monitor_selection::finish_frame(frame, app, &mut targets);
         return targets;
     }
     let body = Rect::new(
@@ -641,6 +626,7 @@ fn render_at(
             terminal_state.snapshot_at,
         ),
     };
+    monitor_selection::register_detail(app, state, root[1], &mut targets);
     targets.active = Some((root[2], root[3].height));
     render_active_at(frame, root[2], &terminal_state.active, app.tick, now);
     let recent = render_recent(
@@ -667,6 +653,7 @@ fn render_at(
     targets.sessions = sessions;
     targets.recent = recent;
     targets.events = events;
+    monitor_selection::finish_frame(frame, app, &mut targets);
     targets
 }
 
