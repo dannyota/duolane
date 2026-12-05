@@ -1,3 +1,8 @@
+#[path = "roster_status.rs"]
+mod status;
+
+pub(super) use status::{Account, parse};
+
 use super::limits::{Limits, Window};
 use crossterm::style::Stylize;
 use std::collections::BTreeMap;
@@ -84,15 +89,6 @@ impl Drop for Signals {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Account {
-    pub(super) signed_in: bool,
-    pub(super) email: Option<String>,
-    org: Option<String>,
-    pub(super) plan: Option<String>,
-    pub(super) expires: Option<jiff::Timestamp>,
-}
-
 #[derive(Clone)]
 pub(super) struct Entry {
     pub(super) name: String,
@@ -119,27 +115,6 @@ pub(super) fn clean(text: &str) -> String {
         })
         .take(FIELD_CHARS)
         .collect()
-}
-
-pub(super) fn parse(bytes: &[u8]) -> Option<Account> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let field = |name: &str| {
-        value
-            .get(name)
-            .and_then(|field| field.as_str())
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned)
-    };
-    Some(Account {
-        signed_in: value.get("loggedIn")?.as_bool()?,
-        email: field("email"),
-        org: field("orgId"),
-        plan: field("subscriptionType"),
-        expires: value
-            .get("loginExpiresAt")
-            .and_then(|field| field.as_str())
-            .and_then(|text| text.parse().ok()),
-    })
 }
 
 fn query(config: Option<&Path>, cancelled: &AtomicBool) -> Option<Account> {

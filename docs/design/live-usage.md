@@ -7,9 +7,9 @@ idle account kept showing old numbers.
 
 ## Approaches
 
-- Fetch live usage, chosen. Each refresh asks the provider through a login that
-  already exists. Claude Code reads its own login; duolane still never reads a
-  Claude credential.
+- Fetch live usage, chosen. The Claude usage reader reads the access token under
+  the [security exception](security.md#claude-usage-access). Claude Code owns
+  login, refresh, and the fallback command.
 - Hide old numbers, rejected: no new calls, but an idle account would show no
   number most of the time.
 - Probe with a minimal message, rejected: always fresh, but every refresh spends
@@ -24,8 +24,36 @@ demo monitors keep reading those as before.
 
 ## Claude profiles
 
-For each profile, the monitor runs Claude Code's own `/usage` command in print
-mode:
+Each refresh first checks the profile's account, then tries
+`GET https://api.anthropic.com/api/oauth/usage`, with no query or body. Send
+`Authorization: Bearer <accessToken>`, `anthropic-beta: oauth-2025-04-20`,
+`Content-Type: application/json`, `Accept: application/json`, and duolane's
+`User-Agent`, plus normal HTTP transport headers such as `Host`. Never forward
+inbound or inherited authentication headers. The access token must have
+`user:profile` scope. No model runs.
+
+- Use a dedicated `tls::client_builder` client with redirects, retries, cookies,
+  decompression, and environment proxies disabled; ignore provider URL settings.
+  Mark authorization sensitive. Connect within 5 seconds, finish within 10;
+  cancel the HTTP future when Usage closes or shutdown starts. Inject a
+  `hickory-resolver` resolver only into this client: its asynchronous DNS avoids
+  an uninterruptible `getaddrinfo` task holding the per-attempt runtime open.
+  Keep other clients' resolver behavior unchanged. Cancelling or timing out DNS
+  must also finish runtime teardown; never detach a blocking lookup.
+- Parse only a successful response ending within 64 KiB. `five_hour` and
+  `seven_day` have finite `utilization` from 0 to 100, floored without scaling,
+  and RFC 3339 `resets_at` or null. Allow null only for zero use; other resets
+  must be after observation within five hours or seven days. Invalid or missing
+  fields leave a window unknown. Fail when neither window is valid; ignore
+  unknown fields and reject duplicate recognized keys.
+- An absent, unsupported, inaccessible, expired, or expiry-unknown credential,
+  missing scope, or HTTP 401 runs the command below once for the same profile.
+  Claude Code may refresh its own login. Never retry HTTP in that attempt.
+  Cancellation, unsafe paths, changed identity, redirects, other HTTP errors,
+  malformed output, and oversized bodies fail without fallback. Errors and
+  bodies never reach logs, captures, or terminal output.
+
+The fallback runs Claude Code's own `/usage` command in print mode:
 
 ```bash
 TZ=UTC LC_ALL=en_US.UTF-8 CLAUDE_CONFIG_DIR=<profile> claude -p /usage \
@@ -45,7 +73,7 @@ the OAuth login.
   `DUOLANE_OPENAI_API_KEY`, its own process group, and a cancel flag instead of
   a signal handler. For `default` the runner removes an inherited
   `CLAUDE_CONFIG_DIR`, so it reads `~/.claude`. The child runs from an empty
-  private directory and has 20 seconds for its whole life. Its standard output
+  private directory and has 60 seconds for its whole life. Its standard output
   must reach end of file within 64 KiB; byte 65,537 fails the refresh and
   discards everything read. Its output is never logged.
 - The result counts only when the child exits 0 and its JSON has `is_error`
@@ -78,19 +106,24 @@ A live value belongs to the account, not the profile name.
 
 - A named profile refresh, and the account check when the view opens, take that
   profile's lock shared, as [Claude accounts](claude-accounts.md) defines. The
-  refresh holds it through three steps: the
-  [account details](claude-accounts.md#account-details) check, `/usage`, and the
-  check again. It also checks that the profile directory is the same directory
-  before and after. A `default` refresh takes no lock.
+  refresh holds it through the
+  [account details](claude-accounts.md#account-details) check, HTTP or fallback,
+  and the check again. Recheck the full directory identity before and after;
+  `default` has no lock. Direct mode requires status `authMethod` `claude.ai`,
+  `apiProvider` `firstParty`, and `configDirectory` equal to the checked path.
+  Missing metadata uses the command; mismatches fail. Re-read the same
+  credential source after HTTP success; a changed access token discards the
+  result. Recheck account/directory before fallback; only Claude Code refreshes
+  tokens.
 - The value is kept only if both checks report the same email and organization.
-  Its observation time is when `/usage` returned, and its reset is checked again
+  Its observation time is when HTTP or the command returned; check resets again
   after the last step. A login changed outside duolane, such as `/login` inside
   Claude Code, and changed back between the two checks is not detected.
 - When the first check reports the profile signed out, the refresh ends at once
   as `signed out`. Its cooldown is kept per profile, because no account is
   known.
 - After the first check, the account is marked as refreshing before a child is
-  scheduled, so profiles that hold the same account start one `/usage` and share
+  scheduled, so profiles that hold the same account start one attempt and share
   its value. A profile that joins the result is checked again before it shows
   it.
 - Each value keeps the account it was verified for and the identity of the
@@ -104,8 +137,8 @@ A live value belongs to the account, not the profile name.
   for `★` and the quick switch even while their usage is refreshing or stale.
   The row, the total, the `★` suggestion, and the confirmations all use this
   verified account, never an account matched by name.
-- The cooldown is per account and starts when the `/usage` child starts,
-  measured on a monotonic clock.
+- The cooldown starts once per account before credential lookup or command
+  spawn, measured on a monotonic clock. Fallback stays in that same attempt.
 
 ## ChatGPT subscription
 
@@ -209,10 +242,10 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
   as it is. Opening Usage is the exception for Claude: it asks every Claude
   profile again, also within that time, and also a profile last found signed out
   (owner, 2026-12-04). A result that arrives after Usage closed is discarded.
-- At most two `/usage` children run at once, separate from the account details
-  checks. Closing Usage cancels queued refreshes and stops the running
-  children's process groups. When the monitor exits, it cancels them as shutdown
-  starts and waits for the workers to stop their children before it returns.
+- At most two Claude attempts cover lookup, HTTP, and fallback, separate from
+  account checks. Closing Usage cancels queued work and HTTP, kills and reaps
+  child groups; shutdown joins workers. Poll cancellation within 50 ms, with no
+  detached blocking HTTP or Keychain work.
 
 ## What the view shows
 
@@ -230,6 +263,14 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
 
 ## Evidence
 
+- Public Claude Code 2.1.337 binary `~/.local/share/claude/versions/2.1.337`,
+  SHA-256 `75b51a9f6ec341865954479a8ea2096e4831222816712b51bb32ace1ee45657f`:
+  `yt`/`bt` (byte 332695369), `tn` (`chunk-vzc8ps74.js`), and the `/usage`
+  renderer (363189887) verify the endpoint, OAuth headers, windows, and reset
+  strings. `n7o` (332691060) renders percent. This API is undocumented.
+- Owner measurements put `/usage` at 20–42 seconds and auth status below one
+  second. Direct HTTP latency and live cross-platform lookup remain unmeasured;
+  this design promises no subsecond refresh.
 - `claude -p /usage --output-format json` with `TZ=UTC` on Claude Code 2.1.333
   returned `Current week (all models): 94% used · resets Dec 1 at 1:59pm (UTC)`,
   `is_error` false, and `num_turns` 0. The program pairs `Current session` with

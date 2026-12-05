@@ -6,7 +6,8 @@ The [security design](../docs/design/security.md) owns the requirements. These r
 
 - Never read credential values into a conversation, log, fixture, or report.
 - Use toy tokens in tests. Check them by comparison, not by printing.
-- The Claude login belongs to Claude Code and stays in transit. The Codex login belongs to the Codex CLI.
+- The Claude login belongs to Claude Code. Only the in-process Usage reader may extract its profile-bound access token under [Claude usage access](../docs/design/security.md#claude-usage-access); this does not authorize agents or tools to inspect real credentials. The Codex login belongs to the Codex CLI.
+- That reader may receive transient credential-envelope bytes, but must skip unused fields, never extract or use a refresh token, and never log or persist credential input. Claude Code alone refreshes its login through the bounded fallback command; no direct refresh exchange or native credential write is allowed.
 
 ## Dependencies
 

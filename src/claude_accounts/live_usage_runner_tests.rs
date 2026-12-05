@@ -18,15 +18,63 @@ fn claude_accounts_live_runner_probe() {
     if !fake_claude_fixture() {
         return;
     }
-    let start = Instant::now();
-    let result = run_usage(None, &AtomicBool::new(false));
-    if std::env::var("MODE").unwrap() == "timeout" {
-        assert!(start.elapsed() < Duration::from_secs(25));
-    }
-    match std::env::var("MODE").unwrap().as_str() {
-        "ok" | "limit" | "grandchild" => assert!(result.is_ok()),
-        "timeout" => assert_eq!(result.err(), Some(LiveFailure::TimedOut)),
-        _ => assert_eq!(result.err(), Some(LiveFailure::NotAvailable)),
+    let mode = std::env::var("MODE").unwrap();
+    let cancel = AtomicBool::new(false);
+    if mode == "timeout" || mode == "cancel" {
+        let observed = std::cell::Cell::new(None);
+        let start = Instant::now();
+        let result = run_usage_with_clock(
+            None,
+            &cancel,
+            &|| {},
+            || {
+                if mode == "timeout" && observed.get().is_some() {
+                    start + Duration::from_secs(60)
+                } else {
+                    start
+                }
+            },
+            |eof, id| {
+                if eof {
+                    let pid = rustix::process::Pid::from_raw(id as i32).unwrap();
+                    assert!(matches!(
+                        rustix::process::waitid(
+                            rustix::process::WaitId::Pid(pid),
+                            rustix::process::WaitIdOptions::EXITED
+                                | rustix::process::WaitIdOptions::NOHANG
+                                | rustix::process::WaitIdOptions::NOWAIT
+                        ),
+                        Ok(None)
+                    ));
+                    observed.set(Some(pid));
+                    if mode == "cancel" {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            },
+        );
+        assert_eq!(
+            result.err(),
+            Some(if mode == "timeout" {
+                LiveFailure::TimedOut
+            } else {
+                LiveFailure::NotAvailable
+            })
+        );
+        let pid = observed.get().unwrap();
+        assert!(matches!(
+            rustix::process::waitid(
+                rustix::process::WaitId::Pid(pid),
+                rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOHANG
+            ),
+            Err(rustix::io::Errno::CHILD)
+        ));
+    } else {
+        let result = run_usage(None, &cancel);
+        match mode.as_str() {
+            "ok" | "limit" | "grandchild" => assert!(result.is_ok()),
+            _ => assert_eq!(result.err(), Some(LiveFailure::NotAvailable)),
+        }
     }
 }
 
@@ -46,7 +94,7 @@ fn claude_accounts_live_runner_handles_child_results() {
 [ -z "$(/bin/ls -A .)" ] || exit 1
 case "$MODE" in
   exit) printf '%s' "$RESPONSE"; exit 1 ;;
-  timeout) ( /bin/sleep 25; /usr/bin/touch "$ALIVE_FILE" ) & echo $! > "$PID_FILE"; wait ;;
+  timeout|cancel) exec 1>&-; exec /bin/sleep 30 ;;
   grandchild) ( /bin/sleep 2; /usr/bin/touch "$ALIVE_FILE" ) >/dev/null 2>&1 & echo $! > "$PID_FILE"; printf '%s' "$RESPONSE" ;;
   *) printf '%s' "$RESPONSE" ;;
 esac
@@ -75,6 +123,7 @@ esac
         "large",
         "grandchild",
         "timeout",
+        "cancel",
     ] {
         let mut response = serde_json::json!({"is_error": mode == "error", "num_turns": if mode == "turn" { 1 } else { 0 }, "result": line}).to_string();
         if mode == "limit" || mode == "large" {
@@ -107,9 +156,9 @@ esac
                 .unwrap()
                 .success()
         );
-        if mode == "grandchild" || mode == "timeout" {
+        if mode == "grandchild" {
             assert!(pid_file.is_file());
-            let wait = if mode == "timeout" { 6 } else { 3 };
+            let wait = 3;
             std::thread::sleep(Duration::from_secs(wait));
             assert!(!alive_file.exists());
         }

@@ -158,12 +158,24 @@ fn run_usage_with_start(
     cancel: &std::sync::atomic::AtomicBool,
     started: &dyn Fn(),
 ) -> Result<LiveClaudeUsage, LiveFailure> {
+    run_usage_with_clock(config, cancel, started, std::time::Instant::now, |_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    })
+}
+
+fn run_usage_with_clock(
+    config: Option<&std::path::Path>,
+    cancel: &std::sync::atomic::AtomicBool,
+    started: &dyn Fn(),
+    mut now: impl FnMut() -> std::time::Instant,
+    mut wait: impl FnMut(bool, u32),
+) -> Result<LiveClaudeUsage, LiveFailure> {
     use std::io::Read;
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     struct PrivateDir(std::path::PathBuf);
     impl Drop for PrivateDir {
@@ -180,7 +192,7 @@ fn run_usage_with_start(
         .create(&path)
         .map_err(|_| LiveFailure::NotAvailable)?;
     let dir = PrivateDir(path);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = now() + Duration::from_secs(60);
     let mut child = super::claude_command(config)
         .args([
             "-p",
@@ -213,7 +225,7 @@ fn run_usage_with_start(
             if cancel.load(Ordering::Relaxed) {
                 return Err(LiveFailure::NotAvailable);
             }
-            if Instant::now() >= deadline {
+            if now() >= deadline {
                 return Err(LiveFailure::TimedOut);
             }
             match stdout.read(&mut buffer) {
@@ -225,7 +237,7 @@ fn run_usage_with_start(
                     bytes.extend_from_slice(&buffer[..n]);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10))
+                    wait(false, child.id())
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => return Err(LiveFailure::NotAvailable),
@@ -235,7 +247,7 @@ fn run_usage_with_start(
             if cancel.load(Ordering::Relaxed) {
                 return Err(LiveFailure::NotAvailable);
             }
-            if Instant::now() >= deadline {
+            if now() >= deadline {
                 return Err(LiveFailure::TimedOut);
             }
             let pid = pid.ok_or(LiveFailure::NotAvailable)?;
@@ -251,7 +263,7 @@ fn run_usage_with_start(
                     }
                     return parse_usage(&bytes, Timestamp::now());
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Ok(None) => wait(true, child.id()),
                 Err(_) => return Err(LiveFailure::NotAvailable),
             }
         }
@@ -269,10 +281,10 @@ pub struct LiveAccount {
     pub organization: String,
 }
 
-fn account_details(
+fn status_details(
     config: Option<&std::path::Path>,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<LiveAccount, LiveFailure> {
+) -> Result<(LiveAccount, super::roster::Account), LiveFailure> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let timed_out = AtomicBool::new(false);
     let account = super::roster::query_timed(config, cancel, &timed_out).ok_or_else(|| {
@@ -287,10 +299,36 @@ fn account_details(
     }
     let (email, organization) =
         super::roster::identity(&account).ok_or(LiveFailure::NotAvailable)?;
-    Ok(LiveAccount {
+    let live = LiveAccount {
         email,
         organization: organization.ok_or(LiveFailure::NotAvailable)?.to_owned(),
-    })
+    };
+    Ok((live, account))
+}
+
+fn account_details(
+    config: Option<&std::path::Path>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<LiveAccount, LiveFailure> {
+    status_details(config, cancel).map(|(account, _)| account)
+}
+
+fn eligibility(
+    account: &super::roster::Account,
+    path: &std::path::Path,
+) -> Result<bool, LiveFailure> {
+    let fields = [
+        account.auth_method.as_deref(),
+        account.api_provider.as_deref(),
+        account.config_directory.as_deref(),
+    ];
+    if fields[0].is_some_and(|v| v != "claude.ai")
+        || fields[1].is_some_and(|v| v != "firstParty")
+        || fields[2].is_some_and(|v| std::ffi::OsStr::new(v) != path.as_os_str())
+    {
+        return Err(LiveFailure::NotAvailable);
+    }
+    Ok(fields.iter().all(|field| field.is_some()))
 }
 
 pub fn check_profile(
@@ -339,13 +377,71 @@ pub fn refresh_profile_for(
     refresh_profile_for_with_start(name, expected, cancel, &|| {}).map(|(usage, _)| usage)
 }
 
+trait UsageBackend {
+    type Credential;
+    fn lookup(
+        &self,
+        path: &std::path::Path,
+        default: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self::Credential, super::usage_credentials::LookupError>;
+    fn fetch(
+        &self,
+        credential: &Self::Credential,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::usage_http::HttpUsage, LiveFailure>;
+    fn unchanged(
+        &self,
+        credential: &Self::Credential,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> bool;
+}
+
+struct NativeUsage;
+impl UsageBackend for NativeUsage {
+    type Credential = super::usage_credentials::Credential;
+    fn lookup(
+        &self,
+        path: &std::path::Path,
+        default: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self::Credential, super::usage_credentials::LookupError> {
+        super::usage_credentials::lookup(path, default, cancel)
+    }
+    fn fetch(
+        &self,
+        credential: &Self::Credential,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::usage_http::HttpUsage, LiveFailure> {
+        super::usage_http::fetch_usage(credential.access_token(), cancel)
+    }
+    fn unchanged(
+        &self,
+        credential: &Self::Credential,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> bool {
+        credential.unchanged(cancel).unwrap_or(false)
+    }
+}
+
 pub fn refresh_profile_for_with_start(
     name: &str,
     expected: &LiveAccount,
     cancel: &std::sync::atomic::AtomicBool,
     started: &dyn Fn(),
 ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure> {
-    use std::os::unix::fs::MetadataExt;
+    refresh_profile_with_backend(name, expected, cancel, started, &NativeUsage)
+}
+
+fn refresh_profile_with_backend<B: UsageBackend>(
+    name: &str,
+    expected: &LiveAccount,
+    cancel: &std::sync::atomic::AtomicBool,
+    started: &dyn Fn(),
+    backend: &B,
+) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure> {
+    use super::usage_credentials::LookupError;
+    use super::usage_http::HttpUsage;
     use std::sync::atomic::Ordering;
     let profile = if name == "default" {
         None
@@ -356,53 +452,98 @@ pub fn refresh_profile_for_with_start(
                 .ok_or(LiveFailure::NotAvailable)?,
         )
     };
-    let default_path = if profile.is_none() {
-        Some(
+    let path = match &profile {
+        Some(profile) => profile.path().to_path_buf(),
+        None => {
             std::path::PathBuf::from(std::env::var_os("HOME").ok_or(LiveFailure::NotAvailable)?)
-                .join(".claude"),
-        )
+                .join(".claude")
+        }
+    };
+    let dir = super::store::checked_dir(&path, false)
+        .map_err(|_| LiveFailure::NotAvailable)?
+        .ok_or(LiveFailure::NotAvailable)?;
+    let checked_identity = super::identity::identity(&dir)
+        .ok()
+        .flatten()
+        .ok_or(LiveFailure::NotAvailable)?;
+    let config = profile.as_ref().map(|p| p.path());
+    let recheck = || -> Result<(), LiveFailure> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LiveFailure::NotAvailable);
+        }
+        if let Some(profile) = &profile {
+            profile.recheck().map_err(|_| LiveFailure::NotAvailable)?;
+        }
+        let current = super::store::checked_dir(&path, false)
+            .map_err(|_| LiveFailure::NotAvailable)?
+            .ok_or(LiveFailure::NotAvailable)?;
+        if super::identity::identity(&current)
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some(checked_identity.as_str())
+        {
+            return Err(LiveFailure::NotAvailable);
+        }
+        Ok(())
+    };
+    let (account, status) = status_details(config, cancel).map_err(|error| match error {
+        LiveFailure::SignedOut => LiveFailure::NotAvailable,
+        other => other,
+    })?;
+    if account != *expected {
+        return Err(LiveFailure::NotAvailable);
+    }
+    recheck()?;
+    if [
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+        "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+        "CLAUDE_CODE_OAUTH_CLIENT_ID",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some())
+    {
+        return Err(LiveFailure::NotAvailable);
+    }
+    let direct = eligibility(&status, &path)?;
+    started();
+    let usage = if direct {
+        match backend.lookup(&path, profile.is_none(), cancel) {
+            Ok(credential) => match backend.fetch(&credential, cancel)? {
+                HttpUsage::Usage(usage) => {
+                    if !backend.unchanged(&credential, cancel) {
+                        return Err(LiveFailure::NotAvailable);
+                    }
+                    Some(usage)
+                }
+                HttpUsage::Unauthorized => None,
+            },
+            Err(LookupError::Fallback) => None,
+            Err(LookupError::Failure) => return Err(LiveFailure::NotAvailable),
+        }
     } else {
         None
     };
-    let default_identity = default_path
-        .as_ref()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map(|m| (m.dev(), m.ino()));
-    let checked_identity = match &profile {
-        Some(profile) => super::identity::identity(&profile.dir).ok().flatten(),
-        None => super::identity::default_identity(),
-    }
-    .ok_or(LiveFailure::NotAvailable)?;
-    let config = profile.as_ref().map(|p| p.path());
-    if account_details(config, cancel).map_err(|error| match error {
-        LiveFailure::SignedOut => LiveFailure::NotAvailable,
-        other => other,
-    })? != *expected
-    {
-        return Err(LiveFailure::NotAvailable);
-    }
-    if default_path.is_some() && default_identity.is_none() {
-        return Err(LiveFailure::NotAvailable);
-    }
-    let mut usage = run_usage_with_start(config, cancel, started)?;
-    if account_details(config, cancel).map_err(|error| match error {
-        LiveFailure::SignedOut => LiveFailure::NotAvailable,
-        other => other,
-    })? != *expected
-    {
-        return Err(LiveFailure::NotAvailable);
-    }
-    if let Some(profile) = profile.as_ref() {
-        profile.recheck().map_err(|_| LiveFailure::NotAvailable)?;
-    } else {
-        let current = default_path
-            .as_ref()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|m| (m.dev(), m.ino()));
-        if current != default_identity {
-            return Err(LiveFailure::NotAvailable);
+    let mut usage = match usage {
+        Some(usage) => usage,
+        None => {
+            recheck()?;
+            let (current, status) = status_details(config, cancel)?;
+            if current != *expected || eligibility(&status, &path)? != direct {
+                return Err(LiveFailure::NotAvailable);
+            }
+            recheck()?;
+            run_usage_with_start(config, cancel, &|| {})?
         }
+    };
+    let (current, status) = status_details(config, cancel).map_err(|error| match error {
+        LiveFailure::SignedOut => LiveFailure::NotAvailable,
+        other => other,
+    })?;
+    if current != *expected || eligibility(&status, &path)? != direct {
+        return Err(LiveFailure::NotAvailable);
     }
+    recheck()?;
     let now = Timestamp::now();
     if usage
         .five_hour

@@ -156,3 +156,170 @@ fi
         }
     }
 }
+
+#[test]
+fn eligibility_requires_matching_metadata() {
+    let path = std::path::Path::new("/tmp/profile");
+    let parse = |json: &str| super::super::roster::parse(json.as_bytes()).unwrap();
+    let missing = parse(r#"{"loggedIn":true}"#);
+    assert_eq!(eligibility(&missing, path), Ok(false));
+    let matching = parse(
+        r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"/tmp/profile"}"#,
+    );
+    assert_eq!(eligibility(&matching, path), Ok(true));
+    let mismatch = parse(
+        r#"{"loggedIn":true,"authMethod":"apiKey","apiProvider":"firstParty","configDirectory":"/tmp/profile"}"#,
+    );
+    assert_eq!(eligibility(&mismatch, path), Err(LiveFailure::NotAvailable));
+}
+
+struct FakeBackend {
+    mode: String,
+    calls: std::cell::Cell<usize>,
+}
+
+impl UsageBackend for FakeBackend {
+    type Credential = ();
+    fn lookup(
+        &self,
+        _: &std::path::Path,
+        _: bool,
+        _: &AtomicBool,
+    ) -> Result<(), super::super::usage_credentials::LookupError> {
+        self.calls.set(self.calls.get() + 1);
+        match self.mode.as_str() {
+            "missing" => Err(super::super::usage_credentials::LookupError::Fallback),
+            "denied" => Err(super::super::usage_credentials::LookupError::Failure),
+            _ => Ok(()),
+        }
+    }
+    fn fetch(
+        &self,
+        _: &(),
+        cancel: &AtomicBool,
+    ) -> Result<super::super::usage_http::HttpUsage, LiveFailure> {
+        if self.mode == "cancel" {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(LiveFailure::NotAvailable);
+        }
+        if self.mode == "error" {
+            return Err(LiveFailure::NotAvailable);
+        }
+        if self.mode == "directory" {
+            let path = std::path::PathBuf::from(std::env::var_os("TEST_CONFIG").unwrap())
+                .join("claude-accounts/backup");
+            std::fs::rename(&path, path.with_extension("old")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        if self.mode == "401" {
+            return Ok(super::super::usage_http::HttpUsage::Unauthorized);
+        }
+        Ok(super::super::usage_http::HttpUsage::Usage(
+            LiveClaudeUsage {
+                observed: Timestamp::now(),
+                five_hour: Some(LiveWindow {
+                    used_percent: 42,
+                    resets_at: None,
+                }),
+                seven_day: None,
+            },
+        ))
+    }
+    fn unchanged(&self, _: &(), _: &AtomicBool) -> bool {
+        self.mode != "changed"
+    }
+}
+
+#[test]
+#[ignore]
+fn injected_refresh_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
+    unsafe {
+        std::env::set_var("HOME", std::env::var_os("TEST_HOME").unwrap());
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
+    }
+    let mode = std::env::var("MODE").unwrap();
+    let backend = FakeBackend {
+        mode: mode.clone(),
+        calls: std::cell::Cell::new(0),
+    };
+    let starts = std::cell::Cell::new(0);
+    let expected = LiveAccount {
+        email: "first@example.com".into(),
+        organization: "org".into(),
+    };
+    let result = refresh_profile_with_backend(
+        "backup",
+        &expected,
+        &AtomicBool::new(false),
+        &|| starts.set(starts.get() + 1),
+        &backend,
+    );
+    assert_eq!(starts.get(), 1);
+    assert_eq!(backend.calls.get(), 1);
+    assert_eq!(
+        result.is_ok(),
+        matches!(mode.as_str(), "success" | "missing" | "401")
+    );
+}
+
+#[test]
+fn injected_direct_refresh_and_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
+        .unwrap()
+        .unwrap();
+    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let fake = root.path().join("claude");
+    std::fs::write(&fake, r##"#!/bin/sh
+if [ "$1" = auth ]; then
+  printf '{"loggedIn":true,"email":"first@example.com","orgId":"org","authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
+else
+  printf x >> "$MARKER"
+  printf '%s' '{"is_error":false,"num_turns":0,"result":"Current session: 42% used"}'
+fi
+"##).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = root.path().join("marker");
+    for mode in [
+        "success",
+        "missing",
+        "401",
+        "denied",
+        "error",
+        "cancel",
+        "changed",
+        "directory",
+    ] {
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("TEST_HOME", root.path())
+                .env("TEST_CONFIG", &config)
+                .env("PATH", root.path())
+                .env("TEST_FAKE_CLAUDE_DIR", root.path())
+                .env("MODE", mode)
+                .env("MARKER", &marker)
+                .args([
+                    "--exact",
+                    "--ignored",
+                    "claude_accounts::live_usage::refresh_tests::injected_refresh_probe"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            std::fs::read(&marker).unwrap_or_default().len(),
+            usize::from(matches!(mode, "missing" | "401"))
+        );
+    }
+}
