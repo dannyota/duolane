@@ -74,68 +74,7 @@ impl<B: ratatui::backend::Backend, F: std::os::fd::AsFd> TerminalSize<B> for Rea
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_mouse<B: ratatui::backend::Backend, H: ScreenBridge>(
-    hub: &H,
-    terminal: &mut Terminal<B>,
-    size: &mut impl TerminalSize<B>,
-    dashboard: &mut dashboard::Dashboard,
-    confirming: &QuitPrompt,
-    mouse_state: &mut mouse::MouseState,
-    event: crossterm::event::MouseEvent,
-    read_at: std::time::Instant,
-) -> dashboard::Action {
-    if matches!(
-        event.kind,
-        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
-    ) {
-        mouse_state.end_drag();
-        return dashboard::Action::None;
-    }
-    let latest = hub.screen(None);
-    if hub.review() && latest.pending.is_some() {
-        mouse_state.cancel();
-        return dashboard::Action::None;
-    }
-    let Ok(current_size) = size.size(terminal) else {
-        mouse_state.end_drag();
-        return dashboard::Action::None;
-    };
-    let current_layer = mouse::active_layer(
-        current_size,
-        false,
-        confirming.is_open() || dashboard.has_prompt(),
-        dashboard.help,
-        dashboard.details_id(),
-    );
-    if !mouse_state.can_act(current_layer, current_size, read_at) {
-        if !current_layer.interactive() || mouse_state.targets.layer != current_layer {
-            mouse_state.cancel();
-        } else {
-            mouse_state.end_drag();
-        }
-        return dashboard::Action::None;
-    }
-    let action = mouse_state.dispatch(event, dashboard, &latest);
-    if !matches!(
-        event.kind,
-        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
-    ) && !mouse_state.dragging()
-    {
-        let next_layer = mouse::active_layer(
-            current_size,
-            false,
-            confirming.is_open() || dashboard.has_prompt(),
-            dashboard.help,
-            dashboard.details_id(),
-        );
-        if next_layer != current_layer || !dashboard.drawer_enabled(current_size) {
-            mouse_state.cancel();
-        }
-    }
-    action
-}
-
+#[cfg(test)]
 pub(super) fn run_loop<B: ratatui::backend::Backend, H: ScreenBridge>(
     hub: &H,
     stop: &AtomicBool,
@@ -147,12 +86,57 @@ pub(super) fn run_loop<B: ratatui::backend::Backend, H: ScreenBridge>(
 where
     B::Error: Send + Sync + 'static,
 {
+    run_loop_with_state(
+        hub,
+        stop,
+        terminal,
+        source,
+        clock,
+        size,
+        &mut mouse::MouseState::default(),
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_loop_with_state<B: ratatui::backend::Backend, H: ScreenBridge>(
+    hub: &H,
+    stop: &AtomicBool,
+    terminal: &mut Terminal<B>,
+    source: &mut impl Events,
+    clock: &impl Clock,
+    size: &mut impl TerminalSize<B>,
+    mouse_state: &mut mouse::MouseState,
+) -> Result<(), anyhow::Error>
+where
+    B::Error: Send + Sync + 'static,
+{
+    run_loop_output(hub, stop, terminal, source, clock, size, mouse_state, None)
+}
+
+type CopyWriter<'a, B> =
+    &'a mut dyn FnMut(&mut B, &str) -> io::Result<crate::tui::clipboard::CopyResult>;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_loop_output<B: ratatui::backend::Backend, H: ScreenBridge>(
+    hub: &H,
+    stop: &AtomicBool,
+    terminal: &mut Terminal<B>,
+    source: &mut impl Events,
+    clock: &impl Clock,
+    size: &mut impl TerminalSize<B>,
+    mouse_state: &mut mouse::MouseState,
+    mut writer: Option<(&AtomicBool, CopyWriter<'_, B>)>,
+) -> Result<(), anyhow::Error>
+where
+    B::Error: Send + Sync + 'static,
+{
     let mut confirming = QuitPrompt::default();
     let mut dashboard = dashboard::Dashboard::default();
     let mut shown = None;
     let mut dashboard_prompt_shown = None;
     let mut approval = ApprovalState::default();
-    let mut mouse_state = mouse::MouseState::default();
+    let mut notices = output::Notices::default();
     loop {
         if stop.load(Ordering::Acquire) {
             return Ok(());
@@ -167,6 +151,12 @@ where
             Some(id) => hub.screen(Some(id)),
             None => summary,
         };
+        mouse_state
+            .selection
+            .reconcile_generation(screen.pending_generation);
+        if screen.pending.is_some() {
+            mouse_state.selection.clear();
+        }
         let pending = if hub.review() {
             screen.pending.clone()
         } else {
@@ -186,6 +176,14 @@ where
         let mut review = None;
         let mut drawn_size = (0, 0);
         let mut frame_targets = mouse::MouseTargets::default();
+        let output_guard = output::lock();
+        if stop.load(Ordering::Acquire)
+            || writer
+                .as_ref()
+                .is_some_and(|(entered, _)| !entered.load(Ordering::Acquire))
+        {
+            return Ok(());
+        }
         terminal.draw(|frame| {
             let area = frame.area();
             drawn_size = (area.width, area.height);
@@ -203,8 +201,21 @@ where
             } else {
                 "q / Ctrl+C: quit".to_owned()
             };
-            let targets =
+            let mut targets =
                 dashboard::render_with_targets(frame, &screen, &mut dashboard, hub.review());
+            if pending.is_none()
+                && screen.pending.is_none()
+                && !confirming.is_open()
+                && !targets.footer.is_empty()
+                && let Some(notice) = notices.text(clock.now())
+            {
+                let footer = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
+                frame.render_widget(
+                    Paragraph::new(notice).style(Style::default().fg(TEAL).bg(PANEL_BG)),
+                    footer,
+                );
+                targets.footer.clear();
+            }
             if confirming.is_open() && area.height > 0 {
                 frame.render_widget(
                     Paragraph::new(hint),
@@ -277,7 +288,18 @@ where
             } else {
                 mouse::MouseTargets::empty(drawn_layer, drawn_size)
             };
+            frame_targets.generation = screen.pending_generation;
+            if mouse_state.targets.size != drawn_size {
+                mouse_state.selection.clear();
+            }
+            mouse_state.selection.render(
+                frame.buffer_mut(),
+                &frame_targets.selection,
+                frame_targets.valid,
+            );
+            frame_targets.buffer = Some(frame.buffer_mut().clone());
         })?;
+        drop(output_guard);
         let flushed = clock.now();
         mouse_state.mark_frame(frame_targets, flushed);
         match dashboard.visible_prompt_size() {
@@ -348,6 +370,13 @@ where
                 continue;
             }
             if redraw {
+                let _output = output::lock();
+                if writer
+                    .as_ref()
+                    .is_some_and(|(entered, _)| !entered.load(Ordering::Acquire))
+                {
+                    return Ok(());
+                }
                 terminal.clear()?;
                 continue;
             }
@@ -361,10 +390,16 @@ where
             let Some((input, read_at)) = source.recv_timeout(remaining)? else {
                 break;
             };
+            if matches!(input, Event::FocusLost | Event::Resize(_, _)) {
+                mouse_state.cancel();
+            }
             if let Event::Mouse(event) = input
                 && event.kind == crossterm::event::MouseEventKind::Moved
             {
                 mouse_state.end_drag();
+                if mouse_state.selection.in_progress() {
+                    mouse_state.selection.clear();
+                }
                 if clock.now() < deadline {
                     continue;
                 }
@@ -379,7 +414,7 @@ where
             ) {
                 input::Disposition::Ignore => {
                     if matches!(input, Event::Mouse(_)) {
-                        mouse_state.end_drag();
+                        mouse_state.cancel();
                     }
                     break;
                 }
@@ -391,28 +426,77 @@ where
             }
             approval.event(&input);
             if matches!(input, Event::Resize(_, _)) && pending.is_some() {
+                let _output = output::lock();
+                if writer
+                    .as_ref()
+                    .is_some_and(|(entered, _)| !entered.load(Ordering::Acquire))
+                {
+                    return Ok(());
+                }
                 terminal.clear()?;
                 break;
             }
             if let Event::Mouse(event) = input {
-                if handle_mouse(
+                if mouse::handle_mouse(
                     hub,
                     terminal,
                     size,
                     &mut dashboard,
                     &confirming,
-                    &mut mouse_state,
+                    mouse_state,
                     event,
                     read_at,
                 ) == dashboard::Action::Quit
                 {
                     return Ok(());
                 }
+                if let Some((entered, send)) = writer.as_mut()
+                    && let Some(intent) = mouse_state.selection.take_copy_intent()
+                {
+                    let _output = output::lock();
+                    let latest = hub.screen(None);
+                    let current_size = size.size(terminal).ok();
+                    let layer = current_size.map(|size| {
+                        mouse::active_layer(
+                            size,
+                            latest.pending.is_some(),
+                            confirming.is_open() || dashboard.has_prompt(),
+                            dashboard.help,
+                            dashboard.details_id(),
+                        )
+                    });
+                    if !stop.load(Ordering::Acquire)
+                        && entered.load(Ordering::Acquire)
+                        && latest.pending.is_none()
+                        && mouse_state
+                            .selection
+                            .generation_matches(latest.pending_generation)
+                        && mouse_state.selection.retained(&latest)
+                        && layer == Some(mouse_state.targets.layer)
+                        && current_size == Some(mouse_state.targets.size)
+                    {
+                        if notices.send(
+                            intent,
+                            &mut |text| send(terminal.backend_mut(), text),
+                            || clock.now(),
+                        ) {
+                            let _ = terminal.clear();
+                        }
+                    } else {
+                        mouse_state.selection.clear();
+                    }
+                }
                 break;
             }
             if let Event::Key(key) = input
                 && key.kind != KeyEventKind::Release
             {
+                let had_selection = mouse_state.selection.active();
+                mouse_state.selection.clear();
+                if had_selection && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE
+                {
+                    break;
+                }
                 let latest_queue = hub.screen(None);
                 if latest_queue.pending_generation != screen.pending_generation {
                     approval.reset();

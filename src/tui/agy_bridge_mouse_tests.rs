@@ -9,6 +9,10 @@ use rig::{
     resize_to, send_key, snap,
 };
 
+#[cfg(test)]
+#[path = "agy_bridge_focus_tests.rs"]
+mod focus_tests;
+
 #[test]
 fn mouse_events_do_not_change_or_decide_permission() {
     let state = Shared::new();
@@ -617,14 +621,11 @@ fn bypass_mode_clicks_work_even_with_pending_entry() {
         click_text("Alpha"),
         snap(),
         click_text("Esc back"),
-        Box::new(|rig, now| {
-            let (x, y) = rig.find("Alpha");
+        Box::new(|rig, _| {
             rig.set_pending();
-            Some((
-                mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
-                now,
-            ))
+            None
         }),
+        click_text("Alpha"),
         snap(),
     ]);
     let frames = rig.0.frames.borrow();

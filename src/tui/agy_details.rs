@@ -245,11 +245,22 @@ pub(super) fn events_visible(screen: &Screen, id: Uuid, width: u16, height: u16)
     usize::from(height.saturating_sub(11)) > outcome_height
 }
 
+#[cfg(test)]
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     screen: &Screen,
     state: &mut Details,
     home: Option<&std::path::Path>,
+) {
+    render_with_targets(frame, screen, state, home, &mut Vec::new());
+}
+
+pub(super) fn render_with_targets(
+    frame: &mut ratatui::Frame<'_>,
+    screen: &Screen,
+    state: &mut Details,
+    home: Option<&std::path::Path>,
+    targets: &mut Vec<super::selection::Target>,
 ) {
     let area = frame.area();
     if area.width < 5 || area.height < 3 {
@@ -344,15 +355,28 @@ pub(super) fn render(
         );
         y += 1;
     }
+    super::selection::register(
+        targets,
+        super::selection::RegionId::Metadata(task.id),
+        Rect::new(body.x + 2, body.y + 1, width as u16, y - body.y - 1),
+        body,
+    );
     if !matches!(task.status.as_str(), "running" | "completed") && y + 3 < body.bottom() {
         let outcome = outcome(task, width);
         let height = (outcome.len().saturating_add(2))
             .min(usize::from(body.bottom().saturating_sub(y + 1))) as u16;
+        let outcome_area = Rect::new(body.x + 1, y, body.width.saturating_sub(2), height);
+        super::selection::register(
+            targets,
+            super::selection::RegionId::Outcome(task.id),
+            outcome_area.inner(ratatui::layout::Margin::new(1, 1)),
+            outcome_area,
+        );
         frame.render_widget(
             Paragraph::new(outcome.join("\n"))
                 .block(cells::panel("Outcome", false))
                 .style(Style::default().fg(color)),
-            Rect::new(body.x + 1, y, body.width.saturating_sub(2), height),
+            outcome_area,
         );
         y += height;
     }
@@ -366,6 +390,12 @@ pub(super) fn render(
         frame.render_widget(cells::panel("Events", false), event_area);
         return;
     }
+    super::selection::register(
+        targets,
+        super::selection::RegionId::Events(task.id),
+        event_area.inner(ratatui::layout::Margin::new(1, 1)),
+        event_area,
+    );
     let lines = event_lines(
         screen,
         state,

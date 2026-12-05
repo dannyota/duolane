@@ -22,6 +22,14 @@ pub(super) struct RigState {
     pub(super) screen_calls: Cell<usize>,
     pub(super) activity_calls: Cell<usize>,
     pub(super) frames: RefCell<Vec<Vec<String>>>,
+    pub(super) output: RefCell<Vec<u8>>,
+    pub(super) entered: AtomicBool,
+    pub(super) pending_at_screen: Cell<Option<usize>>,
+    pub(super) leave_at_screen: Cell<Option<usize>>,
+    pub(super) generation_at_screen: Cell<Option<usize>>,
+    pub(super) fail_copy: Cell<bool>,
+    pub(super) copy_writes: Cell<usize>,
+    pub(super) clears: Cell<usize>,
 }
 
 #[derive(Clone)]
@@ -49,6 +57,14 @@ impl Rig {
             screen_calls: Cell::new(0),
             activity_calls: Cell::new(0),
             frames: RefCell::new(Vec::new()),
+            output: RefCell::new(Vec::new()),
+            entered: AtomicBool::new(true),
+            pending_at_screen: Cell::new(None),
+            leave_at_screen: Cell::new(None),
+            generation_at_screen: Cell::new(None),
+            fail_copy: Cell::new(false),
+            copy_writes: Cell::new(0),
+            clears: Cell::new(0),
         }))
     }
 
@@ -145,19 +161,68 @@ impl Rig {
             ms: 0,
         };
         let mut terminal = Terminal::new(RigBackend(self.clone())).unwrap();
-        run_loop(
+        run_loop_output(
             self,
             &self.0.stop,
             &mut terminal,
             &mut source,
             self,
             &mut self.clone(),
+            &mut mouse::MouseState::default(),
+            Some((&self.0.entered, &mut |_, text| {
+                crate::tui::clipboard::send(&mut RigWriter(self), text)
+            })),
         )
         .unwrap();
+    }
+
+    pub(super) fn run_with_state(&self, ops: Vec<Op>) -> mouse::MouseState {
+        let mut source = RigSource {
+            rig: self.clone(),
+            ops: ops.into(),
+            ms: 0,
+        };
+        let mut terminal = Terminal::new(RigBackend(self.clone())).unwrap();
+        let mut state = mouse::MouseState::default();
+        run_loop_with_state(
+            self,
+            &self.0.stop,
+            &mut terminal,
+            &mut source,
+            self,
+            &mut self.clone(),
+            &mut state,
+        )
+        .unwrap();
+        state
     }
 }
 
 struct RigBackend(Rig);
+struct RigWriter<'a>(&'a Rig);
+impl std::io::Write for RigWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let calls = self.0.0.copy_writes.get();
+        self.0.0.copy_writes.set(calls + 1);
+        if self.0.0.fail_copy.get() && calls == 1 {
+            return Err(std::io::Error::other("synthetic failure"));
+        }
+        let count = if self.0.0.fail_copy.get() && calls == 0 {
+            data.len().min(5)
+        } else {
+            data.len()
+        };
+        self.0
+            .0
+            .output
+            .borrow_mut()
+            .extend_from_slice(&data[..count]);
+        Ok(count)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 impl Backend for RigBackend {
     type Error = std::io::Error;
     fn draw<'a, I: Iterator<Item = (u16, u16, &'a BufferCell)>>(
@@ -189,10 +254,12 @@ impl Backend for RigBackend {
         Ok(())
     }
     fn clear(&mut self) -> std::io::Result<()> {
+        self.0.0.clears.set(self.0.0.clears.get() + 1);
         self.0.0.backend.borrow_mut().clear().unwrap();
         Ok(())
     }
     fn clear_region(&mut self, c: ClearType) -> std::io::Result<()> {
+        self.0.0.clears.set(self.0.0.clears.get() + 1);
         self.0.0.backend.borrow_mut().clear_region(c).unwrap();
         Ok(())
     }
@@ -246,6 +313,15 @@ impl ScreenBridge for Rig {
 
     fn screen(&self, selected: Option<uuid::Uuid>) -> crate::agy::Screen {
         self.0.screen_calls.set(self.0.screen_calls.get() + 1);
+        if self.0.generation_at_screen.get() == Some(self.0.screen_calls.get()) {
+            self.0.generation.set(self.0.generation.get() + 2);
+        }
+        if self.0.pending_at_screen.get() == Some(self.0.screen_calls.get()) {
+            self.set_pending();
+        }
+        if self.0.leave_at_screen.get() == Some(self.0.screen_calls.get()) {
+            self.0.entered.store(false, Ordering::Release);
+        }
         let pending = self.0.pending.borrow().clone();
         let selected_events = selected.and_then(|task_id| {
             self.0

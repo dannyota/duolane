@@ -190,6 +190,7 @@ impl DrawerTarget {
 pub(super) struct MouseTargets {
     pub(super) layer: ScreenLayer,
     pub(super) size: (u16, u16),
+    pub(super) generation: u64,
     pub(super) valid: bool,
     pub(super) projects_panel: Option<Rect>,
     pub(super) tasks_panel: Option<Rect>,
@@ -197,6 +198,8 @@ pub(super) struct MouseTargets {
     pub(super) tasks: VisibleRows<Uuid>,
     pub(super) drawer: Option<DrawerTarget>,
     pub(super) footer: Vec<(Rect, FooterAction)>,
+    pub(super) selection: Vec<selection::Target>,
+    pub(super) buffer: Option<ratatui::buffer::Buffer>,
 }
 
 impl Default for MouseTargets {
@@ -210,6 +213,7 @@ impl MouseTargets {
         Self {
             layer,
             size,
+            generation: 0,
             valid: layer.interactive(),
             projects_panel: None,
             tasks_panel: None,
@@ -217,6 +221,8 @@ impl MouseTargets {
             tasks: VisibleRows::default(),
             drawer: None,
             footer: Vec::new(),
+            selection: Vec::new(),
+            buffer: None,
         }
     }
 
@@ -224,6 +230,7 @@ impl MouseTargets {
         Self {
             layer,
             size,
+            generation: 0,
             valid: false,
             projects_panel: None,
             tasks_panel: None,
@@ -231,6 +238,8 @@ impl MouseTargets {
             tasks: VisibleRows::default(),
             drawer: None,
             footer: Vec::new(),
+            selection: Vec::new(),
+            buffer: None,
         }
     }
 
@@ -242,6 +251,8 @@ impl MouseTargets {
         self.tasks = VisibleRows::default();
         self.drawer = None;
         self.footer.clear();
+        self.selection.clear();
+        self.buffer = None;
     }
 
     pub(super) fn footer_action(&self, column: u16, row: u16) -> Option<FooterAction> {
@@ -255,8 +266,9 @@ impl MouseTargets {
 #[derive(Default)]
 pub(super) struct MouseState {
     pub(super) targets: MouseTargets,
-    shown: Option<(ScreenLayer, (u16, u16), Instant)>,
+    shown: Option<(ScreenLayer, (u16, u16), u64, Instant)>,
     dragging: bool,
+    pub(super) selection: selection::State,
 }
 
 impl MouseState {
@@ -265,11 +277,10 @@ impl MouseState {
         if changed || targets.drawer.is_none() || !targets.layer.interactive() {
             self.dragging = false;
         }
-        if !self
-            .shown
-            .is_some_and(|(layer, size, _)| layer == targets.layer && size == targets.size)
-        {
-            self.shown = Some((targets.layer, targets.size, flushed));
+        if !self.shown.is_some_and(|(layer, size, generation, _)| {
+            layer == targets.layer && size == targets.size && generation == targets.generation
+        }) {
+            self.shown = Some((targets.layer, targets.size, targets.generation, flushed));
         }
         self.targets = if targets.layer.interactive() {
             targets
@@ -288,17 +299,30 @@ impl MouseState {
 
     pub(super) fn cancel(&mut self) {
         self.dragging = false;
+        self.selection.clear();
         self.targets.clear_hits();
     }
 
-    pub(super) fn can_act(&self, layer: ScreenLayer, size: (u16, u16), read_at: Instant) -> bool {
+    pub(super) fn can_act(
+        &self,
+        layer: ScreenLayer,
+        size: (u16, u16),
+        generation: u64,
+        read_at: Instant,
+    ) -> bool {
         layer.interactive()
             && self.targets.valid
             && self.targets.layer == layer
             && self.targets.size == size
-            && self.shown.is_some_and(|(shown_layer, shown_size, at)| {
-                shown_layer == layer && shown_size == size && read_at >= at
-            })
+            && self.targets.generation == generation
+            && self
+                .shown
+                .is_some_and(|(shown_layer, shown_size, shown_generation, at)| {
+                    shown_layer == layer
+                        && shown_size == size
+                        && shown_generation == generation
+                        && read_at >= at
+                })
     }
 
     pub(super) fn dispatch(
@@ -307,6 +331,45 @@ impl MouseState {
         dashboard: &mut dashboard::Dashboard,
         screen: &crate::agy::Screen,
     ) -> dashboard::Action {
+        let at = Position::new(event.column, event.row);
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !self
+                    .targets
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|drawer| drawer.top_border(event.column, event.row))
+                    && self.selection.press(
+                        &self.targets.selection,
+                        self.targets.buffer.as_ref(),
+                        at,
+                    )
+                {
+                    self.dragging = false;
+                    return dashboard::Action::None;
+                }
+                self.selection.clear();
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.selection.active() => {
+                self.selection.drag(at);
+                return dashboard::Action::None;
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.selection.active() => {
+                self.selection.release(at);
+                return dashboard::Action::None;
+            }
+            MouseEventKind::Moved => {
+                if self.selection.in_progress() {
+                    self.selection.clear();
+                }
+            }
+            MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollLeft
+            | MouseEventKind::ScrollRight => self.selection.clear(),
+            MouseEventKind::Down(_) if self.selection.in_progress() => self.selection.clear(),
+            _ => {}
+        }
         if matches!(
             event.kind,
             MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Moved
@@ -390,4 +453,92 @@ impl MouseState {
             _ => dashboard::Action::None,
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_mouse<B: ratatui::backend::Backend, H: screen_loop::ScreenBridge>(
+    hub: &H,
+    terminal: &mut Terminal<B>,
+    size: &mut impl screen_loop::TerminalSize<B>,
+    dashboard: &mut dashboard::Dashboard,
+    confirming: &QuitPrompt,
+    mouse_state: &mut mouse::MouseState,
+    event: crossterm::event::MouseEvent,
+    read_at: std::time::Instant,
+) -> dashboard::Action {
+    let latest = hub.screen(None);
+    mouse_state
+        .selection
+        .reconcile_generation(latest.pending_generation);
+    if latest.pending.is_some() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let text_gesture = matches!(
+            event.kind,
+            MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left)
+                | MouseEventKind::Up(MouseButton::Left)
+        ) && (mouse_state.selection.active()
+            && !matches!(event.kind, MouseEventKind::Down(_))
+            || mouse_state.targets.selection.iter().any(|target| {
+                target
+                    .region
+                    .area
+                    .contains(ratatui::layout::Position::new(event.column, event.row))
+            }));
+        if hub.review() || text_gesture {
+            mouse_state.cancel();
+            return dashboard::Action::None;
+        }
+        mouse_state.selection.clear();
+    }
+    if !mouse_state.selection.retained(&latest) {
+        mouse_state.cancel();
+        return dashboard::Action::None;
+    }
+    let Ok(current_size) = size.size(terminal) else {
+        mouse_state.cancel();
+        return dashboard::Action::None;
+    };
+    let current_layer = mouse::active_layer(
+        current_size,
+        false,
+        confirming.is_open() || dashboard.has_prompt(),
+        dashboard.help,
+        dashboard.details_id(),
+    );
+    if !mouse_state.can_act(
+        current_layer,
+        current_size,
+        latest.pending_generation,
+        read_at,
+    ) {
+        mouse_state.cancel();
+        return dashboard::Action::None;
+    }
+    let action = mouse_state.dispatch(event, dashboard, &latest);
+    if event.kind == MouseEventKind::Down(MouseButton::Left) {
+        mouse_state
+            .selection
+            .bind_generation(mouse_state.targets.generation);
+    }
+    if !matches!(
+        event.kind,
+        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
+    ) && !mouse_state.dragging()
+    {
+        let next_layer = mouse::active_layer(
+            current_size,
+            false,
+            confirming.is_open() || dashboard.has_prompt(),
+            dashboard.help,
+            dashboard.details_id(),
+        );
+        if next_layer != current_layer
+            || current_layer == mouse::ScreenLayer::Dashboard
+                && !dashboard.drawer_enabled(current_size)
+        {
+            mouse_state.cancel();
+        }
+    }
+    action
 }

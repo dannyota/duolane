@@ -4,6 +4,285 @@ use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
+fn profile_text_drag_does_not_focus_and_click_focuses_on_release() {
+    let state = crate::monitor::mock_state().into();
+    let mut accounts = Accounts::new(false);
+    accounts.local = true;
+    accounts.names = vec!["first".into(), "second".into()];
+    accounts.identities.insert("first".into(), "one".into());
+    accounts.identities.insert("second".into(), "two".into());
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let mut targets = MouseTargets::default();
+    tui::tests::draw(160, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    let at = app.accounts.rows;
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: at.x + 2,
+        row: at.y + 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(event, &state, &targets);
+    assert_eq!(app.accounts.focus, 0);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: event.column + 1,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: event.column + 1,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert_eq!(app.accounts.focus, 0);
+    assert_eq!(app.active_resize.selection.pending.as_deref(), Some(" s"));
+    app.handle_mouse(event, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert_eq!(app.accounts.focus, 1);
+}
+
+#[test]
+fn recreated_profile_does_not_receive_deferred_click() {
+    let state = crate::monitor::mock_state().into();
+    let mut accounts = Accounts::new(false);
+    accounts.local = true;
+    accounts.names = vec!["first".into(), "second".into()];
+    accounts
+        .identities
+        .insert("second".into(), "original".into());
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let mut targets = MouseTargets::default();
+    tui::tests::draw(160, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    let at = app.accounts.rows;
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: at.x + 2,
+        row: at.y + 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(event, &state, &targets);
+    app.accounts
+        .identities
+        .insert("second".into(), "replacement".into());
+    tui::tests::draw(160, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert_eq!(app.accounts.focus, 0);
+    assert!(app.active_resize.selection.pending.is_none());
+}
+
+#[test]
+fn dragging_visible_email_copies_rendered_text_without_changing_focus() {
+    let state = crate::monitor::mock_state().into();
+    let mut accounts = Accounts::new(false);
+    accounts.local = true;
+    accounts.names = vec!["first".into(), "second".into()];
+    accounts.identities.insert("first".into(), "test".into());
+    accounts.identities.insert("second".into(), "test".into());
+    accounts
+        .details
+        .set_checked(crate::claude_accounts::profile_state::Roster::from_status(
+            &[
+                (
+                    "first",
+                    r#"{"loggedIn":true,"email":"first@example.test","orgId":"org"}"#,
+                ),
+                (
+                    "second",
+                    r#"{"loggedIn":true,"email":"toy@example.test","orgId":"org"}"#,
+                ),
+            ],
+        ));
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let mut targets = MouseTargets::default();
+    let screen = tui::tests::draw(220, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    let (column, row) = tui::tests::placeholder_position(&screen, "toy@example.test").unwrap();
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(event, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: column + 15,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: column + 15,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert_eq!(app.accounts.focus, 0);
+    assert_eq!(
+        app.active_resize.selection.pending.as_deref(),
+        Some("toy@example.test")
+    );
+}
+
+#[test]
+fn focus_loss_cancels_drag_and_late_release() {
+    let state = crate::monitor::mock_state().into();
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(Accounts::new(false));
+    let mut targets = MouseTargets::default();
+    let screen = tui::tests::draw(120, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    let (column, row) =
+        tui::tests::placeholder_position(&screen, "Claude profiles: Unknown").unwrap();
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(event, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: column + 2,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    app.handle_terminal_change(&crossterm::event::Event::FocusLost);
+    app.handle_terminal_change(&crossterm::event::Event::FocusGained);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: column + 2,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert!(app.active_resize.selection.pending.is_none());
+    assert!(app.active_resize.selection.selection.region().is_none());
+}
+
+#[test]
+fn provider_text_drag_does_not_focus_and_click_focuses_on_release() {
+    let state = crate::monitor::mock_state().into();
+    let mut accounts = Accounts::new(false);
+    accounts.local = true;
+    accounts.names = vec!["first".into()];
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let mut targets = MouseTargets::default();
+    tui::tests::draw(100, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    let rect = app
+        .accounts
+        .subscription
+        .inner(ratatui::layout::Margin::new(1, 1));
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(event, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: event.column + 1,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: event.column + 1,
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert_eq!(app.accounts.focus, 0);
+    app.handle_mouse(event, &state, &targets);
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            ..event
+        },
+        &state,
+        &targets,
+    );
+    assert_eq!(app.accounts.focus, 1);
+}
+
+#[test]
+fn stacked_usage_regions_exclude_buttons_and_disappear_under_dialogs() {
+    let state = crate::monitor::mock_state().into();
+    let mut accounts = Accounts::new(false);
+    accounts.local = true;
+    accounts.names = vec!["first".into()];
+    accounts.identities.insert("first".into(), "test".into());
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let mut targets = MouseTargets::default();
+    tui::tests::draw(100, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    for (index, first) in targets.selection.iter().enumerate() {
+        for second in targets.selection.iter().skip(index + 1) {
+            assert!(
+                first
+                    .region
+                    .area
+                    .intersection(second.region.area)
+                    .is_empty()
+            );
+        }
+    }
+    assert!(targets.selection.len() >= 3);
+    app.show_help = true;
+    tui::tests::draw(100, 30, |frame| {
+        targets = tui::render(frame, &mut app, &state)
+    });
+    assert!(targets.selection.is_empty());
+}
+
+#[test]
 #[ignore]
 fn confirmation_event_probe() {
     let config = std::path::PathBuf::from(std::env::var_os("DUOLANE_CONFIG_DIR").unwrap());

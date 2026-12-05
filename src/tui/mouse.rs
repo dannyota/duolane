@@ -28,6 +28,7 @@ pub(super) struct ActiveResize {
     pub(super) height: u16,
     dragging: bool,
     position: Option<(u16, u16)>,
+    pub(super) selection: super::monitor_selection::MonitorSelection,
 }
 
 impl Default for ActiveResize {
@@ -36,6 +37,7 @@ impl Default for ActiveResize {
             height: 10,
             dragging: false,
             position: None,
+            selection: Default::default(),
         }
     }
 }
@@ -48,6 +50,8 @@ pub(super) struct MouseTargets {
     pub(super) recent: VisibleRows,
     pub(super) events: VisibleRows,
     pub(super) keys: Vec<(Rect, crossterm::event::KeyCode)>,
+    pub(super) selection: Vec<super::monitor_selection::Target>,
+    pub(super) buffer: Option<ratatui::buffer::Buffer>,
 }
 
 impl MouseTargets {
@@ -149,14 +153,19 @@ impl super::MonitorApp {
             self.active_resize.dragging = false;
         }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left)
+            && self.active_resize.selection.selection.region().is_none()
             && !(self.active_resize.dragging
                 && mouse.kind == MouseEventKind::Drag(MouseButton::Left))
         {
             return None;
         }
-        size()
-            .ok()
-            .and_then(|size| self.handle_mouse_sized(mouse, state, targets, size))
+        match size() {
+            Ok(size) => self.handle_mouse_sized(mouse, state, targets, size),
+            Err(_) => {
+                self.active_resize.selection.clear();
+                None
+            }
+        }
     }
 
     pub(super) fn handle_mouse_sized(
@@ -167,6 +176,7 @@ impl super::MonitorApp {
         size: (u16, u16),
     ) -> Option<MonitorExit> {
         if targets.size != size {
+            self.active_resize.selection.clear();
             return None;
         }
         self.handle_mouse(mouse, state, targets)
@@ -178,6 +188,84 @@ impl super::MonitorApp {
         state: &MonitorSnapshot,
         targets: &MouseTargets,
     ) -> Option<MonitorExit> {
+        let at = Position::new(mouse.column, mouse.row);
+        let selection_available = !self.show_help
+            && !self.show_setup
+            && !self.accounts.confirming()
+            && !self.accounts.picker_open()
+            && self.phase == MonitorPhase::Running;
+        if !selection_available {
+            self.active_resize.selection.clear();
+        } else {
+            use super::selection::Phase;
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.active_resize.selection.pending = None;
+                    if !(!self.usage_open && targets.active_border(mouse.column, mouse.row))
+                        && let Some(target) = targets
+                            .selection
+                            .iter()
+                            .find(|target| target.region.area.contains(at))
+                        && let Some(buffer) = targets.buffer.as_ref()
+                    {
+                        let action = if self.usage_open {
+                            self.accounts.selection_action(at)
+                        } else {
+                            None
+                        };
+                        if self.active_resize.selection.selection.press(
+                            target.region.clone(),
+                            buffer,
+                            at,
+                            action,
+                        ) {
+                            return None;
+                        }
+                    }
+                    self.active_resize.selection.clear();
+                }
+                MouseEventKind::Drag(MouseButton::Left)
+                    if self.active_resize.selection.selection.region().is_some() =>
+                {
+                    self.active_resize.selection.selection.drag(at);
+                    return None;
+                }
+                MouseEventKind::Up(MouseButton::Left)
+                    if self.active_resize.selection.selection.region().is_some() =>
+                {
+                    let valid_region =
+                        self.active_resize
+                            .selection
+                            .selection
+                            .region()
+                            .is_some_and(|region| {
+                                targets
+                                    .selection
+                                    .iter()
+                                    .any(|target| target.region == *region)
+                            });
+                    if !valid_region {
+                        self.active_resize.selection.clear();
+                        return None;
+                    }
+                    let action = self.active_resize.selection.finish(at);
+                    if action.is_some() && action == self.accounts.selection_action(at) {
+                        self.accounts.click(mouse.column, mouse.row);
+                    }
+                    return None;
+                }
+                MouseEventKind::Down(_) | MouseEventKind::Moved => {
+                    if self.active_resize.selection.selection.phase() != Some(Phase::Held) {
+                        self.active_resize.selection.clear();
+                    }
+                }
+                MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight => self.active_resize.selection.clear(),
+                _ => {}
+            }
+        }
         if matches!(
             mouse.kind,
             MouseEventKind::Up(MouseButton::Left)

@@ -56,9 +56,11 @@ has a symbol and a word, so no state depends on color alone.
   client-facing message in red. The selected row has a teal marker and the
   selection background, and its secondary text is brightened to keep contrast.
 - Live drawer: the newest events of the selected task, 7 lines with borders at
-  start. It always follows new events; scrolling happens only in task details.
-  `l` toggles it, and it is on by default from 100 columns by 30 rows. A
-  resolved permission shows its outcome and reason in words, such as
+  start. It follows new events except while a
+  [text selection](tui-selection.md#selection-lifetime) in the drawer is active
+  or held, when the drawer stops updating visually. Scrolling happens only in
+  task details. `l` toggles it, and it is on by default from 100 columns by 30
+  rows. A resolved permission shows its outcome and reason in words, such as
   `permission · rejected · too large to review`, in red when rejected.
 - Footer: the keys for the current view.
 
@@ -115,8 +117,10 @@ every other key is ignored.
 
 ## Mouse
 
+[TUI text selection](tui-selection.md) owns pane selection and clipboard copy.
+
 The screen takes the mouse the way the [proxy monitor](monitor.md) does (owner,
-2026-12-01). Every action except resizing the live drawer also has a key.
+2026-12-01). Row clicks, footer clicks, and wheel input also have keys.
 
 - A left click on a Tasks row selects that task, moves focus to Tasks, and opens
   its details. A left click on a Projects row selects that project, applies its

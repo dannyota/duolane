@@ -8,6 +8,12 @@ monitor: their table, state, account details, and actions.
 The in-process monitor lists the Claude profiles in a table with a header, so
 every value has a labeled column and nothing needs a key to appear.
 
+The profile rows and message line support
+[text selection](tui-selection.md#selectable-panes), including account emails.
+Buttons remain separate controls. On overlapping text, the
+[gesture contract](tui-selection.md#gesture-and-click) preserves row clicks and
+revalidates their profile identity on release.
+
 - The columns are the saved and suggested marks, `PROFILE`, `ACCOUNT`, `PLAN`,
   `5H`, `WEEK`, `LOGIN`, `STATUS`, `SEEN`, and a note for a shared account. A
   window is a bar of 6 cells, the percent used, and the time until its reset.
