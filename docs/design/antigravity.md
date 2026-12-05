@@ -143,14 +143,19 @@ an agent knows which project's Antigravity sessions it is using.
   `effort` and `effort_options` beside the model. The offered levels depend on
   the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
   Gemini 4 Neon and Hydrogen, and only up to `high` for Gemini 4 Carbon and the
-  Claude models. A turn's optional `effort` is applied after its model, checked
-  against the options Antigravity returned for that model, and confirmed from
-  the returned `currentValue`; an unoffered level fails the turn before the
-  prompt as `effort not offered`. Without `effort`, the session keeps its
-  current level, which Antigravity also keeps across a model change. Resume
-  restores a saved conversation. ACP does not promise a connection to an already
-  running Antigravity terminal or IDE. Close any other client running the
-  conversation before opening it here.
+  Claude models. `effort_options` describes the current model, not a future
+  selection. Apply the model first, then negotiate the requested effort against
+  its returned options (owner, 2026-12-05). Use an advertised exact value;
+  otherwise choose the highest offered level no greater than the request in
+  `low < medium < high < xhigh < max`. Never upgrade. An unknown unoffered value
+  or no eligible level fails as `effort not offered`. Confirm the chosen value
+  from `currentValue`, and verify it again after setting review mode. Status
+  reports the confirmed `effort` and adds `requested_effort` only when
+  downgraded. Without `effort`, the session keeps its current level, which
+  Antigravity also keeps across a model change. Resume restores a saved
+  conversation. ACP does not promise a connection to an already running
+  Antigravity terminal or IDE. Close any other client running the conversation
+  before opening it here.
 - One operation per selected session and at most 50 simultaneous `agy` processes
   across all projects (owner, 2026-11-30), including management operations. Each
   operation owns and reaps its process and holds its slot through cleanup. A
@@ -342,52 +347,20 @@ A client `timeout_secs` of 0 asks for no limit and needs a cap of 0; a value
 above the cap is refused with a message naming the cap. A turn without a limit
 holds its `agy` slot until it finishes, `agy_cancel`, or the bridge stops.
 
+## Quota notices
+
+[Compatibility rules](agy-compatibility.md#quota-notices) define how known quota
+notices become failed tasks.
+
 ## Antigravity 1.5.22 observations
 
-A new session advertised a `thought_level` select option with category
-`thought_level` and current value `high`, beside the `model` and `mode` options.
-Setting the model to Gemini 4 Carbon narrowed its options to `low`, `medium`,
-and `high`; setting `xhigh` then failed with JSON-RPC `-32602`
-(`Thinking level "xhigh" is not offered for model "Gemini 4 Carbon"`). The CLI
-`--effort` flag also offers `max`, but ACP does not.
+See the
+[1.5.22 observations](agy-compatibility.md#antigravity-1522-observations).
 
 ## Antigravity 1.5.19 observations
 
-On macOS, `agy acp --sandbox` negotiated ACP v1 and advertised list, load,
-resume, and close. List returned ID, title, `cwd`, and `updatedAt`, and returned
-other workspaces despite the `cwd` filter. Two processes ran separate file-read
-turns concurrently. Saved resume preserved the earlier turn without replay. Load
-replayed agent text. A cancel after the first turn activity returned
-`cancelled`. A cancel sent immediately after the prompt was ignored.
-
-The installed account reported Gemini 4 Hydrogen and omitted Gemini 4 Neon.
-`session/set_config_option` accepted the model selector's current value. A shell
-action produced an `allow_once` permission request. After the native sandbox
-rejected the action, Antigravity requested a separate bypass, which DuoLane
-rejected. With `--dangerously-skip-permissions`, with and without `--sandbox`,
-Antigravity sent no permission request and completed a shell write and a
-file-tool write in the workspace.
-
-In a live DuoLane run, one `duolane agy serve` bridge, started outside any
-project, served two project directories, and a second bridge was refused. Each
-MCP adapter named its project in its instructions and listed and created
-sessions only in that project. A task ID and a session ID from the other project
-were not found. In the default mode a shell command wrote a file in the project
-with no permission request, while a turn in the other project was cancelled, and
-the next turn kept the session's history. Claude Code 2.1.332 sent a turn
-through `claude-haiku-5-5`, which named the project from the server
-instructions, and read the same task through `gpt-6.2-sol` after reopening the
-same Claude Code conversation. With `--review`, the bridge screen showed a
-permission request with its project, and `A` then `Enter` resolved it. `q` and a
-terminate signal each stopped a bridge with exit status 0, removed its socket,
-and left no `agy` process; an adapter then reported that no bridge was running.
-
-Claude Code 2.1.332 started a stdio MCP server with `CLAUDE_PROJECT_DIR` and the
-working directory both set to the directory Claude Code was launched in.
-Launched from a subdirectory of a Git repository, both were that subdirectory,
-not the repository root. On macOS, `realpath` returned the on-disk letter case
-of a path typed in another case, so a bridge and a client agree on the canonical
-path.
+See the
+[1.5.19 observations](agy-compatibility.md#antigravity-1519-observations).
 
 ## References
 

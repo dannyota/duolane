@@ -49,8 +49,9 @@ the plugin are named `duolane`. The plugin holds:
   Antigravity settings allow without asking still run. When a request requires a
   guarantee that the workspace stays unchanged, they stop before sending the
   turn and say why. It picks the model from `model_options` and passes it on
-  every turn. If the brief names an effort, it passes that exact level and
-  reports `effort not offered` without substituting; otherwise it passes
+  every turn. If the brief names an effort, it passes that request; the bridge
+  may lower it to a supported level and reports actual `effort` alongside
+  `requested_effort`. The reviewer reports a downgrade. Otherwise it passes
   `effort: high` only when the session's `effort_options` include `high` and the
   turn keeps the session's current model, and omits `effort` otherwise. It waits
   with `wait_secs` and the previous `next_cursor` as `cursor`, and reports the

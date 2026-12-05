@@ -169,9 +169,17 @@ the task finishes. An interrupt exits without cancelling the task.
 to select a model that `create` or `resume` shows in `model_options`. Pass the
 option on each turn where you want that model. Without it, Antigravity chooses
 which model to use when it opens the session. Use `send --effort LEVEL` with a
-level from `effort_options` (for example `high`, or `xhigh` on Gemini 4 Neon) to
-set the reasoning effort; offered levels depend on the model chosen for the
-turn, and without `--effort` the session keeps its current level.
+requested reasoning level. `effort_options` describes the session's current
+model. After selecting the turn's model, the bridge uses the exact level if
+available or the highest available level no greater than it in
+`low < medium < high < xhigh < max`. For example, `xhigh` becomes `high` on
+Carbon. Unknown unoffered levels and requests below every available level fail.
+Status reports actual `effort` and adds `requested_effort` when lowered. Without
+`--effort`, the session keeps its current level.
+
+A recognized standalone Antigravity quota notice ends as `failed` with
+`stop_reason: quota_exhausted`; `wait` exits 1. The result retains the notice.
+The bridge does not retry or switch models automatically.
 
 | `wait` exit code | Meaning                                                                                                                                                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -193,16 +201,16 @@ bridge does not understand, the client reports which side to restart:
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
 `agy_send_message` or `agy_send_review` with the exact Antigravity session ID.
 The optional `model` field takes an exact ID from `model_options`, and the
-optional `effort` field takes a level from `effort_options` (offered levels
-depend on the model chosen for the turn). Get the options from
-`agy_create_session` for a new session or `agy_get_session` for a saved one.
-Continue other work while the task runs. `agy_get_status` returns updates and a
-cursor for the next read; pass `wait_secs` to wait for progress, and read
-`result` when the task finishes. `agy_cancel` takes the task ID returned by
-`agy_send_message`. `agy_send_review`, and `duolane agy send --review-turn` in a
-terminal, send a review turn: Antigravity cannot change files or run commands
-through a permission request in that turn, but it is not a sandbox, and actions
-your Antigravity settings allow without asking still run. Switching Claude Code
+optional `effort` field requests a level negotiated as described above. Get the
+current model's options from `agy_create_session` for a new session or
+`agy_get_session` for a saved one. Continue other work while the task runs.
+`agy_get_status` returns updates and a cursor for the next read; pass
+`wait_secs` to wait for progress, and read `result` when the task finishes.
+`agy_cancel` takes the task ID returned by `agy_send_message`.
+`agy_send_review`, and `duolane agy send --review-turn` in a terminal, send a
+review turn: Antigravity cannot change files or run commands through a
+permission request in that turn, but it is not a sandbox, and actions your
+Antigravity settings allow without asking still run. Switching Claude Code
 models keeps the same tools and Antigravity session ID.
 
 ### Working with Antigravity from Claude Code

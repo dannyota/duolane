@@ -57,7 +57,7 @@ pub enum Command {
         #[arg(
             long,
             value_name = "LEVEL",
-            help = "Select an advertised reasoning effort"
+            help = "Select reasoning effort; ranked levels automatically downgrade to an offered lower level, never upgrade"
         )]
         effort: Option<String>,
         #[arg(long, help = "Turn timeout in seconds")]

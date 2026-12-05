@@ -129,20 +129,22 @@ pub(super) async fn run_fixture(
         workspace.to_path_buf(),
     );
     let outcome = tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         run(
             &mut client,
             &task,
             "s",
             "review this",
-            Duration::from_secs(8),
+            None::<Duration>,
             review,
             review_turn,
         ),
     )
-    .await
-    .unwrap()
-    .unwrap();
+    .await;
+    if !matches!(&outcome, Ok(Ok(_))) {
+        client.stop_immediately().await.unwrap();
+    }
+    let outcome = outcome.unwrap().unwrap();
     let status = task.status("id", None).unwrap();
     client.stop().await.unwrap();
     (outcome, status)

@@ -425,12 +425,38 @@ impl Connection {
         apply_model_response(session, &config, model, &response)
     }
 
-    pub(super) async fn set_effort(&mut self, session: &mut Session, effort: &str) -> Result<()> {
-        if session.workspace != self.cwd
-            || !session.effort_options.iter().any(|option| option == effort)
-        {
+    pub(super) async fn set_effort(
+        &mut self,
+        session: &mut Session,
+        requested: &str,
+    ) -> Result<String> {
+        if session.workspace != self.cwd {
             bail!("effort not offered");
         }
+        let levels = ["low", "medium", "high", "xhigh", "max"];
+        let effort = if session
+            .effort_options
+            .iter()
+            .any(|option| option == requested)
+        {
+            requested.to_owned()
+        } else {
+            let rank = levels
+                .iter()
+                .position(|level| *level == requested)
+                .ok_or_else(|| anyhow!("effort not offered"))?;
+            levels[..=rank]
+                .iter()
+                .rev()
+                .find(|level| {
+                    session
+                        .effort_options
+                        .iter()
+                        .any(|option| option == **level)
+                })
+                .ok_or_else(|| anyhow!("effort not offered"))?
+                .to_string()
+        };
         let Some(config) = session.effort_config_id.clone() else {
             bail!("effort not offered");
         };
@@ -441,7 +467,8 @@ impl Connection {
                 json!({"sessionId": session.session_id, "configId": config, "value": effort}),
             )
             .await?;
-        apply_effort_response(session, &config, effort, &response)
+        apply_effort_response(session, &config, &effort, &response)?;
+        Ok(effort)
     }
 
     pub(super) async fn set_review_mode(&mut self, session: &mut Session) -> Result<()> {
@@ -741,13 +768,33 @@ for line in sys.stdin:
         assert_eq!(session.model.as_deref(), Some("large"));
         assert_eq!(session.effort.as_deref(), Some("high"));
         assert_eq!(session.effort_options, ["low", "medium", "high"]);
+        conn.set_effort(&mut session, "xhigh").await.unwrap();
+        assert_eq!(session.effort.as_deref(), Some("high"));
         assert_eq!(
-            conn.set_effort(&mut session, "xhigh")
+            conn.set_effort(&mut session, "unknown")
                 .await
                 .unwrap_err()
                 .to_string(),
             "effort not offered"
         );
+        let options = session.effort_options.clone();
+        session.effort_options = vec!["high".into()];
+        assert_eq!(
+            conn.set_effort(&mut session, "low")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "effort not offered"
+        );
+        session.effort_options = vec!["low".into()];
+        assert_eq!(
+            conn.set_effort(&mut session, "medium")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "effort confirmation failed"
+        );
+        session.effort_options = options;
         conn.set_effort(&mut session, "medium").await.unwrap();
         assert_eq!(session.effort.as_deref(), Some("medium"));
         assert_eq!(

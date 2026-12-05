@@ -20,7 +20,7 @@ fn effort_selection_narrows_with_model_and_cli_passes_effort() {
     );
     let rejected = mcp.ok(
         "agy_send_message",
-        json!({"session_id":"other","message":"hello","model":"model-two","effort":"xhigh"}),
+        json!({"session_id":"other","message":"hello","model":"model-two","effort":"unknown"}),
     );
     let status = mcp.status_until(rejected["task_id"].as_str().unwrap(), |s| {
         s["status"] == "failed"
@@ -125,24 +125,27 @@ fn review_turn_applies_model_effort_then_mode_before_prompt() {
     let mut mcp = adapter(root, &bin, &project, None);
     let task = mcp.ok(
         "agy_send_review",
-        json!({"session_id":"other","message":"hello","model":"model-two","effort":"medium"}),
+        json!({"session_id":"other","message":"hello","model":"model-two","effort":"xhigh"}),
     );
     let id = task["task_id"].as_str().unwrap();
     let running = mcp.status_until(id, |s| {
         s["events"].as_array().is_some_and(|e| e.len() >= 2)
     });
     assert_eq!(running["model"], "model-two");
-    assert_eq!(running["effort"], "medium");
+    assert_eq!(running["effort"], "high");
+    assert_eq!(running["requested_effort"], "xhigh");
     let order = wait_file(&root.join("config-order-done"));
     assert_eq!(order, "model\neffort\nmode\nprompt\n");
     let effort: Value = serde_json::from_str(&wait_file(&root.join("effort-set"))).unwrap();
     assert_eq!(effort["params"]["configId"], "thought_level");
-    assert_eq!(effort["params"]["value"], "medium");
+    assert_eq!(effort["params"]["value"], "high");
     let mode: Value = serde_json::from_str(&wait_file(&root.join("mode-set"))).unwrap();
     assert_eq!(mode["params"]["configId"], "permission-mode");
     assert_eq!(mode["params"]["value"], "default");
     mcp.ok("agy_cancel", json!({"task_id":id}));
-    mcp.status_until(id, |s| s["status"] == "cancelled");
+    let finished = mcp.status_until(id, |s| s["status"] == "cancelled");
+    assert_eq!(finished["effort"], "high");
+    assert_eq!(finished["requested_effort"], "xhigh");
     signal(&bridge);
     assert!(wait_exit(&mut bridge).success());
     let _ = fs::remove_file(project.join("fake-pid"));
@@ -215,6 +218,7 @@ fn model_confirmation_failure_stops_before_prompt_and_status_reports_model_and_e
     let running = mcp.status_until(id, |s| s["events"].as_array().is_some_and(|e| e.len() >= 2));
     assert_eq!(running["model"], "model-two");
     assert_eq!(running["effort"], "medium");
+    assert!(running.get("requested_effort").is_none());
 
     let cli_status = command(root, &bin)
         .args(["agy", "status", "--workspace", project.to_str().unwrap(), id])
