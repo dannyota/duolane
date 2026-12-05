@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.20.0
+
+### Added
+
+- Drag visible text within monitor detail and Usage panes, or Antigravity task
+  panes, to select it. Release requests an OSC 52 clipboard copy; `Esc` clears
+  the selection.
+- `codex.accessProgram` and `DUOLANE_CODEX_ACCESS_PROGRAM` select `standard`,
+  `daybreak_blue`, or `server-default` for translated ChatGPT Messages. Requests
+  now explicitly use `standard` by default. Blue still requires model support
+  and backend authorization.
+
+### Changed
+
+- Claude Usage on supported macOS and Linux logins uses a bounded HTTP request,
+  with account checks and one bounded Claude Code fallback for renewal or
+  unsupported credential storage.
+- Antigravity lowers an unavailable requested effort to the highest supported
+  level no greater than it. Status reports actual `effort` and
+  `requested_effort` when lowered.
+
+### Fixed
+
+- Recognized Antigravity quota notices end as `failed` with
+  `stop_reason: quota_exhausted`, including notices for third-party models.
+- Structured Codex policy and access denials remain final through handshake,
+  streaming, partial reads, parser failures, and compaction. They do not trigger
+  credential refresh, source fallback, or program downgrade.
+
 ## 0.19.0
 
 ### Added
