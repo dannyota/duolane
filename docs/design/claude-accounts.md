@@ -84,6 +84,9 @@ The accounts commands are available on Unix; the existing launcher remains
 unchanged on other platforms. First-time transcript linking requires an atomic
 no-replace rename, supported on the macOS and Linux builds.
 
+The read-only [Usage reader](security.md#claude-usage-access) is exempt from the
+credential-read prohibition below.
+
 Claude Code owns login, storage, and refresh. duolane never reads, copies,
 rewrites, or substitutes a Claude credential. Login and named launch refuse
 explicit authentication overrides inherited from the shell, reporting only

@@ -102,6 +102,7 @@ accepted under the single-user threat model in
 ## Credentials
 
 - The Claude login passes through in transit and is never stored or logged.
+  [Claude usage access](#claude-usage-access) permits one read-only exception.
 - Named Claude profiles share only the items in the
   [shared configuration design](shared-claude-config.md). Keychain entries,
   `.credentials.json`, MCP OAuth state, sensitive plugin options, and all
@@ -145,6 +146,46 @@ accepted under the single-user threat model in
   only with a login for the account it was translated for. If the login changed,
   duolane translates the request again once for the new account, and answers
   HTTP 409 if the login changes again during that retry.
+
+### Claude usage access
+
+Only the in-process [Usage refresh](live-usage.md#claude-profiles) may extract
+`claudeAiOauth.accessToken` and non-secret `expiresAt` (Unix milliseconds) and
+`scopes` from native storage. Transient raw JSON bytes contain unused secrets;
+selective deserialization skips them without retaining a JSON tree. Never
+extract, use, rotate, log, or persist refresh tokens. Use `zeroize` for
+compiler-resistant overwrites of owned input and temporary credential buffers;
+drop tokens and headers after completion, fallback, or cancellation. No
+credential enters captures, snapshots, or proxy request authentication.
+
+- Resolve the same checked directory used by the profile's status command:
+  `default` means `<HOME>/.claude` with `CLAUDE_CONFIG_DIR` removed; a named
+  profile uses exactly its checked absolute path. Never search another profile.
+  Refuse refresh when `CLAUDE_SECURESTORAGE_CONFIG_DIR`,
+  `CLAUDE_CODE_CUSTOM_OAUTH_URL`, or `CLAUDE_CODE_OAUTH_CLIENT_ID` is set,
+  including empty values; these can change the source or OAuth namespace.
+- On macOS execute `/usr/bin/security` without a shell:
+  `find-generic-password -a <account> -w -s <service>`. `default` uses
+  `Claude Code-credentials`; named profiles append `-` and the first eight
+  lowercase SHA-256 hex characters of the exact config path's UTF-8 bytes.
+  Native code NFC-normalizes paths; direct mode supports ASCII paths only.
+  `<account>` is nonempty `USER`, else the OS username; lookup failure or a
+  value outside `[A-Za-z0-9._-]+` means `claude-code-user`. Never enumerate
+  entries or read overflow slots.
+- Linux reads `<profile>/.credentials.json`; macOS tries that file only on
+  Keychain exit 44 (no item). Other Keychain errors delegate to Claude Code. Use
+  checked directory handles without symlink following. Require a regular,
+  single-link, owner-owned `0600` file and existing ACL checks; recheck file and
+  directory identity around reads. Never repair native state.
+- Keychain uses cancellable process groups, closed stderr, and
+  [limits](#limits). Reject malformed JSON or duplicate selected keys. Unknown,
+  sealed/overflow formats, non-ASCII paths, and other Unix systems use the
+  command; Windows Usage stays unsupported.
+
+Storage helpers `zX`/`VX`/`uW` (byte 325919407), `I` (325937784), and `ij`
+(327158874) in the [cited binary](live-usage.md#evidence) verify this schema.
+[Anthropic documents Linux selection](https://code.claude.com/docs/en/authentication#credential-management).
+Linux execution and newer formats remain unverified.
 
 ## Upstream connections
 
@@ -197,6 +238,10 @@ accepted under the single-user threat model in
 | Error captures kept                 | Newest 200, up to 7 days  |
 | Claude plan usage profiles          | 64                        |
 | Claude plan usage file              | 64 KiB                    |
+| Claude credential input / HTTP body | 64 KiB each               |
+| Claude credential lookup            | 5 seconds each            |
+| Claude usage HTTP connect / total   | 5 / 10 seconds            |
+| Claude usage fallback child         | 60 seconds                |
 | Shared `settings.json`              | 1 MiB                     |
 | Other shared file copy              | 1 MiB each                |
 | Native `.claude.json` input/output  | 8 MiB each                |

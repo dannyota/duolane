@@ -22,6 +22,10 @@ mod switch;
 mod switch_target;
 #[cfg(unix)]
 mod transcripts;
+#[cfg(unix)]
+mod usage_credentials;
+#[cfg(unix)]
+mod usage_http;
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()

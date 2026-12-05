@@ -7,7 +7,9 @@
 
 Use Claude and Codex models in one Claude Code session. duolane runs locally,
 chooses the backend from the requested model, and shows each request in a
-terminal monitor. Claude Code and Codex CLI manage their own sign-ins.
+terminal monitor. Claude Code and Codex CLI manage their own sign-ins. The local
+Usage view fetches Claude limits directly on supported macOS and Linux logins,
+with a bounded Claude Code fallback when needed.
 
 This is an unofficial project, not affiliated with Anthropic or OpenAI. Run it
 only on a machine you trust. Expect breaking changes before `1.0.0`.

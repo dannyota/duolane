@@ -67,6 +67,12 @@ and `★` the available profile with the most room; duolane never switches on it
 own. The bottom border of the pane gives the total over the accounts with fresh
 usage.
 
+On macOS and Linux, Claude usage normally comes from a direct HTTP request,
+limited to 10 seconds. Claude Code still verifies the profile identity. When the
+saved login needs renewal or its storage is unsupported, one Claude Code
+`/usage` command may run instead, with a 60-second child limit. These limits
+exclude the account checks. duolane never refreshes or writes Claude tokens.
+
 Select a Claude profile with the arrow keys or a click, then press Enter to
 review and confirm the next-launch choice. Press `r` to reload the profile list,
 the limits, and the account details. The details come from `claude auth status`,

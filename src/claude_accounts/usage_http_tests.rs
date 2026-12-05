@@ -1,0 +1,344 @@
+use super::*;
+
+#[test]
+fn parses_valid_windows_and_rejects_duplicate_fields() {
+    let now: jiff::Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
+    let result = parse_usage(br#"{"five_hour":{"utilization":12.9,"resets_at":"2026-12-05T01:00:00Z"},"seven_day":{"utilization":0,"resets_at":null}}"#, now).unwrap();
+    assert_eq!(result.five_hour.unwrap().used_percent, 12);
+    assert_eq!(result.seven_day.unwrap().resets_at, None);
+    assert!(
+        parse_usage(
+            br#"{"five_hour":{"utilization":0,"utilization":1,"resets_at":null}}"#,
+            now
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn rejects_hostile_windows_and_duplicate_keys() {
+    let now: Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
+    for body in [
+        r#"{"five_hour":{"utilization":1,"resets_at":null}}"#,
+        r#"{"five_hour":{"utilization":101,"resets_at":null}}"#,
+        r#"{"five_hour":{"utilization":1,"resets_at":"2026-12-05T05:00:01Z"}}"#,
+        r#"{"five_hour":{"utilization":1,"resets_at":"2026-12-05T00:00:00Z"}}"#,
+        r#"{"five_hour":null,"five_hour":{"utilization":0,"resets_at":null}}"#,
+        r#"{"five_hour":{"utilization":null,"utilization":0,"resets_at":null}}"#,
+    ] {
+        assert!(parse_usage(body.as_bytes(), now).is_err());
+    }
+    let partial = br#"{"five_hour":{"utilization":"bad","resets_at":null},"seven_day":{"utilization":0,"resets_at":null},"extra":1}"#;
+    let usage = parse_usage(partial, now).unwrap();
+    assert!(usage.five_hour.is_none());
+    assert!(usage.seven_day.is_some());
+}
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::thread;
+
+fn listener() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").unwrap()
+}
+
+fn endpoint(listener: &TcpListener) -> String {
+    format!("http://{}/api/oauth/usage", listener.local_addr().unwrap())
+}
+
+fn request(listener: &TcpListener) -> (std::net::TcpStream, Vec<u8>) {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut request = Vec::new();
+    let mut buf = [0; 1024];
+    while !request.ends_with(b"\r\n\r\n") {
+        let n = stream.read(&mut buf).unwrap();
+        assert!(n > 0 && request.len() + n < 8192);
+        request.extend_from_slice(&buf[..n]);
+    }
+    (stream, request)
+}
+
+fn no_more_requests(listener: &TcpListener) {
+    listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn sends_required_headers_and_does_not_follow_errors() {
+    for status in [200, 401, 429, 302] {
+        let listener = listener();
+        let url = endpoint(&listener);
+        let server = thread::spawn(move || {
+            let (mut stream, request) = request(&listener);
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /api/oauth/usage http/1.1\r\n"));
+            for header in [
+                "authorization: bearer toy-token\r\n",
+                "anthropic-beta: oauth-2025-04-20\r\n",
+                "content-type: application/json\r\n",
+                "accept: application/json\r\n",
+                "user-agent: duolane\r\n",
+            ] {
+                assert!(request.contains(header));
+            }
+            assert!(!request.contains("accept-encoding:"));
+            let body = r#"{"five_hour":{"utilization":0,"resets_at":null}}"#;
+            write!(stream, "HTTP/1.1 {status} test\r\nContent-Length: {}\r\nLocation: /redirect\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            listener
+        });
+        let result = fetch_at(
+            "toy-token",
+            &AtomicBool::new(false),
+            &url,
+            Duration::from_secs(5),
+        );
+        match status {
+            200 => assert!(matches!(result, Ok(HttpUsage::Usage(_)))),
+            401 => assert!(matches!(result, Ok(HttpUsage::Unauthorized))),
+            _ => assert!(matches!(result, Err(LiveFailure::NotAvailable))),
+        }
+        no_more_requests(&server.join().unwrap());
+    }
+    assert_eq!(URL, "https://api.anthropic.com/api/oauth/usage");
+}
+
+#[test]
+fn enforces_response_size_limit() {
+    for size in [LIMIT, LIMIT + 1] {
+        let listener = listener();
+        let url = endpoint(&listener);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = request(&listener);
+            let mut body = br#"{"five_hour":{"utilization":0,"resets_at":null}}"#.to_vec();
+            body.resize(size, b' ');
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let _ = stream.write_all(&body);
+            listener
+        });
+        let result = fetch_at(
+            "toy-token",
+            &AtomicBool::new(false),
+            &url,
+            Duration::from_secs(5),
+        );
+        assert_eq!(matches!(result, Ok(HttpUsage::Usage(_))), size == LIMIT);
+        no_more_requests(&server.join().unwrap());
+    }
+}
+
+#[test]
+fn rejects_compressed_response_without_decompressing_it() {
+    let listener = listener();
+    let url = endpoint(&listener);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&listener);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(br#"{"five_hour":{"utilization":0,"resets_at":null}}"#)
+            .unwrap();
+        let body = encoder.finish().unwrap();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+        stream.write_all(&body).unwrap();
+        listener
+    });
+    let result = fetch_at(
+        "toy-token",
+        &AtomicBool::new(false),
+        &url,
+        Duration::from_secs(5),
+    );
+    assert!(matches!(result, Err(LiveFailure::NotAvailable)));
+    no_more_requests(&server.join().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancels_or_times_out_without_retry() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (release_clock, clock_held) = std::sync::mpsc::channel::<()>();
+    let clock_guard = tokio::task::spawn_blocking(move || {
+        let _ = clock_held.recv();
+    });
+    let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
+    let (expired_tx, expired) = tokio::sync::oneshot::channel::<()>();
+    let watchdog = thread::spawn(move || {
+        if matches!(
+            finished_rx.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            let _ = expired_tx.send(());
+        }
+    });
+    let exercise = async {
+        for cancel_case in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let worker = tokio::spawn(async move {
+                fetch_async("toy-token", &worker_cancel, &url, Duration::from_secs(10)).await
+            });
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(n > 0 && request.len() + n < 8192);
+                request.extend_from_slice(&buf[..n]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{")
+                .await
+                .unwrap();
+            if cancel_case {
+                cancel.store(true, Ordering::Relaxed);
+                tokio::time::advance(Duration::from_millis(50)).await;
+            } else {
+                tokio::time::advance(Duration::from_secs(10)).await;
+            }
+            let result = worker.await.unwrap();
+            if cancel_case {
+                assert!(matches!(result, Err(LiveFailure::NotAvailable)));
+            } else {
+                assert!(matches!(result, Err(LiveFailure::TimedOut)));
+            }
+            assert!(
+                matches!(socket2::SockRef::from(&listener).accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        }
+    };
+    tokio::select! {
+        () = exercise => (),
+        _ = expired => panic!("test step did not finish before the watchdog"),
+    }
+    drop(finished);
+    watchdog.join().unwrap();
+    drop(release_clock);
+    clock_guard.await.unwrap();
+}
+
+struct ControlledDns {
+    address: Option<std::net::SocketAddr>,
+    started: std::sync::mpsc::Sender<()>,
+}
+
+impl reqwest::dns::Resolve for ControlledDns {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let address = self.address;
+        let started = self.started.clone();
+        Box::pin(async move {
+            let _ = started.send(());
+            match address {
+                Some(address) => Ok(Box::new(std::iter::once(address)) as reqwest::dns::Addrs),
+                None => std::future::pending().await,
+            }
+        })
+    }
+}
+
+#[test]
+fn dns_timeout_and_cancellation_finish_after_runtime_teardown() {
+    for cancel_case in [false, true] {
+        let (started, started_rx) = std::sync::mpsc::channel();
+        let (finished, finished_rx) = std::sync::mpsc::channel();
+        let (advance, advance_rx) = tokio::sync::oneshot::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker = thread::spawn(move || {
+            let resolver = Arc::new(ControlledDns {
+                address: None,
+                started,
+            });
+            let result = fetch_at_with_clock(
+                "toy-token",
+                &worker_cancel,
+                "http://usage.test/",
+                Duration::from_secs(10),
+                resolver,
+                advance_rx,
+            );
+            finished.send(result).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if cancel_case {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        advance
+            .send(if cancel_case {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(10)
+            })
+            .unwrap();
+        let result = finished_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("fetch did not finish: cancel_case={cancel_case}"));
+        if cancel_case {
+            assert!(matches!(result, Err(LiveFailure::NotAvailable)));
+        } else {
+            assert!(matches!(result, Err(LiveFailure::TimedOut)));
+        }
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn resolves_hostname_and_fetches_loopback_response() {
+    let listener = listener();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&listener);
+        let body = r#"{"five_hour":{"utilization":0,"resets_at":null}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        listener
+    });
+    let (started, _) = std::sync::mpsc::channel();
+    let resolver = Arc::new(ControlledDns {
+        address: Some(address),
+        started,
+    });
+    let url = format!("http://usage.test:{}/", address.port());
+    let result = fetch_at_with_resolver(
+        "toy-token",
+        &AtomicBool::new(false),
+        &url,
+        Duration::from_secs(5),
+        resolver,
+    );
+    assert!(matches!(result, Ok(HttpUsage::Usage(_))));
+    no_more_requests(&server.join().unwrap());
+}
+
+pub(super) async fn hold_clock(
+    advance: tokio::sync::oneshot::Receiver<Duration>,
+) -> std::sync::mpsc::Sender<()> {
+    tokio::time::pause();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = held.recv();
+    });
+    ready.await.unwrap();
+    tokio::spawn(async move {
+        if let Ok(duration) = advance.await {
+            tokio::time::advance(duration).await;
+        }
+    });
+    release
+}
