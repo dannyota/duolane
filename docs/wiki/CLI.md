@@ -244,8 +244,9 @@ answered only from the keyboard. Antigravity applies its own permission rules,
 sandbox availability, and [plan limits](https://antigravity.google/docs/plans/).
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and
-Gemini Enterprise. Model availability, rate limits, and overage credits follow
-the Antigravity account and CLI settings. The bridge reuses Antigravity's cached
+Gemini Enterprise; Claude models need a paid Google AI Pro, Ultra, or Enterprise
+plan. Model availability, rate limits, and overage credits follow the
+Antigravity account and CLI settings. The bridge reuses Antigravity's cached
 login and passes Google ADC settings for configured enterprise accounts. API
 keys in the parent environment are excluded. Google documents ACP for editors
 and [limits third-party service access](https://antigravity.google/terms/). Use
