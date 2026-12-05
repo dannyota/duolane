@@ -21,6 +21,7 @@ impl CodexProvider {
 
 pub(super) fn live_test_request(text: &str) -> translate::request::ResponsesRequest {
     translate::request::ResponsesRequest {
+        access_programs: None,
         model: "gpt-5.6-sol".to_string(),
         instructions: None,
         input: vec![translate::request::ResponsesInputItem::Message {

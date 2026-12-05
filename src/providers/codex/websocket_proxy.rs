@@ -87,6 +87,7 @@ impl WebSocketProxyConfig {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         })?;
         if !http_url.starts_with("https://") {
@@ -228,6 +229,7 @@ fn tunnel_error(status: u16, retry_after: Option<String>) -> CodexError {
         },
         retry_after,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     }
 }
@@ -239,6 +241,7 @@ fn invalid_tunnel_response(message: &str) -> CodexError {
         detail: Some(WEBSOCKET_PROXY_TUNNEL_REJECTED_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     }
 }
@@ -305,6 +308,7 @@ pub(super) async fn establish_connect_tunnel(
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     })?;
 
@@ -364,6 +368,7 @@ pub(super) async fn tls_connect(
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         })?;
     Ok(Box::new(stream))
@@ -391,6 +396,7 @@ pub(super) async fn connect_to_http_proxy(
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         })?;
     let stream: BoxedWebSocketIo = Box::new(stream);

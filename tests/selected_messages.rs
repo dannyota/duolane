@@ -346,3 +346,148 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn access_program_blue_rejects_mixed_orders_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = dir.path().join("auth.json");
+    std::fs::write(&auth, serde_json::to_vec(&json!({"tokens":{"access_token":"toy-access","refresh_token":"toy-refresh","account_id":"toy-account"}})).unwrap()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let sends = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data":[{"id":"gpt-99-sol"}]})) }),
+        )
+        .fallback({
+            let sends = sends.clone();
+            move || {
+                let sends = sends.clone();
+                async move {
+                    sends.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    unsafe {
+        std::env::set_var("DUOLANE_CODEX_AUTH_FILE", &auth);
+        std::env::set_var("DUOLANE_CODEX_ACCESS_PROGRAM", "daybreak_blue");
+        std::env::set_var(
+            "DUOLANE_CODEX_BASE_URL",
+            format!("http://{address}/responses"),
+        );
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    }
+    for order in ["chatgpt,api-key", "api-key,chatgpt"] {
+        let registry = Registry::for_serve_with_input(
+            AliasProvider::Anthropic,
+            StartupInput {
+                config_dir: dir.path().to_owned(),
+                order: Some(order.into()),
+                key: Some("toy-key".into()),
+                base_url: Some(format!("http://{address}/v1").into()),
+            },
+        )
+        .await
+        .unwrap();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/messages")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"model":"gpt-99-sol","messages":[{"role":"user","content":"hello"}]})
+                    .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app(Arc::new(registry))
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(sends.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn access_program_policy_denial_stops_messages_and_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = dir.path().join("auth.json");
+    std::fs::write(&auth, serde_json::to_vec(&json!({"tokens":{"access_token":"toy-access","refresh_token":"toy-refresh","account_id":"toy-account"}})).unwrap()).unwrap();
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_address = proxy.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let chat_calls = Arc::new(AtomicUsize::new(0));
+    let api_calls = Arc::new(AtomicUsize::new(0));
+    let valid = Arc::new(AtomicBool::new(true));
+    let router = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"gpt-5.6-sol"}]})) }))
+        .route("/v1/responses", post({let calls = api_calls.clone(); move || {let calls = calls.clone(); async move {calls.fetch_add(1, Ordering::SeqCst); StatusCode::INTERNAL_SERVER_ERROR}}}))
+        .fallback({let calls = chat_calls.clone(); let valid = valid.clone(); move |Json(body): Json<Value>| {let calls = calls.clone(); let valid = valid.clone(); async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            valid.fetch_and(body["access_programs"]["cyber"] == "standard", Ordering::SeqCst);
+            (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"access_program_not_enabled", "message":"denied"}})))
+        }}});
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    unsafe {
+        std::env::set_var("DUOLANE_CODEX_AUTH_FILE", &auth);
+        std::env::set_var("DUOLANE_CODEX_ACCESS_PROGRAM", "standard");
+        std::env::set_var("DUOLANE_CODEX_SERVER_COMPACTION", "true");
+        std::env::set_var("DUOLANE_CODEX_TRANSPORT", "http");
+        std::env::set_var(
+            "DUOLANE_CODEX_BASE_URL",
+            format!("http://{address}/responses"),
+        );
+        std::env::set_var("HTTPS_PROXY", format!("http://{proxy_address}"));
+        std::env::set_var("https_proxy", format!("http://{proxy_address}"));
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+    }
+    let registry = Registry::for_serve_with_input(
+        AliasProvider::Anthropic,
+        StartupInput {
+            config_dir: dir.path().to_owned(),
+            order: Some("chatgpt,api-key".into()),
+            key: Some("toy-key".into()),
+            base_url: Some(format!("http://{address}/v1").into()),
+        },
+    )
+    .await
+    .unwrap();
+    let app = app(Arc::new(registry));
+    for compact in [false, true] {
+        let mut body = json!({"model":"gpt-5.6-sol", "max_tokens":32, "messages":[{"role":"user","content":"hello"}]});
+        if compact {
+            body["system"] =
+                json!("You are a helpful AI assistant tasked with summarizing conversations.");
+        }
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/messages")
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", "access-policy-test")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            app.clone().oneshot(request),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(api_calls.load(Ordering::SeqCst), 0);
+    assert!(valid.load(Ordering::SeqCst));
+    assert!(
+        matches!(socket2::SockRef::from(&proxy).accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    server.abort();
+}

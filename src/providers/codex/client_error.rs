@@ -15,6 +15,7 @@ pub struct CodexError {
     pub detail: Option<String>,
     pub retry_after: Option<String>,
     pub usage_limit: Option<Box<CodexUsageLimit>>,
+    pub access_denial: bool,
     pub origin: CodexErrorOrigin,
 }
 
@@ -65,6 +66,7 @@ impl CodexError {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         }
     }
@@ -123,6 +125,7 @@ pub(super) fn codex_event_failure_error(failure: super::events::CodexEventFailur
         detail: Some(failure.message),
         retry_after: failure.retry_after,
         usage_limit: None,
+        access_denial: failure.access_denial,
         origin: CodexErrorOrigin::Http,
     }
 }
@@ -137,12 +140,16 @@ pub(super) fn codex_usage_limit_error(
         detail: Some(limit.message.clone()),
         retry_after: None,
         usage_limit: Some(Box::new(limit)),
+        access_denial: false,
         origin,
     }
 }
 
 pub(super) fn retryable_http_stream_error(error: &CodexError) -> bool {
-    if error.usage_limit.is_some() || error.is_recovery_exhausted() || error.is_websocket_overload()
+    if error.access_denial
+        || error.usage_limit.is_some()
+        || error.is_recovery_exhausted()
+        || error.is_websocket_overload()
     {
         return false;
     }
@@ -167,6 +174,7 @@ pub(super) fn auth_refresh_error(err: anyhow::Error) -> CodexError {
         detail: Some(err.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::Auth,
     }
 }
@@ -191,6 +199,7 @@ pub(super) fn codex_status_error(response: CodexResponse) -> CodexError {
         detail: Some(message),
         retry_after,
         usage_limit,
+        access_denial: super::events::body_has_access_denial(&response.body),
         origin: match response.transport {
             ActualTransport::Http => CodexErrorOrigin::BufferedHttp,
             ActualTransport::WebSocket => CodexErrorOrigin::BufferedWebSocket,
@@ -264,7 +273,8 @@ pub(super) fn codex_error_origin_name(origin: CodexErrorOrigin) -> &'static str 
 }
 
 pub(super) fn is_retryable_transport_error(err: &CodexError) -> bool {
-    if err.is_recovery_exhausted()
+    if err.access_denial
+        || err.is_recovery_exhausted()
         || err.is_websocket_overload()
         || err.origin == CodexErrorOrigin::WebSocketValidation
     {
@@ -337,9 +347,12 @@ pub(super) fn should_refresh_after_unauthorized(
         return false;
     }
     match result {
-        Ok(response) => response.status == 401,
+        Ok(response) => {
+            response.status == 401 && !super::events::body_has_access_denial(&response.body)
+        }
         Err(err) => {
-            err.status == 401
+            !err.access_denial
+                && err.status == 401
                 && (err.origin != CodexErrorOrigin::WebSocketHandshake
                     || transport == crate::config::CodexTransport::WebSocket)
         }
@@ -347,10 +360,11 @@ pub(super) fn should_refresh_after_unauthorized(
 }
 
 pub(super) fn should_fallback_to_http(err: &CodexError) -> bool {
-    (err.origin == CodexErrorOrigin::WebSocketHandshake
-        || (err.origin == CodexErrorOrigin::WebSocketTransient
-            && matches!(err.status, 500 | 502 | 503 | 504 | 529))
-        || err.is_websocket_overload())
+    !err.access_denial
+        && (err.origin == CodexErrorOrigin::WebSocketHandshake
+            || (err.origin == CodexErrorOrigin::WebSocketTransient
+                && matches!(err.status, 500 | 502 | 503 | 504 | 529))
+            || err.is_websocket_overload())
         && err.status != http::StatusCode::PROXY_AUTHENTICATION_REQUIRED.as_u16()
         && err.detail.as_deref() != Some(super::websocket::WEBSOCKET_PROXY_TUNNEL_REJECTED_DETAIL)
 }
@@ -370,14 +384,15 @@ pub(super) fn should_retry_without_continuation(
 }
 
 pub(super) fn is_continuation_retry_error(err: &CodexError) -> bool {
-    matches!(
-        err.detail.as_deref(),
-        Some("previous_response_not_found")
-            | Some(super::websocket::WEBSOCKET_CONTINUATION_SOCKET_MISSING_DETAIL)
-            | Some(super::websocket::WEBSOCKET_RESPONSE_START_TIMEOUT_DETAIL)
-            | Some(super::websocket::WEBSOCKET_MISSING_TERMINAL_DETAIL)
-            | Some(super::websocket::WEBSOCKET_KEEPALIVE_FAILURE_DETAIL)
-    )
+    !err.access_denial
+        && matches!(
+            err.detail.as_deref(),
+            Some("previous_response_not_found")
+                | Some(super::websocket::WEBSOCKET_CONTINUATION_SOCKET_MISSING_DETAIL)
+                | Some(super::websocket::WEBSOCKET_RESPONSE_START_TIMEOUT_DETAIL)
+                | Some(super::websocket::WEBSOCKET_MISSING_TERMINAL_DETAIL)
+                | Some(super::websocket::WEBSOCKET_KEEPALIVE_FAILURE_DETAIL)
+        )
 }
 
 #[cfg(test)]
@@ -448,6 +463,7 @@ mod tests {
             detail: Some("body".to_string()),
             retry_after: Some("5".to_string()),
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         };
         let display = format!("{err}");
@@ -463,6 +479,7 @@ mod tests {
             detail: Some(HTTP_RESPONSE_HEADERS_DETAIL.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         };
 
@@ -478,6 +495,7 @@ mod tests {
             detail: Some("websocket_pre_request".to_string()),
             retry_after: Some("3".to_string()),
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 
@@ -499,6 +517,7 @@ mod tests {
                     detail: None,
                     retry_after: None,
                     usage_limit: None,
+                    access_denial: false,
                     origin,
                 };
                 assert_eq!(
@@ -518,6 +537,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketTransient,
         };
         assert!(should_fallback_to_http(&err));
@@ -533,6 +553,7 @@ mod tests {
             ),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         };
 
@@ -548,6 +569,7 @@ mod tests {
             detail: Some("websocket_pre_request".to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 
@@ -562,6 +584,7 @@ mod tests {
             detail: Some("websocket_pre_request".to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 
@@ -577,10 +600,27 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 
         assert!(is_retryable_transport_error(&err));
+    }
+
+    #[test]
+    fn access_program_denial_takes_precedence_over_continuation_detail() {
+        let mut error = CodexError {
+            status: 400,
+            message: "denied".to_string(),
+            detail: Some("previous_response_not_found".to_string()),
+            retry_after: None,
+            usage_limit: None,
+            access_denial: true,
+            origin: CodexErrorOrigin::Http,
+        };
+        assert!(!is_continuation_retry_error(&error));
+        error.access_denial = false;
+        assert!(is_continuation_retry_error(&error));
     }
 
     #[test]
@@ -591,6 +631,7 @@ mod tests {
             detail: Some(super::super::websocket::WEBSOCKET_KEEPALIVE_FAILURE_DETAIL.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 
@@ -606,6 +647,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 
@@ -645,6 +687,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         });
         let forbidden = Err(CodexError {
@@ -653,6 +696,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         });
         let rejected_handshake = Err(CodexError {
@@ -661,6 +705,7 @@ mod tests {
             detail: Some("policy denied".to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         });
         let rejected_handshake_err = match &rejected_handshake {
@@ -716,6 +761,7 @@ mod tests {
             ),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
         let missing = CodexError {
@@ -724,6 +770,7 @@ mod tests {
             detail: Some("previous_response_not_found".to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
         let idle = CodexError {
@@ -732,6 +779,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
 

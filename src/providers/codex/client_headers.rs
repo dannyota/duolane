@@ -219,6 +219,7 @@ fn header_value(name: &str, value: &str) -> Result<http::HeaderValue, CodexError
         detail: Some(e.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::Http,
     })
 }
@@ -411,6 +412,7 @@ mod tests {
             },
         ];
         let req = ResponsesRequest {
+            access_programs: None,
             model: "gpt-5.5".to_string(),
             instructions: None,
             input,

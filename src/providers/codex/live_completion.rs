@@ -93,6 +93,7 @@ pub(super) fn empty_live_completion_error() -> client::CodexError {
         detail: Some(EMPTY_CODEX_COMPLETION_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: client::CodexErrorOrigin::WebSocket,
     }
 }
@@ -129,6 +130,7 @@ pub(super) fn empty_buffered_completion_error() -> client::CodexError {
         detail: Some(EMPTY_CODEX_COMPLETION_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: match config::codex_transport() {
             config::CodexTransport::Http => client::CodexErrorOrigin::BufferedHttp,
             _ => client::CodexErrorOrigin::BufferedWebSocket,
@@ -168,7 +170,8 @@ pub(super) fn is_codex_success_terminal_event(payload: &serde_json::Value) -> bo
 }
 
 pub(super) fn retryable_live_start_codex_error(err: &client::CodexError) -> bool {
-    if err.is_recovery_exhausted()
+    if err.access_denial
+        || err.is_recovery_exhausted()
         || err.is_websocket_overload()
         || err.detail.as_deref() == Some("hosted_tool_executed")
     {
@@ -193,11 +196,12 @@ pub(super) fn retryable_live_start_codex_error(err: &client::CodexError) -> bool
 }
 
 pub(super) fn is_missing_previous_response_error(err: &client::CodexError) -> bool {
-    matches!(
-        err.detail.as_deref(),
-        Some("previous_response_not_found")
-            | Some(websocket::WEBSOCKET_CONTINUATION_SOCKET_MISSING_DETAIL)
-    )
+    !err.access_denial
+        && matches!(
+            err.detail.as_deref(),
+            Some("previous_response_not_found")
+                | Some(websocket::WEBSOCKET_CONTINUATION_SOCKET_MISSING_DETAIL)
+        )
 }
 
 pub(super) fn drop_live_continuation_for_retry(
@@ -641,6 +645,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: client::CodexErrorOrigin::WebSocketHandshake,
         };
 
@@ -655,6 +660,7 @@ mod tests {
             detail: Some(websocket::WEBSOCKET_PROXY_TUNNEL_REJECTED_DETAIL.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: client::CodexErrorOrigin::WebSocketHandshake,
         };
 
@@ -680,6 +686,7 @@ mod tests {
             detail: Some(websocket::WEBSOCKET_KEEPALIVE_FAILURE_DETAIL.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: client::CodexErrorOrigin::WebSocket,
         };
 

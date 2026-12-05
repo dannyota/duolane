@@ -263,6 +263,7 @@ impl CodexHttpClient {
                 detail: Some(super::websocket::WEBSOCKET_MISSING_TERMINAL_DETAIL.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::WebSocket,
             }),
         }
@@ -375,6 +376,7 @@ impl CodexHttpClient {
                                 detail: Some("http_response_body".to_string()),
                                 retry_after: None,
                                 usage_limit: None,
+                                access_denial: false,
                                 origin: CodexErrorOrigin::Http,
                             };
                             log_http_stream_end(
@@ -406,6 +408,7 @@ impl CodexHttpClient {
                                 detail: Some("http_response_body".to_string()),
                                 retry_after: None,
                                 usage_limit: None,
+                                access_denial: false,
                                 origin: CodexErrorOrigin::Http,
                             };
                             log_http_stream_end(
@@ -455,7 +458,7 @@ impl CodexHttpClient {
                             body_bytes,
                             body_chunks,
                             event_count,
-                            Some(&error.message),
+                            Some(decoder_error_log_message(&error)),
                         );
                         if !semantic_output_forwarded
                             && !hosted_tool_executed
@@ -2008,6 +2011,64 @@ mod tests {
     #[tokio::test]
     async fn http_stream_does_not_replay_tls_eof_after_hosted_search() {
         check_http_stream_does_not_replay_after_hosted_search(false).await;
+    }
+
+    #[tokio::test]
+    async fn access_program_http_stream_policy_before_malformed_is_final_for_both_pipelines() {
+        use super::super::sources::{ReplayGate, SourceAttempt};
+        for tracked in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut stream).await;
+                let body = b"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"cyber_policy\",\"message\":\"policy denied\"}}}\n\ndata: nope\n\n";
+                stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+                stream.write_all(body).await.unwrap();
+                listener
+            });
+            let client = Arc::new(authenticated_http_test_client(format!(
+                "http://{addr}/responses"
+            )));
+            let context = http_test_context();
+            let attempt = SourceAttempt::new(
+                crate::config::codex_auth::AuthSource::ChatGpt,
+                &context,
+                ReplayGate::new(false),
+            );
+            let context = if tracked { &attempt.context } else { &context };
+            let (error, listener) = against_mock(server, async {
+                let mut events = client
+                    .stream_codex_http_events_inner(
+                        &buffered_test_request(),
+                        context,
+                        &Default::default(),
+                        tracked,
+                    )
+                    .await
+                    .unwrap();
+                loop {
+                    match watchdog(events.recv()).await.unwrap() {
+                        Err(error) => break error,
+                        Ok(payload) => {
+                            if let Some(failure) =
+                                super::super::events::classify_event_failure(&payload)
+                            {
+                                break codex_event_failure_error(failure);
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+            assert!(error.access_denial);
+            assert_eq!(error.status, 400);
+            assert_eq!(error.message, "policy denied");
+            if tracked {
+                assert!(attempt.failure(error).kind == super::super::sources::FailureKind::Final);
+            }
+            assert_no_queued_connection(&listener);
+        }
     }
 
     #[tokio::test]

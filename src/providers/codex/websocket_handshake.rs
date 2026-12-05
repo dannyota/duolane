@@ -60,6 +60,7 @@ pub(super) fn websocket_protocol_error(message: &str) -> CodexError {
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     }
 }
@@ -150,7 +151,7 @@ pub(super) async fn bounded_handshake_error_body(
             Ok(Some(chunk)) => {
                 let remaining = MAX_HANDSHAKE_ERROR_DETAIL_BYTES - body.len();
                 body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                if chunk.len() >= remaining {
+                if chunk.len() > remaining {
                     return (body, false);
                 }
             }
@@ -271,7 +272,7 @@ pub(super) async fn tracked_tunnel_upgrade(
         let response_headers = response.headers().clone();
         let mut body = Vec::new();
         let mut complete = false;
-        if status == 429 {
+        {
             loop {
                 match response.body_mut().frame().await {
                     None => {
@@ -298,6 +299,7 @@ pub(super) async fn tracked_tunnel_upgrade(
             detail: Some(GENERIC_HANDSHAKE_ERROR_DETAIL.to_string()),
             retry_after,
             usage_limit: handshake_quota(status, &body, complete, &response_headers),
+            access_denial: complete && super::events::body_has_access_denial(&body),
             origin: if matches!(status, 500 | 502 | 503 | 504 | 529) {
                 CodexErrorOrigin::WebSocketTransient
             } else {
@@ -362,6 +364,7 @@ pub(super) fn reqwest_handshake_error(error: reqwest::Error) -> CodexError {
         detail: proxy_tunnel_rejected.then(|| WEBSOCKET_PROXY_TUNNEL_REJECTED_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     }
 }
@@ -400,6 +403,10 @@ pub(super) fn tungstenite_handshake_error(
             detail: Some(GENERIC_HANDSHAKE_ERROR_DETAIL.to_string()),
             retry_after,
             usage_limit,
+            access_denial: response
+                .body()
+                .as_ref()
+                .is_some_and(|body| super::events::body_has_access_denial(body)),
             origin: CodexErrorOrigin::WebSocketHandshake,
         };
     }
@@ -418,6 +425,7 @@ pub(super) fn tungstenite_handshake_error(
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: if validation {
             CodexErrorOrigin::WebSocketValidation
         } else {
@@ -552,6 +560,48 @@ mod tests {
             tokio_tungstenite::tungstenite::error::ProtocolError::SecWebSocketAcceptKeyMismatch,
         ));
         assert_eq!(error.origin, CodexErrorOrigin::WebSocketValidation);
+    }
+
+    #[tokio::test]
+    async fn access_program_handshake_exact_cap_is_complete_and_overflow_is_not() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (size, policy) in [
+                (MAX_HANDSHAKE_ERROR_DETAIL_BYTES, true),
+                (MAX_HANDSHAKE_ERROR_DETAIL_BYTES + 1, true),
+                (MAX_HANDSHAKE_ERROR_DETAIL_BYTES, false),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut input = [0; 1024];
+                let _ = socket.read(&mut input).await.unwrap();
+                let mut body = if policy {
+                    br#"{"error":{"code":"access_program_not_enabled"}}"#.to_vec()
+                } else {
+                    br#"{"error":{"code":"unrelated"}}"#.to_vec()
+                };
+                body.resize(size, b' ');
+                socket.write_all(format!("HTTP/1.1 403 Forbidden\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+                socket.write_all(&body).await.unwrap();
+            }
+        });
+        let client = crate::tls::client_builder().no_proxy().build().unwrap();
+        for (expected_complete, expected_policy) in [(true, true), (false, false), (true, false)] {
+            let response = client
+                .get(format!("http://{address}/"))
+                .send()
+                .await
+                .unwrap();
+            let (body, complete) = bounded_handshake_error_body(response).await;
+            assert_eq!(body.len(), MAX_HANDSHAKE_ERROR_DETAIL_BYTES);
+            assert_eq!(complete, expected_complete);
+            assert_eq!(
+                complete && super::super::events::body_has_access_denial(&body),
+                expected_policy
+            );
+        }
+        server.await.unwrap();
     }
 
     #[test]

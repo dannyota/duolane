@@ -42,7 +42,11 @@ duolane claude --model sol
 
 Use `/model sol` for Codex or pick a Claude model to go back to Claude. The
 `terra`, `sol`, `astra`, and `luna` aliases follow the latest supported model of
-each family. Pin a full model ID when you need a specific version.
+each family. Pin a full model ID when you need a specific version. Translated
+ChatGPT requests select `standard` access explicitly. Use
+[`codex.accessProgram`][configuration] to opt into advertised Daybreak Blue or
+restore server-default selection; OpenAI still enforces access and hardware-key
+requirements.
 
 This launch keeps Claude Code using its first-party API hostname, so Remote
 Control can stay on. The wrapper does not install a system CA or edit Claude

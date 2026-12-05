@@ -322,6 +322,7 @@ mod tests {
 
     fn model(slug: &str, priority: i64, listed: bool, name: Option<&str>) -> CatalogModel {
         CatalogModel {
+            available_cyber_access_programs: None,
             slug: slug.to_string(),
             use_responses_lite: false,
             supported_in_api: true,

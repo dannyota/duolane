@@ -44,6 +44,7 @@ struct CompactionState {
     attempt: CompactionAttempt,
     model: String,
     account: ReasoningAccount,
+    access_programs: Option<super::translate::request::AccessPrograms>,
     native_history: Vec<ResponsesInputItem>,
     phase: CompactionPhase,
     updated_at: u64,
@@ -153,6 +154,7 @@ pub fn begin_compaction(session_id: &str, request: &ResponsesRequest) -> Compact
         attempt,
         model: request.model.clone(),
         account: request.reasoning_account.clone(),
+        access_programs: request.access_programs,
         native_history: Vec::new(),
         phase: CompactionPhase::Preparing,
         updated_at: now_ms(),
@@ -253,7 +255,10 @@ pub fn apply_compaction_replay(
     if !matches!(state.phase, CompactionPhase::Anchored { .. }) {
         return None;
     }
-    if state.model != request.model || state.account != request.reasoning_account {
+    if state.model != request.model
+        || state.account != request.reasoning_account
+        || state.access_programs != request.access_programs
+    {
         registry.states.remove(session_id);
         update_total_bytes(registry);
         return None;
@@ -418,6 +423,13 @@ fn parse_compaction_response(body: &[u8]) -> Result<ResponsesInputItem, Compacti
         };
         match payload.get("type").and_then(serde_json::Value::as_str) {
             Some("error" | "response.error" | "response.failed") => {
+                if let Some(failure) = super::events::classify_event_failure(&payload)
+                    && !failure.retryable()
+                {
+                    return Err(CompactionError::Upstream(
+                        super::client::codex_event_failure_error(failure),
+                    ));
+                }
                 let message = payload
                     .pointer("/response/error/message")
                     .or_else(|| payload.pointer("/error/message"))
@@ -650,6 +662,53 @@ mod tests {
         let attempt = begin_compaction(session_id, &request(json!([])));
         assert!(store_compaction(session_id, attempt, native_history));
         attempt
+    }
+
+    #[test]
+    fn access_program_change_invalidates_native_state() {
+        use super::super::translate::request::{AccessPrograms, CyberAccessProgram};
+        let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
+        clear_all_compactions_for_tests();
+        let mut original = request(json!([]));
+        original.access_programs = Some(AccessPrograms {
+            cyber: CyberAccessProgram::Standard,
+        });
+        let attempt = begin_compaction("program-session", &original);
+        assert!(store_compaction(
+            "program-session",
+            attempt,
+            vec![ResponsesInputItem::Compaction {
+                encrypted_content: "opaque".into()
+            }]
+        ));
+        assert!(activate_compaction(
+            Some("program-session"),
+            Some(attempt),
+            &original.model,
+            &output(SUMMARY)
+        ));
+        let mut next = request(
+            json!([{ "type":"message", "role":"user", "content":[{"type":"input_text", "text":SUMMARY}] }, { "type":"message", "role":"user", "content":[{"type":"input_text", "text":"continue"}] }]),
+        );
+        next.access_programs = original.access_programs;
+        assert!(apply_compaction_replay(Some("program-session"), &next).is_some());
+        next.access_programs = Some(AccessPrograms {
+            cyber: CyberAccessProgram::DaybreakBlue,
+        });
+        assert!(apply_compaction_replay(Some("program-session"), &next).is_none());
+    }
+
+    #[test]
+    fn access_program_policy_failure_is_final() {
+        let denied = b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"cyber_policy\",\"message\":\"denied\"}}}\n\n";
+        assert!(
+            matches!(parse_compaction_response(denied), Err(CompactionError::Upstream(error)) if error.status == 400)
+        );
+        let incomplete = b"data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+        assert!(matches!(
+            parse_compaction_response(incomplete),
+            Err(CompactionError::InvalidResponse(_))
+        ));
     }
 
     #[test]

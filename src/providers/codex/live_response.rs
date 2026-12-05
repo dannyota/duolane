@@ -1538,6 +1538,7 @@ mod tests {
             detail: Some(websocket::WEBSOCKET_MISSING_TERMINAL_DETAIL.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: client::CodexErrorOrigin::WebSocket,
         };
         for ending in [None, Some(websocket_closed)] {

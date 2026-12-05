@@ -1,9 +1,9 @@
 # Codex route
 
-The Codex route translates an Anthropic Messages request into an OpenAI
-Responses API request for the ChatGPT Codex backend, then translates the stream
-back. [Architecture](architecture.md#routing) owns which model ids route here
-and the reasoning formats. [Security](security.md) owns credentials and limits.
+The Codex route translates Messages to Responses for ChatGPT and translates
+responses back. [Architecture](architecture.md#routing) owns routing and
+reasoning, [Security](security.md) owns credentials and limits, and
+[access programs](codex-access-program.md) owns explicit program selection.
 
 ## Model catalog
 

@@ -190,7 +190,7 @@ impl CodexHttpClient {
                 }
                 result = start => match result {
                     Ok(stream) => stream,
-                    Err(err) if err.status == 401 && !auth_refresh_attempted && !forwarded_any && !ctx.recovery_budget.hosted() => {
+                    Err(err) if !err.access_denial && err.status == 401 && !auth_refresh_attempted && !forwarded_any && !ctx.recovery_budget.hosted() => {
                         auth_refresh_attempted = true;
                         ctx.recovery_budget.start();
                         invalidate_live_continuation_pool(continuation.as_ref());
@@ -301,14 +301,17 @@ impl CodexHttpClient {
                     Err(err) => err.status == 401,
                     Ok(payload) => super::websocket::event_error_status(payload) == Some(401),
                 };
-                let allow_refresh = if unauthorized && ctx.recovery_budget.is_tracked() {
-                    item.as_ref().map_or(true, |payload| {
-                        let (allow, permanent) = unauthorized_event_policy(payload);
-                        if permanent {
-                            ctx.recovery_budget.mark_final_only();
-                        }
-                        allow
-                    })
+                let allow_refresh = if unauthorized {
+                    item.as_ref().map_or_else(
+                        |error| !error.access_denial,
+                        |payload| {
+                            let (allow, permanent) = unauthorized_event_policy(payload);
+                            if permanent {
+                                ctx.recovery_budget.mark_final_only();
+                            }
+                            allow
+                        },
+                    )
                 } else {
                     true
                 };
@@ -1088,6 +1091,115 @@ pub(crate) mod tests {
         old.observe(&event);
         assert!(monitor.snapshot().codex_quota.is_none());
         drop(stream);
+    }
+
+    #[tokio::test]
+    async fn access_program_continuation_denial_preserves_original_event_without_retry() {
+        let _registry_guard =
+            super::super::continuation::lock_continuation_registry_for_async_tests().await;
+        let _pool_guard = super::super::websocket::lock_codex_websocket_pool_for_tests().await;
+        let owner = ConversationIdentity::Main("access-policy-continuation".to_string());
+        super::super::continuation::clear_continuation_for_owner(Some(&owner));
+        super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+        let denial = serde_json::json!({"type":"response.failed","response":{"status":"failed","error":{"status":400,"type":"cyber_policy","code":"previous_response_not_found","message":"policy denied"}}});
+        let sent_denial = denial.clone();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            request_tx
+                .send(next_websocket_json(&mut websocket).await)
+                .unwrap();
+            send_completed_websocket_response(&mut websocket, "resp_policy_origin").await;
+            request_tx
+                .send(next_websocket_json(&mut websocket).await)
+                .unwrap();
+            use futures_util::SinkExt;
+            websocket
+                .send(tokio_tungstenite::tungstenite::Message::text(
+                    sent_denial.to_string(),
+                ))
+                .await
+                .unwrap();
+            listener
+        });
+        let client = Arc::new(authenticated_http_test_client(format!(
+            "http://{addr}/responses"
+        )));
+        let context = http_test_context();
+        let first_request = buffered_request_with_texts(&["one"]);
+        let first = super::super::continuation::continuation_candidate_for_owner(
+            Some(&owner),
+            &first_request,
+            true,
+        );
+        let response = client
+            .post_codex_with_transport(
+                &first_request,
+                &context,
+                Some(&first),
+                crate::config::CodexTransport::WebSocket,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        super::super::update_continuation_from_upstream(
+            None,
+            &first,
+            None,
+            &first_request,
+            &response.body,
+            response.socket_id,
+            false,
+        );
+        let second_request = buffered_request_with_texts(&["one", "two"]);
+        let second = super::super::continuation::continuation_candidate_for_owner(
+            Some(&owner),
+            &second_request,
+            true,
+        );
+        assert_eq!(
+            second.candidate().previous_response_id.as_deref(),
+            Some("resp_policy_origin")
+        );
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::super::live_response::live_stream_response(
+                client,
+                "msg".into(),
+                "gpt-test",
+                context,
+                second_request,
+                second.clone(),
+                super::super::live_response::LiveStreamCompaction {
+                    compact_boundary: false,
+                    attempt: None,
+                },
+                crate::config::CodexTransport::WebSocket,
+                false,
+                Arc::default(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["error"]["message"], "policy denied");
+        let _first_payload = request_rx.recv().await.unwrap();
+        let continued_payload = request_rx.recv().await.unwrap();
+        assert_eq!(
+            continued_payload["previous_response_id"],
+            "resp_policy_origin"
+        );
+        assert!(request_rx.try_recv().is_err());
+        assert_no_queued_connection(&join_mock(server).await);
+        super::super::websocket::invalidate_codex_websocket_pool_owner(&owner);
+        super::super::continuation::abort_continuation_for_owner(&second);
     }
 
     #[tokio::test]

@@ -199,6 +199,7 @@ where
                     detail: Some(WEBSOCKET_KEEPALIVE_FAILURE_DETAIL.to_string()),
                     retry_after: None,
                     usage_limit: None,
+                    access_denial: false,
                     origin: CodexErrorOrigin::WebSocket,
                 });
             }
@@ -392,6 +393,7 @@ fn stale_response_error() -> CodexError {
         detail: Some(WEBSOCKET_STALE_RESPONSE_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketTransient,
     }
 }
@@ -502,6 +504,7 @@ where
                         detail: None,
                         retry_after: None,
                         usage_limit: None,
+                        access_denial: false,
                         origin: CodexErrorOrigin::WebSocket,
                     }));
                     break;
@@ -579,6 +582,7 @@ where
                             detail: Some("previous_response_not_found".to_string()),
                             retry_after: None,
                             usage_limit: None,
+                            access_denial: false,
                             origin: CodexErrorOrigin::WebSocket,
                         }));
                     } else {
@@ -605,6 +609,7 @@ where
                     detail: None,
                     retry_after: None,
                     usage_limit: None,
+                    access_denial: false,
                     origin: CodexErrorOrigin::WebSocket,
                 }));
                 break;

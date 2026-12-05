@@ -320,6 +320,7 @@ pub(super) fn http_tool_error(message: &str) -> CodexError {
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::Http,
     }
 }

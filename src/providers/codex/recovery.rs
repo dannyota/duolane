@@ -39,9 +39,9 @@ pub(super) fn buffered_replay_allowed(
     budget: &RecoveryBudget,
 ) -> bool {
     !budget.hosted()
-        && !result
-            .as_ref()
-            .is_err_and(|error| error.detail.as_deref() == Some("hosted_tool_executed"))
+        && !result.as_ref().is_err_and(|error| {
+            error.access_denial || error.detail.as_deref() == Some("hosted_tool_executed")
+        })
         && !result
             .as_ref()
             .is_ok_and(|response| response.hosted_tool_executed)
@@ -211,6 +211,9 @@ impl RecoveryBudget {
             return None;
         }
         self.mark_final_only();
+        let access_denial = permanent
+            .as_ref()
+            .is_some_and(|failure| failure.access_denial);
         let (status, message, retry_after) = if let Some(failure) = permanent {
             (
                 failure.status,
@@ -230,6 +233,7 @@ impl RecoveryBudget {
             detail: Some(message),
             retry_after,
             usage_limit: None,
+            access_denial,
             origin: super::client::CodexErrorOrigin::BufferedWebSocket,
         })
     }
@@ -305,7 +309,11 @@ impl RecoveryBudget {
             .map(|trace| *trace.lock().unwrap_or_else(|err| err.into_inner()))
             .unwrap_or_default();
         SourceFailure {
-            kind: trace.kind,
+            kind: if error.access_denial {
+                FailureKind::Final
+            } else {
+                trace.kind
+            },
             send: trace.send,
             credential: trace.credential,
             error,
@@ -483,7 +491,8 @@ pub(super) fn websocket_event_origin(
             )
         })
     });
-    if tracked
+    if !failure.access_denial
+        && tracked
         && (failure
             .explicit_status
             .is_some_and(|status| matches!(status, 429 | 500 | 502 | 503 | 504 | 529))
@@ -500,6 +509,9 @@ pub(super) fn live_retry_exhausted(
     transport: crate::config::CodexTransport,
     error: &super::client::CodexError,
 ) -> super::client::CodexError {
+    if error.access_denial {
+        return error.clone();
+    }
     if transport != crate::config::CodexTransport::Http
         && ctx.recovery_budget.is_tracked()
         && !ctx.recovery_budget.hosted()
@@ -517,6 +529,32 @@ pub(super) fn live_retry_exhausted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_program_denial_overrides_prior_retryable_source_state() {
+        let budget = RecoveryBudget::with_gate(super::super::sources::ReplayGate::new(false));
+        budget.set_kind(FailureKind::RejectedCredential);
+        let mut denial = CodexError::new(401, "policy denied".into());
+        denial.access_denial = true;
+        let failure = budget.failure(denial);
+        assert!(failure.kind == FailureKind::Final);
+        assert!(failure.error.access_denial);
+    }
+
+    #[test]
+    fn access_program_denial_survives_exhaustion_projection() {
+        let context = super::super::client_test_support::http_test_context();
+        let mut denial = CodexError::new(503, "policy denied".into());
+        denial.access_denial = true;
+        denial.detail = Some("previous_response_not_found".into());
+        denial.origin = super::super::client::CodexErrorOrigin::WebSocketTransient;
+        let error =
+            live_retry_exhausted(&context, crate::config::CodexTransport::WebSocket, &denial);
+        assert!(error.access_denial);
+        assert_eq!(error.status, 503);
+        assert_eq!(error.message, "policy denied");
+        assert!(!error.is_recovery_exhausted());
+    }
 
     #[test]
     fn http_after_presend_websocket_does_not_retain_websocket_send() {

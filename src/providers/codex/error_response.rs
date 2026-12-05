@@ -17,11 +17,15 @@ pub(super) fn codex_event_failure_error(
         detail: Some(failure.message.clone()),
         retry_after: failure.retry_after.clone(),
         usage_limit: None,
+        access_denial: failure.access_denial,
         origin,
     }
 }
 
 pub(super) fn codex_stream_error_type(err: &client::CodexError) -> &'static str {
+    if err.access_denial {
+        return events::client_error_type(err.status);
+    }
     match err.status {
         429 => "rate_limit_error",
         529 => "overloaded_error",
@@ -75,6 +79,13 @@ pub(super) fn usage_limit_response(limit: &events::CodexUsageLimit) -> Response 
 pub(super) struct CodexAccountChanged;
 
 pub(super) fn map_codex_error_to_response(err: &client::CodexError) -> Response {
+    if err.access_denial {
+        return json_error(
+            StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            events::client_error_type(err.status),
+            codex_error_message(err),
+        );
+    }
     if let Some(limit) = err.usage_limit.as_ref() {
         return usage_limit_response(limit);
     }
@@ -197,6 +208,22 @@ pub(super) fn codex_error_message(err: &client::CodexError) -> &str {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn access_program_error_precedes_status_and_text_heuristics() {
+        let mut error = client::CodexError::new(400, "overloaded context window".into());
+        error.detail = Some("overloaded context window".into());
+        error.access_denial = true;
+        assert_eq!(codex_stream_error_type(&error), "invalid_request_error");
+        let response = map_codex_error_to_response(&error);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+        assert_eq!(body["error"]["message"], "overloaded context window");
+    }
+
     #[test]
     fn upstream_error_text_cannot_impersonate_recovery_exhaustion() {
         let mut error = client::CodexError::new(400, "Bad request".to_string());
@@ -227,6 +254,7 @@ mod tests {
             detail: Some("invalid request".to_string()),
             retry_after: Some("7".to_string()),
             usage_limit: None,
+            access_denial: false,
             origin: client::CodexErrorOrigin::WebSocketHandshake,
         };
         let response = map_codex_error_to_response(&err);
@@ -260,6 +288,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: client::CodexErrorOrigin::WebSocket,
         };
 

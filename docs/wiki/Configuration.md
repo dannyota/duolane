@@ -33,6 +33,7 @@ not put the token in a URL, screenshot, or bug report.
 | `DUOLANE_CODEX_AUTO_WS_MAX_BYTES`    | `codex.autoWebSocketMaxBytes` | Route eligible full-context requests above this byte limit to HTTP in Auto mode; `4194304` by default, `0` to disable                                                                                          |
 | `DUOLANE_CODEX_PREVIOUS_RESPONSE_ID` | `codex.previousResponseId`    | `on` (default) or `off`: send only the new items of a conversation with `previous_response_id` over WebSocket                                                                                                  |
 | `DUOLANE_CODEX_BASE_INSTRUCTIONS`    | `codex.baseInstructions`      | `on` (default) or `off`: send the Codex catalog's base instructions before Claude Code's system prompt on agent turns                                                                                          |
+| `DUOLANE_CODEX_ACCESS_PROGRAM`       | `codex.accessProgram`         | `standard` (default), `daybreak_blue`, or `server-default` for translated ChatGPT Messages                                                                                                                     |
 | `DUOLANE_CODEX_PIN_VERSION`          | `codex.pinVersion`            | Pin Codex family aliases to a version prefix such as `6.1`, or per family with `{"*": "6.1", "astra": "6.0", "luna": ""}` (env: `6.1,astra=6.0,luna=`; env replaces the file setting, and empty env clears it) |
 | `DUOLANE_AUTO_REVIEW_MODEL`          | `autoReviewModel`             | Override Claude Code's classifier model                                                                                                                                                                        |
 | `DUOLANE_AUTO_REVIEW_EFFORT`         | `autoReviewEffort`            | `none`, `low`, `medium`, `high`, `xhigh`, or `max` for classifiers routed to Codex                                                                                                                             |
@@ -40,6 +41,27 @@ not put the token in a URL, screenshot, or bug report.
 The Auto byte limit applies independently of HTTP request compression. See the
 [Codex route design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/codex.md)
 for routing, retry, and compaction behavior.
+
+## Codex access program
+
+Translated ChatGPT Messages send `access_programs.cyber: standard` by default.
+Set `codex.accessProgram` in `config.json`, or use
+`DUOLANE_CODEX_ACCESS_PROGRAM`, to select `standard`, `daybreak_blue`, or
+`server-default`. Values ignore surrounding whitespace and ASCII case. A valid
+environment value wins over a valid file value; invalid values are ignored.
+
+Blue requires the final model's Codex catalog entry to advertise `daybreak_blue`
+and the auth order to be exactly `chatgpt`. Otherwise Messages fail locally
+before sending. A valid advertised list excluding the chosen program also
+rejects it; unknown capability permits standard but not Blue. `server-default`
+omits the field and deliberately restores server selection, which may choose
+Daybreak automatically.
+
+API-key Messages keep their existing omission for standard/server-default.
+Native `/v1/responses` keeps the caller's field or its absence. Other routes,
+including Claude, are unchanged. Policy or access failures do not trigger a
+program downgrade, credential refresh, or fallback to another credential.
+Selecting Blue never grants model access or hardware-key verification.
 
 ## Model selection
 

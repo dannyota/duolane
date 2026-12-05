@@ -7,6 +7,7 @@ These documents describe the intended product. Where the code differs, the
 | ------------------------------------------------- | -------------------------------------------------------------- |
 | [Architecture](architecture.md)                   | Routing, request flow, and invariants                          |
 | [Codex route](codex.md)                           | Translation, lanes, retries, and Codex errors                  |
+| [Codex access program](codex-access-program.md)   | Explicit standard or Daybreak Blue selection for Messages      |
 | [Codex alias version pin](codex-pin-version.md)   | One setting that pins the version the family aliases select    |
 | [Continuation](continuation.md)                   | When a Codex request may send only its new items               |
 | [Security](security.md)                           | Trust boundaries, inbound rules, credentials, limits           |

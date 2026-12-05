@@ -21,6 +21,7 @@ pub struct CatalogModel {
     pub listed: bool,
     pub priority: Option<i64>,
     pub display_name: Option<String>,
+    pub available_cyber_access_programs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +56,8 @@ struct CacheModel {
     display_name: Option<serde_json::Value>,
     #[serde(default)]
     model_messages: Option<serde_json::Value>,
+    #[serde(default)]
+    available_access_programs: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +124,13 @@ fn parse_catalog(bytes: &[u8]) -> Option<Vec<CatalogEntry>> {
                     .filter(|text| !text.is_empty() && text.len() <= 262144)
                     .map(Arc::<str>::from),
                 model: CatalogModel {
+                    available_cyber_access_programs: model
+                        .available_access_programs
+                        .as_ref()
+                        .and_then(|value| value.get("cyber"))
+                        .and_then(|value| {
+                            serde_json::from_value::<Vec<String>>(value.clone()).ok()
+                        }),
                     listed: matches!(model.visibility, Visibility::List),
                     slug: model.slug,
                     use_responses_lite: model.use_responses_lite,
@@ -207,6 +217,35 @@ pub fn catalog_model(slug: &str) -> Option<CatalogModel> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn access_program_catalog_capabilities() {
+        let models = json!({"models": [
+            {"slug":"gpt-a","supported_in_api":true,"visibility":"list","available_access_programs":{"cyber":["standard","daybreak_blue"]}},
+            {"slug":"gpt-b","supported_in_api":true,"visibility":"list","available_access_programs":{"cyber":[]}},
+            {"slug":"gpt-c","supported_in_api":true,"visibility":"list","available_access_programs":{"cyber":["daybreak_red"]}},
+            {"slug":"gpt-d","supported_in_api":true,"visibility":"list"},
+            {"slug":"gpt-e","supported_in_api":true,"visibility":"list","available_access_programs":{"cyber":null}},
+            {"slug":"gpt-f","supported_in_api":true,"visibility":"list","available_access_programs":{"cyber":["standard",7]}},
+            {"slug":"gpt-g","supported_in_api":true,"visibility":"list","available_access_programs":7}
+        ]});
+        let parsed = parse_catalog(&serde_json::to_vec(&models).unwrap()).unwrap();
+        assert_eq!(parsed.len(), 7);
+        assert_eq!(
+            parsed[0].available_cyber_access_programs,
+            Some(vec!["standard".into(), "daybreak_blue".into()])
+        );
+        assert_eq!(parsed[1].available_cyber_access_programs, Some(vec![]));
+        assert_eq!(
+            parsed[2].available_cyber_access_programs,
+            Some(vec!["daybreak_red".into()])
+        );
+        assert!(
+            parsed[3..]
+                .iter()
+                .all(|model| model.available_cyber_access_programs.is_none())
+        );
+    }
 
     #[test]
     fn cache_snapshots_share_template_storage() {

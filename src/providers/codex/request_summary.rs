@@ -263,6 +263,7 @@ mod tests {
             }],
         }];
         let req = ResponsesRequest {
+            access_programs: None,
             model: "gpt-5.5".to_string(),
             instructions: None,
             input,

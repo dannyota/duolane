@@ -1,3 +1,5 @@
+mod codex_access_program;
+pub use codex_access_program::{CodexAccessProgram, codex_access_program};
 mod codex_base_instructions;
 pub use codex_base_instructions::codex_base_instructions;
 pub mod codex_auth;
@@ -9,19 +11,17 @@ pub use codex_pin_version::{
     CODEX_PIN_VERSION_ENV, PinSet, PinVersion, codex_pin_version, codex_pin_version_for_request,
 };
 mod codex_transport;
-
 pub use codex_transport::{
     CODEX_DEFAULT_HEADER_TIMEOUT_MS, CODEX_MIN_HEADER_TIMEOUT_MS, CodexRequestCompression,
     CodexTransport, codex_auto_ws_max_bytes, codex_header_timeout_ms, codex_request_compression,
     codex_transport,
 };
 
+use crate::paths;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-use crate::paths;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AliasProvider {
@@ -297,6 +297,7 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
         out.push("DUOLANE_CODEX_REASONING_SUMMARY (env)".to_string());
     }
     out.extend(codex_base_instructions::env_source(&env));
+    out.extend(codex_access_program::summary_line(&env, &cfg.config_dir));
     if env.contains_key("DUOLANE_CODEX_SERVER_COMPACTION") {
         out.push("DUOLANE_CODEX_SERVER_COMPACTION (env)".to_string());
     }
@@ -717,6 +718,7 @@ mod tests {
             EnvGuard::unset("DUOLANE_CODEX_SERVER_COMPACTION"),
             EnvGuard::unset("DUOLANE_CODEX_PREVIOUS_RESPONSE_ID"),
             EnvGuard::unset("DUOLANE_CODEX_BASE_INSTRUCTIONS"),
+            EnvGuard::unset("DUOLANE_CODEX_ACCESS_PROGRAM"),
             EnvGuard::unset("DUOLANE_CODEX_RESPONSES_API"),
             EnvGuard::unset("DUOLANE_CODEX_FULL_LANE"),
             EnvGuard::unset("DUOLANE_CODEX_PIN_VERSION"),
@@ -1339,6 +1341,47 @@ mod tests {
         assert!(codex_server_compaction());
         let _disabled_env = EnvGuard::set("DUOLANE_CODEX_SERVER_COMPACTION", "false");
         assert!(!codex_server_compaction());
+    }
+
+    #[test]
+    fn access_program_config_precedence_and_invalid_values() {
+        use CodexAccessProgram::{DaybreakBlue, ServerDefault, Standard};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let config = tempfile::TempDir::new().unwrap();
+        let _env = isolated_env(&config);
+        let path = config.path().join("config.json");
+        let lines = || {
+            config_override_summary_lines(&load_config())
+                .into_iter()
+                .filter(|line| line.contains("accessProgram") || line.contains("ACCESS_PROGRAM"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codex_access_program(), Standard);
+        assert!(lines().is_empty());
+        std::fs::write(&path, r#"{"authToken":"toy-token","codex":{"accessProgram":" Daybreak_Blue ","fullLane":true}}"#).unwrap();
+        assert_eq!(codex_access_program(), DaybreakBlue);
+        assert_eq!(lines(), ["codex.accessProgram: daybreak_blue"]);
+        {
+            let _value = EnvGuard::set("DUOLANE_CODEX_ACCESS_PROGRAM", " SERVER-DEFAULT ");
+            assert_eq!(codex_access_program(), ServerDefault);
+            assert_eq!(lines(), ["codex.accessProgram (env): server-default"]);
+        }
+        for invalid in ["", "bad-value"] {
+            let _value = EnvGuard::set("DUOLANE_CODEX_ACCESS_PROGRAM", invalid);
+            assert_eq!(codex_access_program(), DaybreakBlue);
+            assert_eq!(lines(), ["codex.accessProgram: daybreak_blue"]);
+        }
+        for invalid in [
+            serde_json::json!("bad-value"),
+            serde_json::json!(42),
+            serde_json::Value::Null,
+        ] {
+            std::fs::write(&path, serde_json::json!({"authToken":"toy-token","codex":{"accessProgram":invalid,"fullLane":true}}).to_string()).unwrap();
+            assert_eq!(codex_access_program(), Standard);
+            assert!(auth_token().as_deref() == Some("toy-token"));
+            assert_eq!(codex_full_lane(), Some(true));
+            assert!(lines().is_empty());
+        }
     }
 
     #[test]

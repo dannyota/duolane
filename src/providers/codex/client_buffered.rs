@@ -218,6 +218,21 @@ impl CodexHttpClient {
                 response.hosted_tool_executed |= hosted_http;
                 response
             });
+            let result = match result {
+                Err(error) if error.access_denial => {
+                    ctx.recovery_budget.mark_final_only();
+                    return Err(error);
+                }
+                Ok(response) if super::events::body_has_access_denial(&response.body) => {
+                    ctx.recovery_budget.mark_final_only();
+                    let mut error = codex_status_error(response.into_response());
+                    if (200..300).contains(&error.status) {
+                        error.status = 400;
+                    }
+                    return Err(error);
+                }
+                other => other,
+            };
             if !actual_http
                 && (transport == CodexTransport::WebSocket || ctx.recovery_budget.is_tracked())
                 && let Ok(response) = &result
@@ -244,6 +259,7 @@ impl CodexHttpClient {
                                 detail: Some(message),
                                 retry_after: failure.retry_after,
                                 usage_limit: None,
+                                access_denial: failure.access_denial,
                                 origin: CodexErrorOrigin::BufferedHttp,
                             });
                         }
@@ -358,6 +374,7 @@ impl CodexHttpClient {
                             detail: Some(failure.message),
                             retry_after: failure.retry_after,
                             usage_limit: None,
+                            access_denial: failure.access_denial,
                             origin: match response.transport {
                                 ActualTransport::Http => CodexErrorOrigin::BufferedHttp,
                                 ActualTransport::WebSocket => CodexErrorOrigin::BufferedWebSocket,
@@ -403,6 +420,7 @@ impl CodexHttpClient {
                     detail: Some(failure.message),
                     retry_after: failure.retry_after,
                     usage_limit: None,
+                    access_denial: failure.access_denial,
                     origin: CodexErrorOrigin::Http,
                 });
             }
@@ -410,23 +428,15 @@ impl CodexHttpClient {
                 Ok(response) if response.status == 401 => {
                     let detail = String::from_utf8_lossy(&response.body).to_string();
                     return Err(CodexError {
-                        status: 401,
-                        message: "Unauthorized".to_string(),
                         detail: Some(detail),
-                        retry_after: None,
-                        usage_limit: None,
-                        origin: CodexErrorOrigin::Http,
+                        ..CodexError::new(401, "Unauthorized".to_string())
                     });
                 }
                 Ok(response) if response.status == 403 => {
                     let detail = String::from_utf8_lossy(&response.body).to_string();
                     return Err(CodexError {
-                        status: 403,
-                        message: "Forbidden".to_string(),
                         detail: Some(detail),
-                        retry_after: None,
-                        usage_limit: None,
-                        origin: CodexErrorOrigin::Http,
+                        ..CodexError::new(403, "Forbidden".to_string())
                     });
                 }
                 Ok(response) if response.status == 429 => {
@@ -441,12 +451,9 @@ impl CodexHttpClient {
                         if delay.exceeds_budget {
                             let detail = String::from_utf8_lossy(&response.body).to_string();
                             return Err(CodexError {
-                                status: 429,
-                                message: "Rate limited".to_string(),
                                 detail: Some(detail),
                                 retry_after,
-                                usage_limit: None,
-                                origin: CodexErrorOrigin::Http,
+                                ..CodexError::new(429, "Rate limited".to_string())
                             });
                         }
                         log_buffered_retry(
@@ -483,12 +490,9 @@ impl CodexHttpClient {
                         "rate limited",
                     );
                     return Err(CodexError {
-                        status: 429,
-                        message: "Rate limited".to_string(),
                         detail: Some(detail),
                         retry_after,
-                        usage_limit: None,
-                        origin: CodexErrorOrigin::Http,
+                        ..CodexError::new(429, "Rate limited".to_string())
                     });
                 }
                 Ok(response) if should_retry_codex_status(response.status) => {
@@ -668,6 +672,7 @@ impl CodexHttpClient {
                 detail: Some(HTTP_RESPONSE_HEADERS_DETAIL.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Http,
             })?
             .map_err(|e| {
@@ -676,23 +681,9 @@ impl CodexHttpClient {
                         .set_send(super::api::SendEvidence::NotSent);
                 }
                 if is_retryable_reqwest_error(&e) {
-                    CodexError {
-                        status: 0,
-                        message: format!("Transport error: {e}"),
-                        detail: None,
-                        retry_after: None,
-                        usage_limit: None,
-                        origin: CodexErrorOrigin::Http,
-                    }
+                    CodexError::new(0, format!("Transport error: {e}"))
                 } else {
-                    CodexError {
-                        status: 0,
-                        message: format!("Network error: {e}"),
-                        detail: None,
-                        retry_after: None,
-                        usage_limit: None,
-                        origin: CodexErrorOrigin::Http,
-                    }
+                    CodexError::new(0, format!("Network error: {e}"))
                 }
             })?;
         Ok((resp, started_at))

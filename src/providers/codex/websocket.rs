@@ -336,6 +336,9 @@ pub(super) fn is_response_event(payload: &serde_json::Value) -> bool {
 
 pub(super) fn is_previous_response_missing(payload: &serde_json::Value) -> bool {
     let error = super::events::event_error(payload);
+    if error.is_some_and(super::events::is_access_denial) {
+        return false;
+    }
     if error
         .and_then(|error| error.get("code"))
         .and_then(|value| value.as_str())

@@ -96,6 +96,7 @@ async fn native_routes_require_selected_current_chatgpt_login() {
     });
     unsafe {
         std::env::set_var("DUOLANE_CODEX_AUTH_FILE", &auth);
+        std::env::set_var("DUOLANE_CODEX_ACCESS_PROGRAM", "daybreak_blue");
         std::env::set_var("DUOLANE_CODEX_BASE_URL", format!("{base}/responses"));
         std::env::set_var(
             "DUOLANE_CODEX_IMAGES_BASE_URL",
