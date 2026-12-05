@@ -92,7 +92,7 @@ impl ConnectAttemptError {
     fn is_origin_forbidden(&self) -> bool {
         matches!(
             self,
-            Self::Origin(error) if error.status == http::StatusCode::FORBIDDEN.as_u16()
+            Self::Origin(error) if !error.access_denial && error.status == http::StatusCode::FORBIDDEN.as_u16()
         )
     }
 
@@ -176,6 +176,7 @@ async fn connect_via_http_upgrade(
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     })?;
     let websocket_key = generate_key();
@@ -212,14 +213,15 @@ async fn connect_via_http_upgrade(
             headers_latch.record(retry_after.clone());
         }
         let response_headers = response.headers().clone();
-        let (detail, usage_limit) =
+        let (detail, usage_limit, access_denial) =
             if status == http::StatusCode::PROXY_AUTHENTICATION_REQUIRED.as_u16() {
-                (GENERIC_HANDSHAKE_ERROR_DETAIL.to_string(), None)
+                (GENERIC_HANDSHAKE_ERROR_DETAIL.to_string(), None, false)
             } else {
                 let (body, complete) = bounded_handshake_error_body(response).await;
                 (
                     handshake_error_detail(Some(&body)),
                     handshake_quota(status, &body, complete, &response_headers),
+                    complete && super::events::body_has_access_denial(&body),
                 )
             };
         return Err(CodexError {
@@ -236,6 +238,7 @@ async fn connect_via_http_upgrade(
                 CodexErrorOrigin::WebSocketHandshake
             },
             usage_limit,
+            access_denial,
         });
     }
 
@@ -381,6 +384,7 @@ where
                     detail: Some(GENERIC_HANDSHAKE_ERROR_DETAIL.to_string()),
                     retry_after,
                     usage_limit: None,
+                    access_denial: false,
                     origin: CodexErrorOrigin::WebSocketHandshake,
                 }
             } else if forbidden_seen.load(AtomicOrdering::Acquire) {
@@ -487,6 +491,7 @@ mod tests {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         }
     }
@@ -794,6 +799,7 @@ mod tests {
                             detail: Some("second-detail".to_string()),
                             retry_after: Some("7".to_string()),
                             usage_limit: None,
+                            access_denial: false,
                             origin: CodexErrorOrigin::WebSocketHandshake,
                         }))
                     }

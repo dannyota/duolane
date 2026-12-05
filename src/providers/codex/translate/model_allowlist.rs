@@ -648,6 +648,7 @@ mod tests {
             let resolved = resolve_family_in(
                 "claude-sol",
                 &[CatalogModel {
+                    available_cyber_access_programs: None,
                     slug: id.to_string(),
                     use_responses_lite: lite,
                     supported_in_api: true,
@@ -668,6 +669,7 @@ mod tests {
         let resolved = resolve_family_in(
             "luna",
             &[CatalogModel {
+                available_cyber_access_programs: None,
                 slug: "gpt-99-luna".to_string(),
                 use_responses_lite: true,
                 supported_in_api: true,
@@ -688,6 +690,7 @@ mod tests {
         let catalog: Vec<_> = ["gpt-6.2-luna", "gpt-6.2-sol"]
             .into_iter()
             .map(|slug| CatalogModel {
+                available_cyber_access_programs: None,
                 slug: slug.to_string(),
                 use_responses_lite: true,
                 supported_in_api: true,
@@ -707,6 +710,7 @@ mod tests {
     fn full_lane_overrides_catalog_for_known_family_models() {
         for (family, id) in [("sol", "gpt-6.2-sol"), ("astra", "gpt-6.2-astra")] {
             let catalog = [CatalogModel {
+                available_cyber_access_programs: None,
                 slug: id.to_string(),
                 use_responses_lite: true,
                 supported_in_api: true,
@@ -1075,6 +1079,7 @@ mod tests {
 
     fn catalog_entry(slug: &str, lite: bool) -> CatalogModel {
         CatalogModel {
+            available_cyber_access_programs: None,
             slug: slug.to_string(),
             use_responses_lite: lite,
             supported_in_api: true,

@@ -25,6 +25,7 @@ pub(crate) struct CodexEventFailure {
     pub message: String,
     pub retry_after: Option<String>,
     pub context_window: bool,
+    pub access_denial: bool,
 }
 
 impl CodexEventFailure {
@@ -41,15 +42,19 @@ impl CodexEventFailure {
     }
 
     pub fn client_error_type(&self) -> &'static str {
-        match self.client_status() {
-            400 | 422 => "invalid_request_error",
-            401 => "authentication_error",
-            403 => "permission_error",
-            413 => "request_too_large",
-            429 => "rate_limit_error",
-            529 => "overloaded_error",
-            _ => "api_error",
-        }
+        client_error_type(self.client_status())
+    }
+}
+
+pub(crate) fn client_error_type(status: u16) -> &'static str {
+    match status {
+        400 | 422 => "invalid_request_error",
+        401 => "authentication_error",
+        403 => "permission_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        529 => "overloaded_error",
+        _ => "api_error",
     }
 }
 
@@ -173,6 +178,31 @@ pub(crate) fn is_standard_max_output_tokens_incomplete(payload: &Value) -> bool 
         && event_error(payload).is_none()
 }
 
+pub(crate) fn is_access_denial(error: &Value) -> bool {
+    ["code", "type"].iter().any(|field| {
+        matches!(
+            error.get(field).and_then(Value::as_str),
+            Some(
+                "cyber_policy"
+                    | "bio_policy"
+                    | "access_program_not_enabled"
+                    | "unsupported_access_program"
+                    | "invalid_access_program"
+            )
+        )
+    })
+}
+
+pub(crate) fn body_has_access_denial(body: &[u8]) -> bool {
+    let direct = serde_json::from_slice::<Value>(body).ok().into_iter();
+    let events = crate::anthropic::sse::parse_sse_events(body)
+        .into_iter()
+        .filter_map(|event| serde_json::from_str::<Value>(&event.data).ok());
+    direct
+        .chain(events)
+        .any(|payload| event_error(&payload).is_some_and(is_access_denial))
+}
+
 pub(crate) fn classify_event_failure(payload: &Value) -> Option<CodexEventFailure> {
     let event_type = payload.get("type").and_then(Value::as_str)?;
     let response_status = payload.pointer("/response/status").and_then(Value::as_str);
@@ -180,6 +210,7 @@ pub(crate) fn classify_event_failure(payload: &Value) -> Option<CodexEventFailur
         return None;
     }
     if response_is_incomplete_terminal(payload)
+        && !event_error(payload).is_some_and(is_access_denial)
         && !is_standard_max_output_tokens_incomplete(payload)
     {
         let reason = payload
@@ -193,6 +224,7 @@ pub(crate) fn classify_event_failure(payload: &Value) -> Option<CodexEventFailur
             message: format!("Incomplete response returned, reason: {reason}"),
             retry_after: None,
             context_window: false,
+            access_denial: false,
         });
     }
     let error = event_error(payload);
@@ -230,10 +262,12 @@ pub(crate) fn classify_event_failure(payload: &Value) -> Option<CodexEventFailur
         (_, Some(message)) => message.to_string(),
         _ => "Upstream error".to_string(),
     };
+    let access_denial = error.is_some_and(is_access_denial);
     let lower = message.to_ascii_lowercase();
-    let context_window = is_context_overflow(code, &message);
+    let context_window = !access_denial && is_context_overflow(code, &message);
 
-    let kind = if context_window
+    let kind = if access_denial
+        || context_window
         || matches!(
             code,
             Some(
@@ -273,7 +307,7 @@ pub(crate) fn classify_event_failure(payload: &Value) -> Option<CodexEventFailur
     } else {
         CodexFailureKind::Transient
     };
-    let status = if context_window {
+    let status = if context_window || (access_denial && explicit_status.is_none()) {
         400
     } else {
         explicit_status.unwrap_or(match code {
@@ -307,6 +341,7 @@ pub(crate) fn classify_event_failure(payload: &Value) -> Option<CodexEventFailur
         message,
         retry_after,
         context_window,
+        access_denial,
     })
 }
 
@@ -386,7 +421,9 @@ fn usage_limit_from_payload_with_headers(
     response_headers: &[(String, String)],
 ) -> Option<CodexUsageLimit> {
     let error = event_error(payload)?;
-    if error.get("type").and_then(Value::as_str) != Some("usage_limit_reached") {
+    if is_access_denial(error)
+        || error.get("type").and_then(Value::as_str) != Some("usage_limit_reached")
+    {
         return None;
     }
 
@@ -929,6 +966,39 @@ data: {"type":"response.completed","response":{"status":"completed"}}
             classify_stream_event(&payload),
             CodexStreamEventKind::TerminalSuccess
         );
+    }
+
+    #[test]
+    fn access_program_denials_are_permanent_by_code_or_type() {
+        for code in [
+            "cyber_policy",
+            "bio_policy",
+            "access_program_not_enabled",
+            "unsupported_access_program",
+            "invalid_access_program",
+        ] {
+            for field in ["code", "type"] {
+                let mut error = serde_json::json!({"status": 503, "message": "busy"});
+                error[field] = serde_json::json!(code);
+                let payload = serde_json::json!({"type":"error", "error":error});
+                let failure = classify_event_failure(&payload).unwrap();
+                assert!(!failure.retryable());
+                assert!(failure.access_denial);
+            }
+        }
+        let incomplete = serde_json::json!({"type":"response.incomplete", "response":{"status":"incomplete", "incomplete_details":{"reason":"other"}, "error":{"type":"cyber_policy", "code":"previous_response_not_found", "message":"overloaded context window"}}});
+        let failure = classify_event_failure(&incomplete).unwrap();
+        assert!(failure.access_denial);
+        assert!(!failure.retryable());
+        assert!(!failure.context_window);
+        assert_eq!(failure.status, 400);
+        let unrelated =
+            serde_json::json!({"type":"error", "error":{"status":503, "message":"cyber_policy"}});
+        let failure = classify_event_failure(&unrelated).unwrap();
+        assert!(failure.retryable());
+        assert!(!failure.access_denial);
+        let conflicting = serde_json::json!({"type":"error", "error":{"type":"usage_limit_reached", "code":"cyber_policy", "resets_in_seconds":30}});
+        assert!(usage_limit_from_event(&conflicting).is_none());
     }
 
     #[test]

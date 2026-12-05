@@ -49,6 +49,7 @@ pub(super) async fn codex_websocket_request(
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocketHandshake,
         }
     })?;
@@ -186,6 +187,7 @@ pub(super) async fn codex_websocket_request(
             detail: Some("previous_response_not_found".to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::WebSocket,
         };
         return Err(if terminal_event.hosted_tool_executed {
@@ -279,6 +281,7 @@ pub(super) async fn prepare_codex_websocket(
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     })?;
     let requires_origin = continuation
@@ -336,6 +339,7 @@ fn pooled_validation_error(detail: String) -> CodexError {
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     }
 }
@@ -518,6 +522,7 @@ pub(super) async fn codex_websocket_event_stream_prepared(
         detail: Some(error.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     })?;
     let ready = match ready {
@@ -558,6 +563,7 @@ pub(super) fn continuation_socket_missing_error() -> CodexError {
         detail: Some(WEBSOCKET_CONTINUATION_SOCKET_MISSING_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocketHandshake,
     }
 }
@@ -569,6 +575,7 @@ pub(super) fn missing_terminal_error() -> CodexError {
         detail: Some(WEBSOCKET_MISSING_TERMINAL_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocket,
     }
 }
@@ -580,6 +587,7 @@ pub(super) fn websocket_stream_error(message: impl Into<String>) -> CodexError {
         detail: None,
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocket,
     }
 }
@@ -612,6 +620,7 @@ pub(super) fn response_start_timeout_error(timeout_ms: u64) -> CodexError {
         detail: Some(WEBSOCKET_RESPONSE_START_TIMEOUT_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::WebSocket,
     }
 }

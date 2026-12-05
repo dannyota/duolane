@@ -1,3 +1,4 @@
+mod access_program;
 pub mod api;
 pub mod auth;
 pub mod chat_completions;
@@ -71,7 +72,7 @@ use self::live_completion::*;
 use self::live_response::*;
 use self::request_state::*;
 use self::translate::accumulate::accumulate_response_with_traffic;
-use self::translate::model_allowlist::{ResolvedModel, resolve_model_request_for_codex_request};
+use self::translate::model_allowlist::ResolvedModel;
 use self::translate::request::{
     TranslateOptions, is_compact_messages_request, translate_request_with_base,
 };
@@ -113,29 +114,6 @@ impl CodexProvider {
     }
 }
 impl CodexProvider {
-    async fn handle_messages_inner(
-        &self,
-        body: MessagesRequest,
-        ctx: RequestContext,
-        conversation_identity: Option<ConversationIdentity>,
-    ) -> Response {
-        let model = body.model.as_deref().unwrap_or("opus");
-        let resolved =
-            resolve_model_request_for_codex_request(model, !body.bypass_provider_model_override);
-        if let Err(e) = resolved.assert_allowed() {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                format!(
-                    "Model \"{model}\" resolves to unsupported model \"{}\"",
-                    e.model
-                ),
-            );
-        }
-        self.handle_messages_resolved(&body, ctx, conversation_identity, resolved)
-            .await
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn handle_messages_for_account(
         &self,
@@ -147,6 +125,7 @@ impl CodexProvider {
         standalone_search: bool,
         use_responses_lite: bool,
         configured_transport: config::CodexTransport,
+        access_programs: Option<translate::request::AccessPrograms>,
         websocket_sent: Arc<std::sync::atomic::AtomicBool>,
         compaction_websocket_sent: Arc<std::sync::atomic::AtomicBool>,
     ) -> Response {
@@ -253,6 +232,8 @@ impl CodexProvider {
             }
         };
 
+        translated.access_programs = access_programs;
+
         let compact_boundary = is_compact_messages_request(body);
         let server_compaction_enabled = config::codex_server_compaction();
         let mut compaction_attempt = None;
@@ -310,7 +291,9 @@ impl CodexProvider {
                     return map_codex_error_to_response(&error);
                 }
                 Err(CompactionError::Upstream(error))
-                    if error.usage_limit.is_some() || error.is_recovery_exhausted() =>
+                    if error.usage_limit.is_some()
+                        || error.is_recovery_exhausted()
+                        || error.access_denial =>
                 {
                     abort_compaction_attempt(Some(session_id), Some(attempt));
                     log_compaction_event(

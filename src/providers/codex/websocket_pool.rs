@@ -716,6 +716,7 @@ mod tests {
 
     fn continuation_request() -> super::super::translate::request::ResponsesRequest {
         super::super::translate::request::ResponsesRequest {
+            access_programs: None,
             model: "gpt-5.6-sol".to_string(),
             instructions: None,
             input: vec![],

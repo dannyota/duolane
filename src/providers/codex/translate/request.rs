@@ -61,6 +61,7 @@ fn translate_request_inner(
     }
 
     let mut out = ResponsesRequest {
+        access_programs: None,
         model: opts.model,
         instructions,
         input,

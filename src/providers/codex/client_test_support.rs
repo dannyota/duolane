@@ -167,6 +167,7 @@ pub(super) async fn accept_until_stopped(
 
 pub(super) fn buffered_test_request() -> ResponsesRequest {
     ResponsesRequest {
+        access_programs: None,
         model: "gpt-5.6-sol".into(),
         instructions: None,
         input: vec![],

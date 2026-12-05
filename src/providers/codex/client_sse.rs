@@ -23,6 +23,7 @@ pub(super) struct BufferedHttpSseEvidence {
     pub(super) hosted: bool,
     pub(super) terminal: bool,
     pub(super) received_event: bool,
+    pub(super) access_denial: Option<super::events::CodexEventFailure>,
 }
 
 impl BufferedHttpSseEvidence {
@@ -44,6 +45,10 @@ impl BufferedHttpSseEvidence {
                         self.received_event = true;
                         self.hosted |= payload_confirms_hosted(&payload);
                         self.terminal |= super::events::event_is_terminal(&payload);
+                        if self.access_denial.is_none() {
+                            self.access_denial = super::events::classify_event_failure(&payload)
+                                .filter(|failure| failure.access_denial);
+                        }
                     }
                     self.frame.clear();
                     self.discard = false;
@@ -211,6 +216,39 @@ impl HttpSseDecoder {
         input: &[u8],
         events: &mut Vec<DecodedHttpSseEvent>,
     ) -> Result<(), CodexError> {
+        let first_new_event = events.len();
+        self.push_inner(input, events).map_err(|error| {
+            events[first_new_event..]
+                .iter()
+                .filter_map(|event| event.payload.as_ref())
+                .filter(|payload| {
+                    super::events::event_error(payload).is_some_and(super::events::is_access_denial)
+                })
+                .find_map(|payload| {
+                    if payload
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some()
+                    {
+                        super::events::classify_event_failure(payload)
+                    } else {
+                        let mut payload = payload.clone();
+                        payload
+                            .as_object_mut()?
+                            .insert("type".into(), serde_json::json!("error"));
+                        super::events::classify_event_failure(&payload)
+                    }
+                })
+                .map(codex_event_failure_error)
+                .unwrap_or(error)
+        })
+    }
+
+    fn push_inner(
+        &mut self,
+        input: &[u8],
+        events: &mut Vec<DecodedHttpSseEvent>,
+    ) -> Result<(), CodexError> {
         for &byte in input {
             if self.skip_lf {
                 self.skip_lf = false;
@@ -309,6 +347,14 @@ fn decode_http_sse_frame(frame: &[u8]) -> Result<Option<DecodedHttpSseEvent>, Co
     }))
 }
 
+pub(super) fn decoder_error_log_message(error: &CodexError) -> &str {
+    if error.access_denial {
+        "Codex access policy denied"
+    } else {
+        &error.message
+    }
+}
+
 pub(super) fn http_sse_error(message: &str) -> CodexError {
     CodexError {
         status: 0,
@@ -316,6 +362,7 @@ pub(super) fn http_sse_error(message: &str) -> CodexError {
         detail: Some("http_response_sse".to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::Http,
     }
 }
@@ -554,6 +601,32 @@ mod tests {
         };
         record_live_stream_first_output(&ctx, b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\"}}\n\n");
         assert!(monitor.snapshot().active[0].first_output_at.is_some());
+    }
+
+    #[test]
+    fn access_program_decoder_preserves_denial_before_bad_frame_in_same_push() {
+        let mut decoder = HttpSseDecoder::default();
+        let mut events = Vec::new();
+        let error = decoder.push(b"data: {\"type\":\"response.web_search_call.completed\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"cyber_policy\",\"message\":\"policy denied\"}}}\n\ndata: nope\n\n", &mut events).unwrap_err();
+        assert!(error.access_denial);
+        assert_eq!(error.status, 400);
+        assert_eq!(error.message, "policy denied");
+        assert!(
+            events
+                .iter()
+                .filter_map(|event| event.payload.as_ref())
+                .any(payload_confirms_hosted)
+        );
+        let mut decoder = HttpSseDecoder::default();
+        let mut events = Vec::new();
+        let error = decoder.push(b"event: error\ndata: {\"error\":{\"code\":\"cyber_policy\",\"message\":\"policy denied\"}}\n\ndata: nope\n\n", &mut events).unwrap_err();
+        assert!(error.access_denial);
+        assert_eq!(error.message, "policy denied");
+        let mut decoder = HttpSseDecoder::default();
+        let mut events = Vec::new();
+        let error = decoder.push(b"data: nope\n\n", &mut events).unwrap_err();
+        assert!(!error.access_denial);
+        assert!(error.message.contains("invalid JSON"));
     }
 
     #[test]

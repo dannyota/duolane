@@ -30,6 +30,7 @@ impl CodexHttpClient {
                 detail: Some(error.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Auth,
             })?;
         let mut refresh_attempted = false;
@@ -73,6 +74,7 @@ impl CodexHttpClient {
                 detail: Some(error.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Http,
             })?;
         let mut form = reqwest::multipart::Form::new().part("file", part);
@@ -97,6 +99,7 @@ impl CodexHttpClient {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })?
         .map_err(|error| CodexError {
@@ -105,6 +108,7 @@ impl CodexHttpClient {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })
     }
@@ -122,6 +126,7 @@ impl CodexHttpClient {
             detail: Some(error.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })?;
         let url = format!(
@@ -139,6 +144,7 @@ impl CodexHttpClient {
                 detail: Some(error.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Auth,
             })?;
         let mut refresh_attempted = false;
@@ -190,6 +196,7 @@ impl CodexHttpClient {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })?
         .map_err(|error| CodexError {
@@ -198,6 +205,7 @@ impl CodexHttpClient {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })
     }
@@ -226,6 +234,7 @@ impl CodexHttpClient {
                 detail: Some(err.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Auth,
             })?;
         let mut refresh_attempted = false;
@@ -285,6 +294,7 @@ impl CodexHttpClient {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })?
         .map_err(|err| CodexError {
@@ -293,6 +303,7 @@ impl CodexHttpClient {
             detail: None,
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         })
     }
@@ -311,6 +322,7 @@ impl CodexHttpClient {
                 detail: Some(e.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Auth,
             })?;
         ctx.recovery_budget
@@ -432,6 +444,7 @@ impl CodexHttpClient {
                 detail: Some(e.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Http,
             });
             if result.is_ok() {
@@ -480,6 +493,7 @@ impl CodexHttpClient {
                 detail: None,
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Http,
             }
         })?
@@ -496,6 +510,7 @@ impl CodexHttpClient {
                 detail: None,
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Http,
             }
         })?;
@@ -750,7 +765,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_request_uses_fixed_path_oauth_and_json_body() {
+    async fn access_program_image_request_uses_fixed_path_oauth_and_json_body() {
+        unsafe {
+            std::env::set_var("DUOLANE_CODEX_ACCESS_PROGRAM", "daybreak_blue");
+        }
+        let prepared = super::super::images::prepare_json_request(
+            super::super::images::ImageOperation::Generation,
+            br#"{"prompt":"draw a fox","model":"gpt-image-2"}"#,
+        )
+        .unwrap();
+        assert!(prepared.body.get("access_programs").is_none());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -768,6 +792,7 @@ mod tests {
                 serde_json::from_slice(&request[header_end + 4..]).unwrap();
             assert_eq!(body["model"], "gpt-image-2");
             assert_eq!(body["prompt"], "draw a fox");
+            assert!(body.get("access_programs").is_none());
             let response = br#"{"created":1,"data":[{"b64_json":"aW1n"}]}"#;
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -782,7 +807,7 @@ mod tests {
             .post_image_json(
                 &format!("http://{addr}/root"),
                 super::super::images::ImageOperation::Generation,
-                &serde_json::json!({"model":"gpt-image-2","prompt":"draw a fox"}),
+                &prepared.body,
                 &http_test_context(),
             )
             .await

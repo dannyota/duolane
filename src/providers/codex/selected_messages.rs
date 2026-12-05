@@ -31,6 +31,21 @@ pub(crate) async fn handle(
             "OpenAI API key unavailable; run duolane codex auth key set",
         );
     };
+    let standalone_search = search::is_standalone_search_request(body);
+    let selection = match super::access_program::snapshot().await {
+        Ok(selection) => selection,
+        Err(error) => return error.response(),
+    };
+    if !standalone_search
+        && selection == crate::config::CodexAccessProgram::DaybreakBlue
+        && startup.sources().order().sources() != [AuthSource::ChatGpt]
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "Daybreak Blue requires ChatGPT-only auth order",
+        );
+    }
     let api = startup.api_client();
     if let Some(client) = api {
         client.refresh_models_if_due_in_background();
@@ -91,7 +106,13 @@ pub(crate) async fn handle(
             match attempt.source {
                 AuthSource::ChatGpt => {
                     chatgpt
-                        .tracked_messages_attempt(body, identity.cloned(), resolved, &attempt)
+                        .tracked_messages_attempt_with_program(
+                            body,
+                            identity.cloned(),
+                            resolved,
+                            &attempt,
+                            selection,
+                        )
                         .await
                 }
                 AuthSource::ApiKey => {

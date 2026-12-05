@@ -171,6 +171,7 @@ impl CodexHttpClient {
             detail: Some(e.to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Auth,
         })?;
         bind_account(account, auth)
@@ -219,17 +220,19 @@ impl CodexHttpClient {
             }
 
             if resp.status().as_u16() == 401 && !*auth_refresh_attempted {
-                if tracked {
+                {
                     let mut hosted = false;
                     let response = self
-                        .collect_http_response_inner(resp, started_at, ctx, &mut hosted, true)
+                        .collect_http_response_inner(resp, started_at, ctx, &mut hosted, tracked)
                         .await
                         .inspect_err(|_| ctx.recovery_budget.mark_ambiguous_hosted())?;
-                    if hosted
-                        || explicit_permanent_buffered_error(&response.body).is_some()
-                        || codex_status_error_message(&response.body).is_some_and(|message| {
-                            super::events::is_context_overflow(None, &message)
-                        })
+                    if super::events::body_has_access_denial(&response.body)
+                        || (tracked
+                            && (hosted
+                                || explicit_permanent_buffered_error(&response.body).is_some()
+                                || codex_status_error_message(&response.body).is_some_and(
+                                    |message| super::events::is_context_overflow(None, &message),
+                                )))
                     {
                         ctx.recovery_budget.mark_final_only();
                         let mut error = codex_status_error(response);
@@ -326,6 +329,7 @@ impl CodexHttpClient {
                 detail: Some(error.to_string()),
                 retry_after: None,
                 usage_limit: None,
+                access_denial: false,
                 origin: CodexErrorOrigin::Auth,
             })?;
         let auth = bind_account(account, auth)?;
@@ -386,6 +390,7 @@ impl CodexHttpClient {
             detail: Some("http_response_body".to_string()),
             retry_after: None,
             usage_limit: None,
+            access_denial: false,
             origin: CodexErrorOrigin::Http,
         };
         let mut body = Vec::new();
@@ -428,6 +433,12 @@ impl CodexHttpClient {
                 ctx.recovery_budget.mark_hosted();
             }
             *terminal |= evidence.terminal;
+            if let Some(failure) = evidence.access_denial.take() {
+                if tracked {
+                    ctx.recovery_budget.mark_final_only();
+                }
+                return Err(codex_event_failure_error(failure));
+            }
             #[cfg(test)]
             let body_limit = self.buffered_response_limit;
             #[cfg(not(test))]
@@ -596,17 +607,19 @@ pub(super) fn explicit_permanent_buffered_error(
         let error = super::events::event_error(&payload)?;
         let code = error.get("code").and_then(serde_json::Value::as_str);
         let kind = error.get("type").and_then(serde_json::Value::as_str);
-        let explicit = matches!(
-            code,
-            Some(
-                "context_length_exceeded"
-                    | "invalid_prompt"
-                    | "cyber_policy"
-                    | "bio_policy"
-                    | "insufficient_quota"
-                    | "usage_not_included"
+        let explicit = super::events::is_access_denial(error)
+            || matches!(
+                code,
+                Some(
+                    "context_length_exceeded"
+                        | "invalid_prompt"
+                        | "cyber_policy"
+                        | "bio_policy"
+                        | "insufficient_quota"
+                        | "usage_not_included"
+                )
             )
-        ) || kind == Some("invalid_request_error");
+            || kind == Some("invalid_request_error");
         if !explicit {
             return None;
         }
@@ -632,6 +645,7 @@ fn bind_account(account: &ReasoningAccount, auth: StoredAuth) -> Result<StoredAu
         detail: Some(CODEX_ACCOUNT_CHANGED_DETAIL.to_string()),
         retry_after: None,
         usage_limit: None,
+        access_denial: false,
         origin: CodexErrorOrigin::Auth,
     })
 }
