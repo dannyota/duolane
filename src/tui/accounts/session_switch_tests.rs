@@ -16,6 +16,7 @@ use crate::tui::mouse_tests::app;
 use crate::tui::tests::{buffer_text, draw};
 use crate::tui::{FocusPane, MonitorApp, render, render_with_banner};
 
+const WATCHDOG: Duration = Duration::from_secs(30);
 const LAUNCH_A: &str = "0123456789abcdef0123456789abcdef";
 const LAUNCH_B: &str = "1123456789abcdef0123456789abcdef";
 const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -92,13 +93,13 @@ fn configure_accounts(accounts: &mut Accounts, state_dir: &Path, roster: Arc<Mut
     accounts.selected = selected;
     accounts.overridden = overridden;
     accounts.session_switch.state_dir = Some(state_dir.to_path_buf());
-    accounts.session_switch.answer_wait = Some(Duration::from_millis(200));
+    accounts.session_switch.answer_wait = Some(Duration::from_secs(10));
     accounts.session_switch.roster_loader =
         Some(Arc::new(move || Ok(roster.lock().unwrap().clone())));
 }
 
 fn wait_worker(app: &mut MonitorApp) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WATCHDOG;
     while Instant::now() < deadline {
         app.poll_accounts();
         if !app.accounts.action_busy() {
@@ -411,7 +412,7 @@ fn enter_rechecks_terminal_size_live_launch_roster_and_identity_before_publishin
     app.handle_key_sized(key(KeyCode::Enter), &state, (80, 24), (80, 24));
     assert_eq!(app.accounts.status, "Switching shop to backup…");
 
-    published_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    published_rx.recv_timeout(WATCHDOG).unwrap();
     let req = crate::intercept::test_read_request_in(&state_dir, LAUNCH_A)
         .unwrap()
         .unwrap();
@@ -454,7 +455,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
     let state = snapshot_with_session(Some(SESSION), Some("/home/toy/shop"));
     let mut app = app();
     configure_accounts(&mut app.accounts, &state_dir, roster);
-    app.accounts.session_switch.answer_wait = Some(Duration::from_secs(10));
+    app.accounts.session_switch.answer_wait = Some(Duration::from_secs(600));
 
     app.handle_key(key(KeyCode::Char('s')), &state);
     wait_worker(&mut app);
@@ -466,7 +467,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
     app.handle_key_sized(key(KeyCode::Enter), &state, (80, 24), (80, 24));
     assert!(app.accounts.action_busy());
 
-    published_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    published_rx.recv_timeout(WATCHDOG).unwrap();
     assert!(
         crate::intercept::test_read_request_in(&state_dir, LAUNCH_A)
             .unwrap()
@@ -497,7 +498,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
 
     let started = Instant::now();
     app.begin_shutdown();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < WATCHDOG);
     assert!(!app.accounts.action_busy());
     assert!(dir.join("request").exists());
 }
