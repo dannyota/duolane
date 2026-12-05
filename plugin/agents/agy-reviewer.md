@@ -1,9 +1,9 @@
 ---
 name: agy-reviewer
 description:
-  Runs one independent review through Antigravity (Gemini 4 Carbon, Neon, and
-  other models) on files in this project and returns a short ranked summary. Use
-  for second opinions on designs, architecture, code, or UI.
+  Runs one independent review through Antigravity (Gemini, Claude, and other
+  models it offers) on files in this project and returns a short ranked summary.
+  Use for second opinions on designs, architecture, code, or UI.
 model: sonnet
 tools:
   - Read

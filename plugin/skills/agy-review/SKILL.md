@@ -1,11 +1,11 @@
 ---
 name: agy-review
 description:
-  Get an independent review or a second opinion from Antigravity (Gemini and
-  other models) on a design, an architecture, code, or a UI, through the duolane
-  bridge. Use only when the user asks for a review, an audit, or a second
-  opinion from another model, not for other Antigravity work such as writing
-  code or tests.
+  Get an independent review or a second opinion from Antigravity (Gemini,
+  Claude, and other models it offers) on a design, an architecture, code, or a
+  UI, through the duolane bridge. Use only when the user asks for a review, an
+  audit, or a second opinion from another model, not for other Antigravity work
+  such as writing code or tests.
 ---
 
 # Review with Antigravity
@@ -27,17 +27,19 @@ message; each uses its own Antigravity session.
 ## Models
 
 - `gemini-4-carbon`: deep design and code review; slower, often 5 to 10 minutes.
-- `gemini-4-neon`: UI and UX, readable reviews; a few minutes.
-- `gemini-3.8-flash`: quick checks.
-- `claude-sonnet-5-5` or `gpt-oss-120b-medium`: an opinion from another model
-  family.
+- `gemini-4-neon`: the hardest reasoning, UI and UX, readable reviews; a few
+  minutes.
+- `gemini-4-hydrogen`: quick checks.
+- `claude-opus-5-5` or `claude-sonnet-5-5`: an opinion from another model
+  family; needs a paid Google AI Pro, Ultra, or Enterprise plan.
 
 The models a session offers are its `model_options`; the subagent uses only
-those. When the brief names an effort, the subagent passes that exact level and
-reports `effort not offered` without substituting if the chosen model does not
-offer it. When the brief names no effort, it passes `effort: high` only if the
-session's `effort_options` include `high` and the turn keeps the session's
-current model; otherwise it omits `effort`.
+those. Antigravity's [models](https://antigravity.google/docs/models) page lists
+which plan offers which model. When the brief names an effort, the subagent
+passes that exact level and reports `effort not offered` without substituting if
+the chosen model does not offer it. When the brief names no effort, it passes
+`effort: high` only if the session's `effort_options` include `high` and the
+turn keeps the session's current model; otherwise it omits `effort`.
 
 ## Before acting on a review
 
