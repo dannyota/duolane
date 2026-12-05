@@ -122,6 +122,25 @@ struct PromptState {
     review_roots: Option<Vec<PathBuf>>,
 }
 
+fn quota_notice(text: &str) -> bool {
+    let Some(duration) = [
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ",
+        "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in ",
+    ].iter().find_map(|prefix| text.trim().strip_prefix(prefix)).and_then(|text| text.strip_suffix('.')) else { return false; };
+    let Some((hours, rest)) = duration.split_once('h') else {
+        return false;
+    };
+    let Some((minutes, seconds)) = rest.split_once('m') else {
+        return false;
+    };
+    let Some(seconds) = seconds.strip_suffix('s') else {
+        return false;
+    };
+    [hours, minutes, seconds]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 fn expired(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|end| Instant::now() >= end)
 }
@@ -228,6 +247,7 @@ async fn run_inner(
     let mut pending: Option<Pending> = None;
     let mut received_permission: Option<Instant> = None;
     let mut tools = ToolCache::default();
+    let mut quota_text = Some(String::new());
     let result: Result<Outcome> = async {
     loop {
         let now = Instant::now();
@@ -312,6 +332,7 @@ async fn run_inner(
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
+                            quota_text = None;
                             if grace.is_some() || cancel.borrow().is_some() || expired(deadline) {
                                 received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (cancel.borrow().is_none() && expired(deadline)) { Reason::Expired } else { Reason::Cancelled }, received);
                                 send(client, &cancelled(id), grace).await?;
@@ -412,6 +433,9 @@ async fn run_inner(
                             Some("agent_message_chunk") => {
                                 if update["content"]["type"] == "text"
                                     && let Some(text) = update["content"].get("text").and_then(Value::as_str) {
+                                        if let Some(buffer) = &mut quota_text {
+                                            if text.len() > 1024 - buffer.len() { quota_text = None; } else { buffer.push_str(text); }
+                                        }
                                         if !text.is_empty() { state.rejected_without_reply = false; }
                                         let mut chunk = String::new();
                                         for ch in text.chars() {
@@ -419,9 +443,10 @@ async fn run_inner(
                                             chunk.push(ch);
                                         }
                                         if !chunk.is_empty() { task.append_event_at("agent_message_chunk", json!({"text":chunk}), received.into_std()); }
-                                    }
+                                    } else { quota_text = None; }
                             }
                             Some("tool_call" | "tool_call_update") => {
+                                quota_text = None;
                                 let mut reply = Ok(());
                                 if pending.as_ref().is_some_and(|p| action_changed(&p.action, update))
                                     && let Some(p) = pending.take() { reply = resolve(client, task, p, Some(false), grace, Some(received), Reason::ActionChanged).await; }
@@ -438,7 +463,8 @@ async fn run_inner(
                                 }
                                 reply?;
                             }
-                            _ => {}
+                            Some("current_mode_update" | "config_option_update" | "available_commands_update" | "usage_update" | "session_info_update") => {}
+                            _ => { quota_text = None; }
                         }
                     }
                     continue;
@@ -449,6 +475,9 @@ async fn run_inner(
                     return Err(acp::AcpError { id: prompt_id, code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) }.into());
                 }
                 let reason = bounded(frame.get("result").and_then(|r| r.get("stopReason")), 128).ok_or_else(|| anyhow!("invalid ACP prompt result"))?;
+                if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) && quota_text.as_deref().is_some_and(quota_notice) {
+                    return Ok(Outcome { status: "failed", stop_reason: Some("quota_exhausted".to_owned()) });
+                }
                 let status = if reason == "cancelled" { if timed_out { "timed_out" } else { "cancelled" } } else { "completed" };
                 return Ok(Outcome { status, stop_reason:Some(reason) });
             }
@@ -483,6 +512,10 @@ async fn run_inner(
     }
     result
 }
+
+#[cfg(test)]
+#[path = "turn_quota_tests.rs"]
+mod quota_tests;
 
 #[cfg(test)]
 #[path = "turn_cache_tests.rs"]

@@ -34,12 +34,13 @@ files.
    it is not, stop and report the models that are offered.
 3. Send the review with `agy_send_review`, passing `model` and
    `timeout_secs: 1800`. For `effort`: if the brief names an effort, pass
-   exactly that level (the bridge checks it after the model and fails before the
-   prompt with `effort not offered`; report that failure and never substitute
-   another level). If the brief names no effort, pass `effort: high` only when
-   the session's `effort_options` include `high` and the turn keeps the
-   session's current `model`; otherwise omit `effort`. Write the prompt from the
-   brief:
+   exactly that request. The bridge uses the requested level if offered, or
+   lowers it within `low < medium < high < xhigh < max`; it never upgrades.
+   Report actual `effort` and any `requested_effort` from status. An unknown
+   unoffered level or no lower option still fails as `effort not offered`. If
+   the brief names no effort, pass `effort: high` only when the session's
+   `effort_options` include `high` and the turn keeps the session's current
+   `model`; otherwise omit `effort`. Write the prompt from the brief:
    - "You are an independent reviewer. Do not create, edit, move, or delete any
      file and run no commands other than reading and searching. Never open
      credentials (~/.codex, ~/.claude, .env files, keychains)."
@@ -53,8 +54,10 @@ files.
    `next_cursor` as `cursor`, until the status is no longer `running`.
 5. The review is complete only when the status is `completed`, `stop_reason` is
    `end_turn`, `result` is not empty, and `result_truncated` is false. Otherwise
-   say that the review is incomplete and why. Call `agy_cancel` only if the
-   brief asks you to stop early.
+   say that the review is incomplete and why. A quota notice is not a review,
+   even if an older bridge reports `completed`; report the quota limitation
+   without automatically retrying or selecting another model. Call `agy_cancel`
+   only if the brief asks you to stop early.
 
 ## Report
 

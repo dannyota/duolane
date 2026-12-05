@@ -36,16 +36,20 @@ message; each uses its own Antigravity session.
 The models a session offers are its `model_options`; the subagent uses only
 those. Antigravity's [models](https://antigravity.google/docs/models) page lists
 which plan offers which model. When the brief names an effort, the subagent
-passes that exact level and reports `effort not offered` without substituting if
-the chosen model does not offer it. When the brief names no effort, it passes
-`effort: high` only if the session's `effort_options` include `high` and the
-turn keeps the session's current model; otherwise it omits `effort`.
+passes that request. The bridge uses it if offered, otherwise lowers it within
+`low < medium < high < xhigh < max`, never raising it. Report actual `effort`
+and any `requested_effort` from status. Unknown unoffered levels or no eligible
+lower level still fail as `effort not offered`. When the brief names no effort,
+it passes `effort: high` only if the session's `effort_options` include `high`
+and the turn keeps the session's current model; otherwise it omits `effort`.
 
 ## Before acting on a review
 
 Check every finding against the code or the live system before changing
-anything. Reviewers can be wrong about behaviour they did not observe. Report
-which findings you confirmed and which you could not.
+anything. A quota notice is not a review, including when an older bridge calls
+it `completed`; report it without automatically retrying or switching models.
+Reviewers can be wrong about behaviour they did not observe. Report which
+findings you confirmed and which you could not.
 
 ## Limits
 

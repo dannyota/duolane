@@ -54,6 +54,7 @@ pub(super) struct TaskState {
     pub(super) stop_reason: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
+    pub(super) requested_effort: Option<String>,
     pub(super) error: Option<String>,
     pub(super) started: std::time::Instant,
     pub(super) ended: Option<std::time::Instant>,
@@ -118,6 +119,7 @@ impl Task {
                 stop_reason: None,
                 model: None,
                 effort: None,
+                requested_effort: None,
                 error: None,
                 started: std::time::Instant::now(),
                 ended: None,
@@ -127,10 +129,15 @@ impl Task {
             }),
         }
     }
-    pub(super) fn sync_session(&self, session: &super::session::Session) {
+    pub(super) fn sync_session(
+        &self,
+        session: &super::session::Session,
+        requested_effort: Option<&str>,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.model = session.model.clone();
         state.effort = session.effort.clone();
+        state.requested_effort = requested_effort.map(str::to_owned);
     }
     pub(super) fn safe_error(error: &anyhow::Error) -> String {
         let detail = error.to_string();
@@ -376,6 +383,13 @@ impl Task {
         {
             value["effort"] = json!(effort);
         }
+        if let Some(requested) = state
+            .requested_effort
+            .as_deref()
+            .filter(|value| valid_reported(value))
+        {
+            value["requested_effort"] = json!(requested);
+        }
         if let Some(reason) = &state.stop_reason {
             value["stop_reason"] = json!(reason);
         }
@@ -460,11 +474,13 @@ mod tests {
             {
                 let mut state = task.state.lock().unwrap();
                 state.model = Some(bad.clone());
-                state.effort = Some(bad);
+                state.effort = Some(bad.clone());
+                state.requested_effort = Some(bad);
             }
             let status = task.status("task", None).unwrap();
             assert!(status.get("model").is_none());
             assert!(status.get("effort").is_none());
+            assert!(status.get("requested_effort").is_none());
         }
 
         {
