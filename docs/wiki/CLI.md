@@ -82,7 +82,9 @@ On macOS and Linux, Claude usage normally comes from a direct HTTP request,
 limited to 10 seconds. Claude Code still verifies the profile identity. When the
 saved login needs renewal or its storage is unsupported, one Claude Code
 `/usage` command may run instead, with a 60-second child limit. These limits
-exclude the account checks. duolane never refreshes or writes Claude tokens.
+exclude the account checks. An exhausted Claude usage window shows 100% used (0%
+left). If the usage service throttles the check without identifying an exhausted
+window, Usage shows `Unknown`. duolane never refreshes or writes Claude tokens.
 
 Select a Claude profile with the arrow keys or a click, then press Enter to
 review and confirm the next-launch choice. Press `r` to reload the profile list,
@@ -153,6 +155,9 @@ own plugins, so install the plugin once per profile. Without the plugin,
 register the server by hand with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
+In the `duolane agy serve` terminal, press `u` to see Antigravity plan usage by
+model group. Press `r` to refresh or `Esc` to return to tasks.
+
 Each Claude Code session works with the Antigravity sessions of the directory it
 was launched in, and the server tells its agents which project that is. Sessions
 and tasks of other projects stay out of reach. Every `duolane agy` command works
@@ -181,18 +186,21 @@ task ends, it prints the final reply once as JSON without `events`,
 `next_cursor`, and `truncated`, keeping `status`, `stop_reason`, `result`, and
 `result_truncated`; run `duolane agy status TASK_ID` without `--cursor` to read
 the events. `--timeout-secs` accepts 1 to 86400; without it, `wait` runs until
-the task finishes. An interrupt exits without cancelling the task.
-`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
-to select a model that `create` or `resume` shows in `model_options`. Pass the
-option on each turn where you want that model. Without it, Antigravity chooses
-which model to use when it opens the session. Use `send --effort LEVEL` with a
-requested reasoning level. `effort_options` describes the session's current
-model. After selecting the turn's model, the bridge uses the exact level if
-available or the highest available level no greater than it in
-`low < medium < high < xhigh < max`. For example, `xhigh` becomes `high` on
-Carbon. Unknown unoffered levels and requests below every available level fail.
-Status reports actual `effort` and adds `requested_effort` when lowered. Without
-`--effort`, the session keeps its current level.
+the task finishes. An interrupt exits without cancelling the task. Turns also
+run without a deadline by default. Use `duolane agy serve --turn-timeout-secs N`
+for a default, `--max-turn-timeout-secs N` for a ceiling, or
+`duolane agy send --timeout N` for one turn. A ceiling alone also sets the
+default timeout. `duolane agy cancel TASK_ID` requests cancellation. Use
+`send --model MODEL_ID` to select a model that `create` or `resume` shows in
+`model_options`. Pass the option on each turn where you want that model. Without
+it, Antigravity chooses which model to use when it opens the session. Use
+`send --effort LEVEL` with a requested reasoning level. `effort_options`
+describes the session's current model. After selecting the turn's model, the
+bridge uses the exact level if available or the highest available level no
+greater than it in `low < medium < high < xhigh < max`. For example, `xhigh`
+becomes `high` on Carbon. Unknown unoffered levels and requests below every
+available level fail. Status reports actual `effort` and adds `requested_effort`
+when lowered. Without `--effort`, the session keeps its current level.
 
 A recognized standalone Antigravity quota notice ends as `failed` with
 `stop_reason: quota_exhausted`; `wait` exits 1. The result retains the notice.

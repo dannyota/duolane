@@ -508,7 +508,15 @@ async fn socket_reports_configured_timeout_ceiling() {
     let workspace = Workspace::resolve(dir.path()).unwrap();
     let socket = dir.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    let bridge = Bridge::new("/unused".into(), false, false);
+    let bridge = Bridge::with_limits(
+        "/unused".into(),
+        false,
+        false,
+        super::super::limits::Limits {
+            default: 600,
+            max: 1800,
+        },
+    );
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         handle(stream, bridge, false).await;

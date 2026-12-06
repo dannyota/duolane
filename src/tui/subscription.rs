@@ -3,7 +3,6 @@ pub(super) fn needed_height(
     local: bool,
     count: usize,
     chatgpt: u16,
-    agy_height: u16,
 ) -> u16 {
     let claude = if local {
         u16::try_from(count.saturating_add(5)).unwrap_or(u16::MAX)
@@ -11,7 +10,7 @@ pub(super) fn needed_height(
         4
     };
     let horizontal = area.width >= if local { 180 } else { 90 };
-    let right = chatgpt.saturating_add(agy_height);
+    let right = chatgpt;
     if horizontal {
         claude.max(right)
     } else {
@@ -56,17 +55,6 @@ pub(super) fn chatgpt_height(
         super::usage_limits::wrapped_height(&lines, inner_width).max(1)
     };
     body.saturating_add(note_lines).saturating_add(2)
-}
-
-pub(super) fn share_height(available: u16, first: u16, second: u16) -> (u16, u16) {
-    let total = usize::from(first).saturating_add(usize::from(second));
-    let mut top = (usize::from(available) * usize::from(first))
-        .checked_div(total)
-        .map_or(available / 2, |height| height as u16);
-    if available >= 6 {
-        top = top.clamp(3, available - 3);
-    }
-    (top, available.saturating_sub(top))
 }
 
 pub(super) fn quota_summary(

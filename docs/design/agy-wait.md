@@ -49,7 +49,7 @@ Output and exit:
   To read the events, run `status` without `--cursor`. Text passes the same
   terminal filter as `status`.
 - `--timeout-secs` takes 1 to 86400; without it the command waits as long as the
-  task runs, and the task's own deadline still ends it.
+  task runs. A configured turn timeout can still end the task.
 - An interrupt keeps the default signal action: the process ends, its connection
   closes, and no cancel is sent. Only `duolane agy cancel` cancels a task.
 - `--workspace` names the project as for every `duolane agy` command. A caller

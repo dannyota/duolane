@@ -20,14 +20,14 @@ revalidates their profile identity on release.
 - `%` switches every plan usage number in the monitor between percent used and
   percent left: the profile table, whose window headers then read `5H LEFT` and
   `WEEK LEFT`, the total on the pane's bottom border, the profile confirmation,
-  the header chip, the switcher, the ChatGPT and Antigravity panes, and the
-  Overview lane cells. The total and the confirmation name the word `used` or
-  `left`. A bar outside a labeled column keeps its bare percent for percent used
-  and adds `left` for percent left. Bars fill with the shown value, and their
-  colour still follows the percent used. With percent used the table headers
-  stay `5H` and `WEEK` and an Overview cell keeps its `reset` label. With
-  percent left, an Overview cell too narrow for the longer text shows the reset
-  time without its `reset` label, and nothing else in the cell changes.
+  the header chip, the switcher, the ChatGPT pane, and the Overview lane cells.
+  The total and the confirmation name the word `used` or `left`. A bar outside a
+  labeled column keeps its bare percent for percent used and adds `left` for
+  percent left. Bars fill with the shown value, and their colour still follows
+  the percent used. With percent used the table headers stay `5H` and `WEEK` and
+  an Overview cell keeps its `reset` label. With percent left, an Overview cell
+  too narrow for the longer text shows the reset time without its `reset` label,
+  and nothing else in the cell changes.
 - The choice is saved as `used` or `left` in the owner-only file
   `monitor-usage-display` in the state directory. Each monitor run reads it when
   it starts and holds its own choice until it stops. When the choice cannot be
@@ -180,8 +180,8 @@ The table shows the state of each Claude profile from its
 
 - The status follows the `STATUS` rules of
   [plan usage](claude-accounts.md#plan-usage) applied to the fresh live values:
-  `available` in green, `limited` in red with the time until the reset, and
-  `unknown` in dim text.
+  `available` in green, `limited` in red with the time until the reset when
+  known, and `unknown` in dim text.
 - An available profile whose fuller fresh window is at 80% or more reads
   `near limit` in yellow instead, so the user can switch before the limit. It
   stays available for the `★` suggestion, which still prefers the emptiest

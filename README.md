@@ -62,10 +62,12 @@ with `/plugin marketplace add dannyota/duolane` and
 and an Antigravity review skill, and needs duolane 0.15.0 or later for the
 bridge too. Each Claude Code session then works with the Antigravity sessions of
 its own project directory, and either Claude Code model can delegate to the same
-session. By default Antigravity acts without asking for permission. See the [CLI
-guide][agy-cli] for session selection, permissions, and live output. Requested
-effort automatically lowers to a supported level when needed; status reports the
-applied level. Recognized quota notices fail the task.
+session. Turns run without a deadline by default. Press `u` in the bridge TUI to
+see Antigravity plan usage. By default Antigravity acts without asking for
+permission. See the [CLI guide][agy-cli] for session selection, permissions, and
+live output. Requested effort automatically lowers to a supported level when
+needed; status reports the applied level. Recognized quota notices fail the
+task.
 
 ## Everyday commands
 

@@ -1,8 +1,6 @@
 use super::*;
-use crate::agy::live_usage::{LiveAgyGroup, LiveAgyUsage, LiveAgyWindow};
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure, LiveWindow};
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -35,20 +33,6 @@ fn chat_usage(now: SystemTime) -> LiveChatGptUsage {
         secondary: None,
         observed_at: now,
         account_tag: "acct".into(),
-    }
-}
-
-fn agy_usage(now: SystemTime) -> LiveAgyUsage {
-    LiveAgyUsage {
-        observed_at: now,
-        groups: vec![LiveAgyGroup {
-            name: "Gemini Models".into(),
-            five_hour: Some(LiveAgyWindow {
-                used_percent: 20.0,
-                reset_at: Some(now + Duration::from_secs(3600)),
-            }),
-            weekly: None,
-        }],
     }
 }
 
@@ -346,11 +330,10 @@ fn r_key_within_cooldown_after_open_does_not_start_claude_check() {
 }
 
 #[test]
-fn reopen_within_cooldown_does_not_refresh_chatgpt_or_antigravity() {
+fn reopen_within_cooldown_does_not_refresh_chatgpt() {
     let claude_reads = Arc::new(AtomicUsize::new(0));
     let chat_calls = Arc::new(AtomicUsize::new(0));
-    let agy_calls = Arc::new(AtomicUsize::new(0));
-    let (reads, chats, agys) = (claude_reads.clone(), chat_calls.clone(), agy_calls.clone());
+    let (reads, chats) = (claude_reads.clone(), chat_calls.clone());
     let live = live_usage::LiveUsage::new(
         |_, _| Ok(account("a@example.test")),
         move |_, _, _| {
@@ -361,13 +344,6 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt_or_antigravity() {
             chats.fetch_add(1, Ordering::SeqCst);
             Ok(chat_usage(SystemTime::now()))
         },
-    )
-    .with_agy(
-        || Some(PathBuf::from("/fake/agy")),
-        move |_, _| {
-            agys.fetch_add(1, Ordering::SeqCst);
-            Ok(agy_usage(SystemTime::now()))
-        },
     );
     let mut app = monitor_app(&["one"], live);
 
@@ -377,11 +353,9 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt_or_antigravity() {
         let live = app.accounts.live.as_ref().unwrap();
         matches!(live.fresh("one", now), live_usage::Row::Fresh(..))
             && matches!(live.chatgpt_fresh(None, now), live_usage::Row::Fresh(..))
-            && matches!(live.agy_fresh(now), live_usage::Row::Fresh(..))
     });
     assert_eq!(claude_reads.load(Ordering::SeqCst), 1);
     assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(agy_calls.load(Ordering::SeqCst), 1);
 
     press(&mut app, '1');
     press(&mut app, '2');
@@ -395,7 +369,6 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt_or_antigravity() {
         live.chatgpt_fresh(None, now),
         live_usage::Row::Fresh(..)
     ));
-    assert!(matches!(live.agy_fresh(now), live_usage::Row::Fresh(..)));
 
     wait_until(&mut app, |app| {
         claude_reads.load(Ordering::SeqCst) == 2
@@ -410,7 +383,6 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt_or_antigravity() {
     });
     assert_eq!(claude_reads.load(Ordering::SeqCst), 2);
     assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(agy_calls.load(Ordering::SeqCst), 1);
     app.accounts.shutdown();
 }
 

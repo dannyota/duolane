@@ -1,11 +1,9 @@
 #![cfg(unix)]
 #![allow(dead_code)]
 
-use crate::agy::live_usage::{LiveAgyFailure, LiveAgyUsage};
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptFailure, LiveChatGptUsage};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -26,8 +24,6 @@ type ReadClaude = dyn Fn(
     + Sync;
 type ReadChat =
     dyn Fn(watch::Receiver<bool>) -> Result<LiveChatGptUsage, LiveChatGptError> + Send + Sync;
-type LookupAgy = dyn Fn() -> Option<PathBuf> + Send + Sync;
-type ReadAgy = dyn Fn(&Path, &AtomicBool) -> Result<LiveAgyUsage, LiveAgyFailure> + Send + Sync;
 type Work = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,20 +121,12 @@ enum Event {
         cancelled: bool,
         result: Result<LiveChatGptUsage, LiveChatGptError>,
     },
-    Agy {
-        epoch: u64,
-        started_at: Instant,
-        cancelled: bool,
-        result: Result<LiveAgyUsage, LiveAgyFailure>,
-    },
 }
 
 pub(super) struct LiveUsage {
     check: Arc<Check>,
     read: Arc<ReadClaude>,
     chat: Arc<ReadChat>,
-    agy_lookup: Arc<LookupAgy>,
-    agy_read: Arc<ReadAgy>,
     profiles: HashMap<String, Profile>,
     selected: Vec<String>,
     identities: BTreeMap<String, String>,
@@ -155,23 +143,10 @@ pub(super) struct LiveUsage {
     chat_tag: Option<String>,
     chat_state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
     chat_workers: Vec<std::thread::JoinHandle<()>>,
-    agy_program: Option<PathBuf>,
-    agy_cancel: Option<Arc<AtomicBool>>,
-    agy_running: bool,
-    agy_attempt: Option<Instant>,
-    agy_state: Option<ResultState<LiveAgyUsage, (), LiveAgyFailure>>,
-    agy_work: Option<mpsc::Sender<Work>>,
-    agy_worker: Option<std::thread::JoinHandle<()>>,
     work: Option<mpsc::Sender<Work>>,
     workers: Vec<std::thread::JoinHandle<()>>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
-}
-
-fn default_agy_lookup() -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .as_deref()
-        .and_then(crate::agy::find_program)
 }
 
 impl LiveUsage {
@@ -208,8 +183,6 @@ impl LiveUsage {
                 read(name, account, cancel).map(|usage| (usage, None))
             },
             chat,
-            || None,
-            |_, _| Err(LiveAgyFailure::Failed),
             worker_count,
         )
     }
@@ -230,33 +203,7 @@ impl LiveUsage {
         + Sync
         + 'static,
     ) -> Self {
-        Self::with_sources(
-            check,
-            read,
-            chat,
-            default_agy_lookup,
-            crate::agy::live_usage::run_usage,
-            2,
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_agy(
-        mut self,
-        lookup: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
-        read: impl Fn(&Path, &AtomicBool) -> Result<LiveAgyUsage, LiveAgyFailure>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        self.agy_lookup = Arc::new(lookup);
-        self.agy_read = Arc::new(read);
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn without_agy(self) -> Self {
-        self.with_agy(|| None, |_, _| Err(LiveAgyFailure::Failed))
+        Self::with_sources(check, read, chat, 2)
     }
 
     fn with_sources(
@@ -271,11 +218,6 @@ impl LiveUsage {
         + Sync
         + 'static,
         chat: impl Fn(watch::Receiver<bool>) -> Result<LiveChatGptUsage, LiveChatGptError>
-        + Send
-        + Sync
-        + 'static,
-        agy_lookup: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
-        agy_read: impl Fn(&Path, &AtomicBool) -> Result<LiveAgyUsage, LiveAgyFailure>
         + Send
         + Sync
         + 'static,
@@ -300,18 +242,10 @@ impl LiveUsage {
                 }
             }));
         }
-        let (agy_work, agy_tasks) = mpsc::channel::<Work>();
-        let agy_worker = std::thread::spawn(move || {
-            while let Ok(task) = agy_tasks.recv() {
-                task();
-            }
-        });
         Self {
             check: Arc::new(check),
             read: Arc::new(read),
             chat: Arc::new(chat),
-            agy_lookup: Arc::new(agy_lookup),
-            agy_read: Arc::new(agy_read),
             profiles: HashMap::new(),
             selected: Vec::new(),
             identities: BTreeMap::new(),
@@ -328,13 +262,6 @@ impl LiveUsage {
             chat_tag: None,
             chat_state: None,
             chat_workers: Vec::new(),
-            agy_program: None,
-            agy_cancel: None,
-            agy_running: false,
-            agy_attempt: None,
-            agy_state: None,
-            agy_work: Some(agy_work),
-            agy_worker: Some(agy_worker),
             work: Some(work),
             workers,
             tx,
@@ -354,13 +281,8 @@ impl LiveUsage {
         self.epoch = self.epoch.wrapping_add(1);
         self.open = true;
         self.cancel = Arc::new(AtomicBool::new(false));
-        self.agy_program = (self.agy_lookup)();
-        if self.agy_program.is_none() {
-            self.agy_state = None;
-        }
         self.refresh_claude(profiles, identities, now, true);
         self.start_chat();
-        self.start_agy();
     }
 
     pub(super) fn refresh(
@@ -371,7 +293,6 @@ impl LiveUsage {
     ) {
         self.refresh_claude(profiles, identities, now, false);
         self.start_chat();
-        self.start_agy();
     }
 
     fn refresh_claude(
@@ -463,10 +384,6 @@ impl LiveUsage {
         self.cancel.store(true, Ordering::Relaxed);
         self.chat_cancel.take();
         self.chat_running = false;
-        if let Some(cancel) = self.agy_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        self.agy_running = false;
         self.groups.retain(|group| group.running);
         for profile in self.profiles.values_mut() {
             if matches!(profile.state, Some(ResultState::Refreshing)) {
@@ -475,9 +392,6 @@ impl LiveUsage {
         }
         if matches!(self.chat_state, Some(ResultState::Refreshing)) {
             self.chat_state = None;
-        }
-        if matches!(self.agy_state, Some(ResultState::Refreshing)) {
-            self.agy_state = None;
         }
     }
 }
@@ -493,7 +407,3 @@ mod tests;
 #[cfg(test)]
 #[path = "live_usage/incomplete_tests.rs"]
 mod incomplete_tests;
-
-#[cfg(test)]
-#[path = "live_usage/agy_tests.rs"]
-mod agy_tests;

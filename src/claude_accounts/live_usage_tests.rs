@@ -59,6 +59,20 @@ fn claude_accounts_live_usage_parses_session_without_reset() {
 }
 
 #[test]
+fn claude_accounts_live_usage_parses_exhausted_week_without_reset() {
+    let observed = "2026-12-01T12:00:00Z".parse().unwrap();
+    let usage = parse_usage(&report("Current week (all models): 100% used"), observed).unwrap();
+    assert_eq!(
+        usage.seven_day.unwrap(),
+        LiveWindow {
+            used_percent: 100,
+            resets_at: None
+        }
+    );
+    assert!(parse_usage(&report("Current week (all models): 99% used"), observed).is_err());
+}
+
+#[test]
 fn claude_accounts_live_usage_parses_observed_idle_session_and_week() {
     let observed = "2026-12-01T12:00:00Z".parse().unwrap();
     let usage = parse_usage(&report("Current session: 0% used\nCurrent week (all models): 94% used · resets Dec 1 at 1:59pm (UTC)"), observed).unwrap();

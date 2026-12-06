@@ -1,4 +1,6 @@
 pub(super) use super::task::Task;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 #[path = "hub_fs.rs"]
 mod fs;
 #[path = "hub_screen.rs"]
@@ -13,10 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, Weak, atomic::AtomicUsize},
     time::Duration,
 };
 use tokio::sync::{Notify, watch};
@@ -244,12 +243,9 @@ impl Hub {
         {
             bail!("session busy");
         }
-        self.inner
-            .processes
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < 50).then_some(n + 1)
-            })
-            .map_err(|_| anyhow!("process limit reached"))?;
+        if !super::children::try_acquire(&self.inner.processes) {
+            bail!("process limit reached");
+        }
         if let Some(id) = session {
             state.sessions.insert(id.into(), ());
         }

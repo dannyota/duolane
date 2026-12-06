@@ -60,7 +60,6 @@ pub(super) struct Accounts {
     test_roster: quick::TestRoster,
     rows: ratatui::layout::Rect,
     subscription: ratatui::layout::Rect,
-    agy_pane: ratatui::layout::Rect,
     first: usize,
     row_height: usize,
     selection_claude: ratatui::layout::Rect,
@@ -114,7 +113,6 @@ impl Accounts {
             test_roster: quick::TestRoster::Disk,
             rows: ratatui::layout::Rect::default(),
             subscription: ratatui::layout::Rect::default(),
-            agy_pane: ratatui::layout::Rect::default(),
             first: 0,
             row_height: 3,
             selection_claude: Default::default(),
@@ -128,8 +126,6 @@ impl Accounts {
         if let Some(chat) = chat {
             let monitor = chat.monitor.clone();
             self.chat_monitor = Some(monitor.clone());
-            #[cfg(test)]
-            let has_endpoint = chat.endpoint.is_some();
             let live = live_usage::LiveUsage::new_with_start(
                 crate::claude_accounts::live_usage::check_profile,
                 crate::claude_accounts::live_usage::refresh_profile_for_with_start,
@@ -146,12 +142,6 @@ impl Accounts {
                         .block_on(chat.provider.read_live_usage(&chat.sources, cancel))
                 },
             );
-            #[cfg(test)]
-            let live = if has_endpoint {
-                live.without_agy()
-            } else {
-                live
-            };
             self.live = Some(live);
         }
         #[cfg(not(unix))]
@@ -159,11 +149,7 @@ impl Accounts {
     }
 
     fn max_focus(&self) -> usize {
-        if self.agy_visible() {
-            self.names.len() + 1
-        } else {
-            self.names.len()
-        }
+        self.names.len()
     }
 
     pub(super) fn count(&self) -> usize {
@@ -497,15 +483,12 @@ impl Accounts {
             widgets::{Block, Borders, Paragraph},
         };
         let horizontal = area.width >= if self.local { 180 } else { 90 };
-        let agy_shown = self.agy_visible();
         let claude_height = if self.local {
             let wanted = u16::try_from(self.names.len().saturating_add(5)).unwrap_or(u16::MAX);
-            let reserved = if agy_shown { 6 } else { 5 };
+            let reserved = 5;
             wanted.min(area.height.saturating_sub(
                 if area.height >= wanted.saturating_add(reserved) {
                     reserved
-                } else if agy_shown {
-                    6
                 } else {
                     3
                 },
@@ -672,4 +655,4 @@ mod live_view_tests;
 mod chatgpt_view_tests;
 
 #[cfg(all(test, unix))]
-mod agy_view_tests;
+mod provider_view_tests;

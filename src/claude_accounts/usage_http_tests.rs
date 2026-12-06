@@ -34,6 +34,26 @@ fn rejects_hostile_windows_and_duplicate_keys() {
     assert!(usage.seven_day.is_some());
 }
 
+#[test]
+fn accepts_exhausted_windows_without_reset() {
+    let now: Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
+    let usage = parse_usage(br#"{"five_hour":{"utilization":100,"resets_at":null},"seven_day":{"utilization":100,"resets_at":null}}"#, now).unwrap();
+    assert_eq!(
+        usage.five_hour.unwrap(),
+        LiveWindow {
+            used_percent: 100,
+            resets_at: None
+        }
+    );
+    assert_eq!(
+        usage.seven_day.unwrap(),
+        LiveWindow {
+            used_percent: 100,
+            resets_at: None
+        }
+    );
+}
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -106,6 +126,107 @@ fn sends_required_headers_and_does_not_follow_errors() {
         no_more_requests(&server.join().unwrap());
     }
     assert_eq!(URL, "https://api.anthropic.com/api/oauth/usage");
+}
+
+#[test]
+fn preserves_confirmed_rejection_reset() {
+    let now: Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
+    let reset: Timestamp = "2026-12-05T01:00:00Z".parse().unwrap();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "anthropic-ratelimit-unified-status",
+        "rejected".parse().unwrap(),
+    );
+    headers.insert(
+        "anthropic-ratelimit-unified-representative-claim",
+        "five_hour".parse().unwrap(),
+    );
+    headers.insert(
+        "anthropic-ratelimit-unified-reset",
+        reset.as_second().to_string().parse().unwrap(),
+    );
+    let result = rejected_usage(&headers, now).unwrap();
+    assert_eq!(result.five_hour.unwrap().resets_at, Some(reset));
+    assert!(result.seven_day.is_none());
+}
+
+#[test]
+fn rejects_invalid_subscription_reset_headers() {
+    let listener = listener();
+    let url = endpoint(&listener);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&listener);
+        write!(stream, "HTTP/1.1 429 Too Many Requests\r\nanthropic-ratelimit-unified-5h-status: rejected\r\nanthropic-ratelimit-unified-5h-reset: invalid\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        listener
+    });
+    assert!(matches!(
+        fetch_at(
+            "toy-token",
+            &AtomicBool::new(false),
+            &url,
+            Duration::from_secs(5)
+        ),
+        Err(LiveFailure::NotAvailable)
+    ));
+    no_more_requests(&server.join().unwrap());
+}
+
+#[test]
+fn recognizes_only_window_specific_subscription_rejections() {
+    for (headers, expected) in [
+        (
+            "anthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-representative-claim: five_hour\r\n",
+            Some(true),
+        ),
+        (
+            "anthropic-ratelimit-unified-7d-status: rejected\r\n",
+            Some(false),
+        ),
+        ("anthropic-ratelimit-unified-status: rejected\r\n", None),
+        (
+            "anthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-representative-claim: overage\r\n",
+            None,
+        ),
+    ] {
+        let listener = listener();
+        let url = endpoint(&listener);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = request(&listener);
+            write!(stream, "HTTP/1.1 429 Too Many Requests\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            listener
+        });
+        let result = fetch_at(
+            "toy-token",
+            &AtomicBool::new(false),
+            &url,
+            Duration::from_secs(5),
+        );
+        match expected {
+            Some(five) => {
+                let Ok(HttpUsage::Usage(usage)) = result else {
+                    panic!("expected quota reading")
+                };
+                let window = if five {
+                    usage.five_hour
+                } else {
+                    usage.seven_day
+                }
+                .unwrap();
+                assert_eq!(window.used_percent, 100);
+                assert_eq!(window.resets_at, None);
+                assert!(
+                    if five {
+                        usage.seven_day
+                    } else {
+                        usage.five_hour
+                    }
+                    .is_none()
+                );
+            }
+            None => assert!(matches!(result, Err(LiveFailure::NotAvailable))),
+        }
+        no_more_requests(&server.join().unwrap());
+    }
 }
 
 #[test]

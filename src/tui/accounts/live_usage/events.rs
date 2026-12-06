@@ -194,30 +194,6 @@ impl LiveUsage {
                         }
                     }
                 }
-                Event::Agy {
-                    epoch,
-                    started_at,
-                    cancelled,
-                    result,
-                } => {
-                    if !cancelled {
-                        self.agy_attempt = Some(
-                            self.agy_attempt
-                                .map_or(started_at, |prev| prev.max(started_at)),
-                        );
-                    }
-                    if self.open && epoch == self.epoch {
-                        self.agy_running = false;
-                        self.agy_cancel.take();
-                        self.agy_state = Some(match result {
-                            Ok(usage) => {
-                                let observed = usage.observed_at;
-                                ResultState::Value(usage, (), observed)
-                            }
-                            Err(error) => ResultState::Failed(error),
-                        });
-                    }
-                }
             }
         }
         self.start_queued();

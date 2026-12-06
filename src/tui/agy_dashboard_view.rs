@@ -71,12 +71,15 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
     if compact {
         state.focus = Focus::Tasks;
     }
-    let layer = mouse::active_layer(
-        (area.width, area.height),
-        false,
-        state.prompt.is_some(),
-        state.help,
-        state.details_id(),
+    let layer = mouse::usage_layer(
+        mouse::active_layer(
+            (area.width, area.height),
+            false,
+            state.prompt.is_some(),
+            state.help,
+            state.details_id(),
+        ),
+        state.usage_open,
     );
     let mut targets = mouse::MouseTargets::for_frame(layer, (area.width, area.height));
     let dashboard_visible = state.details.is_none();
@@ -524,6 +527,7 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             mouse::FooterHint::label(enter_hint),
             mouse::FooterHint::action("p project", mouse::FooterAction::ProjectFilter),
             mouse::FooterHint::action("l live", mouse::FooterAction::ToggleDrawer),
+            mouse::FooterHint::action("u usage", mouse::FooterAction::Usage),
             mouse::FooterHint::action_dimmed("c cancel", mouse::FooterAction::Cancel, !running),
         ];
         if state.filter.is_some() {
@@ -552,6 +556,50 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             footer_area,
         );
     }
+    if state.usage_open {
+        let pane = Rect::new(
+            area.x,
+            area.y + 1,
+            area.width,
+            area.height.saturating_sub(2),
+        );
+        frame.render_widget(ratatui::widgets::Clear, pane);
+        state.usage.tick();
+        crate::tui::agy_usage::render(
+            frame,
+            pane,
+            &state.usage.view(std::time::SystemTime::now()),
+            std::time::SystemTime::now(),
+            state.usage.zone.clone(),
+            state.usage.display,
+            false,
+        );
+        targets = mouse::MouseTargets::for_frame(layer, (area.width, area.height));
+        selection::register(
+            &mut targets.selection,
+            selection::RegionId::Usage,
+            Rect::new(
+                pane.x + 1,
+                pane.y + 1,
+                pane.width.saturating_sub(2),
+                pane.height.saturating_sub(2),
+            ),
+            pane,
+        );
+        if state.prompt.is_none() {
+            mouse::render_footer_hints(
+                frame,
+                footer_area,
+                &[
+                    mouse::FooterHint::action("r refresh", mouse::FooterAction::Refresh),
+                    mouse::FooterHint::action("Esc back", mouse::FooterAction::Escape),
+                    mouse::FooterHint::action("? help", mouse::FooterAction::Help),
+                    mouse::FooterHint::action("q quit", mouse::FooterAction::Quit),
+                ],
+                &mut targets.footer,
+            );
+        }
+    }
     if state.help {
         let h = Rect::new(
             area.x + area.width / 4,
@@ -560,11 +608,13 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             9.min(area.height / 2),
         );
         frame.render_widget(ratatui::widgets::Clear, h);
-        let help = if state.details.is_some() {
+        let help = if state.usage_open {
+            "r refresh    click pane refresh\nDrag to copy    Esc back\nq / Ctrl+C quit\n? or Esc close help".to_owned()
+        } else if state.details.is_some() {
             "↑↓ scroll    f follow    w wrap\nc cancel task    Esc back\nq / Ctrl+C quit\n? or Esc close help".to_owned()
         } else {
             format!(
-                "↑↓ move    Tab focus\nEnter {enter_action}    p toggle project\nl live drawer    c cancel task\nEsc clear filter    q / Ctrl+C quit\n? or Esc close help"
+                "↑↓ move    Tab focus\nEnter {enter_action}    p toggle project\nl live drawer    u usage    c cancel task\nEsc clear filter    q / Ctrl+C quit\n? or Esc close help"
             )
         };
         frame.render_widget(

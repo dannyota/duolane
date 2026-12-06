@@ -201,11 +201,11 @@ fn find_program_uses_only_absolute_path_entries() {
     let script = fake_agy(&abs, "#!/bin/sh\nexit 0\n");
     let joined = std::env::join_paths([Path::new("relative-dir"), abs.as_path()]).unwrap();
     assert_eq!(
-        crate::agy::find_program(&joined),
+        crate::agy::local::find_program(&joined),
         Some(std::fs::canonicalize(&script).unwrap())
     );
     assert_eq!(
-        crate::agy::find_program(std::ffi::OsStr::new("relative-only")),
+        crate::agy::local::find_program(std::ffi::OsStr::new("relative-only")),
         None
     );
 }

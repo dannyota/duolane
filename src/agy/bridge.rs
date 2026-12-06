@@ -84,7 +84,7 @@ impl Bridge {
         self.inner.interactive.store(value, Ordering::Release);
     }
     #[cfg(test)]
-    pub(super) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
+    pub(crate) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
         Self::with_limits(
             program,
             review,
@@ -314,7 +314,7 @@ impl Bridge {
             started: self.inner.started,
             started_wall: self.inner.started_wall,
             processes_in_use: self.inner.processes.load(Ordering::Acquire),
-            process_limit: 50,
+            process_limit: super::children::PROCESS_LIMIT,
             projects,
             tasks,
             selected_events,
@@ -336,6 +336,22 @@ impl Bridge {
             }
         }
         CancelOutcome::NotFound
+    }
+    pub(crate) fn program(&self) -> &Path {
+        &self.inner.program
+    }
+    pub(crate) fn usage_permit(&self) -> Option<super::ProcessPermit> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopping || self.inner.shutdown_begun.load(Ordering::Acquire) {
+            return None;
+        }
+        if !super::children::try_acquire(&self.inner.processes) {
+            return None;
+        }
+        Some(super::ProcessPermit {
+            processes: self.inner.processes.clone(),
+            lease: Box::new(()),
+        })
     }
     pub fn review(&self) -> bool {
         self.inner.review

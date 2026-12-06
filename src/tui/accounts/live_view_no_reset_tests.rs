@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn full_window_without_reset_remains_available_for_suggestion() {
+fn full_window_without_reset_is_limited_until_stale() {
     let now = SystemTime::now();
     let (mut accounts, gate) = fixture(now, 100, false);
     let text = render(&mut accounts, now);
@@ -9,10 +9,20 @@ fn full_window_without_reset_remains_available_for_suggestion() {
         .lines()
         .find(|line| line.contains("fresh") && line.contains("100%"))
         .unwrap();
-    assert!(line.contains("near limit"));
-    assert!(!line.contains("limited"));
-    accounts.open_picker();
-    assert_eq!(accounts.picker_focus_name(), Some("fresh"));
+    assert!(line.contains("limited"));
+    assert!(!line.contains('★'));
+    assert!(matches!(
+        accounts
+            .live
+            .as_ref()
+            .unwrap()
+            .fresh("fresh", now + Duration::from_secs(901)),
+        live_usage::Row::Stale { .. }
+    ));
+    let stale = render(&mut accounts, now + Duration::from_secs(901));
+    let stale_line = stale.lines().find(|line| line.contains("fresh")).unwrap();
+    assert!(stale_line.contains("stale"));
+    assert!(!stale_line.contains("100%"));
     accounts.close();
     gate.store(true, Ordering::SeqCst);
 }

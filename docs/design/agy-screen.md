@@ -85,6 +85,13 @@ on its own. `↑` `↓` scroll; the title shows `FOLLOWING` while the view stays
 the newest event and `PAUSED · a–b/n` otherwise, and `f` follows again. `Esc`
 goes back.
 
+## Plan usage
+
+Press `u` on the dashboard to open
+[Antigravity plan usage](live-usage.md#antigravity-plan). Press `r` or click the
+pane to refresh. Drag to copy visible quota text. `Esc` clears the selection or
+returns to the dashboard. Incoming permission requests take priority.
+
 ## Keys
 
 | Key      | Dashboard                                      | Task details          |
@@ -244,8 +251,8 @@ model when known, status, and outcome; and for each event the time it was
 received. It keeps the last verified title of each session in memory, bounded
 per project like its tasks. The screen reads the retained events only of the
 task it shows in details or the drawer. The permission queue entry carries the
-request's session ID and its expiry deadline. Nothing here starts an `agy`
-process or reads a credential.
+request's session ID and expiry deadline. Opening or refreshing Usage runs
+`agy usage --json` in a bridge process slot. The screen never reads credentials.
 
 All text from Antigravity and from clients, including titles, tool titles, agent
 text, paths, IDs, and model names, is untrusted. Outside the permission dialog,

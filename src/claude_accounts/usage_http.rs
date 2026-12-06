@@ -74,7 +74,7 @@ fn window(
         return Ok(None);
     };
     let resets_at = if reset.get() == "null" {
-        if used != 0.0 {
+        if used != 0.0 && used != 100.0 {
             return Ok(None);
         }
         None
@@ -110,6 +110,90 @@ fn parse_usage(bytes: &[u8], observed: Timestamp) -> Result<LiveClaudeUsage, Liv
         serde_json::from_slice(bytes).map_err(|_| LiveFailure::NotAvailable)?;
     let five_hour = window(response.five_hour, observed, 5 * 3600)?;
     let seven_day = window(response.seven_day, observed, 7 * 24 * 3600)?;
+    if five_hour.is_none() && seven_day.is_none() {
+        return Err(LiveFailure::NotAvailable);
+    }
+    Ok(LiveClaudeUsage {
+        observed,
+        five_hour,
+        seven_day,
+    })
+}
+
+fn rejected_usage(
+    headers: &reqwest::header::HeaderMap,
+    observed: Timestamp,
+) -> Result<LiveClaudeUsage, LiveFailure> {
+    fn header<'a>(
+        headers: &'a reqwest::header::HeaderMap,
+        name: &str,
+    ) -> Result<Option<&'a str>, LiveFailure> {
+        let mut values = headers.get_all(name).iter();
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() {
+            return Err(LiveFailure::NotAvailable);
+        }
+        Ok(Some(value.to_str().map_err(|_| LiveFailure::NotAvailable)?))
+    }
+    let status = header(headers, "anthropic-ratelimit-unified-status")?;
+    let claim = header(headers, "anthropic-ratelimit-unified-representative-claim")?;
+    let window = |period: &str,
+                  kind: &str,
+                  seconds: i64|
+     -> Result<Option<LiveWindow>, LiveFailure> {
+        let specific = header(
+            headers,
+            &format!("anthropic-ratelimit-unified-{period}-status"),
+        )?;
+        if specific.is_some_and(|value| value != "rejected")
+            && status == Some("rejected")
+            && claim == Some(kind)
+        {
+            return Err(LiveFailure::NotAvailable);
+        }
+        let rejected =
+            specific == Some("rejected") || status == Some("rejected") && claim == Some(kind);
+        if !rejected {
+            return Ok(None);
+        }
+        let specific_reset = header(
+            headers,
+            &format!("anthropic-ratelimit-unified-{period}-reset"),
+        )?;
+        let general_reset = if status == Some("rejected") && claim == Some(kind) {
+            header(headers, "anthropic-ratelimit-unified-reset")?
+        } else {
+            None
+        };
+        if specific_reset.is_some() && general_reset.is_some() && specific_reset != general_reset {
+            return Err(LiveFailure::NotAvailable);
+        }
+        let reset = specific_reset
+            .or(general_reset)
+            .map(|value| {
+                let seconds_since_epoch = value
+                    .parse::<i64>()
+                    .map_err(|_| LiveFailure::NotAvailable)?;
+                let reset = Timestamp::from_second(seconds_since_epoch)
+                    .map_err(|_| LiveFailure::NotAvailable)?;
+                let end = observed
+                    .checked_add(jiff::SignedDuration::from_secs(seconds))
+                    .map_err(|_| LiveFailure::NotAvailable)?;
+                if reset <= observed || reset > end {
+                    return Err(LiveFailure::NotAvailable);
+                }
+                Ok(reset)
+            })
+            .transpose()?;
+        Ok(Some(LiveWindow {
+            used_percent: 100,
+            resets_at: reset,
+        }))
+    };
+    let five_hour = window("5h", "five_hour", 18_000)?;
+    let seven_day = window("7d", "seven_day", 604_800)?;
     if five_hour.is_none() && seven_day.is_none() {
         return Err(LiveFailure::NotAvailable);
     }
@@ -255,6 +339,12 @@ async fn fetch_async_with_resolver(
             })?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Ok(HttpUsage::Unauthorized);
+        }
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Ok(HttpUsage::Usage(rejected_usage(
+                response.headers(),
+                Timestamp::now(),
+            )?));
         }
         if !response.status().is_success() {
             return Err(LiveFailure::NotAvailable);

@@ -121,28 +121,6 @@ fn full_lines(
     lines
 }
 
-pub(super) fn needed_height(
-    width: u16,
-    view: &AgyPaneView,
-    now: SystemTime,
-    zone: TimeZone,
-    display: usage_limits::display::UsageDisplay,
-) -> u16 {
-    match view {
-        AgyPaneView::Fresh(..) => {
-            let inner_width = width.saturating_sub(2);
-            let lines = full_lines(view, now, zone, display);
-            usage_limits::wrapped_height(&lines, inner_width)
-                .max(1)
-                .saturating_add(2)
-        }
-        AgyPaneView::Refreshing
-        | AgyPaneView::Stale(_)
-        | AgyPaneView::Failed(_)
-        | AgyPaneView::Unknown => 3,
-    }
-}
-
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -251,3 +229,7 @@ pub(super) fn render(
     }
     frame.render_widget(Paragraph::new(compact), inner);
 }
+
+#[cfg(test)]
+#[path = "agy_usage_render_tests.rs"]
+mod render_tests;

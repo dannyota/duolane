@@ -15,9 +15,9 @@ idle account kept showing old numbers.
 - Probe with a minimal message, rejected: always fresh, but every refresh spends
   quota on every account.
 
-In Usage, the Claude profile rows, the ChatGPT pane, and the Antigravity pane
-show only live results. They no longer merge the proxy's record, so a value has
-one source, one observation time, and one account. The proxy keeps recording
+In the proxy Usage view, the Claude profile rows and the ChatGPT pane show only
+live results. They no longer merge the proxy's record, so a value has one
+source, one observation time, and one account. The proxy keeps recording
 `claude-usage.json` and the [reported limits](monitor.md#reported-limits);
 `accounts list`, the `use` menu, the Overview lane cells, and the attached and
 demo monitors keep reading those as before.
@@ -42,10 +42,17 @@ inbound or inherited authentication headers. The access token must have
   must also finish runtime teardown; never detach a blocking lookup.
 - Parse only a successful response ending within 64 KiB. `five_hour` and
   `seven_day` have finite `utilization` from 0 to 100, floored without scaling,
-  and RFC 3339 `resets_at` or null. Allow null only for zero use; other resets
-  must be after observation within five hours or seven days. Invalid or missing
-  fields leave a window unknown. Fail when neither window is valid; ignore
-  unknown fields and reject duplicate recognized keys.
+  and RFC 3339 `resets_at` or null. Allow null for zero use or an exhausted
+  window; other resets must be after observation within five hours or seven
+  days. Invalid or missing fields leave a window unknown. Fail when neither
+  window is valid; ignore unknown fields and reject duplicate recognized keys.
+- On HTTP 429, a rejected `anthropic-ratelimit-unified-5h-status` or
+  `anthropic-ratelimit-unified-7d-status` identifies an exhausted window. The
+  unified status `rejected` with a `five_hour` or `seven_day` representative
+  claim also identifies the window. Show 100% used for each confirmed window. A
+  generic 429 leaves usage unknown. A fresh 100% reading marks the profile
+  `limited` and excludes it from the switch suggestion even if Claude supplies
+  no reset time.
 - An absent, unsupported, inaccessible, expired, or expiry-unknown credential,
   missing scope, or HTTP 401 runs the command below once for the same profile.
   Claude Code may refresh its own login. Never retry HTTP in that attempt.
@@ -85,7 +92,8 @@ the OAuth login.
     window, or `Current session: N% used` when no window is open, which has no
     reset.
   - `Current week (all models): N% used · resets <date> at <time> (UTC)` for the
-    seven day window.
+    seven day window, or `Current week (all models): 100% used` when the
+    exhausted window has no reset time.
 
   `N` is a whole number from 0 to 100. `<time>` is `H` or `H:MM` followed by
   `am` or `pm`; `<date>` is an English month abbreviation and a day. The reset
@@ -175,22 +183,22 @@ CLI: `codex-rs/codex-backend-openapi-models` (`rate_limit_window_snapshot.rs`,
 
 ## Antigravity plan
 
-The in-process monitor on Unix reads the Antigravity plan usage with
-`agy usage --json`, which reports quota without starting a model turn or
-spending tokens. The attached and demo monitors and other platforms have no
-Antigravity pane.
+The interactive `duolane agy serve` dashboard shows Antigravity plan usage.
+Press `u` to open Usage, `r` to refresh, and `Esc` to return to the dashboard.
+The bridge runs `agy usage --json`, which reports quota without starting a model
+turn or spending tokens. Headless bridges and proxy monitors never run this
+check.
 
-- `agy` is looked up only in the absolute entries of `PATH` when Usage opens.
-  When it is not found, the pane is not shown and nothing runs.
 - The child runs from an empty private directory, with standard input and error
   closed, its own process group, and the environment the bridge gives its `agy`
   children ([Antigravity design](antigravity.md)); duolane never reads
-  Antigravity credentials. At most one `agy usage` child runs at a time. It has
-  10 seconds for its whole life. Its standard output must reach end of file
-  within 64 KiB; byte 65,537 fails the refresh and discards everything read. The
-  process group is killed and reaped at the deadline, on that byte, when Usage
-  closes, and when the monitor exits. Its output is never logged and never
-  enters the monitor snapshot.
+  Antigravity credentials. At most one `agy usage` child runs at a time. It
+  holds a bridge process slot until its group is reaped. It has 10 seconds for
+  its whole life. Its standard output must reach end of file within 64 KiB; byte
+  65,537 fails the refresh and discards everything read. The process group is
+  killed and reaped at the deadline, on that byte, when Usage closes, and when
+  the bridge exits. Its output is never logged and never enters the monitor
+  snapshot.
 - The result counts only when the child exits 0 and its JSON has `status`
   `SUCCESS` and `num_turns` 0. `command.data.groups` must be an array; the first
   8 entries are read. A group needs a string `name` that is not empty after the
@@ -203,10 +211,11 @@ Antigravity pane.
   escape, bidirectional, and invisible format characters, and are cut to 32
   cells with an ellipsis.
 - A failed refresh shows one fixed reason: `timed out`, `failed` (the child
-  could not start or exited non-zero), `output too large`, or `invalid output`.
-  Output text is never shown.
+  could not start or exited non-zero), `output too large`, `invalid output`, or
+  `process limit reached` when the bridge has no free slot. Output text is never
+  shown.
 - Antigravity has one login, so the value carries no account binding. It lives
-  in the in-process monitor only.
+  in the bridge TUI only.
 
 The pane, titled `Antigravity plan` (`Stale Antigravity plan` while stale),
 starts with the state line used by the ChatGPT pane, then each group: its name,
@@ -228,13 +237,13 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
 ## When it runs
 
 - Opening Usage, `r`, and every 5 minutes while Usage stays open start a refresh
-  of every Claude profile, the ChatGPT subscription, and the Antigravity plan,
-  on background threads. A refresh already running is not started again.
-- A left click on the ChatGPT pane or the Antigravity pane focuses it and
-  refreshes only that source. Clicks are ignored while a confirmation or other
-  overlay is open. `Up` and `Down` move the focus through the Claude rows, then
-  the ChatGPT pane, then the Antigravity pane. Profile actions (`Enter`, `l`,
-  `d`, `s`) do nothing and their buttons are dim while a pane has the focus.
+  of the sources shown in that TUI on background threads. A refresh already
+  running is not started again.
+- A left click on the proxy monitor's ChatGPT pane focuses it and refreshes only
+  that source. Clicks are ignored while a confirmation or other overlay is open.
+  `Up` and `Down` move the focus through the Claude rows, then the ChatGPT pane.
+  Profile actions (`Enter`, `l`, `d`, `s`) do nothing and their buttons are dim
+  while a pane has the focus.
 - A source (a Claude account, the ChatGPT subscription, or the Antigravity plan)
   is not asked again within 30 seconds of the start of its last attempt,
   measured on the monotonic clock, failed or not; an attempt cancelled when
@@ -267,7 +276,9 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
   SHA-256 `75b51a9f6ec341865954479a8ea2096e4831222816712b51bb32ace1ee45657f`:
   `yt`/`bt` (byte 332695369), `tn` (`chunk-vzc8ps74.js`), and the `/usage`
   renderer (363189887) verify the endpoint, OAuth headers, windows, and reset
-  strings. `n7o` (332691060) renders percent. This API is undocumented.
+  strings. `n7o` (332691060) renders percent. The same binary reads the
+  per-window status and reset headers at byte 332708933, and the unified status
+  and claim at byte 332711612. This API is undocumented.
 - Owner measurements put `/usage` at 20–42 seconds and auth status below one
   second. Direct HTTP latency and live cross-platform lookup remain unmeasured;
   this design promises no subsecond refresh.

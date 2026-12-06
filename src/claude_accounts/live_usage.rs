@@ -59,7 +59,7 @@ fn window(text: &str, observed: Timestamp, weekly: bool) -> Option<LiveWindow> {
         return None;
     }
     let used_percent = percent.parse::<u8>().ok().filter(|n| *n <= 100)?;
-    if suffix.is_empty() && !weekly {
+    if suffix.is_empty() && (!weekly || used_percent == 100) {
         return Some(LiveWindow {
             used_percent,
             resets_at: None,

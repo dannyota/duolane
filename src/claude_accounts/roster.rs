@@ -399,14 +399,6 @@ pub(super) enum Status {
 }
 
 pub(super) fn status(limits: Option<&Limits>, now: u64) -> Status {
-    status_with_reset_policy(limits, now, false)
-}
-
-pub(super) fn live_status(limits: Option<&Limits>, now: u64) -> Status {
-    status_with_reset_policy(limits, now, true)
-}
-
-fn status_with_reset_policy(limits: Option<&Limits>, now: u64, require_reset: bool) -> Status {
     let Some(limits) = limits else {
         return Status::Unknown;
     };
@@ -422,7 +414,6 @@ fn status_with_reset_policy(limits: Option<&Limits>, now: u64, require_reset: bo
         .filter_map(|(window, length)| {
             window.filter(|window| {
                 window.used >= 1.0
-                    && (!require_reset || window.resets_at.is_some())
                     && window
                         .resets_at
                         .unwrap_or_else(|| limits.observed_at.saturating_add(length))
