@@ -34,7 +34,7 @@ other model.
 - `terra`, `sol`, `astra`, and `luna`, and their `claude-` forms such as
   `claude-terra`, select Codex before the `claude-*` rule and before any
   auto-review override. Each of the eight names also takes a
-  [tier suffix](codex.md#service-tiers), as in `sol-fast`. The eight names and
+  [tier suffix](codex-service-tiers.md), as in `sol-fast`. The eight names and
   their `-fast` forms are advertised. The
   [Codex catalog](codex.md#model-catalog) determines their targets, without
   changing how explicit ids resolve.
