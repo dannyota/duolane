@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.21.0
+
+### Changed
+
+- Antigravity turns and plugin reviews run without a deadline by default. An
+  explicit timeout still applies. Setting only a bridge ceiling also sets the
+  default timeout for each turn.
+- Press `u` in `duolane agy serve` to see Antigravity usage. The proxy monitor
+  shows Claude and ChatGPT usage.
+
+### Fixed
+
+- Claude Usage shows 100% used for a confirmed exhausted five-hour or weekly
+  window, including when the reset time is unknown.
+
 ## 0.20.0
 
 ### Added

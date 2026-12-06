@@ -1,7 +1,7 @@
 {
   "name": "duolane",
   "description": "Antigravity tools and independent reviews for Claude Code through the duolane bridge",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "author": {
     "name": "dannyota"
   }
