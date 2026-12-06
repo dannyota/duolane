@@ -1,4 +1,7 @@
-use super::model_allowlist::service_tier_for_model;
+use std::collections::BTreeMap;
+
+use super::model_allowlist::{FAMILY_ALIASES, model_family, service_tier_for_model};
+use super::model_catalog::valid_slug;
 use super::request::*;
 use crate::anthropic::schema::MessagesRequest;
 use crate::config;
@@ -117,13 +120,14 @@ fn compact_effort_cap_from(raw: Option<&str>) -> Option<Effort> {
     }
 }
 
-const VALID_SERVICE_TIERS: &[&str] = &["fast", "priority", "ultrafast", "flex"];
+const VALID_SERVICE_TIERS: &[&str] = &["fast", "priority", "ultrafast", "flex", "default"];
 
-fn normalize_service_tier(tier: &str) -> Result<ServiceTier, anyhow::Error> {
+fn normalize_service_tier(tier: &str) -> Result<Option<ServiceTier>, anyhow::Error> {
     match tier {
-        "fast" | "priority" => Ok(ServiceTier::Priority),
-        "ultrafast" => Ok(ServiceTier::Ultrafast),
-        "flex" => Ok(ServiceTier::Flex),
+        "fast" | "priority" => Ok(Some(ServiceTier::Priority)),
+        "ultrafast" => Ok(Some(ServiceTier::Ultrafast)),
+        "flex" => Ok(Some(ServiceTier::Flex)),
+        "default" => Ok(None),
         _ => anyhow::bail!(
             "Invalid service tier override: \"{tier}\". Must be one of: {}",
             VALID_SERVICE_TIERS.join(", ")
@@ -131,29 +135,70 @@ fn normalize_service_tier(tier: &str) -> Result<ServiceTier, anyhow::Error> {
     }
 }
 
+fn is_valid_service_tier_key(key: &str) -> bool {
+    !key.bytes().any(|b| b.is_ascii_uppercase())
+        && (FAMILY_ALIASES.contains(&key) || valid_slug(key))
+}
+
 pub(super) fn resolve_service_tier(
     model_tier: Option<ServiceTier>,
     model: &str,
 ) -> Result<Option<ServiceTier>, anyhow::Error> {
-    pick_service_tier(config::codex_service_tier().as_deref(), model_tier, model)
+    let service_tiers = config::codex_service_tiers();
+    let global_tier = config::codex_service_tier();
+    pick_service_tier(
+        service_tiers.as_ref(),
+        global_tier.as_deref(),
+        model_tier,
+        model,
+    )
 }
 
 fn pick_service_tier(
-    override_tier: Option<&str>,
+    service_tiers: Option<&BTreeMap<String, String>>,
+    global_tier: Option<&str>,
     model_tier: Option<ServiceTier>,
     model: &str,
 ) -> Result<Option<ServiceTier>, anyhow::Error> {
-    let tier = match override_tier {
-        Some(value) => Some(normalize_service_tier(value)?),
-        None => model_tier,
+    if let Some(map) = service_tiers {
+        for (key, value) in map {
+            if !is_valid_service_tier_key(key) {
+                anyhow::bail!(
+                    "Invalid service tier model key: \"{key}\". Must be a family alias ({}) or a lowercase model id",
+                    FAMILY_ALIASES.join(", ")
+                );
+            }
+            normalize_service_tier(value)?;
+        }
+    }
+    let global = global_tier
+        .map(normalize_service_tier)
+        .transpose()?
+        .flatten();
+    let chosen = if let Some(tier) = model_tier {
+        Some(tier)
+    } else if let Some(value) = service_tiers.and_then(|map| {
+        map.get(model)
+            .or_else(|| model_family(model).and_then(|family| map.get(family)))
+    }) {
+        normalize_service_tier(value)?
+    } else {
+        global
     };
-    Ok(tier.map(|tier| service_tier_for_model(model, tier)))
+    Ok(chosen.map(|tier| service_tier_for_model(model, tier)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn tier_map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
 
     #[test]
     fn service_tier_override_values_normalize_to_wire_tiers() {
@@ -163,68 +208,144 @@ mod tests {
             ("ultrafast", ServiceTier::Ultrafast, "ultrafast"),
             ("flex", ServiceTier::Flex, "flex"),
         ] {
-            let normalized = normalize_service_tier(value).unwrap();
+            let normalized = normalize_service_tier(value).unwrap().unwrap();
             assert_eq!(normalized, tier, "{value}");
             assert_eq!(serde_json::to_value(normalized).unwrap(), json!(wire));
         }
-        for value in ["", "default", "Ultrafast", "ultra-fast", "turbo"] {
+        assert_eq!(normalize_service_tier("default").unwrap(), None);
+        for value in ["", "Default", "Ultrafast", "ultra-fast", "turbo"] {
             let error = normalize_service_tier(value).unwrap_err().to_string();
             assert!(error.contains("ultrafast"), "{value}: {error}");
         }
     }
 
     #[test]
-    fn service_tier_override_wins_and_narrows_to_the_model() {
-        let cases = [
-            (None, None, "gpt-6-astra", None),
+    fn service_tier_precedence_narrowing_and_validation() {
+        type TierCase<'a> = (
+            &'a [(&'a str, &'a str)],
+            Option<&'a str>,
+            Option<ServiceTier>,
+            &'a str,
+            Option<ServiceTier>,
+        );
+        let cases: &[TierCase<'_>] = &[
+            (&[], None, None, "gpt-6-astra", None),
             (
-                None,
+                &[("gpt-6-astra", "default")],
+                Some("flex"),
+                Some(ServiceTier::Priority),
+                "gpt-6-astra",
+                Some(ServiceTier::Priority),
+            ),
+            (
+                &[],
+                Some("flex"),
                 Some(ServiceTier::Ultrafast),
                 "gpt-6-astra",
                 Some(ServiceTier::Ultrafast),
             ),
             (
+                &[],
                 None,
                 Some(ServiceTier::Ultrafast),
                 "gpt-6-sol",
                 Some(ServiceTier::Priority),
             ),
             (
-                Some("ultrafast"),
+                &[("gpt-6.1-sol", "flex"), ("sol", "ultrafast")],
+                Some("fast"),
                 None,
-                "gpt-6-astra",
+                "gpt-6.1-sol",
+                Some(ServiceTier::Flex),
+            ),
+            (
+                &[("gpt-6.1-sol", "default"), ("sol", "fast")],
+                Some("flex"),
+                None,
+                "gpt-6.1-sol",
+                None,
+            ),
+            (
+                &[("sol", "ultrafast")],
+                None,
+                None,
+                "gpt-6.1-sol",
                 Some(ServiceTier::Ultrafast),
             ),
             (
-                Some("ultrafast"),
+                &[("sol", "ultrafast")],
+                None,
+                None,
+                "gpt-6-sol",
                 Some(ServiceTier::Priority),
-                "gpt-6-astra",
-                Some(ServiceTier::Ultrafast),
             ),
             (
+                &[("sol", "fast"), ("terra", "fast")],
+                Some("flex"),
+                None,
+                "gpt-5.4",
+                Some(ServiceTier::Flex),
+            ),
+            (
+                &[("terra", "fast")],
+                Some("flex"),
+                None,
+                "gpt-6.1-terra",
+                Some(ServiceTier::Priority),
+            ),
+            (
+                &[("luna", "default")],
+                Some("fast"),
+                None,
+                "gpt-6-luna",
+                None,
+            ),
+            (
+                &[],
                 Some("ultrafast"),
                 None,
                 "gpt-6-luna",
                 Some(ServiceTier::Priority),
             ),
+            (&[], Some("default"), None, "gpt-6-astra", None),
             (
-                Some("fast"),
-                Some(ServiceTier::Ultrafast),
+                &[("gpt-99-unknown", "fast")],
+                None,
+                None,
                 "gpt-6-astra",
-                Some(ServiceTier::Priority),
-            ),
-            (
-                Some("flex"),
-                Some(ServiceTier::Ultrafast),
-                "gpt-6-astra",
-                Some(ServiceTier::Flex),
+                None,
             ),
         ];
-        for (override_tier, model_tier, model, expected) in cases {
-            let picked = pick_service_tier(override_tier, model_tier.clone(), model).unwrap();
-            assert_eq!(picked, expected, "{override_tier:?} {model_tier:?} {model}");
+        for (entries, global_tier, model_tier, model, expected) in cases {
+            let map = (!entries.is_empty()).then(|| tier_map(entries));
+            let picked =
+                pick_service_tier(map.as_ref(), *global_tier, model_tier.clone(), model).unwrap();
+            assert_eq!(
+                picked, *expected,
+                "{entries:?} {global_tier:?} {model_tier:?} {model}"
+            );
         }
-        assert!(pick_service_tier(Some("turbo"), None, "gpt-6-astra").is_err());
+
+        for (entries, global_tier) in [
+            (&[("sol", "turbo")][..], None),
+            (&[("claude-sol", "fast")][..], None),
+            (&[("SOL", "fast")][..], None),
+            (&[("sol-fast", "fast")][..], None),
+            (&[("opus", "fast")][..], None),
+            (&[][..], Some("turbo")),
+        ] {
+            let map = (!entries.is_empty()).then(|| tier_map(entries));
+            assert!(
+                pick_service_tier(
+                    map.as_ref(),
+                    global_tier,
+                    Some(ServiceTier::Priority),
+                    "gpt-6-astra",
+                )
+                .is_err(),
+                "{entries:?} {global_tier:?}"
+            );
+        }
     }
 
     #[test]

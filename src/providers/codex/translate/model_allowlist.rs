@@ -96,6 +96,13 @@ pub(in crate::providers::codex) fn version(id: &str, family: &str) -> Option<[St
     Some(result)
 }
 
+pub(super) fn model_family(id: &str) -> Option<&'static str> {
+    FAMILY_ALIASES
+        .iter()
+        .copied()
+        .find(|family| version(id, family).is_some())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::providers::codex) struct PendingPinFallback {
     pub source: AuthSource,
