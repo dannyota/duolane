@@ -15,7 +15,8 @@ Only these visible regions register text targets:
 | Monitor Overview    | Session detail, Request detail                     | Each detail panel's inner rectangle                                              |
 | Monitor Usage       | Claude profiles and account text, including emails | Visible profile rows as one region; read-only Claude text in its inner rectangle |
 | Monitor Usage       | Profile/account message line                       | Its visible row, separate from profile rows and buttons                          |
-| Monitor Usage       | ChatGPT subscription, Antigravity plan             | Each pane's inner rectangle                                                      |
+| Monitor Usage       | ChatGPT subscription                               | The pane's inner rectangle                                                       |
+| Bridge Usage        | Antigravity plan                                   | The pane's inner rectangle                                                       |
 | Bridge dashboard    | Live drawer, titled `Live`                         | The drawer's text rectangle                                                      |
 | Bridge Task details | Project, Model, Started, Task ID, Session metadata | The five metadata rows as one rectangle                                          |
 | Bridge Task details | Outcome, Events                                    | Each panel's inner rectangle                                                     |

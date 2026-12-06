@@ -15,6 +15,8 @@ mod output;
 pub(super) mod screen_loop;
 #[path = "agy_selection.rs"]
 mod selection;
+#[path = "agy_bridge_usage.rs"]
+mod usage;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
 use std::sync::atomic::{AtomicBool, Ordering};

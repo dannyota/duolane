@@ -12,12 +12,13 @@ pub(super) enum ScreenLayer {
     Prompt,
     Help,
     Dashboard,
+    Usage,
     Details(Uuid),
 }
 
 impl ScreenLayer {
     pub(super) fn interactive(self) -> bool {
-        matches!(self, Self::Dashboard | Self::Details(_))
+        matches!(self, Self::Dashboard | Self::Usage | Self::Details(_))
     }
 }
 
@@ -43,6 +44,14 @@ pub(super) fn active_layer(
     }
 }
 
+pub(super) fn usage_layer(layer: ScreenLayer, open: bool) -> ScreenLayer {
+    if open && layer == ScreenLayer::Dashboard {
+        ScreenLayer::Usage
+    } else {
+        layer
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum FooterAction {
     Tab,
@@ -54,6 +63,8 @@ pub(super) enum FooterAction {
     Help,
     Escape,
     Quit,
+    Refresh,
+    Usage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -355,7 +366,9 @@ impl MouseState {
                 return dashboard::Action::None;
             }
             MouseEventKind::Up(MouseButton::Left) if self.selection.active() => {
-                self.selection.release(at);
+                if self.selection.release(at) && dashboard.usage_open {
+                    dashboard.usage.refresh();
+                }
                 return dashboard::Action::None;
             }
             MouseEventKind::Moved => {
@@ -499,12 +512,15 @@ pub(super) fn handle_mouse<B: ratatui::backend::Backend, H: screen_loop::ScreenB
         mouse_state.cancel();
         return dashboard::Action::None;
     };
-    let current_layer = mouse::active_layer(
-        current_size,
-        false,
-        confirming.is_open() || dashboard.has_prompt(),
-        dashboard.help,
-        dashboard.details_id(),
+    let current_layer = mouse::usage_layer(
+        mouse::active_layer(
+            current_size,
+            false,
+            confirming.is_open() || dashboard.has_prompt(),
+            dashboard.help,
+            dashboard.details_id(),
+        ),
+        dashboard.usage_open,
     );
     if !mouse_state.can_act(
         current_layer,
@@ -526,12 +542,15 @@ pub(super) fn handle_mouse<B: ratatui::backend::Backend, H: screen_loop::ScreenB
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
     ) && !mouse_state.dragging()
     {
-        let next_layer = mouse::active_layer(
-            current_size,
-            false,
-            confirming.is_open() || dashboard.has_prompt(),
-            dashboard.help,
-            dashboard.details_id(),
+        let next_layer = mouse::usage_layer(
+            mouse::active_layer(
+                current_size,
+                false,
+                confirming.is_open() || dashboard.has_prompt(),
+                dashboard.help,
+                dashboard.details_id(),
+            ),
+            dashboard.usage_open,
         );
         if next_layer != current_layer
             || current_layer == mouse::ScreenLayer::Dashboard

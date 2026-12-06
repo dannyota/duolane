@@ -37,6 +37,8 @@ pub(super) struct Dashboard {
     drawer: Option<bool>,
     drawer_height: u16,
     note: Option<String>,
+    pub(super) usage_open: bool,
+    pub(super) usage: usage::Usage,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -55,6 +57,8 @@ impl Default for Dashboard {
             drawer: None,
             drawer_height: 7,
             note: None,
+            usage_open: false,
+            usage: usage::Usage::default(),
         }
     }
 }
@@ -306,10 +310,18 @@ impl Dashboard {
         self.note = None;
         match action {
             mouse::FooterAction::Quit => return self.request_quit(screen),
+            mouse::FooterAction::Refresh if self.usage_open => self.usage.refresh(),
+            mouse::FooterAction::Usage if !self.usage_open && self.details.is_none() => {
+                self.usage_open = true;
+                self.usage.open();
+            }
             mouse::FooterAction::Help => self.help = true,
             mouse::FooterAction::Cancel => self.request_cancel(screen),
             mouse::FooterAction::Escape => {
-                if self.details.is_some() {
+                if self.usage_open {
+                    self.usage_open = false;
+                    self.usage.close();
+                } else if self.details.is_some() {
                     self.details = None;
                 } else {
                     self.filter = None;
@@ -386,6 +398,18 @@ impl Dashboard {
             return Action::None;
         }
         self.note = None;
+        if self.usage_open {
+            match key.code {
+                KeyCode::Esc => {
+                    self.usage_open = false;
+                    self.usage.close();
+                }
+                KeyCode::Char('r') => self.usage.refresh(),
+                KeyCode::Char('?') => self.help = true,
+                _ => {}
+            }
+            return Action::None;
+        }
         if let Some(details) = &mut self.details {
             match key.code {
                 KeyCode::Esc => {
@@ -405,6 +429,10 @@ impl Dashboard {
         }
         match key.code {
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('u') => {
+                self.usage_open = true;
+                self.usage.open();
+            }
             KeyCode::Char('l') => self.drawer = Some(!self.drawer.unwrap_or(true)),
             KeyCode::Tab if !self.compact => {
                 self.focus = if self.focus == Focus::Tasks {
@@ -526,3 +554,7 @@ mod tests;
 #[cfg(test)]
 #[path = "agy_dashboard_mouse_tests.rs"]
 mod mouse_tests;
+
+#[cfg(test)]
+#[path = "agy_dashboard_usage_tests.rs"]
+mod usage_tests;

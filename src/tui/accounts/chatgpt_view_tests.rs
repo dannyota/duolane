@@ -129,6 +129,11 @@ fn live_chatgpt_states_and_account_control_the_pane() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(render(&mut accounts, now).contains("42.0%"));
+    accounts.names = vec!["backup".into()];
+    accounts.overridden = false;
+    let saved = render(&mut accounts, now);
+    assert!(saved.contains("Saved: backup") && saved.contains("Selected for next launch"));
+    accounts.overridden = true;
     let stale = render(&mut accounts, now + Duration::from_secs(901));
     assert!(stale.contains("stale") && !stale.contains("42.0%"));
     check_notes(&stale);

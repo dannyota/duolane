@@ -17,7 +17,6 @@ pub(super) enum RegionId {
     Claude,
     Message,
     Chat,
-    Agy,
     Session(Option<String>),
     Request(String),
 }
@@ -26,7 +25,6 @@ pub(super) enum RegionId {
 pub(super) enum Action {
     Profile(String, String),
     Chat,
-    Agy,
 }
 
 #[derive(Clone)]

@@ -9,6 +9,7 @@ pub(super) enum RegionId {
     Metadata(Uuid),
     Outcome(Uuid),
     Events(Uuid),
+    Usage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +70,7 @@ impl State {
             return true;
         };
         let id = match region.id {
+            RegionId::Usage => return true,
             RegionId::Live(id)
             | RegionId::Metadata(id)
             | RegionId::Outcome(id)
@@ -96,10 +98,15 @@ impl State {
         self.selection.drag(at);
     }
 
-    pub fn release(&mut self, at: Position) {
+    pub fn release(&mut self, at: Position) -> bool {
+        let usage = self
+            .selection
+            .region()
+            .is_some_and(|region| region.id == RegionId::Usage);
         if let effect @ (Effect::Copy(_) | Effect::TooLarge) = self.selection.release(at) {
             self.pending = Some(effect);
         }
+        usage && self.selection.region().is_none()
     }
 
     pub fn take_copy_intent(&mut self) -> Option<Effect<()>> {

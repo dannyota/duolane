@@ -52,7 +52,18 @@ impl Children {
     }
 }
 
-pub(super) struct ProcessPermit {
+pub(super) const PROCESS_LIMIT: usize = 50;
+
+pub(super) fn try_acquire(processes: &std::sync::atomic::AtomicUsize) -> bool {
+    use std::sync::atomic::Ordering;
+    processes
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < PROCESS_LIMIT).then_some(n + 1)
+        })
+        .is_ok()
+}
+
+pub(crate) struct ProcessPermit {
     pub(super) processes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(super) lease: Box<dyn Send + Sync>,
 }

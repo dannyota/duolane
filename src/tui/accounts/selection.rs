@@ -44,11 +44,6 @@ impl Accounts {
                 self.subscription.inner(Margin::new(1, 1)),
                 self.subscription,
             ),
-            (
-                RegionId::Agy,
-                self.agy_pane.inner(Margin::new(1, 1)),
-                self.agy_pane,
-            ),
         ]
         .into_iter()
         .filter(|(_, area, _)| !area.is_empty())
@@ -69,13 +64,6 @@ impl Accounts {
             .contains(at)
         {
             Some(Action::Chat)
-        } else if self.agy_visible()
-            && self
-                .agy_pane
-                .inner(ratatui::layout::Margin::new(1, 1))
-                .contains(at)
-        {
-            Some(Action::Agy)
         } else if self.rows.contains(at) && self.local {
             let index = self.first + usize::from(at.y - self.rows.y) / self.row_height;
             let name = self.names.get(index)?;
@@ -101,12 +89,6 @@ impl Accounts {
             #[cfg(unix)]
             if let Some(live) = &mut self.live {
                 live.refresh_chat(std::time::SystemTime::now());
-            }
-        } else if self.agy_visible() && self.agy_pane.contains(at) {
-            self.focus = self.names.len() + 1;
-            #[cfg(unix)]
-            if let Some(live) = &mut self.live {
-                live.refresh_agy(std::time::SystemTime::now());
             }
         } else if self.rows.contains(at) {
             let index = self.first + usize::from(y - self.rows.y) / self.row_height;

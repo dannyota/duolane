@@ -330,55 +330,40 @@ fn confirmed_selection_replaces_unsaved_notice() {
 
 #[cfg(unix)]
 #[test]
-fn agy_pane_renders_percent_left_with_used_bar_color() {
-    use crate::agy::live_usage::{LiveAgyGroup, LiveAgyUsage, LiveAgyWindow};
-    use crate::tui::agy_usage::{AgyPaneView, render};
-    use std::time::{Duration, UNIX_EPOCH};
-
-    let now = UNIX_EPOCH + Duration::from_secs(1_704_067_200);
-    let view = AgyPaneView::Fresh(
-        LiveAgyUsage {
-            observed_at: now,
-            groups: vec![LiveAgyGroup {
-                name: "Gemini Models".into(),
-                five_hour: Some(LiveAgyWindow {
-                    used_percent: 85.0,
-                    reset_at: Some(now + Duration::from_secs(3600)),
-                }),
-                weekly: Some(LiveAgyWindow {
-                    used_percent: 20.0,
-                    reset_at: Some(now + Duration::from_secs(86_400)),
-                }),
-            }],
-        },
-        now,
-    );
-    let buffer = crate::tui::tests::draw(80, 8, |frame| {
-        render(
-            frame,
-            frame.area(),
-            &view,
-            now,
-            jiff::tz::TimeZone::UTC,
-            UsageDisplay::Left,
-            false,
-        );
-    });
-    let text = crate::tui::tests::buffer_text(&buffer);
-    assert!(text.contains("15.0% left"));
-    assert!(text.contains("80.0% left"));
-    let row_5h = (0..buffer.area.height)
-        .find(|&y| {
-            (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
-                .contains("15.0% left")
-        })
-        .unwrap();
-    let bar_x = (0..buffer.area.width)
-        .find(|&x| buffer[(x, row_5h)].symbol() == "█")
-        .unwrap();
-    assert_eq!(buffer[(bar_x, row_5h)].fg, crate::tui::RED);
+fn proxy_usage_shows_only_claude_and_chatgpt_when_agy_is_available() {
+    let now = std::time::SystemTime::now();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agy");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\n/usr/bin/touch \"$(/usr/bin/dirname \"$0\")/started\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old_path = std::env::var_os("PATH");
+    unsafe { std::env::set_var("PATH", dir.path()) };
+    let mut accounts = Accounts::new(true);
+    accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .open(&[], &Default::default(), now);
+    match old_path {
+        Some(path) => unsafe { std::env::set_var("PATH", path) },
+        None => unsafe { std::env::remove_var("PATH") },
+    }
+    let snapshot = crate::monitor::mock_state().into();
+    let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(190, 24, |frame| {
+        accounts.render_at(frame, frame.area(), &snapshot, now, jiff::tz::TimeZone::UTC);
+    }));
+    assert!(text.contains("Claude profiles"));
+    assert!(text.contains("ChatGPT subscription"));
+    assert!(!text.contains("Antigravity plan"));
+    accounts.down();
+    assert_eq!(accounts.focus, 0);
+    accounts.shutdown();
+    assert!(!dir.path().join("started").exists());
 }
 
 #[test]

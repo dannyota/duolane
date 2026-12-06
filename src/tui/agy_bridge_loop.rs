@@ -6,11 +6,17 @@ pub(in crate::tui) trait ScreenBridge {
     fn review(&self) -> bool;
     fn decide(&self, id: uuid::Uuid, allow: bool, generation: Option<u64>) -> bool;
     fn cancel_task(&self, id: uuid::Uuid) -> crate::agy::CancelOutcome;
+    fn usage_bridge(&self) -> Option<crate::agy::Bridge> {
+        None
+    }
 }
 
 impl ScreenBridge for crate::agy::Bridge {
     fn activity(&self) -> crate::agy::Activity {
         self.activity()
+    }
+    fn usage_bridge(&self) -> Option<crate::agy::Bridge> {
+        Some(self.clone())
     }
     fn screen(&self, selected: Option<uuid::Uuid>) -> crate::agy::Screen {
         self.screen(selected)
@@ -133,6 +139,7 @@ where
 {
     let mut confirming = QuitPrompt::default();
     let mut dashboard = dashboard::Dashboard::default();
+    dashboard.usage.set_bridge(hub.usage_bridge());
     let mut shown = None;
     let mut dashboard_prompt_shown = None;
     let mut approval = ApprovalState::default();
@@ -276,12 +283,15 @@ where
                     review = agy::render_dialog(frame, dialog, data);
                 }
             }
-            let drawn_layer = mouse::active_layer(
-                drawn_size,
-                pending.is_some(),
-                confirming.is_open() || dashboard.has_prompt(),
-                dashboard.help,
-                dashboard.details_id(),
+            let drawn_layer = mouse::usage_layer(
+                mouse::active_layer(
+                    drawn_size,
+                    pending.is_some(),
+                    confirming.is_open() || dashboard.has_prompt(),
+                    dashboard.help,
+                    dashboard.details_id(),
+                ),
+                dashboard.usage_open,
             );
             frame_targets = if drawn_layer == targets.layer && drawn_layer.interactive() {
                 targets
@@ -457,12 +467,15 @@ where
                     let latest = hub.screen(None);
                     let current_size = size.size(terminal).ok();
                     let layer = current_size.map(|size| {
-                        mouse::active_layer(
-                            size,
-                            latest.pending.is_some(),
-                            confirming.is_open() || dashboard.has_prompt(),
-                            dashboard.help,
-                            dashboard.details_id(),
+                        mouse::usage_layer(
+                            mouse::active_layer(
+                                size,
+                                latest.pending.is_some(),
+                                confirming.is_open() || dashboard.has_prompt(),
+                                dashboard.help,
+                                dashboard.details_id(),
+                            ),
+                            dashboard.usage_open,
                         )
                     });
                     if !stop.load(Ordering::Acquire)

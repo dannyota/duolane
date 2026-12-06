@@ -1,19 +1,10 @@
 use anyhow::{Result, bail};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Limits {
     pub default: u64,
     pub max: u64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            default: 600,
-            max: 1800,
-        }
-    }
 }
 
 impl Limits {
@@ -45,9 +36,10 @@ impl Limits {
             }
             Ok(value)
         }
+        let max = value(max, "DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS", 0, &env)?;
         let limits = Self {
-            default: value(default, "DUOLANE_AGY_TURN_TIMEOUT_SECS", 600, &env)?,
-            max: value(max, "DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS", 1800, &env)?,
+            default: value(default, "DUOLANE_AGY_TURN_TIMEOUT_SECS", max, &env)?,
+            max,
         };
         if limits.max != 0 && (limits.default == 0 || limits.default > limits.max) {
             bail!("turn timeout exceeds ceiling of {} seconds", limits.max);
@@ -89,6 +81,37 @@ pub(super) fn is_ceiling_error(message: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn unconfigured_turn_has_no_limit() {
+        let limits = Limits::parse(None, None, |_| None).unwrap();
+        assert_eq!(limits.timeout(None).unwrap(), None);
+        assert_eq!(
+            limits.timeout(Some(2000)).unwrap(),
+            Some(Duration::from_secs(2000))
+        );
+        assert_eq!(Limits::default().timeout(None).unwrap(), None);
+    }
+
+    #[test]
+    fn ceiling_alone_becomes_implicit_timeout() {
+        let limits = Limits::parse(None, Some(40), |_| None).unwrap();
+        assert_eq!(limits.timeout(None).unwrap(), Some(Duration::from_secs(40)));
+        assert!(limits.timeout(Some(0)).is_err());
+        assert!(limits.timeout(Some(41)).is_err());
+        assert_eq!(
+            limits.timeout(Some(10)).unwrap(),
+            Some(Duration::from_secs(10))
+        );
+        let env = |name: &str| (name == "DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS").then(|| "30".into());
+        assert_eq!(
+            Limits::parse(None, None, env)
+                .unwrap()
+                .timeout(None)
+                .unwrap(),
+            Some(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
     fn default_applies() {
         assert_eq!(
             Limits {
@@ -115,7 +138,14 @@ mod tests {
     }
     #[test]
     fn zero_refused_with_ceiling() {
-        assert!(Limits::default().timeout(Some(0)).is_err());
+        assert!(
+            Limits {
+                default: 1,
+                max: 40
+            }
+            .timeout(Some(0))
+            .is_err()
+        );
     }
     #[test]
     fn zero_accepted_without_ceiling() {

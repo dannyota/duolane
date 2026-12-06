@@ -664,14 +664,24 @@ async fn status_wait_wakes_on_shutdown() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(status["status"], "running");
 }
-
 #[tokio::test]
 async fn timeout_refusal_comes_from_hub_before_session_lookup() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
+    let hub = Hub::new_shared(
         "/unused".into(),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
+        Arc::new(super::super::registry::RecordStore::default()),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
         false,
+        (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(super::super::children::Children::new()),
+            Arc::new(Mutex::new(super::super::task::PermissionQueue::default())),
+        ),
+        super::super::limits::Limits {
+            default: 600,
+            max: 1800,
+        },
     )
     .unwrap();
     for timeout_secs in [0, 1801] {
