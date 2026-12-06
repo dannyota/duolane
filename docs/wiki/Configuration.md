@@ -2,20 +2,21 @@
 
 Environment variables override corresponding settings in `config.json`. The
 usual Unix locations are `~/.config/duolane/config.json` for configuration and
-`~/.local/state/duolane/` for logs and runtime state. On Windows, use
-`%APPDATA%\duolane` and `%LOCALAPPDATA%\duolane`. `DUOLANE_CONFIG_DIR` and
+`~/.local/state/duolane/` for logs and runtime state; `XDG_CONFIG_HOME` and
+`XDG_STATE_HOME` replace the `~/.config` and `~/.local/state` parts. On Windows,
+use `%APPDATA%\duolane` and `%LOCALAPPDATA%\duolane`. `DUOLANE_CONFIG_DIR` and
 `DUOLANE_STATE_DIR` select other paths.
 
 ## Listening addresses
 
-| Setting                  | Default or effect                              |
-| ------------------------ | ---------------------------------------------- |
-| `PORT`                   | Gateway and monitor port: `18765`              |
-| `DUOLANE_BIND_ADDRESS`   | Gateway bind address: `127.0.0.1`              |
-| `DUOLANE_INTERCEPT`      | Set to `true` to start the intercept listener  |
-| `DUOLANE_INTERCEPT_PORT` | Loopback intercept port: `18766`               |
-| `DUOLANE_AUTH_TOKEN`     | Proxy key, at least 32 characters              |
-| `DUOLANE_ALLOWED_HOSTS`  | Additional allowed Host names, comma-separated |
+| Environment variable     | Config key      | Default or effect                                                                                       |
+| ------------------------ | --------------- | ------------------------------------------------------------------------------------------------------- |
+| `PORT`                   | `port`          | Gateway and monitor port: `18765`; `duolane serve --port` wins                                          |
+| `DUOLANE_BIND_ADDRESS`   | `bindAddress`   | Gateway bind address: `127.0.0.1`                                                                       |
+| `DUOLANE_INTERCEPT`      | `intercept`     | `1`, `true`, or `yes` (file: `true`) starts the intercept listener, as `duolane serve --intercept` does |
+| `DUOLANE_INTERCEPT_PORT` | `interceptPort` | Loopback intercept port: `18766`                                                                        |
+| `DUOLANE_AUTH_TOKEN`     | `authToken`     | Proxy key, at least 32 characters                                                                       |
+| `DUOLANE_ALLOWED_HOSTS`  | `allowedHosts`  | Additional allowed Host names: comma-separated in the variable, an array in the file                    |
 
 Binding beyond loopback or configuring `DUOLANE_ALLOWED_HOSTS` requires
 `DUOLANE_AUTH_TOKEN`. Use an encrypted path for remote access; the gateway
@@ -28,11 +29,11 @@ not put the token in a URL, screenshot, or bug report.
 
 | Environment variable                 | Config key                    | Values or effect                                                                                                                                                                                               |
 | ------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DUOLANE_CODEX_TRANSPORT`            | `codex.transport`             | `auto`, `http`, or `websocket`                                                                                                                                                                                 |
+| `DUOLANE_CODEX_TRANSPORT`            | `codex.transport`             | `auto` (default), `http`, or `websocket`                                                                                                                                                                       |
 | `DUOLANE_CODEX_REQUEST_COMPRESSION`  | `codex.requestCompression`    | `off` (default) or `gzip` for HTTP Responses and search requests                                                                                                                                               |
 | `DUOLANE_CODEX_AUTO_WS_MAX_BYTES`    | `codex.autoWebSocketMaxBytes` | Route eligible full-context requests above this byte limit to HTTP in Auto mode; `4194304` by default, `0` to disable                                                                                          |
-| `DUOLANE_CODEX_PREVIOUS_RESPONSE_ID` | `codex.previousResponseId`    | `on` (default) or `off`: send only the new items of a conversation with `previous_response_id` over WebSocket                                                                                                  |
-| `DUOLANE_CODEX_BASE_INSTRUCTIONS`    | `codex.baseInstructions`      | `on` (default) or `off`: send the Codex catalog's base instructions before Claude Code's system prompt on agent turns                                                                                          |
+| `DUOLANE_CODEX_PREVIOUS_RESPONSE_ID` | `codex.previousResponseId`    | `on` (default) or `off`: send only the new items of a conversation with `previous_response_id` over WebSocket; `1`, `true`, `yes`, `0`, `false`, and `no` also work                                            |
+| `DUOLANE_CODEX_BASE_INSTRUCTIONS`    | `codex.baseInstructions`      | `on` (default) or `off`: send the Codex catalog's base instructions before Claude Code's system prompt on agent turns; the same alternate values work                                                          |
 | `DUOLANE_CODEX_ACCESS_PROGRAM`       | `codex.accessProgram`         | `standard` (default), `daybreak_blue`, or `server-default` for translated ChatGPT Messages                                                                                                                     |
 | `DUOLANE_CODEX_PIN_VERSION`          | `codex.pinVersion`            | Pin Codex family aliases to a version prefix such as `6.1`, or per family with `{"*": "6.1", "astra": "6.0", "luna": ""}` (env: `6.1,astra=6.0,luna=`; env replaces the file setting, and empty env clears it) |
 | `DUOLANE_AUTO_REVIEW_MODEL`          | `autoReviewModel`             | Override Claude Code's classifier model                                                                                                                                                                        |
@@ -41,6 +42,33 @@ not put the token in a URL, screenshot, or bug report.
 The Auto byte limit applies independently of HTTP request compression. See the
 [Codex route design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/codex.md)
 for routing, retry, and compaction behavior.
+
+## Advanced Codex settings
+
+These change rarely. A URL must use https, or http on a loopback host, and carry
+no user information, query, or fragment; otherwise `duolane serve` refuses to
+start. A boolean takes `1`, `true`, `yes`, or `on` for on and `0`, `false`,
+`no`, or `off` for off; the API switches below read only `1`, `true`, and `yes`
+from the environment, and any other value turns them off.
+
+| Environment variable               | Config key                | Default or effect                                                                                                                                                                                                                                     |
+| ---------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DUOLANE_CODEX_BASE_URL`           | `codex.baseUrl`           | Codex responses endpoint: `https://chatgpt.com/backend-api/codex/responses`                                                                                                                                                                           |
+| `DUOLANE_OPENAI_BASE_URL`          | `codex.apiBaseUrl`        | Base URL of the OpenAI API key source: `https://api.openai.com/v1`                                                                                                                                                                                    |
+| `DUOLANE_CODEX_IMAGES_BASE_URL`    | `codex.imagesBaseUrl`     | Base URL for the images routes: `https://chatgpt.com/backend-api/codex`                                                                                                                                                                               |
+| `DUOLANE_ANTHROPIC_BASE_URL`       | none                      | Claude upstream: `https://api.anthropic.com`                                                                                                                                                                                                          |
+| `DUOLANE_CODEX_ORIGINATOR`         | `codex.originator`        | `originator` header sent to Codex: `duolane`                                                                                                                                                                                                          |
+| `DUOLANE_CODEX_USER_AGENT`         | `codex.userAgent`         | `User-Agent` sent to Codex: `duolane/<version>`; `DUOLANE_USER_AGENT` is an alias that `DUOLANE_CODEX_USER_AGENT` overrides                                                                                                                           |
+| `DUOLANE_CODEX_FULL_LANE`          | `codex.fullLane`          | `on` runs the built-in Sol, Terra, and Astra models on the full Responses lane, which allows parallel tool calls; `off` keeps them on Responses Lite. Unset: Messages requests use the full lane, and Chat Completions and native Responses keep Lite |
+| `DUOLANE_CODEX_SERVER_COMPACTION`  | `codex.serverCompaction`  | Boolean, off by default: answer Claude Code's conversation summary requests with Codex native server compaction                                                                                                                                       |
+| `DUOLANE_CODEX_RESPONSES_API`      | `codex.responsesApi`      | Off by default: serve `POST /v1/responses` and `POST /v1/chat/completions`                                                                                                                                                                            |
+| `DUOLANE_CODEX_IMAGES_API`         | `codex.imagesApi`         | Off by default: serve `POST /v1/images/generations` and `POST /v1/images/edits`                                                                                                                                                                       |
+| `DUOLANE_CODEX_TRANSCRIPTIONS_API` | `codex.transcriptionsApi` | Off by default: serve `POST /v1/audio/transcriptions`                                                                                                                                                                                                 |
+| `DUOLANE_CODEX_REASONING_SUMMARY`  | `codex.reasoningSummary`  | `off` or `none` stops asking Codex for reasoning summaries; any other non-empty value keeps the default                                                                                                                                               |
+| `DUOLANE_CODEX_EFFORT`             | `codex.effort`            | `none`, `low`, `medium`, `high`, `xhigh`, or `max` replaces the effort Claude Code sends; any other value fails the request                                                                                                                           |
+| `DUOLANE_CODEX_MODEL`              | `codex.model`             | Run every Codex request on this family alias or model ID in place of the requested one; a tier suffix on it wins over one on the request                                                                                                              |
+| `DUOLANE_CODEX_HEADER_TIMEOUT_MS`  | `codex.headerTimeoutMs`   | Wait for Codex response headers: `300000` (5 minutes); a value below `1000` is ignored                                                                                                                                                                |
+| `DUOLANE_COMPACT_EFFORT`           | none                      | Effort cap for Claude Code's conversation summary requests: `low` by default, `off` to disable, or any effort level                                                                                                                                   |
 
 ## Codex access program
 
@@ -81,18 +109,38 @@ A key is a family (`terra`, `sol`, `astra`, `luna`) or an exact model id such as
 entry. A suffix on the requested model, as in `sol-fast`, wins over both
 settings.
 
-A model that does not offer `ultrafast` runs on `fast` instead. An unknown tier
-or a malformed key fails Codex Messages requests locally. See the
+A model that does not offer `ultrafast` runs on `fast` instead; the OpenAI API
+key source never offers it. `default` in `codex.serviceTiers` keeps a model or
+family on the standard tier even when `codex.serviceTier` is set, and JSON
+`null` leaves a setting unset. A tier suffix on `codex.model` wins over one on
+the request. The settings apply to translated Messages and token counting
+requests only; native Responses and Chat Completions take a tier only from a
+suffix. A wrong JSON type, such as a `codex.serviceTiers` that is not an object,
+stops `duolane serve` at startup. An unknown tier or a malformed key fails Codex
+Messages requests locally. See the
 [service tier design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/codex-service-tiers.md)
 for the full rules.
 
+## Logging and capture
+
+`duolane.log` in the state directory holds the log. `DUOLANE_LOG_VERBOSE`
+(`log.verbose`) lifts the limit on logged string length. `DUOLANE_LOG_STDERR`
+(`log.stderr`) also writes every log line to standard error; warnings and errors
+always go there. Setting either variable to any value, even `0`, turns it on.
+
+`DUOLANE_TRAFFIC_LOG` set to `1`, `true`, or `yes` saves each request and
+response under `traffic/` in the state directory, including conversation text.
+Turn it on only while debugging, never share the files, and delete them
+afterward.
+
 ## Model selection
 
-`DUOLANE_ALIAS_PROVIDER` changes the backend used for the Claude aliases.
-`ANTHROPIC_DEFAULT_OPUS_MODEL` and `ANTHROPIC_DEFAULT_SONNET_MODEL` choose
-Claude Code's models for those aliases. `ANTHROPIC_DEFAULT_HAIKU_MODEL` sets its
-small background model. Set `ENABLE_TOOL_SEARCH=true` in Claude Code to defer
-MCP tool schemas when supported by the selected model.
+`DUOLANE_ALIAS_PROVIDER` (`aliasProvider`) changes the backend used for the
+Claude aliases: `anthropic` (default) or `codex`. `ANTHROPIC_DEFAULT_OPUS_MODEL`
+and `ANTHROPIC_DEFAULT_SONNET_MODEL` choose Claude Code's models for those
+aliases. `ANTHROPIC_DEFAULT_HAIKU_MODEL` sets its small background model. Set
+`ENABLE_TOOL_SEARCH=true` in Claude Code to defer MCP tool schemas when
+supported by the selected model.
 
 ## Sign-ins
 

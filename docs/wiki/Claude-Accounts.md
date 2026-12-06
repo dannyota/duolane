@@ -3,7 +3,8 @@
 On macOS and Linux, duolane can keep more than one Claude Code login and choose
 which one the next `duolane claude` launch uses. Each named profile is a
 separate Claude Code configuration directory, signed in with Claude Code's own
-login. duolane never reads, copies, or rotates a Claude credential.
+login. duolane never copies, rewrites, or rotates a Claude credential; only the
+monitor's Usage view reads a supported login token to check plan usage.
 
 ```bash
 duolane accounts login backup
@@ -47,7 +48,8 @@ the proxy, and `SEEN` shows how old they are. Sessions not started by
 `STATUS` shows `available` in green when the newest values are under the limit,
 `limited` in red with the time until reset when a window is full, and `unknown`
 when the proxy has not seen the account yet. When the selected login is limited,
-switch to an available one with `duolane accounts use <name>`.
+[switch the running session](#switch-a-running-session) or choose another
+profile for the next launch with `duolane accounts use <name>`.
 
 On a terminal, `duolane accounts use` shows the same details in a menu. Move
 with the arrow keys, press Enter to select, or press Esc to keep the current
@@ -59,10 +61,60 @@ such as `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Claude Code settings
 and managed policies can still change authentication; check `/status` if you use
 them.
 
+## Switch a running session
+
+On macOS and Linux, a session started by `duolane claude` can move to another
+profile without leaving it. Type this at the Claude Code prompt, including when
+the current login has run out:
+
+```text
+! duolane accounts switch --here --next
+```
+
+The `!` prefix runs the command in your shell without a model turn. `--next`
+picks the profile after the one this session uses, in `list` order, skipping
+profiles that hold the same account or are signed out. Give a name instead to
+choose one: `! duolane accounts switch --here backup`. `--here` takes exactly
+one of the two and no Claude Code arguments.
+
+duolane checks the target while Claude Code keeps running. If a check fails,
+nothing changes and the session continues. Otherwise duolane stops Claude Code,
+asks in the terminal to share the project's history folder if this profile has
+not shared it yet, prepares the profile, saves the target as the selection, and
+starts `claude --resume <session-id>` in the same terminal and folder. The
+conversation continues in the same transcript. The restart keeps `--model`,
+`--permission-mode`, `--add-dir`, and `--dangerously-skip-permissions` from the
+original launch; other flags and the first prompt are not repeated. If a step
+fails after Claude Code stopped, the selection stays as it was unless duolane
+says the target is now selected, and it prints
+`duolane claude --resume <session-id>` to continue by hand.
+
+The session must have sent at least one request through the proxy, so duolane
+knows its session ID. These launches cannot switch in place: `-p` or `--print`,
+Claude Code subcommands, `--worktree` or `-w`, an option duolane does not
+recognize, an explicit `CLAUDE_CONFIG_DIR`, input or output that is not the
+terminal, and any launch while `duolane intercept setup` values are saved in the
+Claude Code user settings. Plain `claude` in gateway mode or through intercept
+setup is not a `duolane claude` session. An unrecognized option on an
+interactive launch, or saved setup values, make the launch print
+`note: switching in place disabled:` with the reason. A session can still switch
+into a profile whose settings hold setup values; the new session then cannot
+switch again. Use the manual switch below for sessions that cannot switch in
+place.
+
+In the monitor of `duolane serve`, select a session row in Overview and press
+`s` to switch that session. The confirmation opens in Usage and names the
+project, session ID, and target profile. It proposes the suggested (`★`) profile
+when it qualifies, or else the next one after the session's profile, skipping
+profiles with the same account and signed-out or expired logins. Press `n` for
+another target, Enter to switch, or Esc to cancel. Any prompt or recovery
+command after the stop appears in the session's own terminal. An attached
+`duolane monitor` cannot switch sessions.
+
 ## Resume a session under another account
 
-When a login runs out of usage, quit Claude Code and switch from a plain
-terminal in the same project:
+To switch a session that cannot switch in place, quit Claude Code and switch
+from a plain terminal in the same project:
 
 ```bash
 duolane accounts switch backup
@@ -100,6 +152,23 @@ may use. Close the previous Claude Code process before you resume the same
 session. Named launches do not support `--worktree` or
 `CLAUDE_CODE_PROJECT_DIR_NAME`; open the worktree first and run `duolane claude`
 there.
+
+## Shared user configuration
+
+Before each named launch, including an in-place switch, duolane brings your
+configuration from `~/.claude` into the profile. It copies `settings.json`,
+`CLAUDE.md`, `keybindings.json`, `statusline.sh`, and the top-level `mcpServers`
+of `~/.claude.json`. It links `agents/`, `commands/`, `rules/`,
+`output-styles/`, `themes/`, `workflows/`, `hooks/`, `local-marketplace/`, and
+each entry of `skills/` except `synced` and names starting with `.`. Claude Code
+installs the plugins that the copied settings declare. Nothing is shared when
+`CLAUDE_CONFIG_DIR` is set.
+
+Make global edits in `~/.claude` and `~/.claude.json`. A copied file changed
+inside a profile session is replaced at the next launch, with a warning and a
+backup; edits in a linked directory reach `~/.claude` directly. The
+[shared configuration design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/shared-claude-config.md)
+lists the checks and the one-time migration.
 
 ## Files
 

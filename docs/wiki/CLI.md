@@ -1,24 +1,38 @@
 # CLI
 
-| Command                          | What it does                                                          |
-| -------------------------------- | --------------------------------------------------------------------- |
-| `duolane serve`                  | Start the proxy and its monitor; omit `serve` for the same behavior   |
-| `duolane serve --intercept`      | Also start the local intercept listener                               |
-| `duolane claude [args]`          | Pass arguments to Claude Code and route this launch through intercept |
-| `duolane models`                 | List known model IDs, aliases, and sign-in hints                      |
-| `duolane monitor`                | Attach a read-only monitor to a running proxy                         |
-| `duolane codex auth status`      | Check the Codex CLI login                                             |
-| `duolane accounts login [name]`  | Sign in to `default` or a named Claude Code profile                   |
-| `duolane accounts use [name]`    | Select the profile for the next `duolane claude` launch               |
-| `duolane accounts list`          | Show each profile's account, plan, and usage                          |
-| `duolane accounts remove <name>` | Sign out of a named profile and delete it                             |
-| `duolane accounts switch [name]` | Select another profile and resume the latest session under it         |
-| `duolane agents setup`           | Install the Codex-family Claude Code subagents                        |
-| `duolane agents remove`          | Remove only the unchanged agents installed by setup                   |
-| `duolane agy serve`              | Run the Antigravity bridge for every project                          |
-| `duolane intercept setup`        | Opt in to persistent intercept settings                               |
-| `duolane intercept cleanup`      | Remove the settings and files setup installed                         |
-| `duolane intercept renew`        | Replace the intercept certificate while the proxy is stopped          |
+| Command                                        | What it does                                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `duolane serve`                                | Start the proxy and its monitor; omit `serve` for the same behavior                                                      |
+| `duolane serve --port <port>`                  | Listen on this port instead of `PORT` or `config.json`                                                                   |
+| `duolane serve --no-monitor`                   | Run without the dashboard, as when output is not a terminal                                                              |
+| `duolane serve --intercept`                    | Also start the local intercept listener                                                                                  |
+| `duolane claude [args]`                        | Pass arguments to Claude Code and route this launch through intercept                                                    |
+| `duolane models`                               | List known model IDs, aliases, and sign-in hints                                                                         |
+| `duolane monitor`                              | Attach a read-only monitor to a running proxy                                                                            |
+| `duolane monitor --url <url>`                  | Attach to the proxy at this URL instead of the local port                                                                |
+| `duolane codex auth status`                    | Check the Codex CLI login, API key, and source order                                                                     |
+| `duolane codex auth login`, `device`, `logout` | Sign-in and sign-out belong to the Codex CLI; these print the `codex` command to run                                     |
+| `duolane codex auth key set`                   | Store an OpenAI API key after verifying it                                                                               |
+| `duolane codex auth key remove`                | Remove the stored OpenAI API key                                                                                         |
+| `duolane codex auth order [source...]`         | Show or save the order of `chatgpt` and `api-key`                                                                        |
+| `duolane accounts login [name]`                | Sign in to `default` or a named Claude Code profile                                                                      |
+| `duolane accounts use [name]`                  | Select the profile for the next `duolane claude` launch                                                                  |
+| `duolane accounts list`                        | Show each profile's account, plan, and usage                                                                             |
+| `duolane accounts remove <name>`               | Sign out of a named profile and delete it                                                                                |
+| `duolane accounts remove <name> --yes`         | Skip the confirmation prompt                                                                                             |
+| `duolane accounts switch [name]`               | Select another profile and resume the latest session under it                                                            |
+| `duolane accounts switch --next`               | Pick the next profile that holds a different account                                                                     |
+| `duolane accounts switch --here <name>`        | On Unix, move the running session to another profile; see [Claude Accounts](Claude-Accounts.md#switch-a-running-session) |
+| `duolane accounts switch --here --next`        | Same, with the next profile that holds a different account                                                               |
+| `duolane agents setup`                         | Install the Codex-family Claude Code subagents                                                                           |
+| `duolane agents setup --force`                 | Also replace agent files you changed                                                                                     |
+| `duolane agents remove`                        | Remove only the unchanged agents installed by setup                                                                      |
+| `duolane agy serve`                            | Run the Antigravity bridge for every project                                                                             |
+| `duolane agy <command>`                        | Work with Antigravity sessions and tasks; see [Antigravity collaboration](#antigravity-collaboration)                    |
+| `duolane intercept setup`                      | Opt in to persistent intercept settings                                                                                  |
+| `duolane intercept cleanup`                    | Remove the settings and files setup installed                                                                            |
+| `duolane intercept renew`                      | Replace the intercept certificate while the proxy is stopped                                                             |
+| `duolane version`                              | Print the version; `duolane --version` does the same                                                                     |
 
 Use `duolane --help` or `duolane serve --help` to see available flags.
 
@@ -40,7 +54,11 @@ the pinned version stays on its latest model.
 
 `claude-terra`, `claude-sol`, `claude-astra`, and `claude-luna` replace the old
 `anthropic-` aliases. Add `-fast` to a family alias or a full Codex model ID, as
-in `sol-fast`, to ask for the priority tier.
+in `sol-fast`, to ask for the priority tier, or `-ultrafast` where the model
+offers it: always on a family alias, and on a full ID only for built-in models.
+A model without `ultrafast` runs on `fast`; the OpenAI API key source never
+offers it. A suffix wins over `codex.serviceTier` and `codex.serviceTiers`. See
+[Codex service tiers](Configuration.md#codex-service-tiers).
 
 Switch in Claude Code with `/model`. The duolane picker adds `[1m]` to models
 with documented 1M context. It does not set Claude Code's compaction policy.
@@ -94,21 +112,29 @@ shows when they were last checked.
 
 Press `n` in either view to pick another profile for the next launch without
 moving the focus yourself. It proposes the suggested profile first; press `n`
-again for the next one, Enter to save, or Esc to cancel.
+again for the next one, Enter to save, or Esc to cancel. A chip in the header
+shows the saved profile; clicking it does the same as `n`.
+
+Press `%` to show plan usage as percent left instead of percent used. The choice
+is saved in `monitor-usage-display` in the state directory.
 
 Below the table, a line of buttons shows every action for the focused profile.
 Click a button or press its key. The line under the buttons shows the result.
 
-| Key | Action on the focused profile                                 |
-| --- | ------------------------------------------------------------- |
-| `a` | Add a profile: type a name, then sign in                      |
-| `l` | Sign in again                                                 |
-| `d` | Sign out and delete the profile                               |
-| `s` | Select it and resume the latest session where `serve` started |
+| Key | Action on the focused profile                                                  |
+| --- | ------------------------------------------------------------------------------ |
+| `a` | Add a profile: type a name, then sign in                                       |
+| `l` | Sign in again                                                                  |
+| `d` | Sign out and delete the profile                                                |
+| `s` | Select it and resume the latest session in the directory where `serve` started |
 
 Each action asks for confirmation first and runs the matching `duolane accounts`
 command. Sign-in and switch take over the terminal until they end, then return
 to the dashboard; the proxy keeps serving. `default` cannot be removed here.
+
+In Overview, `s` on a selected session row switches that running session to
+another profile in place; it is a different action from `s` in this table. See
+[Claude Accounts](Claude-Accounts.md#switch-a-running-session).
 
 An attached monitor stays read-only. It does not show local profile names,
 account emails, or Claude limits, and it runs no action.
@@ -190,17 +216,20 @@ the task finishes. An interrupt exits without cancelling the task. Turns also
 run without a deadline by default. Use `duolane agy serve --turn-timeout-secs N`
 for a default, `--max-turn-timeout-secs N` for a ceiling, or
 `duolane agy send --timeout N` for one turn. A ceiling alone also sets the
-default timeout. `duolane agy cancel TASK_ID` requests cancellation. Use
-`send --model MODEL_ID` to select a model that `create` or `resume` shows in
-`model_options`. Pass the option on each turn where you want that model. Without
-it, Antigravity chooses which model to use when it opens the session. Use
-`send --effort LEVEL` with a requested reasoning level. `effort_options`
-describes the session's current model. After selecting the turn's model, the
-bridge uses the exact level if available or the highest available level no
-greater than it in `low < medium < high < xhigh < max`. For example, `xhigh`
-becomes `high` on Carbon. Unknown unoffered levels and requests below every
-available level fail. Status reports actual `effort` and adds `requested_effort`
-when lowered. Without `--effort`, the session keeps its current level.
+default timeout. The two `serve` flags accept 0 to 86400 seconds, and 0 means no
+limit. Without the flags, `DUOLANE_AGY_TURN_TIMEOUT_SECS` and
+`DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS` set them, and a flag wins over its variable.
+`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
+to select a model that `create` or `resume` shows in `model_options`. Pass the
+option on each turn where you want that model. Without it, Antigravity chooses
+which model to use when it opens the session. Use `send --effort LEVEL` with a
+requested reasoning level. `effort_options` describes the session's current
+model. After selecting the turn's model, the bridge uses the exact level if
+available or the highest available level no greater than it in
+`low < medium < high < xhigh < max`. For example, `xhigh` becomes `high` on
+Carbon. Unknown unoffered levels and requests below every available level fail.
+Status reports actual `effort` and adds `requested_effort` when lowered. Without
+`--effort`, the session keeps its current level.
 
 A recognized standalone Antigravity quota notice ends as `failed` with
 `stop_reason: quota_exhausted`; `wait` exits 1. The result retains the notice.

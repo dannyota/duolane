@@ -6,8 +6,10 @@ sign-ins.
 
 - [Getting Started](Getting-Started.md): install, sign in, and send a request.
 - [Connections](Connections.md): choose intercept or gateway mode.
-- [CLI](CLI.md): commands, aliases, and Claude Code subagents.
-- [Claude Accounts](Claude-Accounts.md): choose among several Claude logins.
+- [CLI](CLI.md): commands, aliases, Claude Code subagents, the monitor, and
+  Antigravity collaboration.
+- [Claude Accounts](Claude-Accounts.md): choose among several Claude logins and
+  move a running session to another one.
 - [Configuration](Configuration.md): ports, paths, and Codex transport.
 - [Troubleshooting](Troubleshooting.md): recover from common startup and
   connection failures.
