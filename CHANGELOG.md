@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.22.0
+
+### Added
+
+- `codex.serviceTiers` in `config.json` runs chosen Codex models on a service
+  tier without a suffix, for example `{"sol": "ultrafast", "terra": "fast"}`. A
+  key is a family or an exact model id.
+- `default` is a service tier value that selects the standard tier.
+
+### Changed
+
+- A tier suffix on the requested model, as in `sol-fast`, wins over
+  `codex.serviceTier` and `DUOLANE_CODEX_SERVICE_TIER`. Before, the configured
+  tier won.
+
 ## 0.21.0
 
 ### Changed
