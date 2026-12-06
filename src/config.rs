@@ -19,7 +19,7 @@ pub use codex_transport::{
 
 use crate::paths;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -94,6 +94,8 @@ struct CodexConfig {
     pub transcriptions_api: Option<bool>,
     #[serde(rename = "serviceTier")]
     pub service_tier: Option<String>,
+    #[serde(rename = "serviceTiers")]
+    pub service_tiers: Option<BTreeMap<String, String>>,
     #[serde(rename = "reasoningSummary")]
     pub reasoning_summary: Option<String>,
     #[serde(rename = "effort")]
@@ -609,17 +611,13 @@ pub fn codex_images_base_url() -> String {
 }
 
 pub fn codex_service_tier() -> Option<String> {
-    let env: HashMap<_, _> = crate::paths::environment_snapshot();
-    if let Some(raw) = env.get("DUOLANE_CODEX_SERVICE_TIER") {
-        return Some(raw.clone());
-    }
-    let config_dir = paths::config_dir();
-    if let Some(file) = read_file_config(&config_dir)
-        && let Some(codex) = file.codex
-    {
-        return codex.service_tier;
-    }
-    None
+    crate::paths::environment_snapshot()
+        .remove("DUOLANE_CODEX_SERVICE_TIER")
+        .or_else(|| read_file_config(&paths::config_dir())?.codex?.service_tier)
+}
+
+pub fn codex_service_tiers() -> Option<BTreeMap<String, String>> {
+    read_file_config(&paths::config_dir())?.codex?.service_tiers
 }
 
 pub fn codex_effort() -> Option<String> {
@@ -1538,5 +1536,40 @@ mod tests {
         let _pin = EnvGuard::set("DUOLANE_CODEX_PIN_VERSION", "letters");
         assert_eq!(codex_pin_version(), PinSet::default());
         assert!(pin_lines().is_empty());
+    }
+
+    #[test]
+    fn codex_service_tiers_reads_object_or_null_and_rejects_wrong_types() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let config = tempfile::TempDir::new().unwrap();
+        let _guards = isolated_env(&config);
+        let path = config.path().join("config.json");
+
+        std::fs::write(
+            &path,
+            r#"{"codex":{"serviceTiers":{"sol":"ultrafast","terra":"fast"}}}"#,
+        )
+        .unwrap();
+        assert!(check_config_file().is_ok());
+        assert_eq!(
+            codex_service_tiers(),
+            Some(BTreeMap::from([
+                ("sol".to_string(), "ultrafast".to_string()),
+                ("terra".to_string(), "fast".to_string()),
+            ]))
+        );
+
+        std::fs::write(&path, r#"{"codex":{"serviceTiers":null}}"#).unwrap();
+        assert!(check_config_file().is_ok());
+        assert_eq!(codex_service_tiers(), None);
+
+        for raw in [
+            r#"{"codex":{"serviceTiers":"fast"}}"#,
+            r#"{"codex":{"serviceTiers":{"sol":1}}}"#,
+            r#"{"codex":{"serviceTiers":{"sol":null}}}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(check_config_file().is_err());
+        }
     }
 }

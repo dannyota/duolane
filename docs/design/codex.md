@@ -23,7 +23,7 @@ reasoning, [Security](security.md) owns credentials and limits, and
   components, missing ones zero; ties pick the id that sorts first), or its
   highest built-in version if none exist. Selection happens once per request and
   holds across retries; model overrides keep their precedence, and a
-  [tier suffix](#service-tiers) applies to the selected model. A
+  [tier suffix](codex-service-tiers.md) applies to the selected model. A
   [version pin](codex-pin-version.md) restricts selection to matching versions.
 
 ## Lanes
@@ -62,15 +62,8 @@ owner, with `:0` appended to the window id. Agent ids are not sent upstream.
 
 ## Service tiers
 
-- The suffix `-fast` on an allowed exact Codex model id or on a family alias
-  requests the priority tier. On an exact id, `-ultrafast` exists only on a
-  built-in list of models. A family alias always accepts `-ultrafast`, because
-  its target changes with the catalog. The Claude aliases take no tier suffix.
-- duolane narrows a requested tier to one the model offers, because the backend
-  serves an unavailable tier at standard speed without an error. Ultrafast falls
-  back to priority.
-- A configured tier wins over the tier implied by the model name. A tier suffix
-  on an override model wins over the requested suffix.
+[Codex service tiers](codex-service-tiers.md) owns the tier suffixes, the tier
+settings, and their precedence.
 
 ## Request translation
 

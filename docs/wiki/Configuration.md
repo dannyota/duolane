@@ -63,6 +63,29 @@ including Claude, are unchanged. Policy or access failures do not trigger a
 program downgrade, credential refresh, or fallback to another credential.
 Selecting Blue never grants model access or hardware-key verification.
 
+## Codex service tiers
+
+A Codex request runs on the standard tier unless a tier is chosen for it. Tiers
+are `fast` (also written `priority`), `ultrafast`, `flex`, and `default` for the
+standard tier.
+
+Set `codex.serviceTiers` in `config.json` to always run chosen models on a tier:
+
+```json
+{ "codex": { "serviceTiers": { "sol": "ultrafast", "terra": "fast" } } }
+```
+
+A key is a family (`terra`, `sol`, `astra`, `luna`) or an exact model id such as
+`gpt-6.1-sol`; an exact id wins over its family. `codex.serviceTier`, or
+`DUOLANE_CODEX_SERVICE_TIER`, sets one tier for every Codex model that has no
+entry. A suffix on the requested model, as in `sol-fast`, wins over both
+settings.
+
+A model that does not offer `ultrafast` runs on `fast` instead. An unknown tier
+or a malformed key fails Codex Messages requests locally. See the
+[service tier design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/codex-service-tiers.md)
+for the full rules.
+
 ## Model selection
 
 `DUOLANE_ALIAS_PROVIDER` changes the backend used for the Claude aliases.
