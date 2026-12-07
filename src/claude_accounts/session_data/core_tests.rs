@@ -60,14 +60,17 @@ fn fresh_profile_creates_targets_links_five_items_keeps_private_state_and_is_ide
     fs::create_dir(profile.join("sessions")).unwrap();
     fs::write(profile.join("sessions/active.key"), b"key").unwrap();
 
-    check(&profile_fd, &home).unwrap();
+    check(&profile_fd, &profile, &home).unwrap();
     assert!(!home.join(".claude").exists());
     for item in SHARED_SESSION_DIRS {
         assert!(fs::symlink_metadata(profile.join(item)).is_err());
     }
 
     let mut warnings = Vec::new();
-    prepare(&profile_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&profile_fd, &profile, &home, &mut |msg| {
+        warnings.push(msg.to_owned())
+    })
+    .unwrap();
     assert!(warnings.is_empty());
 
     let claude = home.join(".claude");
@@ -102,13 +105,19 @@ fn fresh_profile_creates_targets_links_five_items_keeps_private_state_and_is_ide
         b"key"
     );
 
-    prepare(&profile_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&profile_fd, &profile, &home, &mut |msg| {
+        warnings.push(msg.to_owned())
+    })
+    .unwrap();
     assert!(warnings.is_empty());
 
     fs::remove_dir(claude.join("plans")).unwrap();
-    check(&profile_fd, &home).unwrap();
+    check(&profile_fd, &profile, &home).unwrap();
     assert!(!claude.join("plans").exists());
-    prepare(&profile_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&profile_fd, &profile, &home, &mut |msg| {
+        warnings.push(msg.to_owned())
+    })
+    .unwrap();
     assert!(warnings.is_empty());
     assert_eq!(mode_of(&claude.join("plans")), 0o700);
     assert_eq!(
@@ -173,7 +182,7 @@ fn legacy_depth_one_project_links_all_three_forms_and_duolane_projects_removed()
     }
 
     let mut warnings = Vec::new();
-    prepare(&profile_fd, &home_alias, &mut |msg| {
+    prepare(&profile_fd, &profile, &home_alias, &mut |msg| {
         warnings.push(msg.to_owned())
     })
     .unwrap();
@@ -283,6 +292,7 @@ fn mkdirat_eexist_validates_without_deleting_hostile_and_accepts_legitimate_and_
     };
     let err = prepare_with(
         &hostile_fd,
+        &hostile_profile,
         &hostile_home,
         Limits::PRODUCTION,
         &mut ops,
@@ -313,6 +323,7 @@ fn mkdirat_eexist_validates_without_deleting_hostile_and_accepts_legitimate_and_
     assert!(
         prepare_with(
             &sym_fd,
+            &sym_profile,
             &symlink_home,
             Limits::PRODUCTION,
             &mut ops,
@@ -354,9 +365,14 @@ fn mkdirat_eexist_validates_without_deleting_hostile_and_accepts_legitimate_and_
         })),
     };
     let mut warnings = Vec::new();
-    prepare_with(&ok_fd, &ok_home, Limits::PRODUCTION, &mut ops, &mut |msg| {
-        warnings.push(msg.to_owned())
-    })
+    prepare_with(
+        &ok_fd,
+        &ok_profile,
+        &ok_home,
+        Limits::PRODUCTION,
+        &mut ops,
+        &mut |msg| warnings.push(msg.to_owned()),
+    )
     .unwrap();
     assert!(warnings.is_empty());
     assert_eq!(mode_of(&ok_claude), 0o755);

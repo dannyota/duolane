@@ -584,7 +584,7 @@ mod unix {
             .context("profile name missing")?
             .to_string_lossy()
             .into_owned();
-        session_data::check(&profile.dir, &home)?;
+        session_data::check(&profile.dir, &profile.path, &home)?;
         let extra_no_proxy = shared_config::prepare_for_launch(
             &profile.dir,
             &profile.path,
@@ -596,7 +596,9 @@ mod unix {
                 profile.recheck()
             },
         )?;
-        session_data::prepare(&profile.dir, &home, &mut |msg| eprintln!("{msg}"))?;
+        session_data::prepare(&profile.dir, &profile.path, &home, &mut |msg| {
+            eprintln!("{msg}")
+        })?;
         recheck_cwd(&cwd)?;
         profile.cwd = Some(cwd);
         Ok((Some(profile), default_lock, extra_no_proxy))

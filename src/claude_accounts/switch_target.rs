@@ -123,7 +123,7 @@ impl PreparedTarget {
             .context("unknown profile")?;
         let initial_identity = identity(&profile.dir)?;
         profile.recheck()?;
-        session_data::check(&profile.dir, &home)?;
+        session_data::check(&profile.dir, profile.path(), &home)?;
         shared_config::check_before_stop(
             &profile.dir,
             profile.path(),
@@ -205,7 +205,9 @@ impl PreparedTarget {
                     &self.home,
                     intercept_port,
                 )?;
-                session_data::prepare(&profile.dir, &self.home, &mut |msg| eprintln!("{msg}"))?;
+                session_data::prepare(&profile.dir, profile.path(), &self.home, &mut |msg| {
+                    eprintln!("{msg}")
+                })?;
                 let check = match profile.settings()? {
                     Some(bytes) => {
                         crate::intercept::settings_env::check_effective_user_settings_bytes(

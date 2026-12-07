@@ -64,6 +64,7 @@ pub(super) struct CheckedContext {
 
 pub(super) fn validate_phase1(
     profile_dir: &File,
+    profile_path: &Path,
     home: &Path,
     limits: Limits,
 ) -> Result<CheckedContext> {
@@ -96,7 +97,11 @@ pub(super) fn validate_phase1(
     let base_dir = claude_resolved
         .as_ref()
         .map_or(&home_resolved.dir, |resolved| &resolved.dir);
-    ensure_no_overlap(profile_dir, profile_id, base_dir, &[None; 5])?;
+    let base_path = claude_resolved.as_ref().map_or_else(
+        || canonical_home.clone(),
+        |resolved| resolved.canonical.clone(),
+    );
+    ensure_no_overlap(profile_path, profile_id, &base_path, base_dir, &[None; 5])?;
     let target_items = validate_target_items(claude_resolved.as_ref(), &logical_claude)?;
     let mut target_ids: [Option<FileId>; 5] = [None; 5];
     for (idx, dir) in target_items.iter().enumerate() {
@@ -104,7 +109,7 @@ pub(super) fn validate_phase1(
             target_ids[idx] = Some(file_id(&fs::fstat(dir)?));
         }
     }
-    ensure_no_overlap(profile_dir, profile_id, base_dir, &target_ids)?;
+    ensure_no_overlap(profile_path, profile_id, &base_path, base_dir, &target_ids)?;
 
     let legacy_roots = LegacyProjectRoots {
         raw_checked_home,

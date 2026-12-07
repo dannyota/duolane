@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
@@ -77,6 +78,14 @@ pub(super) trait Ops {
     fn fsync_dir(&mut self, role: DirRole, rel: &Path, dir: &File) -> Result<()>;
 
     fn unlinkat(&mut self, rel: &Path, dir: &File, name: &OsStr, flags: AtFlags) -> Result<()>;
+
+    fn after_phase1(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 pub(super) struct RealOps;

@@ -8,7 +8,7 @@ use rustix::io::Errno;
 
 use super::backup::BackupRun;
 use super::files::{PendingExdevUnlink, migrate_regular_file, tighten_file};
-use super::lock::ClaudeDirLock;
+use super::lock::MigrationLock;
 use super::ops::{
     DirRole, FileFingerprint, MkdirKind, Ops, RenameKind, UnlinkVerifyPoint, create_private_dir,
     ensure_dir, ensure_distinct_dirs, open_dir_nofollow, open_reg_nofollow, safe_path,
@@ -54,23 +54,31 @@ impl MigrationCtx<'_> {
 
 pub(super) fn run_prepare(
     profile_dir: &File,
+    profile_path: &Path,
     home: &Path,
     limits: Limits,
     ops: &mut dyn Ops,
     warn: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let checked = validate_phase1(profile_dir, home, limits)?;
+    let checked = validate_phase1(profile_dir, profile_path, home, limits)?;
+    ops.after_phase1()?;
 
-    let (claude_dir, claude_id) = ensure_claude_root(&checked, ops)?;
-    let _claude_lock =
-        ClaudeDirLock::acquire(&claude_dir, &checked.logical_claude, limits.lock_wait)?;
+    let (claude_dir, claude_id, claude_path) = ensure_claude_root(&checked, ops)?;
+    let _migration_lock = MigrationLock::acquire(profile_dir, profile_path, limits.lock_wait, ops)?;
     ensure_claude_distinct(checked.profile_id, claude_id)?;
-    ensure_no_overlap(profile_dir, checked.profile_id, &claude_dir, &[None; 5])?;
+    ensure_no_overlap(
+        profile_path,
+        checked.profile_id,
+        &claude_path,
+        &claude_dir,
+        &[None; 5],
+    )?;
     let (target_dirs, target_ids) = ensure_target_items(&claude_dir, &checked.logical_claude, ops)?;
     ensure_no_self_merge(profile_dir, checked.profile_id, claude_id, &target_ids)?;
     ensure_no_overlap(
-        profile_dir,
+        profile_path,
         checked.profile_id,
+        &claude_path,
         &claude_dir,
         &target_ids.map(Some),
     )?;
@@ -158,7 +166,10 @@ pub(super) fn run_prepare(
     Ok(())
 }
 
-fn ensure_claude_root(checked: &CheckedContext, ops: &mut dyn Ops) -> Result<(File, FileId)> {
+fn ensure_claude_root(
+    checked: &CheckedContext,
+    ops: &mut dyn Ops,
+) -> Result<(File, FileId, PathBuf)> {
     if checked.claude_was_symlink {
         let resolved = resolve_checked_dir(&checked.logical_claude, true)
             .with_context(|| {
@@ -173,7 +184,7 @@ fn ensure_claude_root(checked: &CheckedContext, ops: &mut dyn Ops) -> Result<(Fi
                     safe_path(&checked.logical_claude)
                 )
             })?;
-        return Ok((resolved.dir, resolved.id));
+        return Ok((resolved.dir, resolved.id, resolved.canonical));
     }
     let (dir, stat, created) = ensure_dir(
         &checked.home_fd,
@@ -186,7 +197,7 @@ fn ensure_claude_root(checked: &CheckedContext, ops: &mut dyn Ops) -> Result<(Fi
     if created {
         ops.fsync_dir(DirRole::Home, Path::new("."), &checked.home_fd)?;
     }
-    Ok((dir, file_id(&stat)))
+    Ok((dir, file_id(&stat), checked.logical_claude.clone()))
 }
 
 fn ensure_target_items(

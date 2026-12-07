@@ -61,30 +61,46 @@ pub(super) fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, String> {
     out
 }
 
-fn assert_refused_zero_mutation(root: &Path, profile_fd: &fs::File, home: &Path) -> String {
+pub(super) fn assert_refused_zero_mutation(
+    root: &Path,
+    profile_fd: &fs::File,
+    profile: &Path,
+    home: &Path,
+) -> String {
     let before = snapshot_tree(root);
-    let check_err = check(profile_fd, home).unwrap_err().to_string();
+    let check_err = check(profile_fd, profile, home).unwrap_err().to_string();
     assert!(!check_err.contains('\x1b'));
     assert_eq!(snapshot_tree(root), before);
     let mut warnings = Vec::new();
-    let prep_err = prepare(profile_fd, home, &mut |msg| warnings.push(msg.to_owned()))
-        .unwrap_err()
-        .to_string();
+    let prep_err = prepare(profile_fd, profile, home, &mut |msg| {
+        warnings.push(msg.to_owned())
+    })
+    .unwrap_err()
+    .to_string();
     assert!(!prep_err.contains('\x1b'));
     assert!(warnings.is_empty());
     assert_eq!(snapshot_tree(root), before);
     prep_err
 }
 
-fn assert_limit_refused_zero_mutation(root: &Path, fd: &fs::File, home: &Path, limits: Limits) {
+fn assert_limit_refused_zero_mutation(
+    root: &Path,
+    fd: &fs::File,
+    profile: &Path,
+    home: &Path,
+    limits: Limits,
+) {
     let before = snapshot_tree(root);
-    assert!(check_with(fd, home, limits).is_err());
+    assert!(check_with(fd, profile, home, limits).is_err());
     assert_eq!(snapshot_tree(root), before);
-    assert!(prepare_with(fd, home, limits, &mut RealOps, &mut |_| {}).is_err());
+    assert!(prepare_with(fd, profile, home, limits, &mut RealOps, &mut |_| {}).is_err());
     assert_eq!(snapshot_tree(root), before);
 }
 
-fn setup_case(root: &Path, label: &str) -> (std::path::PathBuf, std::path::PathBuf, fs::File) {
+pub(super) fn setup_case(
+    root: &Path,
+    label: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, fs::File) {
     let case_root = root.join(label);
     fs::create_dir(&case_root).unwrap();
     let home = case_root.join("home");
@@ -104,19 +120,19 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
 
     let (home, profile, fd) = setup_case(&root, "foreign-item-link");
     symlink(&outside, profile.join("plans")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "resolved-default-item-link");
     let dotfiles = root.join("dots-claude");
     fs::create_dir_all(dotfiles.join("plans")).unwrap();
     symlink(&dotfiles, home.join(".claude")).unwrap();
     symlink(dotfiles.join("plans"), profile.join("plans")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "foreign-project-link");
     let evil_name = "bad\x1b[31mlink";
     symlink(&outside, profile.join("projects").join(evil_name)).unwrap();
-    let msg = assert_refused_zero_mutation(&root, &fd, &home);
+    let msg = assert_refused_zero_mutation(&root, &fd, &profile, &home);
     assert!(msg.contains("badlink"));
 
     let (home, profile, fd) = setup_case(&root, "mismatched-legacy-name");
@@ -125,7 +141,7 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
         profile.join("projects/mine"),
     )
     .unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "depth2-project-link");
     fs::create_dir(profile.join("projects/sub")).unwrap();
@@ -134,57 +150,57 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
         profile.join("projects/sub/p"),
     )
     .unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "symlink-in-plans");
     fs::create_dir(profile.join("plans")).unwrap();
     symlink(home.join(".claude/plans/x"), profile.join("plans/x")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
-    let (home, _profile, fd) = setup_case(&root, "target-item-symlink");
+    let (home, profile, fd) = setup_case(&root, "target-item-symlink");
     fs::create_dir(home.join(".claude")).unwrap();
     symlink(&outside, home.join(".claude/plans")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "colliding-target-symlink");
     fs::create_dir_all(home.join(".claude/plans")).unwrap();
     symlink(&outside, home.join(".claude/plans/clash.md")).unwrap();
     fs::create_dir(profile.join("plans")).unwrap();
     fs::write(profile.join("plans/clash.md"), b"data").unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
-    let (home, _profile, fd) = setup_case(&root, "dangling-claude-symlink");
+    let (home, profile, fd) = setup_case(&root, "dangling-claude-symlink");
     symlink(root.join("missing-claude"), home.join(".claude")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
     assert!(!root.join("missing-claude").exists());
 
     let (home, profile, fd) = setup_case(&root, "claude-symlink-to-profile");
     fs::create_dir(profile.join("plans")).unwrap();
     fs::write(profile.join("plans/plan.md"), b"only-copy").unwrap();
     symlink(&profile, home.join(".claude")).unwrap();
-    let msg = assert_refused_zero_mutation(&root, &fd, &home);
+    let msg = assert_refused_zero_mutation(&root, &fd, &profile, &home);
     assert!(msg.contains("profile directory"));
 
     let (home, profile, fd) = setup_case(&root, "claude-symlink-inside-profile");
     symlink(profile.join("projects"), home.join(".claude")).unwrap();
-    let msg = assert_refused_zero_mutation(&root, &fd, &home);
+    let msg = assert_refused_zero_mutation(&root, &fd, &profile, &home);
     assert!(msg.contains("profile directory"));
 
     let (home, _, _fd) = setup_case(&root, "profile-inside-target-item");
     fs::create_dir_all(home.join(".claude/plans")).unwrap();
-    let (_, nested_fd) = make_profile(&home.join(".claude/plans"), "nested-profile");
-    let msg = assert_refused_zero_mutation(&root, &nested_fd, &home);
+    let (nested, nested_fd) = make_profile(&home.join(".claude/plans"), "nested-profile");
+    let msg = assert_refused_zero_mutation(&root, &nested_fd, &nested, &home);
     assert!(msg.contains("profile directory"));
 
-    let (home, _profile, fd) = setup_case(&root, "cycle-claude-symlink");
+    let (home, profile, fd) = setup_case(&root, "cycle-claude-symlink");
     symlink("loop-b", home.join("loop-a")).unwrap();
     symlink("loop-a", home.join("loop-b")).unwrap();
     symlink("loop-a", home.join(".claude")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "symlink-config-dir");
     symlink(&outside, profile.join(".duolane-config")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "loose-config-dir");
     fs::create_dir(profile.join(".duolane-config")).unwrap();
@@ -193,7 +209,7 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "symlink-backups-dir");
     fs::create_dir(profile.join(".duolane-config")).unwrap();
@@ -203,7 +219,7 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
     )
     .unwrap();
     symlink(&outside, profile.join(".duolane-config/backups")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "loose-backups-dir");
     fs::create_dir(profile.join(".duolane-config")).unwrap();
@@ -218,16 +234,16 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "legacy-meta-symlink");
     fs::create_dir(profile.join(".duolane-projects")).unwrap();
     symlink(&outside, profile.join(".duolane-projects/rec")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "legacy-meta-subdir");
     fs::create_dir_all(profile.join(".duolane-projects/sub")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "legacy-meta-hardlink");
     fs::create_dir(profile.join(".duolane-projects")).unwrap();
@@ -235,23 +251,23 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
     fs::write(&rec, b"/work").unwrap();
     fs::set_permissions(&rec, fs::Permissions::from_mode(0o600)).unwrap();
     fs::hard_link(&rec, root.join("legacy-meta-hardlink-peer")).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "regular-file-item");
     fs::write(profile.join("plans"), b"not-a-dir").unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "fifo-inside-item");
     fs::create_dir(profile.join("plans")).unwrap();
     let fifo = profile.join("plans/pipe");
     let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "group-writable-profile-dir");
     fs::create_dir(profile.join("plans")).unwrap();
     fs::set_permissions(profile.join("plans"), fs::Permissions::from_mode(0o775)).unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "other-writable-profile-file");
     fs::create_dir(profile.join("plans")).unwrap();
@@ -261,7 +277,7 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
         fs::Permissions::from_mode(0o646),
     )
     .unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "group-writable-target-file");
     fs::create_dir_all(home.join(".claude/plans")).unwrap();
@@ -273,7 +289,7 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
     .unwrap();
     fs::create_dir(profile.join("plans")).unwrap();
     fs::write(profile.join("plans/open.md"), b"x").unwrap();
-    assert_refused_zero_mutation(&root, &fd, &home);
+    assert_refused_zero_mutation(&root, &fd, &profile, &home);
 }
 
 #[test]
@@ -287,12 +303,20 @@ fn reduced_limit_bounds_allow_at_limit_and_refuse_over_limit_with_zero_mutation(
     };
     let (home, profile, fd) = setup_case(&root, "depth-over");
     fs::create_dir_all(profile.join("plans/d1/d2/d3")).unwrap();
-    assert_limit_refused_zero_mutation(&root, &fd, &home, depth_limits);
+    assert_limit_refused_zero_mutation(&root, &fd, &profile, &home, depth_limits);
 
     fs::remove_dir(profile.join("plans/d1/d2/d3")).unwrap();
     fs::write(profile.join("plans/d1/d2/ok.md"), b"at-depth-2").unwrap();
-    check_with(&fd, &home, depth_limits).unwrap();
-    prepare_with(&fd, &home, depth_limits, &mut RealOps, &mut |_| {}).unwrap();
+    check_with(&fd, &profile, &home, depth_limits).unwrap();
+    prepare_with(
+        &fd,
+        &profile,
+        &home,
+        depth_limits,
+        &mut RealOps,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(
         fs::read(home.join(".claude/plans/d1/d2/ok.md")).unwrap(),
         b"at-depth-2"
@@ -310,11 +334,19 @@ fn reduced_limit_bounds_allow_at_limit_and_refuse_over_limit_with_zero_mutation(
     let rec = profile.join(".duolane-projects/fourth");
     fs::write(&rec, b"/work").unwrap();
     fs::set_permissions(&rec, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_limit_refused_zero_mutation(&root, &fd, &home, entry_limits);
+    assert_limit_refused_zero_mutation(&root, &fd, &profile, &home, entry_limits);
 
     fs::remove_file(profile.join("plans/third.md")).unwrap();
-    check_with(&fd, &home, entry_limits).unwrap();
-    prepare_with(&fd, &home, entry_limits, &mut RealOps, &mut |_| {}).unwrap();
+    check_with(&fd, &profile, &home, entry_limits).unwrap();
+    prepare_with(
+        &fd,
+        &profile,
+        &home,
+        entry_limits,
+        &mut RealOps,
+        &mut |_| {},
+    )
+    .unwrap();
     assert!(!profile.join(".duolane-projects").exists());
     assert_eq!(
         fs::read(home.join(".claude/projects/second.jsonl")).unwrap(),
@@ -328,11 +360,11 @@ fn reduced_limit_bounds_allow_at_limit_and_refuse_over_limit_with_zero_mutation(
     let (home, profile, fd) = setup_case(&root, "size-over");
     fs::create_dir(profile.join("plans")).unwrap();
     fs::write(profile.join("plans/big.md"), [b'a'; 17]).unwrap();
-    assert_limit_refused_zero_mutation(&root, &fd, &home, size_limits);
+    assert_limit_refused_zero_mutation(&root, &fd, &profile, &home, size_limits);
 
     fs::write(profile.join("plans/big.md"), [b'a'; 16]).unwrap();
-    check_with(&fd, &home, size_limits).unwrap();
-    prepare_with(&fd, &home, size_limits, &mut RealOps, &mut |_| {}).unwrap();
+    check_with(&fd, &profile, &home, size_limits).unwrap();
+    prepare_with(&fd, &profile, &home, size_limits, &mut RealOps, &mut |_| {}).unwrap();
     assert_eq!(
         fs::read(home.join(".claude/plans/big.md")).unwrap(),
         [b'a'; 16]

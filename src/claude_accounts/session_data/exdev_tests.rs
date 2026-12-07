@@ -134,7 +134,7 @@ fn exdev_ordering_fsyncs_temps_then_target_dir_before_source_unlinks_and_support
     };
     let mut ops = ExdevRecordOps::new();
     let mut warnings = Vec::new();
-    prepare_with(&profile_fd, &home, limits, &mut ops, &mut |msg| {
+    prepare_with(&profile_fd, &profile, &home, limits, &mut ops, &mut |msg| {
         warnings.push(msg.to_owned())
     })
     .unwrap();
@@ -218,6 +218,7 @@ fn exdev_copy_and_publish_failure_unlink_temp_and_leave_source_intact() {
     assert!(
         prepare_with(
             &profile_fd,
+            &profile,
             &home,
             Limits::PRODUCTION,
             &mut ops,
@@ -237,6 +238,7 @@ fn exdev_copy_and_publish_failure_unlink_temp_and_leave_source_intact() {
     assert!(
         prepare_with(
             &profile_fd,
+            &profile,
             &home,
             Limits::PRODUCTION,
             &mut ops,
@@ -254,6 +256,7 @@ fn exdev_copy_and_publish_failure_unlink_temp_and_leave_source_intact() {
     let mut ops = ExdevRecordOps::new();
     prepare_with(
         &profile_fd,
+        &profile,
         &home,
         Limits::PRODUCTION,
         &mut ops,

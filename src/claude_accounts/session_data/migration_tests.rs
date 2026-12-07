@@ -156,6 +156,7 @@ fn tightens_files_and_directory_trees_inside_profile_before_rename_even_on_abort
     assert!(
         prepare_with(
             &profile_fd,
+            &profile,
             &home,
             Limits::PRODUCTION,
             &mut ops,
@@ -179,6 +180,7 @@ fn tightens_files_and_directory_trees_inside_profile_before_rename_even_on_abort
     assert!(
         prepare_with(
             &profile_fd,
+            &profile,
             &home,
             Limits::PRODUCTION,
             &mut ops,
@@ -196,6 +198,7 @@ fn tightens_files_and_directory_trees_inside_profile_before_rename_even_on_abort
     assert!(
         prepare_with(
             &profile_fd,
+            &profile,
             &home,
             Limits::PRODUCTION,
             &mut ops,
@@ -213,6 +216,7 @@ fn tightens_files_and_directory_trees_inside_profile_before_rename_even_on_abort
     assert!(
         prepare_with(
             &profile_fd,
+            &profile,
             &home,
             Limits::PRODUCTION,
             &mut ops,
@@ -227,7 +231,10 @@ fn tightens_files_and_directory_trees_inside_profile_before_rename_even_on_abort
     assert_eq!(mode_of(&profile.join("paste-cache/clash/exec.sh")), 0o700);
 
     let mut warnings = Vec::new();
-    prepare(&profile_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&profile_fd, &profile, &home, &mut |msg| {
+        warnings.push(msg.to_owned())
+    })
+    .unwrap();
     assert_eq!(mode_of(&claude.join("plans/notes.md")), 0o600);
     assert_eq!(mode_of(&claude.join("plans/run.sh")), 0o700);
     assert_eq!(mode_of(&claude.join("projects/proj")), 0o700);
@@ -308,7 +315,10 @@ fn unique_moves_recursive_merge_identical_dedup_and_backups_with_filtered_stderr
     fs::write(profile.join("file-history/same.bin"), b"exact-dup").unwrap();
 
     let mut warnings = Vec::new();
-    prepare(&profile_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&profile_fd, &profile, &home, &mut |msg| {
+        warnings.push(msg.to_owned())
+    })
+    .unwrap();
 
     assert_eq!(
         fs::read(claude.join("projects/unique-dir/u.jsonl")).unwrap(),
@@ -380,7 +390,7 @@ fn unique_moves_recursive_merge_identical_dedup_and_backups_with_filtered_stderr
     )
     .unwrap();
     let mut dedup_warnings = Vec::new();
-    prepare(&dedup_only_fd, &home, &mut |msg| {
+    prepare(&dedup_only_fd, &dedup_only_profile, &home, &mut |msg| {
         dedup_warnings.push(msg.to_owned())
     })
     .unwrap();
@@ -434,7 +444,7 @@ fn leftover_migrate_temps_are_removed_and_similar_names_stay() {
     std::os::unix::fs::symlink(root.join("elsewhere"), plans.join(&link_name)).unwrap();
     fs::create_dir(plans.join(&dir_name)).unwrap();
 
-    prepare(&profile_fd, &home, &mut |_| {}).unwrap();
+    prepare(&profile_fd, &profile, &home, &mut |_| {}).unwrap();
 
     assert!(!plans.join(&leftover).exists());
     assert!(!plans.join("sub").join(&leftover).exists());

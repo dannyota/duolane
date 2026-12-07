@@ -19,7 +19,7 @@ fn migrate_dir_refuses_a_directory_pair_with_equal_identity_and_accepts_distinct
     fs::create_dir(&src).unwrap();
     fs::create_dir(&dst).unwrap();
     fs::write(src.join("only-copy"), b"keep").unwrap();
-    let checked = validate_phase1(&profile_fd, &home, Limits::PRODUCTION).unwrap();
+    let checked = validate_phase1(&profile_fd, &profile, &home, Limits::PRODUCTION).unwrap();
     let mut ops = RealOps;
     let mut warn = |_: &str| {};
     let mut ctx = MigrationCtx {

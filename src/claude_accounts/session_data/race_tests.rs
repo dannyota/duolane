@@ -120,6 +120,7 @@ fn step3_eexist_dispatches_by_actual_type_for_renames_publishes_and_mkdirat() {
     let mut warnings = Vec::new();
     prepare_with(
         &profile_fd,
+        &profile,
         &home,
         Limits::PRODUCTION,
         &mut ops,
@@ -190,9 +191,14 @@ fn step3_eexist_dispatches_by_actual_type_for_renames_publishes_and_mkdirat() {
         }),
     };
     let mut warnings = Vec::new();
-    prepare_with(&exdev_fd, &home, Limits::PRODUCTION, &mut ops, &mut |msg| {
-        warnings.push(msg.to_owned())
-    })
+    prepare_with(
+        &exdev_fd,
+        &exdev_profile,
+        &home,
+        Limits::PRODUCTION,
+        &mut ops,
+        &mut |msg| warnings.push(msg.to_owned()),
+    )
     .unwrap();
     assert_eq!(warnings.len(), 2);
     no_temp_files(&claude.join("tasks"));
@@ -227,7 +233,17 @@ fn step3_eexist_dispatches_by_actual_type_for_renames_publishes_and_mkdirat() {
         }),
         on_mkdir: Box::new(|_, _| {}),
     };
-    assert!(prepare_with(&sym_fd, &home, Limits::PRODUCTION, &mut ops, &mut |_| {}).is_err());
+    assert!(
+        prepare_with(
+            &sym_fd,
+            &sym_profile,
+            &home,
+            Limits::PRODUCTION,
+            &mut ops,
+            &mut |_| {}
+        )
+        .is_err()
+    );
     no_temp_files(&claude.join("plans"));
     assert_eq!(
         fs::read(sym_profile.join("plans/evil.md")).unwrap(),
@@ -379,11 +395,21 @@ fn concurrent_append_refuses_on_exdev_and_dedup_and_recovers_idempotently() {
         p1_file.clone(),
         b"++read",
     );
-    assert!(prepare_with(&p1_fd, &home, Limits::PRODUCTION, &mut ops, &mut |_| {}).is_err());
+    assert!(
+        prepare_with(
+            &p1_fd,
+            &p1,
+            &home,
+            Limits::PRODUCTION,
+            &mut ops,
+            &mut |_| {}
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&p1_file).unwrap(), b"orig++read");
     assert!(!claude.join("plans/a.md").exists());
     no_temp_files(&claude.join("plans"));
-    prepare(&p1_fd, &home, &mut |_| {}).unwrap();
+    prepare(&p1_fd, &p1, &home, &mut |_| {}).unwrap();
     assert_eq!(fs::read(claude.join("plans/a.md")).unwrap(), b"orig++read");
 
     let (p2, p2_fd) = make_profile(&root, "p2");
@@ -400,11 +426,21 @@ fn concurrent_append_refuses_on_exdev_and_dedup_and_recovers_idempotently() {
             Ok(())
         }),
     );
-    assert!(prepare_with(&p2_fd, &home, Limits::PRODUCTION, &mut ops, &mut |_| {}).is_err());
+    assert!(
+        prepare_with(
+            &p2_fd,
+            &p2,
+            &home,
+            Limits::PRODUCTION,
+            &mut ops,
+            &mut |_| {}
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&p2_file).unwrap(), b"orig++late");
     assert_eq!(fs::read(claude.join("plans/b.md")).unwrap(), b"orig");
     let mut warnings = Vec::new();
-    prepare(&p2_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&p2_fd, &p2, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
     assert_eq!(warnings.len(), 1);
     assert_eq!(fs::read(claude.join("plans/b.md")).unwrap(), b"orig");
     let run = single_backup_run_dir(&p2);
@@ -422,10 +458,20 @@ fn concurrent_append_refuses_on_exdev_and_dedup_and_recovers_idempotently() {
         p3_file.clone(),
         b"++cmp",
     );
-    assert!(prepare_with(&p3_fd, &home, Limits::PRODUCTION, &mut ops, &mut |_| {}).is_err());
+    assert!(
+        prepare_with(
+            &p3_fd,
+            &p3,
+            &home,
+            Limits::PRODUCTION,
+            &mut ops,
+            &mut |_| {}
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&p3_file).unwrap(), b"same++cmp");
     let mut warnings = Vec::new();
-    prepare(&p3_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&p3_fd, &p3, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
     assert_eq!(warnings.len(), 1);
     let run = single_backup_run_dir(&p3);
     assert_eq!(fs::read(run.join("plans/c.md")).unwrap(), b"same++cmp");
@@ -445,10 +491,20 @@ fn concurrent_append_refuses_on_exdev_and_dedup_and_recovers_idempotently() {
             Ok(())
         }),
     );
-    assert!(prepare_with(&p4_fd, &home, Limits::PRODUCTION, &mut ops, &mut |_| {}).is_err());
+    assert!(
+        prepare_with(
+            &p4_fd,
+            &p4,
+            &home,
+            Limits::PRODUCTION,
+            &mut ops,
+            &mut |_| {}
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&p4_file).unwrap(), b"same++unlink");
     let mut warnings = Vec::new();
-    prepare(&p4_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&p4_fd, &p4, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
     assert_eq!(warnings.len(), 1);
     let run = single_backup_run_dir(&p4);
     assert_eq!(fs::read(run.join("plans/d.md")).unwrap(), b"same++unlink");
@@ -462,14 +518,24 @@ fn concurrent_append_refuses_on_exdev_and_dedup_and_recovers_idempotently() {
         "plans/e.md",
         Box::new(|| bail!("simulated crash before source unlink")),
     );
-    assert!(prepare_with(&p5_fd, &home, Limits::PRODUCTION, &mut ops, &mut |_| {}).is_err());
+    assert!(
+        prepare_with(
+            &p5_fd,
+            &p5,
+            &home,
+            Limits::PRODUCTION,
+            &mut ops,
+            &mut |_| {}
+        )
+        .is_err()
+    );
     assert_eq!(
         fs::read(claude.join("plans/e.md")).unwrap(),
         b"crash-recover"
     );
     assert_eq!(fs::read(p5.join("plans/e.md")).unwrap(), b"crash-recover");
     let mut warnings = Vec::new();
-    prepare(&p5_fd, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
+    prepare(&p5_fd, &p5, &home, &mut |msg| warnings.push(msg.to_owned())).unwrap();
     assert!(warnings.is_empty());
     assert!(!p5.join(".duolane-config").exists());
 }

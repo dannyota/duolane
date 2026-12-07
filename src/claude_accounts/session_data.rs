@@ -1,5 +1,7 @@
 mod backup;
 mod files;
+#[cfg(test)]
+mod hook_ops;
 mod lock;
 mod migrate;
 mod ops;
@@ -15,6 +17,8 @@ mod exdev_tests;
 mod lock_tests;
 #[cfg(test)]
 mod migration_tests;
+#[cfg(test)]
+mod overlap_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
@@ -56,27 +60,40 @@ impl Limits {
     };
 }
 
-pub(crate) fn check(profile_dir: &File, home: &Path) -> Result<()> {
-    validate::validate_phase1(profile_dir, home, Limits::PRODUCTION).map(|_| ())
+pub(crate) fn check(profile_dir: &File, profile_path: &Path, home: &Path) -> Result<()> {
+    validate::validate_phase1(profile_dir, profile_path, home, Limits::PRODUCTION).map(|_| ())
 }
 
-pub(crate) fn prepare(profile_dir: &File, home: &Path, warn: &mut dyn FnMut(&str)) -> Result<()> {
+pub(crate) fn prepare(
+    profile_dir: &File,
+    profile_path: &Path,
+    home: &Path,
+    warn: &mut dyn FnMut(&str),
+) -> Result<()> {
     let mut ops = RealOps;
-    migrate::run_prepare(profile_dir, home, Limits::PRODUCTION, &mut ops, warn)
+    migrate::run_prepare(
+        profile_dir,
+        profile_path,
+        home,
+        Limits::PRODUCTION,
+        &mut ops,
+        warn,
+    )
 }
 
 #[cfg(test)]
-fn check_with(profile_dir: &File, home: &Path, limits: Limits) -> Result<()> {
-    validate::validate_phase1(profile_dir, home, limits).map(|_| ())
+fn check_with(profile_dir: &File, profile_path: &Path, home: &Path, limits: Limits) -> Result<()> {
+    validate::validate_phase1(profile_dir, profile_path, home, limits).map(|_| ())
 }
 
 #[cfg(test)]
 fn prepare_with(
     profile_dir: &File,
+    profile_path: &Path,
     home: &Path,
     limits: Limits,
     ops: &mut dyn ops::Ops,
     warn: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    migrate::run_prepare(profile_dir, home, limits, ops, warn)
+    migrate::run_prepare(profile_dir, profile_path, home, limits, ops, warn)
 }
