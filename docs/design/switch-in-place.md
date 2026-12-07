@@ -44,11 +44,11 @@ explicit `CLAUDE_CONFIG_DIR` in the launch environment are excluded. Valid saved
 setup values in the
 [effective user settings](shared-claude-config.md#wrapper-environment) also
 disable switching without refusing the launch. Worktree flags are excluded:
-resuming without them could change the transcript directory. The
-[one transcript per session](claude-accounts.md#one-transcript-per-session)
-checks still apply; a launch they refuse does not become switchable.
-Non-switchable launches create no launch files. Their environment follows
-[intercept mode](intercept.md#environment).
+resuming without them could change the transcript directory. A launch that
+[shared session data](shared-session-data.md) or
+[shared configuration](shared-claude-config.md) refuses does not become
+switchable. Non-switchable launches create no launch files. Their environment
+follows [intercept mode](intercept.md#environment).
 
 ### Argument classification
 
@@ -159,7 +159,7 @@ prompting, stopping, or spawning. A lock timeout fails the operation without
 changing another request's records.
 
 1. Before sending, check liveness under the mailbox lock. An existing `request`
-   means busy, including while a child is stopping or a confirmation is open.
+   means busy, including while a child is stopping or preparing a replacement.
    Leave that request and result untouched. Otherwise remove any stale result
    and publish the complete new `request` with atomic no-replace semantics.
 2. The supervisor polls every 100 milliseconds. When no valid switch is
@@ -183,7 +183,7 @@ changing another request's records.
    exit follows the normal supervisor exit path.
 5. On refusal, publish its result and remove the request immediately under the
    same mailbox lock, releasing all preparation locks. A later request may clear
-   that result. An accepted request stays reserved through stop, confirmation,
+   that result. An accepted request stays reserved through stop, preparation,
    and restart; remove it only after the replacement spawns, or during launch
    exit cleanup.
 
@@ -219,8 +219,9 @@ inheritance.
    recorded UUID and a target that is registered or `default` and differs from
    the profile in use. Check any session and target identity from the request.
    Run the target's non-interactive launch checks, including intercept files,
-   environment, listener, working directory, transcript paths, and
-   [shared configuration](shared-claude-config.md) sources and conflicts.
+   environment, listener, working directory,
+   [shared session-data](shared-session-data.md) paths and bounds (read-only),
+   and [shared configuration](shared-claude-config.md) sources and conflicts.
    Acquire the target profile lock exclusively and retain it through
    preparation. This must not require the target to be saved as the selection. A
    failure follows the refusal protocol and keeps Claude Code running with
@@ -228,13 +229,14 @@ inheritance.
 2. Keep the checked UUID for recovery. Publish acceptance and wait for delivery
    as [one active request](#one-active-request) defines. Then send `SIGTERM` to
    Claude Code, wait up to 5 seconds, kill it if needed, and reap it.
-3. Restore the terminal. Run remaining checks, including any
-   [first-link confirmation](claude-accounts.md#one-transcript-per-session).
-   Prepare the target's shared configuration before building the replacement. Do
-   not migrate configuration here: step 1 refuses conflicts, and an ordinary
-   target launch owns migration. Recheck state that may have changed while
-   stopping or prompting, including target identity under the retained profile
-   lock.
+3. Restore the terminal. Prepare the target's
+   [shared configuration](shared-claude-config.md) and
+   [shared session data](shared-session-data.md) (including automatic
+   session-data migration, with no confirmation prompt) before building the
+   replacement. Do not migrate configuration here: step 1 refuses configuration
+   conflicts, and an ordinary target launch owns configuration migration.
+   Recheck state that may have changed while stopping or preparing, including
+   target identity under the retained profile lock.
 4. Read the session again and require a UUID. Finish building the command,
    wrapper environment, and model picker for the target, and atomically update
    the launch's `profile`. Then take only the selector lock and save the target
@@ -249,12 +251,12 @@ A target that permits launch but disables switching remains valid, including
 non-switchable environment, then remove the control registration after spawn
 succeeds and supervise the child without accepting more switch requests.
 
-If a check fails or confirmation is declined after the stop, leave the selection
-unchanged, exit the launch, and print `duolane claude --resume <id>` using the
-UUID checked before the stop. A selector write failure also exits with that
-recovery command. A failure to spawn after a successful save reports that the
-target is now selected and prints the recovery command. No failure starts
-another child while the old one remains unreaped.
+If a check or preparation fails after the stop, leave the selection unchanged,
+exit the launch, and print `duolane claude --resume <id>` using the UUID checked
+before the stop. A selector write failure also exits with that recovery command.
+A failure to spawn after a successful save reports that the target is now
+selected and prints the recovery command. No failure starts another child while
+the old one remains unreaped.
 
 The replacement keeps only these original flags, before the original `--`:
 
@@ -286,11 +288,11 @@ Test each control rule with a valid case and a refusal: UUID observation before
 both routes, repeated and agent headers, ordered updates, failed writes and
 unknown ids that cannot occupy the cache, private paths, and stale cleanup that
 preserves live launches. Cover stale result ids, concurrent requesters,
-malformed and oversized request cleanup, busy stop and confirmation phases,
+malformed and oversized request cleanup, busy stop and preparation phases,
 acceptance expiry that releases preparation locks, shutdown during delivery,
 shared liveness probes, and bounded cancellable mailbox waits. Cover a
 supervisor killed without removing its directory. Test a refusal before stop, a
-decline after stop, the second UUID check, selection under the already held
+failure after stop, the second UUID check, selection under the already held
 profile lock, profile metadata before spawn, and complete variadic resume
 arguments. Cover subcommands versus prompts, option values and `--`, print and
 worktree forms, suppressed classifier notices for non-terminal and print

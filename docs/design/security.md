@@ -104,20 +104,22 @@ accepted under the single-user threat model in
 - The Claude login passes through in transit and is never stored or logged.
   [Claude usage access](#claude-usage-access) permits one read-only exception.
 - Named Claude profiles share only the items in the
-  [shared configuration design](shared-claude-config.md). Keychain entries,
-  `.credentials.json`, MCP OAuth state, sensitive plugin options, and all
-  `.claude.json` members except top-level `mcpServers` stay per profile. This
-  includes `oauthAccount`, other account keys, onboarding, project trust, local
-  MCP state under `projects`, telemetry identifiers, and unknown fields. duolane
-  preserves these members as opaque JSON without interpreting them.
-- Profile history, sessions, runtime caches, logs, statsig and telemetry state,
-  `agent-memory/`, and remote policy caches stay private. Account-synced
-  `skills/synced/`, `skills/.trash/`, and the entire profile `plugins/`
-  directory stay private, including code caches, native records, runtime data,
-  sensitive options, and account-backed downloads. Only the approved
-  current-project transcript link may share session content and project auto
-  memory, as [Claude accounts](claude-accounts.md#one-transcript-per-session)
-  defines.
+  [shared configuration design](shared-claude-config.md) and the five
+  directories in [shared session data](shared-session-data.md). Keychain
+  entries, `.credentials.json`, MCP OAuth state, sensitive plugin options, and
+  all `.claude.json` members except top-level `mcpServers` stay per profile.
+  This includes `oauthAccount`, other account keys, onboarding, project trust,
+  local MCP state under `projects`, telemetry identifiers, and unknown fields.
+  duolane preserves these members as opaque JSON without interpreting them.
+- Prompt recall (`history.jsonl`), running session registries (`sessions/`),
+  `shell-snapshots/`, `session-env/`, `debug/`, logs, `backups/`, legacy
+  `todos/`, runtime caches, statsig and telemetry state, `agent-memory/`, and
+  remote policy caches stay private. Account-synced `skills/synced/`,
+  `skills/.trash/`, and the entire profile `plugins/` directory stay private,
+  including code caches, native records, runtime data, sensitive options, and
+  account-backed downloads. Only the session-data directories in
+  [shared session data](shared-session-data.md#shared-items) are shared
+  automatically by directory link across profiles.
 - Sharing owner-authored executable configuration fits the single-user boundary
   above: each owner uses their own laptop. It creates no isolation from commands
   running as that owner and grants no account access to another OS user.
@@ -246,6 +248,11 @@ Linux execution and newer formats remain unverified.
 | Other shared file copy              | 1 MiB each                |
 | Native `.claude.json` input/output  | 8 MiB each                |
 | Copied-file hash metadata           | 64 KiB                    |
+| Session-data migration depth        | 16 directories            |
+| Session-data migration entries      | 50,000 per launch         |
+| Session-data migrated file size     | 256 MiB                   |
+| Session-data migration lock wait    | 30 seconds                |
+| Profile removal depth               | 128 directories           |
 | Launch session file                 | 64 bytes                  |
 | Other launch control files          | 512 bytes each            |
 | Launches with a remembered session  | 64                        |

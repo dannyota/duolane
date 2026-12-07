@@ -355,12 +355,20 @@ fn claude_accounts_remove_preserves_concurrent_selection() {
 fn claude_accounts_remove_signs_out_and_keeps_shared_history() {
     let sandbox = Sandbox::new();
     sandbox.login("backup");
-    let shared = sandbox.root.path().join("shared");
-    std::fs::create_dir(&shared).unwrap();
+    let shared = sandbox.root.path().join(".claude/projects/project");
+    std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("session.jsonl"), b"history").unwrap();
     let projects = sandbox.profile("backup").join("projects");
     std::fs::create_dir(&projects).unwrap();
     symlink(&shared, projects.join("project")).unwrap();
+    let legacy_meta = sandbox.profile("backup").join(".duolane-projects");
+    std::fs::create_dir(&legacy_meta).unwrap();
+    std::fs::write(legacy_meta.join("project"), b"/work/project").unwrap();
+    std::fs::set_permissions(
+        legacy_meta.join("project"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     assert!(
         sandbox
             .run(&["accounts", "use", "backup"], &[])
@@ -511,13 +519,23 @@ fn claude_accounts_remove_deletes_config_metadata_backups_and_preserves_shared_s
     std::fs::write(claude.join("agents/shared.md"), b"shared-agent").unwrap();
     std::fs::create_dir_all(claude.join("skills/alpha")).unwrap();
     std::fs::write(claude.join("skills/alpha/SKILL.md"), b"shared-skill").unwrap();
+    let session_items = ["projects", "file-history", "plans", "tasks", "paste-cache"];
+    for item in session_items {
+        std::fs::create_dir_all(claude.join(item)).unwrap();
+        std::fs::write(claude.join(item).join("keep.dat"), item.as_bytes()).unwrap();
+    }
 
     let profile = sandbox.profile("backup");
     symlink(claude.join("agents"), profile.join("agents")).unwrap();
     std::fs::create_dir_all(profile.join("skills")).unwrap();
     symlink(claude.join("skills/alpha"), profile.join("skills/alpha")).unwrap();
+    for item in session_items {
+        symlink(claude.join(item), profile.join(item)).unwrap();
+    }
     let backups = profile.join(".duolane-config/backups/migration-toy");
+    let session_backups = profile.join(".duolane-config/backups/session-migration-toy/plans");
     std::fs::create_dir_all(&backups).unwrap();
+    std::fs::create_dir_all(&session_backups).unwrap();
     std::fs::set_permissions(
         profile.join(".duolane-config"),
         std::fs::Permissions::from_mode(0o700),
@@ -529,6 +547,12 @@ fn claude_accounts_remove_deletes_config_metadata_backups_and_preserves_shared_s
     )
     .unwrap();
     std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(
+        profile.join(".duolane-config/backups/session-migration-toy"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::set_permissions(&session_backups, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(
         profile.join(".duolane-config/copies.json"),
         b"{\"version\":1,\"files\":{}}\n",
@@ -545,6 +569,12 @@ fn claude_accounts_remove_deletes_config_metadata_backups_and_preserves_shared_s
         std::fs::Permissions::from_mode(0o600),
     )
     .unwrap();
+    std::fs::write(session_backups.join("conflict.md"), b"backed-up").unwrap();
+    std::fs::set_permissions(
+        session_backups.join("conflict.md"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
 
     let removed = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
     assert!(removed.status.success());
@@ -558,4 +588,71 @@ fn claude_accounts_remove_deletes_config_metadata_backups_and_preserves_shared_s
         std::fs::read(claude.join("skills/alpha/SKILL.md")).unwrap(),
         b"shared-skill"
     );
+    for item in session_items {
+        assert_eq!(
+            std::fs::read(claude.join(item).join("keep.dat")).unwrap(),
+            item.as_bytes()
+        );
+    }
+}
+
+fn selected_backup_sandbox() -> Sandbox {
+    let sandbox = Sandbox::new();
+    sandbox.login("backup");
+    assert!(
+        sandbox
+            .run(&["accounts", "use", "backup"], &[])
+            .status
+            .success()
+    );
+    sandbox
+}
+
+fn assert_removal_refused_untouched(sandbox: &Sandbox, output: Output) {
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("cannot be removed safely"));
+    assert!(sandbox.profile("backup").join(".duolane-ready").exists());
+    assert!(!sandbox.logout_file().exists());
+    assert_eq!(
+        std::fs::read(sandbox.config().join("claude-accounts/.selected")).unwrap(),
+        b"backup\n"
+    );
+}
+
+#[test]
+fn claude_accounts_remove_refuses_unreadable_nested_directory_before_logout() {
+    let sandbox = selected_backup_sandbox();
+    let locked = sandbox.profile("backup").join("sub/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("kept.txt"), b"kept").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let refused = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_removal_refused_untouched(&sandbox, refused);
+    assert_eq!(std::fs::read(locked.join("kept.txt")).unwrap(), b"kept");
+
+    let removed = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert!(removed.status.success());
+    assert!(!sandbox.profile("backup").exists());
+}
+
+#[test]
+fn claude_accounts_remove_refuses_default_claude_directory_inside_profile() {
+    let sandbox = selected_backup_sandbox();
+    let inside = sandbox.profile("backup").join("sub");
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let default_dir = sandbox.root.path().join(".claude");
+    symlink(&inside, &default_dir).unwrap();
+
+    let refused = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert_removal_refused_untouched(&sandbox, refused);
+    assert_eq!(std::fs::read_link(&default_dir).unwrap(), inside);
+    assert!(inside.is_dir());
+
+    std::fs::remove_file(&default_dir).unwrap();
+    let removed = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert!(removed.status.success());
+    assert!(!sandbox.profile("backup").exists());
 }

@@ -79,15 +79,14 @@ one of the two and no Claude Code arguments.
 
 duolane checks the target while Claude Code keeps running. If a check fails,
 nothing changes and the session continues. Otherwise duolane stops Claude Code,
-asks in the terminal to share the project's history folder if this profile has
-not shared it yet, prepares the profile, saves the target as the selection, and
-starts `claude --resume <session-id>` in the same terminal and folder. The
-conversation continues in the same transcript. The restart keeps `--model`,
-`--permission-mode`, `--add-dir`, and `--dangerously-skip-permissions` from the
-original launch; other flags and the first prompt are not repeated. If a step
-fails after Claude Code stopped, the selection stays as it was unless duolane
-says the target is now selected, and it prints
-`duolane claude --resume <session-id>` to continue by hand.
+prepares the profile and its [shared sessions](#shared-sessions), saves the
+target as the selection, and starts `claude --resume <session-id>` in the same
+terminal and folder. The conversation continues in the same transcript. The
+restart keeps `--model`, `--permission-mode`, `--add-dir`, and
+`--dangerously-skip-permissions` from the original launch; other flags and the
+first prompt are not repeated. If a step fails after Claude Code stopped, the
+selection stays as it was unless duolane says the target is now selected, and it
+prints `duolane claude --resume <session-id>` to continue by hand.
 
 The session must have sent at least one request through the proxy, so duolane
 knows its session ID. These launches cannot switch in place: `-p` or `--print`,
@@ -142,16 +141,30 @@ setup, which can ask you to choose a login method even though the profile is
 signed in. Choose the Claude subscription and sign in to the same account, in a
 private window if the browser holds another one. This happens once per profile.
 
-The first named launch in a project asks you to type `yes` before it shares that
-project's history folder in `~/.claude/projects/` with the profile. The resumed
-session continues in the same transcript file, with the same session ID.
+## Shared sessions
 
-Sharing covers the whole displayed folder, including project auto memory, and
-sends that history under the selected account. Share only projects both accounts
-may use. Close the previous Claude Code process before you resume the same
-session. Named launches do not support `--worktree` or
-`CLAUDE_CODE_PROJECT_DIR_NAME`; open the worktree first and run `duolane claude`
-there.
+Every named launch, including an in-place switch, links five session folders of
+the profile to the same folders in `~/.claude`, without asking: `projects/`
+(transcripts and project auto memory), `file-history/` (`/rewind` checkpoints),
+`plans/`, `tasks/`, and `paste-cache/`. A session started under `default` or any
+profile can be resumed under any other, with the same session ID, and `/rewind`
+keeps working after a switch. A resumed session sends its history under the
+account it continues on, so add only accounts that may see all your projects.
+
+The first launch of a profile with this version moves its existing session data
+into `~/.claude`. Identical files merge. When both sides hold a different file
+at the same path, `~/.claude` keeps its copy, and the profile's copy moves to
+`<profile>/.duolane-config/backups/session-migration-<id>/` with a warning. An
+unsafe path, such as a foreign symlink, a group-writable folder, or `~/.claude`
+pointing into the profile, stops the launch before anything changes.
+
+Prompt recall (the up-arrow history in `history.jsonl`) stays per profile,
+because Claude Code does not read that file through a link. Close the previous
+Claude Code process before you resume the same session elsewhere. Named launches
+accept `--worktree`, `-w`, and `CLAUDE_CODE_PROJECT_DIR_NAME`; a `--worktree` or
+`-w` launch cannot switch in place. The
+[shared session design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/shared-session-data.md)
+lists the checks and the migration.
 
 ## Shared user configuration
 
@@ -172,17 +185,19 @@ lists the checks and the one-time migration.
 
 ## Files
 
-| Path                                          | Holds                             |
-| --------------------------------------------- | --------------------------------- |
-| `~/.config/duolane/claude-accounts/<name>/`   | The profile's Claude Code config  |
-| `~/.config/duolane/claude-accounts/.selected` | The selected name, or `default`   |
-| `<profile>/projects/<project>`                | Link to the shared history folder |
+| Path                                          | Holds                                    |
+| --------------------------------------------- | ---------------------------------------- |
+| `~/.config/duolane/claude-accounts/<name>/`   | The profile's Claude Code config         |
+| `~/.config/duolane/claude-accounts/.selected` | The selected name, or `default`          |
+| `<profile>/projects` and the other four       | Links to the same folders in `~/.claude` |
+| `<profile>/.duolane-config/backups/`          | Files set aside by migrations            |
 
 To delete a profile, run `duolane accounts remove <name>`. It asks for
 confirmation, signs the profile out with `claude auth logout`, deletes its
 directory, and returns the selection to `default` if that profile is still
-selected. Shared history folders stay in place. Close any Claude Code session
-that uses the profile first. The effect of logout on another profile signed in
-to the same account has not been verified. The
+selected. It removes the profile's links without following them, so the shared
+folders in `~/.claude` stay in place. Close any Claude Code session that uses
+the profile first. The effect of logout on another profile signed in to the same
+account has not been verified. The
 [account selection design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/claude-accounts.md)
 describes the checks and limits.

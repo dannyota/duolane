@@ -126,7 +126,6 @@ fn prepare_before_stop(
         current,
         request.identity.as_deref(),
         cwd,
-        &preview_args,
         install.port,
         &install.password,
     )?;
@@ -324,32 +323,9 @@ pub(super) fn run(
                 drop(registration);
                 finish(status)
             }
-            Outcome::Switch(mut prepared) => {
+            Outcome::Switch(prepared) => {
                 let pre_stop_session = prepared.pre_stop_session;
                 let target_name = prepared.target.target().to_owned();
-                if let Some(signal) = shutdown_signal() {
-                    drop(prepared.target);
-                    eprintln!(
-                        "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
-                    );
-                    drop(registration);
-                    raise_signal(signal);
-                }
-                if let Err(error) = prepared.target.finish_after_stop(&shutdown_pending) {
-                    terminal.restore();
-                    drop(prepared.target);
-                    if let Some(signal) = shutdown_signal() {
-                        eprintln!(
-                            "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
-                        );
-                        drop(registration);
-                        raise_signal(signal);
-                    }
-                    drop(registration);
-                    return Err(error).with_context(|| {
-                        format!("switch aborted; run `duolane claude --resume {pre_stop_session}`")
-                    });
-                }
                 if let Some(signal) = shutdown_signal() {
                     drop(prepared.target);
                     eprintln!(
@@ -366,6 +342,29 @@ pub(super) fn run(
                         return Err(error).with_context(|| {
                             format!(
                                 "could not restart under {target_name}; run `duolane claude --resume {pre_stop_session}`"
+                            )
+                        });
+                    }
+                };
+                let target_config = match prepared.target.prepare_after_stop(
+                    install.port,
+                    &install.password,
+                    &shutdown_pending,
+                ) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        drop(prepared.target);
+                        if let Some(signal) = shutdown_signal() {
+                            eprintln!(
+                                "duolane: switch interrupted; run `duolane claude --resume {pre_stop_session}`"
+                            );
+                            drop(registration);
+                            raise_signal(signal);
+                        }
+                        drop(registration);
+                        return Err(error).with_context(|| {
+                            format!(
+                                "could not prepare {target_name}; run `duolane claude --resume {pre_stop_session}`"
                             )
                         });
                     }
@@ -393,21 +392,6 @@ pub(super) fn run(
                         )
                     });
                 }
-                let target_config = match prepared
-                    .target
-                    .prepare_config_after_stop(install.port, &install.password)
-                {
-                    Ok(config) => config,
-                    Err(error) => {
-                        drop(prepared.target);
-                        drop(registration);
-                        return Err(error).with_context(|| {
-                            format!(
-                                "could not prepare {target_name}; run `duolane claude --resume {pre_stop_session}`"
-                            )
-                        });
-                    }
-                };
                 if let Some(note) = &target_config.cleanup_note {
                     eprintln!("{note}");
                 }

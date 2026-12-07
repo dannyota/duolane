@@ -12,8 +12,9 @@ A [spike](#spike-results) confirmed the behavior this design depends on. The
    leaf certificate, then starts `claude` with the [environment](#environment)
    below and, on Unix, [supervises](switch-in-place.md#supervised-launch) the
    child. The wrapper does not write proxy settings. When a named account is
-   selected, the [account launcher](claude-accounts.md) can link one transcript
-   folder after confirmation.
+   selected, the [account launcher](claude-accounts.md) prepares
+   [shared configuration](shared-claude-config.md) and
+   [shared session data](shared-session-data.md).
 2. Claude Code sends `CONNECT host:port` to duolane's proxy listener for each
    host, with the proxy password.
 3. For `api.anthropic.com:443`, duolane answers the TLS handshake with its own

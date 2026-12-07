@@ -174,7 +174,7 @@ mod tests {
                     Some("private store lock is busy")
                 );
                 assert_eq!(
-                    prepare_launch(&[], Some(("default", None)), 18766)
+                    prepare_launch(Some(("default", None)), 18766)
                         .err()
                         .map(|e| e.to_string())
                         .as_deref(),
@@ -195,8 +195,7 @@ mod tests {
                     Some("private store lock is busy")
                 );
                 drop(guard);
-                let (profile, guard, _) =
-                    prepare_launch(&[], Some(("default", None)), 18766).unwrap();
+                let (profile, guard, _) = prepare_launch(Some(("default", None)), 18766).unwrap();
                 assert!(profile.is_none());
                 let guard = guard.unwrap();
                 assert!(

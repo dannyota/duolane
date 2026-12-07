@@ -27,7 +27,6 @@ impl Profile {
     }
 }
 pub(crate) fn prepare_launch(
-    _: &[std::ffi::OsString],
     _: Option<(&str, Option<&str>)>,
     _: u16,
 ) -> anyhow::Result<(Option<Profile>, Option<std::fs::File>, Vec<String>)> {

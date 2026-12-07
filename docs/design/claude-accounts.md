@@ -41,18 +41,25 @@ it under another profile. Codex is unchanged.
   that holds the same account as an earlier row.
 - `duolane accounts remove <name>` signs a named profile out with
   `claude auth logout`, then deletes its directory. It asks for confirmation on
-  a terminal unless `--yes` is given, and refuses `default`. If logout fails,
-  the profile stays. If the profile is still selected after logout, removal
-  resets the selection to `default`. Deleting removes profile-local metadata and
-  configuration backups, and unlinks shared configuration and project folders
-  without following their targets. Close any Claude Code process using the
-  profile first.
+  a terminal unless `--yes` is given, and refuses `default`. Before logout it
+  walks the profile read-only and refuses, changing nothing, when a directory
+  cannot be read, the tree is deeper than 128 directories, `~/.claude` fails the
+  session-data path checks, or the resolved `~/.claude` lies inside the profile.
+  If logout fails, the profile stays. If the profile is still selected after
+  logout, removal resets the selection to `default`. Deleting removes
+  profile-local metadata and configuration backups using recursive `O_NOFOLLOW`
+  removal that unlinks symlinks at every depth without following their targets
+  (including shared configuration links, session-data links, and legacy
+  `<profile>/projects/<project>` links in an unmigrated profile). Close any
+  Claude Code process using the profile first.
 - `duolane claude` still uses the intercept wrapper. If a named account is
   selected, it sets `CLAUDE_CONFIG_DIR` for that child only. The
   [shared user configuration](shared-claude-config.md) supplies the default
-  user's settings to the model picker and Claude Code. Plain `claude` ignores
-  the selection. An explicitly set `CLAUDE_CONFIG_DIR` takes precedence and
-  bypasses account selection and shared configuration preparation.
+  user's settings to the model picker and Claude Code, and
+  [shared session data](shared-session-data.md) links session directories into
+  `~/.claude`. Plain `claude` ignores the selection. An explicitly set
+  `CLAUDE_CONFIG_DIR` takes precedence and bypasses account selection, shared
+  configuration, and session-data preparation.
 - `duolane accounts switch [name]` saves a new selection and resumes the current
   project's latest session under it in one step.
   [Switch and resume](#switch-and-resume) defines the manual launch.
@@ -76,13 +83,13 @@ after taking its profile lock. A changed selection stops that launch instead of
 opening a different login. Explicit target preparation for a supervised switch
 follows the separate [switch order](switch-in-place.md#switch-order).
 
-With no selection, or with `default`, startup creates no profile or transcript
+With no selection, or with `default`, startup creates no profile or session-data
 links. Removing the duolane config directory removes the profiles and the
 selection together, so the next launch uses the default login. An invalid
 selection or unsafe profile is an error, not a fallback to a different login.
 The accounts commands are available on Unix; the existing launcher remains
-unchanged on other platforms. First-time transcript linking requires an atomic
-no-replace rename, supported on the macOS and Linux builds.
+unchanged on other platforms. Shared configuration and session-data migration
+require an atomic no-replace rename, supported on the macOS and Linux builds.
 
 The read-only [Usage reader](security.md#claude-usage-access) is exempt from the
 credential-read prohibition below.
@@ -112,10 +119,10 @@ the profile's lock before changing anything and refuses on a mismatch or when
 the file system reports no birth time. `--expect-absent` accepts a profile
 directory that never became ready, such as one a failed sign-in left behind,
 because the monitor does not list it, and signs in to it again. `switch` checks
-the identity again when the launcher takes the lock before it shares history, so
-a profile recreated and selected meanwhile is refused. A refusal says the
-profile changed and asks to reload the list and choose again. Without these
-options the commands behave as before. The
+the identity again when the launcher takes the lock before it prepares shared
+configuration or session data, so a profile recreated and selected meanwhile is
+refused. A refusal says the profile changed and asks to reload the list and
+choose again. Without these options the commands behave as before. The
 [monitor](monitor-accounts.md#account-actions) passes them.
 
 ## Account details
@@ -151,47 +158,37 @@ as signed in or unknown.
   without case, and organization both match. Display truncation does not affect
   that comparison.
 
-## One transcript per session
+## Shared session data
 
-For a named launch, duolane creates a link for the current project only:
-`<profile>/projects/<project>` points to `~/.claude/projects/<project>`. The
-original file stays where it is. `duolane claude --resume <session-id>` can
-continue it under the selected login without forking. Before the first link,
-confirm in a terminal that the named profile may use the displayed transcript
-folder and everything in it. Without confirmation, no link is created. The link
-and the canonical project path recorded beside it remain for later launches.
-User configuration follows the
-[shared configuration contract](shared-claude-config.md); its item matrix and
-migration rules are separate from transcript consent. Login and account state
-stay within the [credential boundary](security.md#credentials).
+On every named launch, duolane shares Claude Code session data with `~/.claude`
+automatically by directory link, with no confirmation prompt
+([ADR 0007](../adr/0007-share-session-data.md)). Every project's sessions live
+in the shared store and are resumable across profiles, and `/rewind` keeps
+working after a switch. `--continue` and the default `--resume` picker still
+scope to the current project directory
+([sessions guide](https://code.claude.com/docs/en/sessions)).
+[Shared session data](shared-session-data.md#shared-items) owns the item table,
+excluded items (including the per-profile `history.jsonl` prompt-recall limit),
+missing-target creation, automatic migration, path checks, and verification.
+User configuration stays in [shared configuration](shared-claude-config.md), and
+login and account state stay within the
+[credential boundary](security.md#credentials).
 
-Use
-[Claude Code's documented project directory naming](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored)
-for the canonical working directory: replace non-alphanumeric ASCII characters
-with hyphens. The first version refuses paths with non-ASCII characters or more
-than 200 bytes instead of guessing the upstream encoding or hash. Named launches
-refuse `CLAUDE_CODE_PROJECT_DIR_NAME`, `--worktree`, and `-w` before linking
-rather than guessing the child's history directory. Open an existing worktree
-first, then run `duolane claude` there. Other arguments pass through unchanged.
-The launcher never reads the transcript.
+Named launches require no confirmation prompt and compute no single project
+folder name, so non-ASCII working directories, paths longer than 200 bytes,
+`CLAUDE_CODE_PROJECT_DIR_NAME`, `--worktree`, and `-w` are allowed. Worktree
+flags (`--worktree` and `-w`) still disable
+[switch in place](switch-in-place.md#supervised-launch) so the launch runs
+normally without switching, because an in-place replacement resumes in the
+original launch directory without replaying worktree flags.
 
-A launch reuses a link only when both the target and saved canonical working
-path match. Distinct paths can have the same Claude Code folder name; the folder
-can therefore already contain other history. Approval is for the entire
-displayed folder. The saved path rejects later reuse of that link from a
-different working directory with the same folder name. The link and its metadata
-never replace existing history, files, or a conflicting link. Check directory
-owner and permissions; keep named profiles private. Use bounded reads of
-regular, owner-only metadata. Do not follow symlinks for profile roots,
-metadata, or the target project directory. Named launch refuses a managed login
-that is in progress; it does not lock out native Claude Code commands or
-programs that edit the profile afterward.
-
-The link also shares project auto memory and other files Claude Code keeps in
-that directory. Resuming can send project history under the selected account.
-Only share projects that both accounts may access. Close the previous process
-before resuming the same session: Claude Code does not guarantee concurrent
-writes to one transcript.
+The launcher never reads transcripts. Resuming sends conversation history and
+project auto memory under whichever account resumes the session. Close the
+previous process before resuming the same session: Claude Code does not
+guarantee concurrent writes to one session. The
+[live usage fallback probe](live-usage.md#claude-profiles) removes the empty
+project folder it creates so shared `projects/` does not accumulate empty probe
+directories.
 
 ## Switch and resume
 
@@ -224,10 +221,10 @@ accounts commands.
 4. Run the `duolane claude` launch path with the arguments after `--`. If they
    hold no session flag before their own `--`, prepend `--continue`. Session
    flags are `-c`, `--continue`, `-r`, `--resume`, `--session-id`, `--from-pr`,
-   and `--teleport`, in separate and `=` forms. Launch checks, refusals, and the
-   first-link confirmation stay as
-   [One transcript per session](#one-transcript-per-session) defines. Refuse
-   before sharing if the saved selection no longer matches the target.
+   and `--teleport`, in separate and `=` forms. Launch checks and automatic
+   preparation follow [Shared session data](#shared-session-data) and
+   [Shared configuration](shared-claude-config.md). Refuse before preparing if
+   the saved selection no longer matches the target.
 
 The selection stays saved when the launch fails unless another selection
 replaced it. If the target is still selected, retry `duolane claude` with the
@@ -302,21 +299,15 @@ PR [#73](https://github.com/dannyota/duolane/pull/73) proposed named profiles
 and a persistent selector. Keep those ideas, not the server-side token pool or
 quota rotation. Copying the login to the original config would replace the
 original login and would not copy a macOS Keychain entry. Forking a transcript
-would preserve the conversation but not its file or session ID. Linking the
-entire `projects` directory would expose more projects than needed.
+would preserve the conversation but not its file or session ID.
 
-A live check on Claude Code 2.1.330 used two distinct subscription logins and
-one linked project folder. The second login resumed by ID, recalled the first
-turn, and appended to the original file without changing its inode or creating a
-second transcript. A second check ran the duolane wrapper with the default login
-and a profile created by `duolane accounts login`: a session started under the
-default login, `accounts use` switched profiles, and `duolane claude --resume`
-asked for consent, linked the folder, recalled the first turn, and appended to
-the same file. A third check on Claude Code 2.1.332 quit a session under the
-default login and ran `duolane accounts switch` to a named profile: the launch
-linked the folder after consent and `--continue` resumed that session. Neither
-check establishes cross-account compatibility for every model or stored tool
-state.
+Live checks on Claude Code 2.1.330 and 2.1.332 with two subscription logins
+confirmed that a second login can resume a shared transcript by ID or with
+`--continue`, recall the first turn, and append to the original file without
+changing its inode or creating a second transcript.
+[Shared session data](shared-session-data.md#live-check) defines the live check
+for directory-level sharing and `/rewind`. Earlier checks do not establish
+cross-account compatibility for every model or stored tool state.
 
 `claude auth login` stores the login without completing Claude Code's first-run
 setup. Observed on Claude Code 2.1.332, the first interactive launch of such a

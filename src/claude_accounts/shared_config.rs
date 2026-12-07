@@ -1,7 +1,7 @@
-mod copies;
+pub(super) mod copies;
 mod links;
-mod migration;
-mod paths;
+pub(super) mod migration;
+pub(super) mod paths;
 
 use std::collections::BTreeMap;
 use std::fs::File;

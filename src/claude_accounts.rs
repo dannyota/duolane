@@ -11,7 +11,11 @@ pub mod live_usage;
 mod picker;
 pub(crate) mod profile_state;
 #[cfg(unix)]
+mod remove_preflight;
+#[cfg(unix)]
 pub(crate) mod roster;
+#[cfg(unix)]
+pub(crate) mod session_data;
 #[cfg(unix)]
 pub(crate) mod shared_config;
 #[cfg(unix)]
@@ -20,8 +24,6 @@ pub(crate) mod store;
 mod switch;
 #[cfg(unix)]
 mod switch_target;
-#[cfg(unix)]
-mod transcripts;
 #[cfg(unix)]
 mod usage_credentials;
 #[cfg(unix)]
@@ -46,19 +48,16 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 
 #[cfg(unix)]
 mod unix {
-    #[cfg(test)]
-    use super::transcripts;
     use super::{
         auth_overrides::{reject_auth_overrides, strip_child_env},
         default_login::inherit_login_lock,
         identity::identity,
-        limits, picker, roster, shared_config, store,
-        switch_target::{check_worktree_args, link_launch, recheck_cwd, resolve_default_dir},
+        limits, picker, remove_preflight, roster, session_data, shared_config, store,
+        switch_target::recheck_cwd,
         valid_name,
     };
     use crate::paths;
     use anyhow::{Context, Result, bail, ensure};
-    use std::ffi::OsString;
     use std::fs::File;
     use std::io::IsTerminal;
     use std::io::{BufRead, Read, Write};
@@ -373,13 +372,14 @@ mod unix {
             );
         }
         read_selection()?;
+        remove_preflight::check(&path, &dir, &paths::home_dir()?)?;
         if !yes {
             ensure!(
                 std::io::stdin().is_terminal(),
                 "removal requires terminal confirmation or --yes"
             );
             eprint!(
-                "Sign out and delete profile {name:?}? Project folders shared from the default profile stay in place. Type yes to confirm: "
+                "Sign out and delete profile {name:?}? Session data and configuration shared from ~/.claude stay in place. Type yes to confirm: "
             );
             std::io::stderr().flush()?;
             let mut response = String::new();
@@ -408,7 +408,8 @@ mod unix {
             if selected.as_deref() == Some(name.as_str()) {
                 store::private_replace(&selector, ".selected", b"default\n")?;
             }
-            std::fs::remove_dir_all(&path)?;
+            drop(current);
+            store::remove_dir_tree_nofollow(&selector, &name, &dir)?;
             drop(selector_lock);
             Ok(())
         })();
@@ -432,7 +433,7 @@ mod unix {
             .position(|entry| entry.name == selected)
             .unwrap_or(0);
         println!(
-            "Selection applies to the next launch. Named profiles may share approved project history."
+            "Selection applies to the next launch. Named profiles share session data with ~/.claude."
         );
         let choice = picker::interactive(&table.header, &table.rows, start, color())?;
         Ok(choice.and_then(|index| entries.get(index).map(|entry| entry.name.clone())))
@@ -465,7 +466,7 @@ mod unix {
             return choose(profiles, selected);
         }
         println!(
-            "Selection applies to the next launch. Named profiles may share approved project history."
+            "Selection applies to the next launch. Named profiles share session data with ~/.claude."
         );
         for (i, name) in names.iter().enumerate() {
             println!("{}: {}", i + 1, name);
@@ -564,7 +565,6 @@ mod unix {
         Ok(id)
     }
     pub(crate) fn prepare_launch(
-        args: &[OsString],
         expected: Option<(&str, Option<&str>)>,
         intercept_port: u16,
     ) -> Result<(Option<Profile>, Option<File>, Vec<String>)> {
@@ -576,21 +576,15 @@ mod unix {
             return Ok((None, default_lock, Vec::new()));
         };
         reject_auth_overrides()?;
-        ensure!(
-            !std::env::var_os("CLAUDE_CODE_PROJECT_DIR_NAME").is_some_and(|v| !v.is_empty()),
-            "CLAUDE_CODE_PROJECT_DIR_NAME is unsupported"
-        );
-        check_worktree_args(args)?;
         let cwd = std::env::current_dir()?.canonicalize()?;
         let home = paths::home_dir()?;
-        let default = resolve_default_dir(&home)?;
         let name = profile
             .path
             .file_name()
             .context("profile name missing")?
             .to_string_lossy()
             .into_owned();
-        super::transcripts::check_project_before_stop(&profile.dir, &default, &cwd)?;
+        session_data::check(&profile.dir, &profile.path, &home)?;
         let extra_no_proxy = shared_config::prepare_for_launch(
             &profile.dir,
             &profile.path,
@@ -602,20 +596,10 @@ mod unix {
                 profile.recheck()
             },
         )?;
-        link_launch(&profile, &default, &cwd, |source| {
-            ensure!(
-                std::io::stdin().is_terminal(),
-                "project sharing requires terminal confirmation"
-            );
-            eprint!(
-                "Share the whole folder {:?} with profile {:?}, including auto memory? History may be sent to this profile. Type yes to confirm: ",
-                source, name
-            );
-            std::io::stderr().flush()?;
-            let mut response = String::new();
-            std::io::stdin().lock().take(65).read_line(&mut response)?;
-            Ok(response == "yes\n" || response == "yes\r\n")
+        session_data::prepare(&profile.dir, &profile.path, &home, &mut |msg| {
+            eprintln!("{msg}")
         })?;
+        recheck_cwd(&cwd)?;
         profile.cwd = Some(cwd);
         Ok((Some(profile), default_lock, extra_no_proxy))
     }

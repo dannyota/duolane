@@ -1,6 +1,6 @@
 # ADR 0005: Switch a session to another profile in place
 
-Status: accepted 2026-12-04 by the owner.
+Status: accepted 2026-12-04 by the owner, amended 2026-12-07.
 
 ## Context
 
@@ -62,12 +62,13 @@ Intercept mode terminates TLS for `api.anthropic.com`
   profile other than the one in use, and the target's launch checks that ask
   nothing. When one fails, it refuses the switch and Claude Code keeps running.
   Otherwise it stops Claude Code and waits for it to exit, restores the
-  terminal, runs the remaining launch checks including any confirmation, checks
-  the session id is a UUID again, saves the target as the selection, and starts
-  `claude --resume <session-id>` in the same directory with a fixed list of the
-  original flags. When a check fails or a confirmation is declined after Claude
-  Code stopped, the selection is unchanged, the launch exits, and it prints the
-  command that resumes the session by the id checked before the stop.
+  terminal, prepares shared configuration and shared session data with no
+  confirmation prompt, checks the session id is a UUID again, saves the target
+  as the selection, and starts `claude --resume <session-id>` in the same
+  directory with a fixed list of the original flags. When a check or preparation
+  fails after Claude Code stopped, the selection is unchanged, the launch exits,
+  and it prints the command that resumes the session by the id checked before
+  the stop.
 - A design, `docs/design/switch-in-place.md`, will own the rules. It lands with
   the code, together with the changes to the Claude accounts, intercept,
   security, and monitor designs.
@@ -90,14 +91,14 @@ Intercept mode terminates TLS for `api.anthropic.com`
   `Ctrl-C` and `Ctrl-\`, stop and reap Claude Code when it receives `SIGTERM` or
   `SIGHUP`, never run two Claude Code processes on one transcript, and leave the
   terminal usable after a stop. Each of these needs a test.
-- The conversation continues under another account, with the transcripts linked
-  as
-  [one transcript per session](../design/claude-accounts.md#one-transcript-per-session)
-  already allows after confirmation.
+- The conversation continues under another account, with session data shared
+  automatically by directory link as [ADR 0007](0007-share-session-data.md) and
+  [shared session data](../design/shared-session-data.md) define.
 - A session is not switchable when duolane did not start it (gateway mode or
   `duolane intercept setup`), when it runs a Claude Code subcommand, without a
   terminal, with `-p` or `--print`, with an explicit `CLAUDE_CONFIG_DIR`, or
-  when one transcript per session refuses the launch.
+  when [shared session data](../design/shared-session-data.md) or
+  [shared configuration](../design/shared-claude-config.md) refuses the launch.
 
 ## Unverified behavior
 
@@ -137,3 +138,6 @@ A spike with a disposable profile checks these before the code merges:
   target, and the spike; the owner accepted that commands run in the session can
   switch it.
 - 2026-12-04: accepted by the owner.
+- 2026-12-07: [ADR 0007](0007-share-session-data.md) replaced per-project
+  transcript consent and linking with automatic directory links for session
+  data, removing the post-stop first-link confirmation and per-project refusal.

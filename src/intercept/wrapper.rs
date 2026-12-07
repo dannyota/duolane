@@ -395,7 +395,7 @@ fn run_platform(
     };
     super::settings_env::check_non_user_settings(&check_cwd, &arguments)?;
     let (profile, default_lock, extra_no_proxy) =
-        crate::claude_accounts::prepare_launch(&arguments, expected, install.port)?;
+        crate::claude_accounts::prepare_launch(expected, install.port)?;
     if let Some(profile) = &profile {
         profile.recheck()?;
     }
@@ -474,7 +474,7 @@ fn run_platform(
     let cwd = std::env::current_dir()?;
     super::settings_env::check_non_user_settings(&cwd, &arguments)?;
     let (profile, default_lock, extra_no_proxy) =
-        crate::claude_accounts::prepare_launch(&arguments, expected, install.port)?;
+        crate::claude_accounts::prepare_launch(expected, install.port)?;
     let user_path = super::settings::settings_path()?;
     let user_check = super::settings_env::check_effective_user_settings_file(
         &user_path,
