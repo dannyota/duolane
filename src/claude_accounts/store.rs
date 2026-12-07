@@ -135,7 +135,12 @@ pub(crate) fn canonical_missing(path: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn checked_path(file: &File, _: PathBuf) -> Result<PathBuf> {
+fn checked_path(file: &File, canonical: PathBuf) -> Result<PathBuf> {
+    resolved_path(file).with_context(|| format!("cannot resolve directory {canonical:?}"))
+}
+
+#[cfg(target_os = "macos")]
+fn resolved_path(file: &File) -> Result<PathBuf> {
     let path = PathBuf::from(OsString::from_vec(fs::getpath(file)?.into_bytes()));
     let reopened = File::from(fs::open(
         &path,
@@ -162,10 +167,9 @@ fn walk(
     allow_final_symlink: bool,
     strict: bool,
 ) -> Result<(Option<File>, PathBuf)> {
-    let mut queue: VecDeque<Option<OsString>> = components(&std::path::absolute(path)?)
-        .into_iter()
-        .map(Some)
-        .collect();
+    let absolute = std::path::absolute(path).with_context(|| format!("cannot resolve {path:?}"))?;
+    let mut queue: VecDeque<Option<OsString>> =
+        components(&absolute).into_iter().map(Some).collect();
     let mut resolving = 0;
     let root = File::from(
         fs::open(
@@ -175,7 +179,7 @@ fn walk(
         )
         .map_err(|err| access_hint::syscall(err, "open", Path::new("/"), None))?,
     );
-    check_directory(&root, false, false)?;
+    check_directory(&root, false, false).context("directory \"/\"")?;
     let mut stack = vec![root];
     let mut canonical = PathBuf::from("/");
     let mut links = 0;
@@ -193,15 +197,19 @@ fn walk(
         }
         let parent = stack.last().context("missing root")?;
         let mut created = false;
+        let at = canonical.join(&name);
         let stat = match fs::statat(parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
-            Err(Errno::NOENT) if resolving > 0 => bail!("directory alias target does not exist"),
+            Err(Errno::NOENT) if resolving > 0 => {
+                bail!("directory alias target {at:?} does not exist")
+            }
             Err(Errno::NOENT) if !create => {
                 canonical = checked_path(parent, canonical)?;
                 canonical.push(&name);
                 for part in queue {
-                    let part = part.context("invalid missing directory path")?;
-                    ensure!(part != "..", "invalid missing directory path");
+                    let part =
+                        part.with_context(|| format!("invalid missing directory path {path:?}"))?;
+                    ensure!(part != "..", "invalid missing directory path {path:?}");
                     canonical.push(part);
                 }
                 return Ok((None, canonical));
@@ -220,21 +228,13 @@ fn walk(
             Err(err) => return Err(access_hint::child(err, "stat", parent, &canonical, &name)),
         };
         if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
-            ensure!(!strict, "unsafe directory symlink");
-            ensure!(
-                allow_final_symlink || queue.iter().any(Option::is_some),
-                "unsafe final directory symlink"
-            );
-            ensure!(
-                stat.st_uid == 0 || stat.st_uid == rustix::process::getuid().as_raw(),
-                "symlink has wrong owner"
-            );
             links += 1;
-            ensure!(links <= 40, "too many directory symlinks");
+            let final_allowed = allow_final_symlink || queue.iter().any(Option::is_some);
+            access_hint::check_symlink(&stat, &at, strict, final_allowed, links)?;
             let mut buf = [0u8; 4096];
             let len = fs::readlinkat_raw(parent, &name, &mut buf[..])
                 .map_err(|err| access_hint::child(err, "read link", parent, &canonical, &name))?;
-            ensure!(len < buf.len(), "directory symlink too long");
+            ensure!(len < buf.len(), "directory symlink {at:?} too long");
             let target = PathBuf::from(OsString::from_vec(buf[..len].to_vec()));
             if target.is_absolute() {
                 stack.truncate(1);
@@ -255,11 +255,17 @@ fn walk(
         ) {
             Ok(fd) => File::from(fd),
             Err(err) => {
+                let action = if created {
+                    "open new directory"
+                } else {
+                    "open"
+                };
                 if created {
                     cleanup_new_directory(parent, &name, &stat)?;
-                    bail!("cannot safely open newly created directory: {err}");
                 }
-                return Err(access_hint::child(err, "open", parent, &canonical, &name));
+                return Err(access_hint::open_child(
+                    err, action, &canonical, &name, &stat,
+                ));
             }
         };
         canonical.push(&name);
@@ -274,7 +280,7 @@ fn walk(
     let dir = stack.pop().context("missing root")?;
     check_directory(&dir, true, strict)
         .map_err(|err| anyhow::anyhow!("directory {:?}: {err:#}", canonical))?;
-    if create {
+    if create && !strict {
         access_hint::ensure_owner_rwx(&dir, &canonical)?;
     }
     let canonical = checked_path(&dir, canonical)?;
@@ -487,7 +493,8 @@ fn check_private_mode(file: &File, exact: bool) -> Result<()> {
         } else {
             stat.st_mode & 0o7077 == 0
         },
-        "unsafe file permissions"
+        "unsafe file permissions (mode {:04o})",
+        stat.st_mode & 0o7777
     );
     ensure!(stat.st_nlink == 1, "unsafe file links");
     check_acl(file)?;
@@ -508,9 +515,10 @@ fn open_private_mode(dir: &File, name: &str, exact: bool) -> Result<Option<File>
     ) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Ok(None),
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(access_hint::file_error(dir, name, "open", err.into())),
     };
-    check_private_mode(&file, exact)?;
+    check_private_mode(&file, exact)
+        .map_err(|err| access_hint::file_error(dir, name, "use private file", err))?;
     Ok(Some(file))
 }
 
@@ -660,10 +668,14 @@ pub(crate) fn open_private_lock(dir: &File, name: &str) -> Result<File> {
             fs::fchmod(&file, Mode::RUSR | Mode::WUSR)?;
             file
         }
-        Err(Errno::EXIST) => File::from(fs::openat(dir, name, flags, Mode::empty())?),
-        Err(err) => return Err(err.into()),
+        Err(Errno::EXIST) => File::from(
+            fs::openat(dir, name, flags, Mode::empty())
+                .map_err(|err| access_hint::file_error(dir, name, "open", err.into()))?,
+        ),
+        Err(err) => return Err(access_hint::file_error(dir, name, "create", err.into())),
     };
-    check_private(&file)?;
+    check_private(&file)
+        .map_err(|err| access_hint::file_error(dir, name, "use private file", err))?;
     Ok(file)
 }
 

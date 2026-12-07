@@ -52,7 +52,7 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 mod unix {
     use super::{
         auth_overrides::{reject_auth_overrides, strip_child_env},
-        default_login::inherit_login_lock,
+        default_login::{inherit_login_lock, start_claude},
         identity::identity,
         limits, picker, remove_preflight, roster, session_data, shared_config, store,
         switch_target::recheck_cwd,
@@ -142,7 +142,11 @@ mod unix {
             return Ok(None);
         };
         let stat = dir.metadata()?;
-        ensure!(stat.mode() & 0o7777 == 0o700, "unsafe profile permissions");
+        ensure!(
+            stat.mode() & 0o7777 == 0o700,
+            "unsafe profile permissions for {path:?} (mode {:04o}); if this is your private directory, use `chmod -- 700 <directory>`",
+            stat.mode() & 0o7777
+        );
         Ok(Some((path, dir)))
     }
     pub(super) fn profile_expected(
@@ -226,7 +230,7 @@ mod unix {
         command.args(["auth", "login", "--claudeai"]);
         inherit_login_lock(&mut command, &profile._lock)?;
         let result = (|| -> Result<()> {
-            let status = command.status()?;
+            let status = start_claude(&mut command)?;
             drop(command);
             ensure!(status.success(), "Claude login failed");
             let dir = store::checked_dir(&profile.path, false)?.context("profile missing")?;
@@ -400,7 +404,7 @@ mod unix {
         command.args(["auth", "logout"]);
         inherit_login_lock(&mut command, &lock)?;
         let result = (|| -> Result<()> {
-            let status = command.status()?;
+            let status = start_claude(&mut command)?;
             drop(command);
             ensure!(status.success(), "Claude logout failed; profile kept");
             let selector_lock = store::lock(&selector, ".selector.lock", true)?;
