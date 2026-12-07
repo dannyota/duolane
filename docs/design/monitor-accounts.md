@@ -170,8 +170,8 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
   `Switching <project> to <profile>…`, then a refusal, acceptance, liveness
   failure, or missing answer within 10 seconds. Acceptance means the supervisor
   will stop the child and continue checks in its terminal; it does not claim the
-  session resumed. Later failures or declined confirmations appear in that
-  terminal with the recovery command.
+  session resumed. Later failures appear in that terminal with the recovery
+  command.
 
 ## Profile state
 

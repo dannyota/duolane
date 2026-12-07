@@ -13,7 +13,9 @@ These documents describe the intended product. Where the code differs, the
 | [Continuation](continuation.md)                   | When a Codex request may send only its new items               |
 | [Security](security.md)                           | Trust boundaries, inbound rules, credentials, limits           |
 | [Intercept mode](intercept.md)                    | TLS interception for the Claude Code API host                  |
-| [Claude accounts](claude-accounts.md)             | Named Claude Code login selection and local history            |
+| [Claude accounts](claude-accounts.md)             | Named Claude Code login selection and profile lifecycle        |
+| [Shared configuration](shared-claude-config.md)   | Shared Claude Code user configuration and MCP servers          |
+| [Shared session data](shared-session-data.md)     | Automatic Claude Code session-data links and migration         |
 | [Switch in place](switch-in-place.md)             | Supervised session restart under another Claude profile        |
 | [OpenAI API key](openai-api-key.md)               | Codex credential sources, their order, and key storage         |
 | [Monitor controls](monitor.md)                    | Dashboard input and terminal ownership                         |

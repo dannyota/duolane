@@ -3,13 +3,19 @@
 Named profiles use the owner's configuration in `~/.claude` and user MCP servers
 in `~/.claude.json`. [ADR 0006](../adr/0006-share-profile-config.md) records the
 choice. [Security](security.md#credentials) owns what stays private;
-[Claude accounts](claude-accounts.md) owns selection and transcript consent.
+[Claude accounts](claude-accounts.md) owns selection;
+[shared session data](shared-session-data.md) owns session-data directory links
+and their automatic migration.
 
 ## Shared items
 
 Prepare these items before each named launch, including a switch replacement.
-Use only sources that exist; never create or edit a source under `~/.claude`. An
-explicit owner-supplied `CLAUDE_CONFIG_DIR` bypasses account selection and this
+Use only sources that exist; never create or edit a user-configuration source
+under `~/.claude`. Runtime session-data directories follow
+[shared session data](shared-session-data.md#shared-items), which creates
+missing target directories under `~/.claude` (mode `0700`) so links always have
+real targets and session state never splits across profiles. An explicit
+owner-supplied `CLAUDE_CONFIG_DIR` bypasses account selection and this
 preparation.
 
 | Source under `~/.claude/`                           | Method                                           | Reason                                                        |
@@ -50,10 +56,12 @@ checked directory handles, validate its ownership and target, limit the chain as
 the account store does, and open the final regular file or directory without
 following an unchecked link. Reject cycles, unsafe targets, and an identity that
 changes during preparation. Write link targets as absolute
-`<home>/.claude/<relative-item>` paths, retaining the `.claude` component even
-when it is a symlink; validate the resolved target separately. Reuse a profile
-link only when its literal target matches that exact creation form and the
-source passes these checks. Publish new links with atomic no-replace semantics.
+`<canonical-home>/.claude/<relative-item>` paths (checked canonical `HOME`,
+matching [shared session data](shared-session-data.md#shared-items)), retaining
+the `.claude` component even when it is a symlink; validate the resolved target
+separately. Reuse a profile link only when its literal target matches that exact
+creation form and the source passes these checks. Publish new links with atomic
+no-replace semantics.
 
 Also scan `<profile>/skills/` for stale managed links; enumerating current
 source entries alone misses deleted skills. Compare targets with the exact path
@@ -82,8 +90,8 @@ configuration. Keep native entries and migrate only the skill entries selected
 above.
 
 `accounts remove` deletes configuration metadata and backups inside the profile.
-It removes directory links without following them and leaves shared sources
-intact.
+It removes links recursively with `O_NOFOLLOW` at every depth without following
+them and leaves shared sources intact.
 
 ## Copy at launch
 

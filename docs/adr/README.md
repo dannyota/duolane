@@ -12,3 +12,4 @@ and how a decision changes.
 | [0004](0004-intercept-mode.md)        | Intercept mode keeps Claude Code first-party    |
 | [0005](0005-switch-in-place.md)       | Switch a session to another profile in place    |
 | [0006](0006-share-profile-config.md)  | Share user configuration across Claude profiles |
+| [0007](0007-share-session-data.md)    | Share Claude Code session data across profiles  |
