@@ -155,7 +155,7 @@ The first launch of a profile with this version moves its existing session data
 into `~/.claude`. Identical files merge. When both sides hold a different file
 at the same path, `~/.claude` keeps its copy, and the profile's copy moves to
 `<profile>/.duolane-config/backups/session-migration-<id>/` with a warning. An
-unsafe path, such as a foreign symlink, a group-writable folder, or `~/.claude`
+unsafe path, such as a foreign symlink, a world-writable folder, or `~/.claude`
 pointing into the profile, stops the launch before anything changes.
 
 Prompt recall (the up-arrow history in `history.jsonl`) stays per profile,

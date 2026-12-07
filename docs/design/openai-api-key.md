@@ -66,8 +66,10 @@ account. When the order has no usable `chatgpt` source, these routes answer HTTP
   stays in use after a restart whenever the order names `api-key`.
 - `duolane codex auth order` prints the effective order and where it came from.
   `duolane codex auth order <source>...` saves `codex.authOrder`, and `--reset`
-  removes it. Saving keeps every other key in `config.json`, writes atomically,
-  and warns when `DUOLANE_CODEX_AUTH_ORDER` overrides the file.
+  removes it. Saving refuses a `config.json` that fails the
+  [local path rules](security.md#local-paths) or has more than one link, keeps
+  every other key, writes atomically, and warns when `DUOLANE_CODEX_AUTH_ORDER`
+  overrides the file.
 - `duolane codex auth status` adds the key's origin (`stored`, `environment`, or
   `none`), the effective order, and whether the order uses the key. It never
   prints any part of the key.

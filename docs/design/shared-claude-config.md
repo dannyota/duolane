@@ -47,9 +47,9 @@ paths or edits native plugin JSON.
 Use the existing exclusive profile preparation lock. Resolve paths with the
 account store's checked traversal: allow root-owned ancestors such as `/` and
 `/Users`, the store's sticky-directory exception, and safe owner-owned aliases.
-Profile roots remain real `0700` directories. Reject unsafe ACLs and group or
-other write permission; accept ordinary `0644` source files and `0755` source
-directories without changing their modes.
+Profile roots remain real `0700` directories. Reject unsafe ACLs and any mode
+that is not [safe](security.md#local-paths); accept ordinary `0644` source files
+and `0755` source directories without changing their modes.
 
 Allow owner-owned source symlinks for dotfile setups. Resolve each link through
 checked directory handles, validate its ownership and target, limit the chain as
@@ -123,12 +123,12 @@ equal map needs no warning or backup. Re-read the latest profile file
 immediately before an update, replace only top-level `mcpServers`, and preserve
 all other members as opaque JSON.
 
-Accept existing native files without group or other write bits; do not require
-`0600`. Publish changed files atomically through checked profile handles and
-flush the file and directory. Set copied files to `0600` plus the source's owner
-execute bit, so an executable `statusline.sh` remains executable. New native
-JSON, metadata, and backup files are `0600`; preserve the owner execute bit on a
-backed-up script too. Metadata and backup directories are `0700`.
+Accept existing native files with a [safe mode](security.md#local-paths); do not
+require `0600`. Publish changed files atomically through checked profile handles
+and flush the file and directory. Set copied files to `0600` plus the source's
+owner execute bit, so an executable `statusline.sh` remains executable. New
+native JSON, metadata, and backup files are `0600`; preserve the owner execute
+bit on a backed-up script too. Metadata and backup directories are `0700`.
 
 The preparation lock serializes duolane writers only. The owner must close
 sessions using the target profile first. A native writer left running can
