@@ -419,7 +419,7 @@ mod tests {
         std::fs::create_dir(dotfiles.join("commands")).unwrap();
         std::fs::set_permissions(
             dotfiles.join("commands"),
-            std::fs::Permissions::from_mode(0o775),
+            std::fs::Permissions::from_mode(0o757),
         )
         .unwrap();
         assert!(sync_links_without_conflicts(&profile_fd, &home).is_err());
@@ -523,7 +523,7 @@ mod tests {
         std::fs::remove_dir(dotfiles.join("skills/alpha")).unwrap();
         std::fs::set_permissions(
             dotfiles.join("skills"),
-            std::fs::Permissions::from_mode(0o775),
+            std::fs::Permissions::from_mode(0o757),
         )
         .unwrap();
         assert!(sync_links_without_conflicts(&profile_fd, &home).is_err());

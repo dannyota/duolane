@@ -108,15 +108,14 @@ the account store:
 - `~/.claude` may be a checked real directory or an owner-owned symlink to an
   existing checked real directory, rejecting dangling symlinks and cycles.
 - Each `~/.claude/<item>` source must be a real directory opened with
-  `O_NOFOLLOW`, never a symlink, owned by the current user, with no group or
-  other write bits and no unsafe ACLs.
+  `O_NOFOLLOW`, never a symlink, owned by the current user, with a
+  [safe mode](security.md#local-paths) and no unsafe ACLs.
 - Every directory and regular file inspected or moved inside `<profile>/<item>`
   or `~/.claude/<item>` is opened with `O_NOFOLLOW` through checked directory
-  handles, owned by the current user, with no group or other write bits and no
-  unsafe ACLs. Owner-owned session regular files do not require `st_nlink == 1`.
-  Entries inside `<profile>/.duolane-projects` must be checked private regular
-  files (`O_NOFOLLOW`, owner-owned, `st_nlink == 1`, no group or other write
-  bits, no unsafe ACLs).
+  handles, owned by the current user, with a safe mode and no unsafe ACLs.
+  Owner-owned session regular files do not require `st_nlink == 1`. Entries
+  inside `<profile>/.duolane-projects` must be checked private regular files
+  (`O_NOFOLLOW`, owner-owned, `st_nlink == 1`, safe mode, no unsafe ACLs).
 - Symlinks are rejected everywhere inside `<profile>/<item>`,
   `~/.claude/<item>`, and `<profile>/.duolane-projects`, with two exact
   exceptions:
@@ -187,9 +186,9 @@ migration.
    above. If any check fails, stop and change nothing.
 2. **Phase 2 (ensure targets).** Create missing `~/.claude` under `<home>` and
    each missing `~/.claude/<item>` under `~/.claude` with `mkdirat` mode `0700`.
-   On `EEXIST`, open with `O_NOFOLLOW | O_DIRECTORY` and validate (owner, no
-   group or other write bits, no unsafe ACLs); never delete a path that failed
-   validation. For a directory this call created, open with
+   On `EEXIST`, open with `O_NOFOLLOW | O_DIRECTORY` and validate (owner,
+   [safe mode](security.md#local-paths), no unsafe ACLs); never delete a path
+   that failed validation. For a directory this call created, open with
    `O_NOFOLLOW | O_DIRECTORY`, `fchmod` to `0700`, and validate. Record
    `(dev, ino)` for `<profile>`, `~/.claude`, and each `~/.claude/<item>`.
 3. **Install or migrate each item in fixed order.**
@@ -347,7 +346,7 @@ while one test asserts the production constants (depth `16`, `50,000` entries,
   `~/.claude/<item>`, symlink at a colliding path in `~/.claude/<item>`,
   dangling `~/.claude` symlink, symlink or non-`0700` `.duolane-config` or
   `.duolane-config/backups`, symlink or subdirectory inside `.duolane-projects`,
-  regular file at `<profile>/<item>`, group/other-writable directory or file,
+  regular file at `<profile>/<item>`, directory or file writable by others,
   `~/.claude` resolving to `<profile>`, `~/.claude` resolving inside `<profile>`
   or another profile, and reduced-limit depth, entry count, and file size bound
   violations all refuse with filtered paths. Each refusal test compares a

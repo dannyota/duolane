@@ -288,7 +288,7 @@ mod unix {
                 FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
                     && stat.st_uid == rustix::process::getuid().as_raw()
                     && stat.st_nlink == 1
-                    && stat.st_mode & 0o7022 == 0,
+                    && store::safe_mode::stat_is_safe(&stat, store::safe_mode::Kind::RegularFile),
                 "unsafe config file"
             );
             store::check_acl(&file)?;
@@ -402,6 +402,22 @@ mod codex_auth_task_tests {
         std::fs::write(&config, b"{\"external\":1}").unwrap();
         assert!(dir.replace(snapshot.as_deref(), b"{}").is_err());
         assert!(std::fs::read(&config).unwrap() == b"{\"external\":1}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_auth_config_read_accepts_group_write_by_own_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap();
+        let config = path.join("config.json");
+        std::fs::write(&config, b"{}").unwrap();
+        rustix::fs::chown(&config, None, Some(rustix::process::getgid())).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let dir = super::unix::ConfigDir::open(&path).unwrap();
+        assert_eq!(dir.read().unwrap().unwrap(), b"{}");
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o646)).unwrap();
+        assert!(dir.read().is_err());
     }
 
     #[test]

@@ -11,6 +11,8 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
+pub(crate) mod safe_mode;
+
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
     let stat = fs::fstat(file)?;
     ensure!(
@@ -22,10 +24,8 @@ fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
         stat.st_uid == uid || (!leaf && stat.st_uid == 0),
         "directory has wrong owner"
     );
-    let mode = Mode::from_raw_mode(stat.st_mode);
     ensure!(
-        !mode.intersects(Mode::WGRP | Mode::WOTH)
-            || (!leaf && mode.contains(Mode::SVTX) && (stat.st_uid == 0 || stat.st_uid == uid)),
+        safe_mode::stat_is_safe(&stat, safe_mode::Kind::Directory { ancestor: !leaf }),
         "unsafe directory permissions (mode {:04o}); if this is your private directory, use `{}`, otherwise use a private config path",
         stat.st_mode & 0o7777,
         if strict_hint {
@@ -557,7 +557,7 @@ pub(super) fn settings_read(dir: &File) -> Result<Option<Vec<u8>>> {
         FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
             && stat.st_uid == rustix::process::getuid().as_raw()
             && stat.st_nlink == 1
-            && stat.st_mode & 0o7022 == 0,
+            && safe_mode::stat_is_safe(&stat, safe_mode::Kind::RegularFile),
         "unsafe settings file"
     );
     check_acl(&file)?;
@@ -886,6 +886,31 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o775
         );
+    }
+
+    #[test]
+    fn checked_dir_accepts_group_write_by_own_group() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("own-group");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775)).unwrap();
+        fs::chown(&path, None, Some(rustix::process::getgid())).unwrap();
+        assert!(checked_dir(&path, false).unwrap().is_some());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(checked_dir(&path, false).is_err());
+    }
+
+    #[test]
+    fn settings_read_accepts_group_write_by_own_group() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        fs::chown(&path, None, Some(rustix::process::getgid())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(settings_read(&dir).unwrap().unwrap(), b"{}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o646)).unwrap();
+        assert!(settings_read(&dir).is_err());
     }
 
     #[test]

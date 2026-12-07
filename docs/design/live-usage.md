@@ -105,12 +105,13 @@ the OAuth login.
     with `O_NOFOLLOW`. Any other symlink target, missing directory, or unsafe
     path skips cleanup.
   - Under that checked `projects/` handle, open `<temp-dir-name>` with
-    `O_NOFOLLOW | O_DIRECTORY`, check owner, mode (no group or other write
-    bits), and ACLs, and confirm it holds nothing except one entry named
-    `memory`. Open `memory` with `O_NOFOLLOW | O_DIRECTORY`, run the same
-    checks, confirm it has zero entries, and remove `memory` then
-    `<temp-dir-name>` with `unlinkat(..., REMOVEDIR)`. Never follow links inside
-    `projects/` and never delete any file or non-empty directory.
+    `O_NOFOLLOW | O_DIRECTORY`, check owner,
+    [safe mode](security.md#local-paths), and ACLs, and confirm it holds nothing
+    except one entry named `memory`. Open `memory` with
+    `O_NOFOLLOW | O_DIRECTORY`, run the same checks, confirm it has zero
+    entries, and remove `memory` then `<temp-dir-name>` with
+    `unlinkat(..., REMOVEDIR)`. Never follow links inside `projects/` and never
+    delete any file or non-empty directory.
   - Cleanup is best effort: failure never masks a usage result and never logs
     paths or output. One-time cleanup of historical `*-duolane-usage-<uuid>`
     folders from earlier versions is out of scope, so duolane never scans or
