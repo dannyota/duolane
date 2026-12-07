@@ -1,3 +1,4 @@
+use super::access_hint;
 use super::remove_preflight::{
     MAX_REMOVAL_DEPTH, list_entries_nofollow, open_owned_subdir_nofollow,
 };
@@ -166,11 +167,14 @@ fn walk(
         .map(Some)
         .collect();
     let mut resolving = 0;
-    let root = File::from(fs::open(
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
+    let root = File::from(
+        fs::open(
+            "/",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|err| access_hint::syscall(err, "open", Path::new("/"), None))?,
+    );
     check_directory(&root, false, false)?;
     let mut stack = vec![root];
     let mut canonical = PathBuf::from("/");
@@ -206,11 +210,14 @@ fn walk(
                 match fs::mkdirat(parent, &name, Mode::RWXU) {
                     Ok(()) => created = true,
                     Err(Errno::EXIST) => {}
-                    Err(err) => return Err(err.into()),
+                    Err(err) => {
+                        return Err(access_hint::child(err, "create", parent, &canonical, &name));
+                    }
                 }
-                fs::statat(parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW)?
+                fs::statat(parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(|err| access_hint::child(err, "stat", parent, &canonical, &name))?
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(access_hint::child(err, "stat", parent, &canonical, &name)),
         };
         if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
             ensure!(!strict, "unsafe directory symlink");
@@ -225,7 +232,8 @@ fn walk(
             links += 1;
             ensure!(links <= 40, "too many directory symlinks");
             let mut buf = [0u8; 4096];
-            let len = fs::readlinkat_raw(parent, &name, &mut buf[..])?;
+            let len = fs::readlinkat_raw(parent, &name, &mut buf[..])
+                .map_err(|err| access_hint::child(err, "read link", parent, &canonical, &name))?;
             ensure!(len < buf.len(), "directory symlink too long");
             let target = PathBuf::from(OsString::from_vec(buf[..len].to_vec()));
             if target.is_absolute() {
@@ -251,20 +259,24 @@ fn walk(
                     cleanup_new_directory(parent, &name, &stat)?;
                     bail!("cannot safely open newly created directory: {err}");
                 }
-                return Err(err.into());
+                return Err(access_hint::child(err, "open", parent, &canonical, &name));
             }
         };
         canonical.push(&name);
         check_directory(&child, false, strict && queue.is_empty())
             .map_err(|err| anyhow::anyhow!("directory {:?}: {err:#}", canonical))?;
         if created {
-            fs::fchmod(&child, Mode::RWXU)?;
+            fs::fchmod(&child, Mode::RWXU)
+                .map_err(|err| access_hint::syscall(err, "chmod", &canonical, None))?;
         }
         stack.push(child);
     }
     let dir = stack.pop().context("missing root")?;
     check_directory(&dir, true, strict)
         .map_err(|err| anyhow::anyhow!("directory {:?}: {err:#}", canonical))?;
+    if create {
+        access_hint::ensure_owner_rwx(&dir, &canonical)?;
+    }
     let canonical = checked_path(&dir, canonical)?;
     Ok((Some(dir), canonical))
 }

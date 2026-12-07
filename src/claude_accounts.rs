@@ -1,4 +1,6 @@
 #[cfg(unix)]
+mod access_hint;
+#[cfg(unix)]
 mod auth_overrides;
 #[cfg(unix)]
 mod default_login;
@@ -193,7 +195,12 @@ mod unix {
         let Some(root) = config_root(create)? else {
             return Ok(None);
         };
-        store::checked_dir(&root.join("claude-accounts"), create)
+        let path = root.join("claude-accounts");
+        let dir = store::checked_dir(&path, create)?;
+        if let Some(dir) = &dir {
+            super::access_hint::ensure_owner_rwx(dir, &path)?;
+        }
+        Ok(dir)
     }
     pub(super) fn claude_command(config: Option<&Path>) -> Command {
         let mut command = Command::new("claude");
