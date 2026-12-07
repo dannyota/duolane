@@ -155,7 +155,7 @@ pub(super) fn safe_path(path: &Path) -> String {
     crate::text::filter_terminal_text(&path.to_string_lossy())
 }
 
-pub(super) fn open_dir_nofollow(parent: &File, name: &OsStr, label: &Path) -> Result<File> {
+pub(crate) fn open_dir_nofollow(parent: &File, name: &OsStr, label: &Path) -> Result<File> {
     check_single_name(name).with_context(|| format!("invalid name {}", safe_path(label)))?;
     let dir = File::from(
         fs::openat(

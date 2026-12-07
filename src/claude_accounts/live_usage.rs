@@ -191,7 +191,8 @@ fn run_usage_with_clock(
         .mode(0o700)
         .create(&path)
         .map_err(|_| LiveFailure::NotAvailable)?;
-    let dir = PrivateDir(path);
+    let mut dir = PrivateDir(path);
+    dir.0 = std::fs::canonicalize(&dir.0).map_err(|_| LiveFailure::NotAvailable)?;
     let deadline = now() + Duration::from_secs(60);
     let mut child = super::claude_command(config)
         .args([
@@ -204,6 +205,7 @@ fn run_usage_with_clock(
             "--settings",
             "{\"disableAllHooks\":true}",
         ])
+        .env_remove("CLAUDE_CODE_PROJECT_DIR_NAME")
         .env("TZ", "UTC")
         .env("LC_ALL", "en_US.UTF-8")
         .current_dir(&dir.0)
@@ -272,6 +274,9 @@ fn run_usage_with_clock(
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
     let _ = child.wait();
+    if let Some(home) = std::env::var_os("HOME") {
+        cleanup::remove_probe_project(std::path::Path::new(&home), config, &dir.0);
+    }
     result
 }
 
@@ -572,6 +577,8 @@ pub fn refresh_profile(
     Ok((account, usage))
 }
 
+#[path = "live_usage_cleanup.rs"]
+mod cleanup;
 #[cfg(test)]
 #[path = "live_usage_refresh_tests.rs"]
 mod refresh_tests;

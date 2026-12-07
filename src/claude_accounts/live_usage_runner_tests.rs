@@ -73,6 +73,13 @@ fn claude_accounts_live_runner_probe() {
         let result = run_usage(None, &cancel);
         match mode.as_str() {
             "ok" | "limit" | "grandchild" => assert!(result.is_ok()),
+            "project" => {
+                assert!(result.is_ok());
+                let projects = std::path::Path::new(&std::env::var_os("HOME").unwrap())
+                    .join(".claude/projects");
+                assert!(projects.is_dir());
+                assert!(projects.read_dir().unwrap().next().is_none());
+            }
             _ => assert_eq!(result.err(), Some(LiveFailure::NotAvailable)),
         }
     }
@@ -90,9 +97,11 @@ fn claude_accounts_live_runner_handles_child_results() {
 [ "$LC_ALL" = en_US.UTF-8 ] || exit 1
 [ -z "${ANTHROPIC_API_KEY+x}" ] || exit 1
 [ -z "${DUOLANE_OPENAI_API_KEY+x}" ] || exit 1
+[ -z "${CLAUDE_CODE_PROJECT_DIR_NAME+x}" ] || exit 1
 [ "$#" = 8 ] && [ "$1" = -p ] && [ "$2" = /usage ] && [ "$3" = --output-format ] && [ "$4" = json ] && [ "$5" = --no-session-persistence ] && [ "$6" = --strict-mcp-config ] && [ "$7" = --settings ] && [ "$8" = '{"disableAllHooks":true}' ] || exit 1
 [ -z "$(/bin/ls -A .)" ] || exit 1
 case "$MODE" in
+  project) /bin/mkdir -p "$HOME/.claude/projects/$(pwd -P | /usr/bin/sed 's/[^A-Za-z0-9]/-/g')/memory"; printf '%s' "$RESPONSE" ;;
   exit) printf '%s' "$RESPONSE"; exit 1 ;;
   timeout|cancel) exec 1>&-; exec /bin/sleep 30 ;;
   grandchild) ( /bin/sleep 2; /usr/bin/touch "$ALIVE_FILE" ) >/dev/null 2>&1 & echo $! > "$PID_FILE"; printf '%s' "$RESPONSE" ;;
@@ -116,6 +125,7 @@ esac
     let line = format!("Current session: 42% used · resets {clock} (UTC)");
     for mode in [
         "ok",
+        "project",
         "limit",
         "exit",
         "error",
@@ -143,6 +153,7 @@ esac
                 .env("CLAUDE_CONFIG_DIR", root.path().join("other"))
                 .env("ANTHROPIC_API_KEY", "toy")
                 .env("DUOLANE_OPENAI_API_KEY", "toy")
+                .env("CLAUDE_CODE_PROJECT_DIR_NAME", "toy")
                 .env("MODE", mode)
                 .env("PID_FILE", &pid_file)
                 .env("ALIVE_FILE", &alive_file)

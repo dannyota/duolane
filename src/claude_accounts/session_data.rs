@@ -22,6 +22,8 @@ use anyhow::Result;
 
 use ops::RealOps;
 
+pub(crate) use ops::open_dir_nofollow;
+
 pub(crate) const SHARED_SESSION_DIRS: [&str; 5] =
     ["projects", "file-history", "plans", "tasks", "paste-cache"];
 
