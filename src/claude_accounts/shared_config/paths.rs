@@ -112,10 +112,11 @@ pub(crate) fn check_dir_fd(file: &File, leaf: bool) -> Result<fs::Stat> {
         stat.st_uid == uid || (!leaf && stat.st_uid == 0),
         "directory has wrong owner"
     );
-    let mode = Mode::from_raw_mode(stat.st_mode);
     ensure!(
-        !mode.intersects(Mode::WGRP | Mode::WOTH)
-            || (!leaf && mode.contains(Mode::SVTX) && (stat.st_uid == 0 || stat.st_uid == uid)),
+        store::safe_mode::stat_is_safe(
+            &stat,
+            store::safe_mode::Kind::Directory { ancestor: !leaf }
+        ),
         "unsafe directory permissions (mode {:04o})",
         stat.st_mode & 0o7777
     );
@@ -150,7 +151,7 @@ pub(crate) fn check_reg_fd_nlink(file: &File, require_single_link: bool) -> Resu
     );
     ensure!(stat.st_uid == current_uid(), "file has wrong owner");
     ensure!(
-        stat.st_mode & 0o7022 == 0,
+        store::safe_mode::stat_is_safe(&stat, store::safe_mode::Kind::RegularFile),
         "unsafe file permissions (mode {:04o})",
         stat.st_mode & 0o7777
     );

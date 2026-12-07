@@ -288,7 +288,7 @@ mod unix {
                 FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
                     && stat.st_uid == rustix::process::getuid().as_raw()
                     && stat.st_nlink == 1
-                    && stat.st_mode & 0o7022 == 0,
+                    && store::safe_mode::stat_is_safe(&stat, store::safe_mode::Kind::RegularFile),
                 "unsafe config file"
             );
             store::check_acl(&file)?;
