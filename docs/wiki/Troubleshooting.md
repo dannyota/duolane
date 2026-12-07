@@ -9,6 +9,9 @@
 | Remote Control is unavailable                      | Don't set a gateway `ANTHROPIC_BASE_URL`. Start with intercept mode instead.                                                                                                           |
 | A tool call cannot continue after a backend switch | Finish or restart the pending step before switching providers.                                                                                                                         |
 | The intercept certificate is expired               | Stop the proxy, run `duolane intercept renew`, then restart the proxy and Claude Code.                                                                                                 |
+| `not inside a session started by duolane claude`   | Run `! duolane accounts switch --here ...` inside an interactive `duolane claude` session. For other sessions, quit Claude Code and run `duolane accounts switch <name>`.              |
+| `duolane claude did not answer the switch`         | Look at the session's terminal for a prompt or a `duolane claude --resume <id>` recovery command. If the session is still open, retry once.                                            |
+| `note: switching in place disabled:` at launch     | The reason follows. Remove the unrecognized option, or run `duolane intercept cleanup` if saved setup settings caused it, or switch manually after quitting.                           |
 
 ## Unsafe directory permissions
 
