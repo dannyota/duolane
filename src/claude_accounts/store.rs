@@ -894,12 +894,23 @@ mod tests {
         let path = root.path().join("own-group");
         std::fs::create_dir(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775)).unwrap();
-        let stat = fs::stat(&path).unwrap();
-        if stat.st_gid == rustix::process::getgid().as_raw() {
-            assert!(checked_dir(&path, false).unwrap().is_some());
-        }
+        fs::chown(&path, None, Some(rustix::process::getgid())).unwrap();
+        assert!(checked_dir(&path, false).unwrap().is_some());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o757)).unwrap();
         assert!(checked_dir(&path, false).is_err());
+    }
+
+    #[test]
+    fn settings_read_accepts_group_write_by_own_group() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        fs::chown(&path, None, Some(rustix::process::getgid())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(settings_read(&dir).unwrap().unwrap(), b"{}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o646)).unwrap();
+        assert!(settings_read(&dir).is_err());
     }
 
     #[test]

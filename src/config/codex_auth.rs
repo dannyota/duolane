@@ -405,6 +405,22 @@ mod codex_auth_task_tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn codex_auth_config_read_accepts_group_write_by_own_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap();
+        let config = path.join("config.json");
+        std::fs::write(&config, b"{}").unwrap();
+        rustix::fs::chown(&config, None, Some(rustix::process::getgid())).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let dir = super::unix::ConfigDir::open(&path).unwrap();
+        assert_eq!(dir.read().unwrap().unwrap(), b"{}");
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o646)).unwrap();
+        assert!(dir.read().is_err());
+    }
+
+    #[test]
     fn codex_auth_order_null_codex_and_url_resolution() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.json"), r#"{"codex":null}"#).unwrap();

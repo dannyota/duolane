@@ -6,7 +6,7 @@ pub(crate) enum Kind {
     RegularFile,
 }
 
-pub(crate) fn mode_is_safe(
+fn mode_is_safe(
     kind: Kind,
     st_uid: u32,
     st_gid: u32,
@@ -77,6 +77,8 @@ mod tests {
         assert!(!safe(DIR, 0, 0, 0o041777));
         assert!(!safe(ANCESTOR, 4242, 4242, 0o041777));
         assert!(!safe(ANCESTOR, 0, 0, 0o040777));
+        assert!(!safe(ANCESTOR, 0, GID, 0o040775));
+        assert!(safe(ANCESTOR, UID, GID, 0o040775));
     }
 
     #[test]

@@ -650,3 +650,28 @@ pub(crate) fn rename_noreplace(
 pub(crate) fn rename_noreplace(_: &File, _: &OsStr, _: &File, _: &OsStr) -> Result<()> {
     bail!("atomic no-replace move unavailable on this platform")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn open_with_mode(path: &Path, mode: u32) -> File {
+        fs::chown(path, None, Some(rustix::process::getgid())).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        File::open(path).unwrap()
+    }
+
+    #[test]
+    fn checked_fds_accept_group_write_by_own_group() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("dir");
+        let file = root.path().join("file");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        check_dir_fd(&open_with_mode(&dir, 0o775), true).unwrap();
+        check_reg_fd(&open_with_mode(&file, 0o664)).unwrap();
+        assert!(check_dir_fd(&open_with_mode(&dir, 0o757), true).is_err());
+        assert!(check_reg_fd(&open_with_mode(&file, 0o646)).is_err());
+    }
+}
