@@ -3,7 +3,7 @@ use super::store;
 use super::unix::{claude_command, read_selection, selector_dir};
 use anyhow::{Context, Result, ensure};
 use std::fs::File;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 pub(super) fn lock_default(create: bool) -> Result<Option<File>> {
     let Some(parent) = selector_dir(create)? else {
@@ -71,13 +71,19 @@ pub(super) fn login(expected: Option<&str>, absent: bool) -> Result<()> {
     let mut command = claude_command(None);
     command.args(["auth", "login", "--claudeai"]);
     inherit_login_lock(&mut command, &lock)?;
-    let result = command.status().map_err(anyhow::Error::from);
+    let result = start_claude(&mut command);
     drop(command);
     let unlock = rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock);
     let status = result?;
     unlock?;
     ensure!(status.success(), "Claude login failed");
     Ok(())
+}
+
+pub(super) fn start_claude(command: &mut Command) -> Result<ExitStatus> {
+    command
+        .status()
+        .context("cannot start `claude`; install Claude Code or put it on PATH")
 }
 
 pub(super) fn inherit_login_lock(command: &mut Command, lock: &File) -> Result<()> {
@@ -421,5 +427,45 @@ mod tests {
                 .unwrap()
                 .success()
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn start_claude_probe() {
+        let result = start_claude(&mut Command::new("claude"));
+        match std::env::var("EXPECTED").unwrap().as_str() {
+            "ok" => assert!(result.unwrap().success()),
+            _ => {
+                let message = format!("{:#}", result.unwrap_err());
+                assert!(message.contains("cannot start `claude`"), "{message}");
+                assert!(message.contains("put it on PATH"), "{message}");
+                assert!(message.contains("No such file or directory"), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_claude_names_the_fix() {
+        let bin = tempfile::tempdir().unwrap();
+        let script = bin.path().join("claude");
+        for expected in ["err", "ok"] {
+            if expected == "ok" {
+                std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let output = Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("PATH", bin.path())
+                .env("EXPECTED", expected)
+                .args([
+                    "--exact",
+                    "--ignored",
+                    "claude_accounts::default_login::tests::start_claude_probe",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
     }
 }

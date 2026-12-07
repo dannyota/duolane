@@ -33,6 +33,11 @@ use that same setting for the server and launcher. Do not change permissions
 recursively. On Linux, `namei -l` shows each component's permissions if an older
 release does not name the rejected path.
 
+If an error says a directory you own lacks owner access, for example mode `0555`
+on `~/.config/duolane`, and it is meant to be private, restore it with
+`chmod -- u+rwx <directory>`. duolane does not change the mode itself. Older
+releases reported this only as `Permission denied (os error 13)`.
+
 See [Connections](Connections.md) for mode setup and
 [Configuration](Configuration.md) for paths and ports. Attach the monitor with
 `duolane monitor`; logs live in duolane's state directory.

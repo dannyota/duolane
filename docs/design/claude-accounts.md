@@ -66,6 +66,12 @@ it under another profile. Codex is unchanged.
   [`--here`](switch-in-place.md#switch-request) addresses an existing supervised
   session instead.
 
+The `claude-accounts` directory must grant its owner read, write, and search,
+even for read-only commands, because every lock file is created there. When it
+does not, duolane names the directory and its mode and suggests
+`chmod -- u+rwx <directory>` without changing it. Every error from the checked
+directory walk names the path it concerns.
+
 Managed login, selection, launch preparation, and removal take a per-profile
 lock outside the profile directory (including `.profile-default.lock` for
 `default` login, selection, and launch resolution when the accounts store

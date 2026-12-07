@@ -242,8 +242,10 @@ On Unix, `duolane serve` and the `duolane intercept` commands open the config
 root with the same directory checks as account selection. They create missing
 directories with mode `0700`, not the shell's default permissions. They report
 the path and mode of a directory with unsafe permissions without changing it.
-They hold an exclusive lock on the checked config directory while they create,
-renew, or delete the intercept files.
+They also refuse a config root that does not grant its owner read, write, and
+search, naming the path, its mode, and `chmod -- u+rwx <directory>`. They hold
+an exclusive lock on the checked config directory while they create, renew, or
+delete the intercept files.
 
 ## Setup and cleanup
 

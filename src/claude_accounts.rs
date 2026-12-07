@@ -1,4 +1,6 @@
 #[cfg(unix)]
+mod access_hint;
+#[cfg(unix)]
 mod auth_overrides;
 #[cfg(unix)]
 mod default_login;
@@ -50,7 +52,7 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 mod unix {
     use super::{
         auth_overrides::{reject_auth_overrides, strip_child_env},
-        default_login::inherit_login_lock,
+        default_login::{inherit_login_lock, start_claude},
         identity::identity,
         limits, picker, remove_preflight, roster, session_data, shared_config, store,
         switch_target::recheck_cwd,
@@ -91,7 +93,7 @@ mod unix {
                 a.dev() == b.dev() && a.ino() == b.ino(),
                 "profile changed during launch"
             );
-            ensure!(a.mode() & 0o7777 == 0o700, "unsafe profile permissions");
+            ensure_profile_mode(&self.path, a.mode())?;
             if let Some(cwd) = &self.cwd {
                 recheck_cwd(cwd)?;
             }
@@ -123,6 +125,14 @@ mod unix {
         bytes.pop();
         Ok(String::from_utf8(bytes)?)
     }
+    fn ensure_profile_mode(path: &Path, mode: u32) -> Result<()> {
+        ensure!(
+            mode & 0o7777 == 0o700,
+            "unsafe profile permissions for {path:?} (mode {:04o}); if this is your private directory, use `chmod -- 700 <directory>`",
+            mode & 0o7777
+        );
+        Ok(())
+    }
     fn config_root(create: bool) -> Result<Option<PathBuf>> {
         store::checked_canonical_dir(&paths::config_dir(), create)
     }
@@ -140,7 +150,7 @@ mod unix {
             return Ok(None);
         };
         let stat = dir.metadata()?;
-        ensure!(stat.mode() & 0o7777 == 0o700, "unsafe profile permissions");
+        ensure_profile_mode(&path, stat.mode())?;
         Ok(Some((path, dir)))
     }
     pub(super) fn profile_expected(
@@ -193,7 +203,12 @@ mod unix {
         let Some(root) = config_root(create)? else {
             return Ok(None);
         };
-        store::checked_dir(&root.join("claude-accounts"), create)
+        let path = root.join("claude-accounts");
+        let dir = store::checked_dir(&path, create)?;
+        if let Some(dir) = &dir {
+            super::access_hint::ensure_owner_rwx(dir, &path)?;
+        }
+        Ok(dir)
     }
     pub(super) fn claude_command(config: Option<&Path>) -> Command {
         let mut command = Command::new("claude");
@@ -219,7 +234,7 @@ mod unix {
         command.args(["auth", "login", "--claudeai"]);
         inherit_login_lock(&mut command, &profile._lock)?;
         let result = (|| -> Result<()> {
-            let status = command.status()?;
+            let status = start_claude(&mut command)?;
             drop(command);
             ensure!(status.success(), "Claude login failed");
             let dir = store::checked_dir(&profile.path, false)?.context("profile missing")?;
@@ -229,10 +244,7 @@ mod unix {
                 original.dev() == current.dev() && original.ino() == current.ino(),
                 "profile changed during login"
             );
-            ensure!(
-                profile.dir.metadata()?.mode() & 0o7777 == 0o700,
-                "unsafe profile permissions"
-            );
+            ensure_profile_mode(&profile.path, profile.dir.metadata()?.mode())?;
             store::private_replace(&profile.dir, ".duolane-ready", b"ready\n")?;
             Ok(())
         })();
@@ -393,7 +405,7 @@ mod unix {
         command.args(["auth", "logout"]);
         inherit_login_lock(&mut command, &lock)?;
         let result = (|| -> Result<()> {
-            let status = command.status()?;
+            let status = start_claude(&mut command)?;
             drop(command);
             ensure!(status.success(), "Claude logout failed; profile kept");
             let selector_lock = store::lock(&selector, ".selector.lock", true)?;
