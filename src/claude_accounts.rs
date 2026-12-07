@@ -93,7 +93,7 @@ mod unix {
                 a.dev() == b.dev() && a.ino() == b.ino(),
                 "profile changed during launch"
             );
-            ensure!(a.mode() & 0o7777 == 0o700, "unsafe profile permissions");
+            ensure_profile_mode(&self.path, a.mode())?;
             if let Some(cwd) = &self.cwd {
                 recheck_cwd(cwd)?;
             }
@@ -125,6 +125,14 @@ mod unix {
         bytes.pop();
         Ok(String::from_utf8(bytes)?)
     }
+    fn ensure_profile_mode(path: &Path, mode: u32) -> Result<()> {
+        ensure!(
+            mode & 0o7777 == 0o700,
+            "unsafe profile permissions for {path:?} (mode {:04o}); if this is your private directory, use `chmod -- 700 <directory>`",
+            mode & 0o7777
+        );
+        Ok(())
+    }
     fn config_root(create: bool) -> Result<Option<PathBuf>> {
         store::checked_canonical_dir(&paths::config_dir(), create)
     }
@@ -142,11 +150,7 @@ mod unix {
             return Ok(None);
         };
         let stat = dir.metadata()?;
-        ensure!(
-            stat.mode() & 0o7777 == 0o700,
-            "unsafe profile permissions for {path:?} (mode {:04o}); if this is your private directory, use `chmod -- 700 <directory>`",
-            stat.mode() & 0o7777
-        );
+        ensure_profile_mode(&path, stat.mode())?;
         Ok(Some((path, dir)))
     }
     pub(super) fn profile_expected(
@@ -240,10 +244,7 @@ mod unix {
                 original.dev() == current.dev() && original.ino() == current.ino(),
                 "profile changed during login"
             );
-            ensure!(
-                profile.dir.metadata()?.mode() & 0o7777 == 0o700,
-                "unsafe profile permissions"
-            );
+            ensure_profile_mode(&profile.path, profile.dir.metadata()?.mode())?;
             store::private_replace(&profile.dir, ".duolane-ready", b"ready\n")?;
             Ok(())
         })();

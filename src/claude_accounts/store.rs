@@ -12,6 +12,9 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
+mod acl;
+pub(crate) use acl::check_acl;
+
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
     let stat = fs::fstat(file)?;
     ensure!(
@@ -36,58 +39,6 @@ fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
         }
     );
     check_acl(file)?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn check_acl(_: &File) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn check_acl(file: &File) -> Result<()> {
-    use std::ffi::c_void;
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn acl_get_fd_np(fd: i32, kind: i32) -> *mut c_void;
-        fn acl_get_entry(acl: *mut c_void, id: i32, entry: *mut *mut c_void) -> i32;
-        fn acl_get_tag_type(entry: *mut c_void, tag: *mut i32) -> i32;
-        fn acl_free(acl: *mut c_void) -> i32;
-    }
-    struct Acl(*mut c_void);
-    impl Drop for Acl {
-        fn drop(&mut self) {
-            unsafe {
-                acl_free(self.0);
-            }
-        }
-    }
-    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), 0x100) };
-    if acl.is_null() {
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(2) {
-            return Ok(());
-        }
-        return Err(err.into());
-    }
-    let acl = Acl(acl);
-    let mut id = 0;
-    loop {
-        let mut entry = std::ptr::null_mut();
-        if unsafe { acl_get_entry(acl.0, id, &mut entry) } != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(22) {
-                break;
-            }
-            return Err(err.into());
-        }
-        let mut tag = 0;
-        if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        ensure!(tag == 2, "unsafe or unknown ACL entry");
-        id = -1;
-    }
     Ok(())
 }
 
@@ -228,9 +179,17 @@ fn walk(
             Err(err) => return Err(access_hint::child(err, "stat", parent, &canonical, &name)),
         };
         if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+            ensure!(!strict, "unsafe directory symlink {at:?}");
+            ensure!(
+                allow_final_symlink || queue.iter().any(Option::is_some),
+                "unsafe final directory symlink {at:?}"
+            );
+            ensure!(
+                stat.st_uid == 0 || stat.st_uid == rustix::process::getuid().as_raw(),
+                "symlink {at:?} has wrong owner"
+            );
             links += 1;
-            let final_allowed = allow_final_symlink || queue.iter().any(Option::is_some);
-            access_hint::check_symlink(&stat, &at, strict, final_allowed, links)?;
+            ensure!(links <= 40, "too many directory symlinks at {at:?}");
             let mut buf = [0u8; 4096];
             let len = fs::readlinkat_raw(parent, &name, &mut buf[..])
                 .map_err(|err| access_hint::child(err, "read link", parent, &canonical, &name))?;
@@ -255,16 +214,14 @@ fn walk(
         ) {
             Ok(fd) => File::from(fd),
             Err(err) => {
-                let action = if created {
-                    "open new directory"
-                } else {
-                    "open"
-                };
                 if created {
-                    cleanup_new_directory(parent, &name, &stat)?;
+                    cleanup_new_directory(parent, &name, &stat).with_context(|| {
+                        format!("cannot clean up new directory {at:?} after open failed")
+                    })?;
+                    return Err(access_hint::syscall(err, "open new directory", &at, None));
                 }
                 return Err(access_hint::open_child(
-                    err, action, &canonical, &name, &stat,
+                    err, "open", &canonical, &name, &stat,
                 ));
             }
         };
@@ -320,6 +277,12 @@ fn check_private_directory(file: &File) -> Result<()> {
 }
 
 pub(crate) fn checked_private_child(dir: &File, name: &str, create: bool) -> Result<Option<File>> {
+    access_hint::named(dir, name, "use private directory", || {
+        private_child(dir, name, create)
+    })
+}
+
+fn private_child(dir: &File, name: &str, create: bool) -> Result<Option<File>> {
     check_name(name)?;
     check_directory(dir, true, false)?;
     let created = if create {
@@ -390,6 +353,12 @@ fn clear_dir_nofollow(dir: &File, depth: usize) -> Result<()> {
 }
 
 pub(super) fn remove_dir_tree_nofollow(parent: &File, name: &str, expected: &File) -> Result<()> {
+    access_hint::named(parent, name, "remove", || {
+        remove_tree(parent, name, expected)
+    })
+}
+
+fn remove_tree(parent: &File, name: &str, expected: &File) -> Result<()> {
     check_name(name)?;
     check_directory(parent, true, false)?;
     let target = File::from(fs::openat(
@@ -431,6 +400,10 @@ fn private_create_with(
     name: &str,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
+    access_hint::named(dir, name, "create", || create_file(dir, name, write))
+}
+
+fn create_file(dir: &File, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     check_name(name)?;
     let temp = format!(".duolane-{}", uuid::Uuid::new_v4());
     let mut file = File::from(fs::openat(
@@ -506,6 +479,12 @@ pub(crate) fn check_private(file: &File) -> Result<()> {
 }
 
 fn open_private_mode(dir: &File, name: &str, exact: bool) -> Result<Option<File>> {
+    access_hint::named(dir, name, "use private file", || {
+        open_private_raw(dir, name, exact)
+    })
+}
+
+fn open_private_raw(dir: &File, name: &str, exact: bool) -> Result<Option<File>> {
     check_name(name)?;
     let file = match fs::openat(
         dir,
@@ -515,10 +494,9 @@ fn open_private_mode(dir: &File, name: &str, exact: bool) -> Result<Option<File>
     ) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Ok(None),
-        Err(err) => return Err(access_hint::file_error(dir, name, "open", err.into())),
+        Err(err) => return Err(err.into()),
     };
-    check_private_mode(&file, exact)
-        .map_err(|err| access_hint::file_error(dir, name, "use private file", err))?;
+    check_private_mode(&file, exact)?;
     Ok(Some(file))
 }
 
@@ -531,37 +509,51 @@ pub(crate) fn open_existing_private_readonly(dir: &File, name: &str) -> Result<O
 }
 
 pub(crate) fn private_remove(dir: &File, name: &str) -> Result<bool> {
-    if open_private(dir, name)?.is_none() {
-        return Ok(false);
-    }
-    fs::unlinkat(dir, name, fs::AtFlags::empty())?;
-    fs::fsync(dir)?;
-    Ok(true)
+    access_hint::named(dir, name, "remove", || {
+        if open_private_raw(dir, name, true)?.is_none() {
+            return Ok(false);
+        }
+        fs::unlinkat(dir, name, fs::AtFlags::empty())?;
+        fs::fsync(dir)?;
+        Ok(true)
+    })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn key_read(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-    let Some(file) = open_private_mode(dir, name, false)? else {
-        return Ok(None);
-    };
-    let mut data = Vec::new();
-    file.take(limit.checked_add(1).context("invalid size limit")?)
-        .read_to_end(&mut data)?;
-    ensure!(data.len() as u64 <= limit, "file exceeds size limit");
-    Ok(Some(data))
+    read_private(dir, name, limit, false)
+}
+
+fn read_private(dir: &File, name: &str, limit: u64, exact: bool) -> Result<Option<Vec<u8>>> {
+    access_hint::named(dir, name, "read", || {
+        let Some(file) = open_private_raw(dir, name, exact)? else {
+            return Ok(None);
+        };
+        let mut data = Vec::new();
+        file.take(limit.checked_add(1).context("invalid size limit")?)
+            .read_to_end(&mut data)?;
+        ensure!(data.len() as u64 <= limit, "file exceeds size limit");
+        Ok(Some(data))
+    })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn key_remove(dir: &File, name: &str) -> Result<bool> {
-    if open_private_mode(dir, name, false)?.is_none() {
-        return Ok(false);
-    }
-    fs::unlinkat(dir, name, fs::AtFlags::empty())?;
-    fs::fsync(dir)?;
-    Ok(true)
+    access_hint::named(dir, name, "remove", || {
+        if open_private_raw(dir, name, false)?.is_none() {
+            return Ok(false);
+        }
+        fs::unlinkat(dir, name, fs::AtFlags::empty())?;
+        fs::fsync(dir)?;
+        Ok(true)
+    })
 }
 
 pub(super) fn settings_read(dir: &File) -> Result<Option<Vec<u8>>> {
+    access_hint::named(dir, "settings.json", "read", || read_settings(dir))
+}
+
+fn read_settings(dir: &File) -> Result<Option<Vec<u8>>> {
     let file = match fs::openat(
         dir,
         "settings.json",
@@ -588,14 +580,7 @@ pub(super) fn settings_read(dir: &File) -> Result<Option<Vec<u8>>> {
 }
 
 pub(crate) fn private_read(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-    let Some(file) = open_private(dir, name)? else {
-        return Ok(None);
-    };
-    let mut data = Vec::new();
-    file.take(limit.checked_add(1).context("invalid size limit")?)
-        .read_to_end(&mut data)?;
-    ensure!(data.len() as u64 <= limit, "file exceeds size limit");
-    Ok(Some(data))
+    read_private(dir, name, limit, true)
 }
 
 pub(crate) fn private_replace(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
@@ -608,9 +593,15 @@ pub(crate) fn key_replace(dir: &File, name: &str, contents: &[u8]) -> Result<()>
 }
 
 fn private_replace_mode(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<()> {
+    access_hint::named(dir, name, "replace", || {
+        replace_file(dir, name, contents, exact)
+    })
+}
+
+fn replace_file(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<()> {
     check_name(name)?;
     ensure!(name != ".duolane-lock", "reserved lock file name");
-    open_private_mode(dir, name, exact)?;
+    open_private_raw(dir, name, exact)?;
     let temp = format!(".duolane-{}", uuid::Uuid::new_v4());
     let mut file = File::from(fs::openat(
         dir,
@@ -629,7 +620,7 @@ fn private_replace_mode(dir: &File, name: &str, contents: &[u8], exact: bool) ->
         check_private(&file)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        open_private_mode(dir, name, exact)?;
+        open_private_raw(dir, name, exact)?;
         fs::renameat(dir, temp.as_str(), dir, name)?;
         renamed = true;
         fs::fsync(dir)?;

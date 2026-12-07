@@ -1,4 +1,6 @@
-use super::super::store::{checked_canonical_dir, checked_dir, lock_profile};
+use super::super::store::{
+    checked_canonical_dir, checked_dir, checked_private_child, lock_profile,
+};
 use super::super::unix::selector_dir;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -146,4 +148,26 @@ fn unsafe_lock_file_names_path_and_mode() {
     assert!(message.contains("0644"), "{message}");
     chmod(&lock, 0o600);
     assert!(lock_profile(&dir, "backup", false).is_ok());
+}
+
+#[test]
+fn unsafe_private_child_names_path() {
+    let root = tempfile::tempdir().unwrap();
+    let dir_path = root.path().canonicalize().unwrap();
+    let dir = checked_dir(&dir_path, false).unwrap().unwrap();
+    let child = dir_path.join("child");
+    std::fs::create_dir(&child).unwrap();
+    chmod(&child, 0o755);
+    let message = format!(
+        "{:#}",
+        checked_private_child(&dir, "child", false).unwrap_err()
+    );
+    assert!(message.contains(child.to_str().unwrap()), "{message}");
+    assert!(message.contains("0755"), "{message}");
+    chmod(&child, 0o700);
+    assert!(
+        checked_private_child(&dir, "child", false)
+            .unwrap()
+            .is_some()
+    );
 }

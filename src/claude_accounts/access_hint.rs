@@ -1,4 +1,4 @@
-use anyhow::{Error, Result, ensure};
+use anyhow::{Error, Result};
 use rustix::fs::{self, Mode};
 use rustix::io::Errno;
 use std::ffi::OsStr;
@@ -56,23 +56,6 @@ pub(super) fn open_child(
     syscall(err, action, &path, Some((*stat, &path)))
 }
 
-pub(super) fn check_symlink(
-    stat: &fs::Stat,
-    path: &Path,
-    strict: bool,
-    final_allowed: bool,
-    links: usize,
-) -> Result<()> {
-    ensure!(!strict, "unsafe directory symlink {path:?}");
-    ensure!(final_allowed, "unsafe final directory symlink {path:?}");
-    ensure!(
-        stat.st_uid == 0 || stat.st_uid == rustix::process::getuid().as_raw(),
-        "symlink {path:?} has wrong owner"
-    );
-    ensure!(links <= 40, "too many directory symlinks at {path:?}");
-    Ok(())
-}
-
 pub(super) fn ensure_owner_rwx(dir: &File, path: &Path) -> Result<()> {
     match owner_lacks_access(&fs::fstat(dir)?) {
         Some(mode) => Err(Error::msg(owner_hint(path, mode))),
@@ -89,23 +72,32 @@ fn handle_path(dir: &File) -> Option<PathBuf> {
     )))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn handle_path(dir: &File) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).ok()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
 fn handle_path(_: &File) -> Option<PathBuf> {
     None
 }
 
-pub(super) fn entry_path(dir: &File, name: &str) -> PathBuf {
+fn entry_path(dir: &File, name: &str) -> PathBuf {
     handle_path(dir).map_or_else(|| PathBuf::from(name), |path| path.join(name))
 }
 
 pub(super) fn file_error(dir: &File, name: &str, action: &str, err: Error) -> Error {
     err.context(format!("cannot {action} {:?}", entry_path(dir, name)))
+}
+
+pub(super) fn named<T>(
+    dir: &File,
+    name: &str,
+    action: &str,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    run().map_err(|err| file_error(dir, name, action, err))
 }
 
 #[cfg(test)]
