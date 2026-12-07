@@ -271,6 +271,48 @@ of what the soft open-file limit leaves after the
 [intercept listener](intercept.md#listener) deducts its 192 descriptors and two
 per slot of its pools. Sockets in use are not counted.
 
+## Local paths
+
+These rules apply to every directory on a path that the account store's checked
+traversal resolves, and to each file that a design linking here names. Other
+reads keep the checks that their own design states.
+
+- Owner: the current user. Ancestor directories, the ones above the last
+  directory duolane opens such as `/` and `/Users`, may also belong to root.
+- Safe mode: no group or other write bit, with two exceptions. A path owned by
+  the current user may have the group write bit when its group is the process's
+  real group ID (`getgid()`), normally the user's primary group (owner,
+  2026-12-07); a path owned by root never gets this exception. An ancestor
+  directory with the sticky bit that belongs to root or the current user may
+  have any write bits, as `/tmp` does. A regular file has no setuid, setgid, or
+  sticky bit. Special bits on a directory are not checked, so a setgid directory
+  passes.
+- Symlinks: a symlink that a design allows is judged by its owner only, as that
+  design states. The safe mode applies to the directory or regular file that
+  duolane opens.
+- ACL: on macOS, an extended ACL may hold only deny entries. Linux ACLs are not
+  read. When a Linux path has an access ACL, its group bits show the ACL mask
+  ([acl(5)](https://man7.org/linux/man-pages/man5/acl.5.html)), so a named entry
+  that grants write passes when the group write exception above applies. Only
+  the owner or root can add one, so this is accepted under the single-user
+  threat model.
+
+One predicate decides the safe mode from the path's type, owner, group, and
+mode, whether it is an ancestor, and the process's real user and group IDs.
+Tests pass fake IDs to it, because a hermetic test cannot rely on creating a
+path whose group is not the process's group.
+
+A design that requires a stricter mode for a path, such as `0700` for a profile
+root or `0600` for a credential file, keeps that rule.
+
+Ubuntu gives each user a private primary group, and `pam_umask` then copies the
+owner bits of the umask to the group bits, so `022` becomes `002`
+([pam_umask(8)](https://manpages.ubuntu.com/manpages/noble/man8/pam_umask.8.html)).
+Paths that the owner or Claude Code creates there are `0775` or `0664`, and only
+the owner is in their group. On macOS the primary group is usually `staff`,
+which every local user shares. Group write by `staff` is accepted under the
+[single-user threat model](#trust-boundaries).
+
 ## Stored data
 
 - Traffic capture is off by default and warns when enabled, because it stores

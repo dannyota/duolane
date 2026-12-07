@@ -162,7 +162,7 @@ fn intercept_config_permissions_under_shared_umask() {
 fn intercept_rejects_existing_writable_config_with_remediation() {
     let sandbox = Sandbox::new(None);
     std::fs::create_dir(&sandbox.config).unwrap();
-    std::fs::set_permissions(&sandbox.config, std::fs::Permissions::from_mode(0o775)).unwrap();
+    std::fs::set_permissions(&sandbox.config, std::fs::Permissions::from_mode(0o757)).unwrap();
     let result = sandbox.run(&["intercept", "setup"]);
     let error = text(&result.stderr);
     assert!(!result.status.success());
@@ -170,7 +170,7 @@ fn intercept_rejects_existing_writable_config_with_remediation() {
         error.contains(&format!("{:?}", sandbox.config.canonicalize().unwrap())),
         "{error}"
     );
-    assert!(error.contains("0775"));
+    assert!(error.contains("0757"));
     assert!(error.contains("chmod -- go-w <directory>"));
     assert_eq!(
         std::fs::metadata(&sandbox.config)
@@ -178,7 +178,7 @@ fn intercept_rejects_existing_writable_config_with_remediation() {
             .permissions()
             .mode()
             & 0o777,
-        0o775
+        0o757
     );
 }
 

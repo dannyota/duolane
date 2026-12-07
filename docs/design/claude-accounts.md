@@ -107,8 +107,8 @@ variable names. A launch is a choice of config directory, not a guarantee of
 billing: Claude Code still applies its own settings and managed policies. Check
 `/status` before sending a prompt if those settings override authentication. The
 picker reads the prepared profile `settings.json` as a regular, owned, bounded
-file without following a symlink. When it cannot safely inspect that file, it
-skips adding the Codex lineup. The
+file with a [safe mode](security.md#local-paths), without following a symlink.
+When it cannot safely inspect that file, it skips adding the Codex lineup. The
 [Claude Code authentication docs](https://code.claude.com/docs/en/authentication)
 describe separation by configuration directory, including macOS Keychain
 entries.

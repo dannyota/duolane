@@ -264,9 +264,9 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
     assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
     assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
-    let (home, profile, fd) = setup_case(&root, "group-writable-profile-dir");
+    let (home, profile, fd) = setup_case(&root, "other-writable-profile-dir");
     fs::create_dir(profile.join("plans")).unwrap();
-    fs::set_permissions(profile.join("plans"), fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(profile.join("plans"), fs::Permissions::from_mode(0o757)).unwrap();
     assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
     let (home, profile, fd) = setup_case(&root, "other-writable-profile-file");
@@ -279,12 +279,12 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
     .unwrap();
     assert_refused_zero_mutation(&root, &fd, &profile, &home);
 
-    let (home, profile, fd) = setup_case(&root, "group-writable-target-file");
+    let (home, profile, fd) = setup_case(&root, "other-writable-target-file");
     fs::create_dir_all(home.join(".claude/plans")).unwrap();
     fs::write(home.join(".claude/plans/open.md"), b"x").unwrap();
     fs::set_permissions(
         home.join(".claude/plans/open.md"),
-        fs::Permissions::from_mode(0o664),
+        fs::Permissions::from_mode(0o646),
     )
     .unwrap();
     fs::create_dir(profile.join("plans")).unwrap();
