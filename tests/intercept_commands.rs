@@ -772,7 +772,6 @@ fn cleanup_removes_the_files_and_fails_on_a_symlinked_settings_file() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_accounts_switch_launches_the_selected_profile_with_session_arguments() {
-    use std::os::unix::fs::symlink;
     let (port, _) = listen().await;
     let sandbox = Sandbox::new(None);
     std::fs::create_dir_all(sandbox.intercept()).unwrap();
@@ -785,31 +784,6 @@ async fn claude_accounts_switch_launches_the_selected_profile_with_session_argum
     let ready = profile.join(".duolane-ready");
     std::fs::write(&ready, b"ready\n").unwrap();
     std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let cwd = sandbox.path("project").canonicalize().unwrap();
-    let key: String = cwd
-        .to_str()
-        .unwrap()
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() {
-                b as char
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let source = sandbox.path("home/.claude/projects").join(&key);
-    std::fs::create_dir_all(&source).unwrap();
-    std::fs::create_dir_all(profile.join("projects")).unwrap();
-    std::fs::create_dir_all(profile.join(".duolane-projects")).unwrap();
-    symlink(
-        source.canonicalize().unwrap(),
-        profile.join("projects").join(&key),
-    )
-    .unwrap();
-    let record = profile.join(".duolane-projects").join(&key);
-    std::fs::write(&record, cwd.to_str().unwrap()).unwrap();
-    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
     for args in [
         vec!["--model", "toy"],
         vec!["--resume", "session-id", "--", "tail"],
@@ -840,6 +814,13 @@ async fn claude_accounts_switch_launches_the_selected_profile_with_session_argum
                 "CLAUDE_CONFIG_DIR={}",
                 profile.canonicalize().unwrap().display()
             )));
+        let canonical_claude = sandbox.path("home").canonicalize().unwrap().join(".claude");
+        for item in ["projects", "file-history", "plans", "tasks", "paste-cache"] {
+            assert_eq!(
+                std::fs::read_link(profile.join(item)).unwrap(),
+                canonical_claude.join(item)
+            );
+        }
         let mut reset = sandbox.command(port);
         reset
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -915,7 +896,6 @@ async fn claude_default_with_saved_setup_allows_launch_with_cleanup_note_and_ref
 
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_named_launch_sanitizes_settings_merges_no_proxy_and_shares_config() {
-    use std::os::unix::fs::symlink;
     let (port, password) = listen().await;
     let sandbox = Sandbox::new(hermetic_config());
     let home = sandbox.path("home");
@@ -971,39 +951,6 @@ async fn claude_named_launch_sanitizes_settings_merges_no_proxy_and_shares_confi
     )
     .unwrap();
 
-    let cwd = sandbox.path("project").canonicalize().unwrap();
-    let key: String = cwd
-        .to_str()
-        .unwrap()
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() {
-                b as char
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let source_proj = home_claude.join("projects").join(&key);
-    std::fs::create_dir_all(&source_proj).unwrap();
-    std::fs::create_dir_all(profile.join("projects")).unwrap();
-    std::fs::create_dir_all(profile.join(".duolane-projects")).unwrap();
-    symlink(
-        source_proj.canonicalize().unwrap(),
-        profile.join("projects").join(&key),
-    )
-    .unwrap();
-    std::fs::write(
-        profile.join(".duolane-projects").join(&key),
-        cwd.to_str().unwrap(),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        profile.join(".duolane-projects").join(&key),
-        std::fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-
     let mut cmd = sandbox.command(port);
     cmd.env_remove("CLAUDE_CONFIG_DIR")
         .env("NO_PROXY", "shell.example")
@@ -1042,14 +989,21 @@ async fn claude_named_launch_sanitizes_settings_merges_no_proxy_and_shares_confi
             & 0o777,
         0o700
     );
+    let canonical_claude = home_claude.canonicalize().unwrap();
     assert_eq!(
         std::fs::read_link(profile.join("agents")).unwrap(),
-        home_claude.canonicalize().unwrap().join("agents")
+        canonical_claude.join("agents")
     );
     assert_eq!(
         std::fs::read_link(profile.join("skills/alpha")).unwrap(),
-        home_claude.canonicalize().unwrap().join("skills/alpha")
+        canonical_claude.join("skills/alpha")
     );
+    for item in ["projects", "file-history", "plans", "tasks", "paste-cache"] {
+        assert_eq!(
+            std::fs::read_link(profile.join(item)).unwrap(),
+            canonical_claude.join(item)
+        );
+    }
     assert!(!profile.join("skills/synced").exists());
     assert!(!profile.join("plugins").exists());
     let profile_claude_json: Value =

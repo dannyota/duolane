@@ -121,17 +121,6 @@ fn claude_accounts_cwd_probe() {
     std::fs::set_permissions(&profile_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::env::set_current_dir(&work).unwrap();
     let mut profile = Profile::test_profile(&profile_dir);
-    let default = root.join(".claude");
-    assert!(
-        link_launch(&profile, &default, &work, |_| {
-            std::fs::rename(&work, &moved)?;
-            Ok(true)
-        })
-        .is_err()
-    );
-    assert!(!profile_dir.join("projects").exists());
-    std::fs::rename(&moved, &work).unwrap();
-    link_launch(&profile, &default, &work, |_| Ok(true)).unwrap();
     profile.cwd = Some(work.clone());
     assert!(profile.recheck().is_ok());
     std::fs::rename(&work, &moved).unwrap();
@@ -371,14 +360,9 @@ fn claude_accounts_launch_probe() {
         );
         std::env::set_var("DUOLANE_STATE_DIR", std::env::var_os("TEST_STATE").unwrap());
     }
-    let args: Vec<OsString> = ["TEST_ARG", "TEST_ARG2"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .collect();
     let expected_profile = std::env::var("EXPECTED_PROFILE").ok();
     let expected_identity = std::env::var("EXPECTED_IDENTITY").ok();
     let result = prepare_launch(
-        &args,
         expected_profile
             .as_deref()
             .map(|name| (name, expected_identity.as_deref())),
@@ -387,6 +371,10 @@ fn claude_accounts_launch_probe() {
     match std::env::var("EXPECTED").unwrap().as_str() {
         "none" => assert!(matches!(result, Ok((None, _, _)))),
         "some" => assert!(matches!(result, Ok((Some(_), None, _)))),
+        "err_not_config_prompt" => {
+            let err = result.err().expect("expected error").to_string();
+            assert!(!err.contains("configuration migration"), "{err}");
+        }
         reason => assert_eq!(
             result.err().map(|error| error.to_string()).as_deref(),
             Some(reason)
@@ -400,11 +388,11 @@ fn claude_accounts_launch_precedence_and_rejections() {
     let config = root.join("config");
     let state = root.join("state");
     std::fs::create_dir(&config).unwrap();
-    let run = |expected: &str, extra: &[(&str, &str)]| {
+    let run_in = |cwd: &Path, expected: &str, extra: &[(&str, &str)]| {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.env_clear()
             .stdin(std::process::Stdio::null())
-            .current_dir(&root)
+            .current_dir(cwd)
             .env("TEST_HOME", &root)
             .env("TEST_CONFIG", &config)
             .env("TEST_STATE", &state)
@@ -417,7 +405,9 @@ fn claude_accounts_launch_precedence_and_rejections() {
             ]);
         assert!(cmd.status().unwrap().success());
     };
+    let run = |expected: &str, extra: &[(&str, &str)]| run_in(&root, expected, extra);
     run("none", &[]);
+    assert!(!root.join(".claude").exists());
     let path = config.join("claude-accounts/backup");
     let dir = store::checked_dir(&path, true).unwrap().unwrap();
     store::private_replace(&dir, ".duolane-ready", b"ready\n").unwrap();
@@ -426,20 +416,11 @@ fn claude_accounts_launch_precedence_and_rejections() {
         .unwrap();
     store::private_replace(&selector, ".selected", b"default\n").unwrap();
     run("none", &[]);
+    assert!(!root.join(".claude").exists());
     store::private_replace(&selector, ".selected", b"backup\n").unwrap();
     run("none", &[("CLAUDE_CONFIG_DIR", "explicit")]);
-    run(
-        "worktree arguments are unsupported",
-        &[("TEST_ARG", "--worktree=foo")],
-    );
-    run(
-        "worktree arguments are unsupported",
-        &[("TEST_ARG", "-wfoo")],
-    );
-    run(
-        "CLAUDE_CODE_PROJECT_DIR_NAME is unsupported",
-        &[("CLAUDE_CODE_PROJECT_DIR_NAME", "foo")],
-    );
+    assert!(!root.join(".claude").exists());
+    assert!(!path.join("projects").exists());
     run(
         "authentication override set: ANTHROPIC_API_KEY",
         &[("ANTHROPIC_API_KEY", "toy")],
@@ -455,15 +436,39 @@ fn claude_accounts_launch_precedence_and_rejections() {
             ("EXPECTED_IDENTITY", "stale"),
         ],
     );
-    run(
-        "project sharing requires terminal confirmation",
-        &[("EXPECTED_PROFILE", "backup")],
-    );
+
+    std::fs::create_dir(root.join(".claude")).unwrap();
+    std::fs::write(root.join(".claude/settings.json"), b"{\"model\":\"opus\"}\n").unwrap();
+    std::fs::write(path.join("settings.json"), b"{\"model\":\"old\"}\n").unwrap();
+    std::fs::write(path.join("plans"), b"not-a-dir").unwrap();
+    run("err_not_config_prompt", &[]);
+    assert!(!path.join(".duolane-config").exists());
     assert!(!path.join("projects").exists());
-    transcripts::link_project(&dir, &root.join(".claude"), &root, |_| Ok(true)).unwrap();
-    run("some", &[]);
-    run("some", &[("TEST_ARG", "--resume")]);
-    run("some", &[("TEST_ARG", "--"), ("TEST_ARG2", "-wfoo")]);
+    std::fs::remove_file(path.join("plans")).unwrap();
+    std::fs::remove_file(path.join("settings.json")).unwrap();
+    std::fs::remove_file(root.join(".claude/settings.json")).unwrap();
+    std::fs::remove_dir(root.join(".claude")).unwrap();
+
+    run("some", &[("EXPECTED_PROFILE", "backup")]);
+    for item in session_data::SHARED_SESSION_DIRS {
+        assert_eq!(
+            std::fs::read_link(path.join(item)).unwrap(),
+            root.join(".claude").join(item)
+        );
+    }
+
+    let non_ascii = root.join("café-project");
+    std::fs::create_dir(&non_ascii).unwrap();
+    run_in(&non_ascii, "some", &[]);
+
+    let mut long_dir = root.clone();
+    while long_dir.as_os_str().len() <= 210 {
+        long_dir.push("segment-0123456789abcdef");
+    }
+    std::fs::create_dir_all(&long_dir).unwrap();
+    run_in(&long_dir, "some", &[]);
+
+    run("some", &[("CLAUDE_CODE_PROJECT_DIR_NAME", "custom")]);
 }
 #[test]
 #[ignore]

@@ -342,35 +342,88 @@ pub(crate) fn checked_private_child(dir: &File, name: &str, create: bool) -> Res
     Ok(Some(child))
 }
 
-pub(super) fn checked_child(dir: &File, name: &str, create: bool) -> Result<Option<File>> {
-    check_name(name)?;
-    check_directory(dir, true, false)?;
-    let created = if create {
-        match fs::mkdirat(dir, name, Mode::RWXU) {
-            Ok(()) => Some(fs::statat(dir, name, fs::AtFlags::SYMLINK_NOFOLLOW)?),
-            Err(Errno::EXIST) => None,
-            Err(err) => return Err(err.into()),
-        }
-    } else {
-        None
-    };
-    let child = match fs::openat(
+fn clear_dir_nofollow(dir: &File, depth: usize) -> Result<()> {
+    ensure!(
+        depth <= 128,
+        "profile directory nesting exceeds removal limit"
+    );
+    let dup = File::from(fs::openat(
         dir,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let mut entries = Vec::new();
+    let mut reader = fs::Dir::new(dup)?;
+    while let Some(entry) = reader.read() {
+        let entry = entry?;
+        let bytes = entry.file_name().to_bytes();
+        if bytes != b"." && bytes != b".." {
+            entries.push(OsString::from_vec(bytes.to_vec()));
+        }
+    }
+    drop(reader);
+    let uid = rustix::process::getuid().as_raw();
+    for entry in entries {
+        let stat = match fs::statat(dir, &entry, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            let sub = File::from(fs::openat(
+                dir,
+                &entry,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            let sub_stat = fs::fstat(&sub)?;
+            ensure!(
+                FileType::from_raw_mode(sub_stat.st_mode) == FileType::Directory
+                    && sub_stat.st_uid == uid,
+                "unsafe directory inside profile during removal"
+            );
+            if (sub_stat.st_mode & 0o700) != 0o700 {
+                fs::fchmod(&sub, Mode::RWXU)?;
+            }
+            clear_dir_nofollow(&sub, depth + 1)?;
+            drop(sub);
+            fs::unlinkat(dir, &entry, fs::AtFlags::REMOVEDIR)?;
+        } else {
+            fs::unlinkat(dir, &entry, fs::AtFlags::empty())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn remove_dir_tree_nofollow(parent: &File, name: &str, expected: &File) -> Result<()> {
+    check_name(name)?;
+    check_directory(parent, true, false)?;
+    let target = File::from(fs::openat(
+        parent,
         name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(Errno::NOENT) if created.is_none() => return Ok(None),
-        Err(err) => {
-            if let Some(stat) = &created {
-                cleanup_new_directory(dir, name.as_ref(), stat)?;
-            }
-            return Err(err.into());
-        }
-    };
-    check_directory(&child, true, false)?;
-    Ok(Some(child))
+    )?);
+    check_private_directory(&target)?;
+    let a = fs::fstat(expected)?;
+    let b = fs::fstat(&target)?;
+    ensure!(
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino,
+        "profile changed during removal"
+    );
+    clear_dir_nofollow(&target, 0)?;
+    drop(target);
+    let after = fs::statat(parent, name, fs::AtFlags::SYMLINK_NOFOLLOW)?;
+    ensure!(
+        FileType::from_raw_mode(after.st_mode) == FileType::Directory
+            && after.st_dev == a.st_dev
+            && after.st_ino == a.st_ino,
+        "profile changed during removal"
+    );
+    fs::unlinkat(parent, name, fs::AtFlags::REMOVEDIR)?;
+    fs::fsync(parent)?;
+    Ok(())
 }
 
 pub(crate) fn private_create(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
@@ -812,27 +865,31 @@ mod tests {
         let dir = File::open(root.path()).unwrap();
         let previous = rustix::process::umask(Mode::from_raw_mode(0o777));
         let result = checked_dir(&path, true);
-        let child_result = checked_child(&dir, "child", true);
+        let child_result = checked_private_child(&dir, "child", true);
         rustix::process::umask(previous);
         assert!(result.is_err());
         assert!(!path.exists());
         assert!(child_result.is_err());
         assert!(!root.path().join("child").exists());
         let previous = rustix::process::umask(Mode::from_raw_mode(0o200));
-        let restricted = checked_child(&dir, "restricted", true);
+        let restricted = checked_private_child(&dir, "restricted", true);
         rustix::process::umask(previous);
         let restricted = restricted.unwrap().unwrap();
         assert_eq!(
             restricted.metadata().unwrap().permissions().mode() & 0o777,
-            0o500
+            0o700
         );
-        assert!(checked_child(&dir, "child", true).unwrap().is_some());
+        assert!(
+            checked_private_child(&dir, "child", true)
+                .unwrap()
+                .is_some()
+        );
         std::fs::set_permissions(
             root.path().join("child"),
             std::fs::Permissions::from_mode(0o000),
         )
         .unwrap();
-        assert!(checked_child(&dir, "child", true).is_err());
+        assert!(checked_private_child(&dir, "child", true).is_err());
         assert!(root.path().join("child").exists());
         std::fs::set_permissions(
             root.path().join("child"),
@@ -866,5 +923,37 @@ mod tests {
         assert!(checked_dir(&path, false).is_err());
         symlink(&path, root.path().join("link")).unwrap();
         assert!(checked_dir(&root.path().join("link"), false).is_err());
+    }
+
+    #[test]
+    fn remove_dir_tree_nofollow_unlinks_nested_symlinks_without_following_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let parent_fd = File::open(root.path()).unwrap();
+        let shared = root.path().join("shared");
+        std::fs::create_dir_all(shared.join("nested")).unwrap();
+        std::fs::write(shared.join("nested/keep.jsonl"), b"keep").unwrap();
+
+        let profile = root.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&shared, profile.join("plans")).unwrap();
+        std::fs::create_dir_all(profile.join("projects/deep")).unwrap();
+        symlink(&shared, profile.join("projects/deep/legacy")).unwrap();
+        std::fs::write(profile.join("projects/deep/local.txt"), b"local").unwrap();
+
+        let other = root.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let wrong_expected = File::open(&other).unwrap();
+        assert!(remove_dir_tree_nofollow(&parent_fd, "profile", &wrong_expected).is_err());
+        assert!(profile.exists());
+
+        let expected = File::open(&profile).unwrap();
+        remove_dir_tree_nofollow(&parent_fd, "profile", &expected).unwrap();
+        assert!(!profile.exists());
+        assert_eq!(
+            std::fs::read(shared.join("nested/keep.jsonl")).unwrap(),
+            b"keep"
+        );
     }
 }

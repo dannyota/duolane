@@ -1,8 +1,4 @@
-use std::ffi::OsString;
 use std::fs::File;
-use std::io::{IsTerminal, Write};
-use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,9 +8,9 @@ use rustix::io::Errno;
 use super::auth_overrides::reject_auth_overrides;
 use super::default_login;
 use super::identity::{default_identity, identity};
+use super::session_data;
 use super::shared_config;
 use super::store;
-use super::transcripts;
 use super::unix::{
     Profile, checked_target, current_selection, profile_expected, profile_names, registered,
     selector_dir,
@@ -22,17 +18,8 @@ use super::unix::{
 use super::valid_name;
 use crate::paths;
 
-const CONFIRM_POLL_MS: libc::c_int = 50;
 const SELECTOR_LOCK_WAIT: Duration = Duration::from_secs(5);
 const SELECTOR_LOCK_RETRY: Duration = Duration::from_millis(25);
-
-pub(super) fn resolve_default_dir(home: &Path) -> Result<PathBuf> {
-    let default = home.join(".claude");
-    match store::checked_canonical_dir(&default, false)? {
-        Some(canonical) => Ok(canonical),
-        None => store::canonical_missing(&default),
-    }
-}
 
 pub(super) fn recheck_cwd(expected: &Path) -> Result<()> {
     ensure!(
@@ -40,106 +27,6 @@ pub(super) fn recheck_cwd(expected: &Path) -> Result<()> {
         "working directory changed during launch"
     );
     Ok(())
-}
-
-pub(super) fn check_worktree_args(args: &[OsString]) -> Result<()> {
-    for arg in args.iter().take_while(|arg| *arg != "--") {
-        let bytes = arg.as_os_str().as_bytes();
-        ensure!(
-            bytes != b"--worktree"
-                && !bytes.starts_with(b"--worktree=")
-                && !bytes.starts_with(b"-w"),
-            "worktree arguments are unsupported"
-        );
-    }
-    Ok(())
-}
-
-pub(super) fn link_launch(
-    profile: &Profile,
-    default: &Path,
-    cwd: &Path,
-    confirm: impl FnOnce(&Path) -> Result<bool>,
-) -> Result<()> {
-    transcripts::link_project(&profile.dir, default, cwd, |source| {
-        let approved = confirm(source)?;
-        recheck_cwd(cwd)?;
-        Ok(approved)
-    })?;
-    recheck_cwd(cwd)
-}
-
-fn read_confirmation_line<F: AsRawFd + AsFd>(
-    input: &F,
-    interrupted: &dyn Fn() -> bool,
-) -> Result<bool> {
-    let mut bytes = Vec::with_capacity(65);
-    let mut byte = [0u8; 1];
-    while bytes.len() < 65 {
-        if interrupted() {
-            anyhow::bail!("switch interrupted");
-        }
-        let mut pfd = libc::pollfd {
-            fd: input.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut pfd, 1, CONFIRM_POLL_MS) };
-        if ready < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                if interrupted() {
-                    anyhow::bail!("switch interrupted");
-                }
-                continue;
-            }
-            return Err(err.into());
-        }
-        if ready == 0 {
-            continue;
-        }
-        if interrupted() {
-            anyhow::bail!("switch interrupted");
-        }
-        if pfd.revents & libc::POLLNVAL != 0 {
-            anyhow::bail!("confirmation input unavailable");
-        }
-        match rustix::io::read(input, &mut byte) {
-            Ok(0) => break,
-            Ok(_) => {
-                bytes.push(byte[0]);
-                if byte[0] == b'\n' {
-                    break;
-                }
-            }
-            Err(Errno::INTR) => {
-                if interrupted() {
-                    anyhow::bail!("switch interrupted");
-                }
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
-    Ok(bytes == b"yes\n" || bytes == b"yes\r\n")
-}
-
-fn confirm_project_share(
-    source: &Path,
-    name: &str,
-    interrupted: &dyn Fn() -> bool,
-) -> Result<bool> {
-    ensure!(!interrupted(), "switch interrupted");
-    ensure!(
-        std::io::stdin().is_terminal(),
-        "project sharing requires terminal confirmation"
-    );
-    eprint!(
-        "Share the whole folder {:?} with profile {:?}, including auto memory? History may be sent to this profile. Type yes to confirm: ",
-        source, name
-    );
-    std::io::stderr().flush()?;
-    let stdin = std::io::stdin();
-    read_confirmation_line(&stdin, interrupted)
 }
 
 fn acquire_selector_lock(
@@ -181,7 +68,6 @@ pub(crate) struct PreparedTarget {
     target: String,
     cwd: PathBuf,
     home: PathBuf,
-    default_dir: PathBuf,
     expected_identity: Option<String>,
     initial_identity: Option<String>,
     kind: TargetKind,
@@ -193,7 +79,6 @@ impl PreparedTarget {
         current: &str,
         expected_identity: Option<&str>,
         cwd: &Path,
-        args: &[OsString],
         intercept_port: u16,
         intercept_password: &str,
     ) -> Result<Self> {
@@ -209,7 +94,6 @@ impl PreparedTarget {
             "{target} is already in use by this session"
         );
         let home = paths::home_dir()?;
-        let default_dir = resolve_default_dir(&home)?;
         if target == "default" {
             let lock = default_login::lock_default(true)?.context("selector unavailable")?;
             let actual = default_identity();
@@ -229,23 +113,17 @@ impl PreparedTarget {
                 target: target.to_owned(),
                 cwd: cwd.to_path_buf(),
                 home,
-                default_dir,
                 expected_identity: expected_identity.map(str::to_owned),
                 initial_identity: actual,
                 kind: TargetKind::Default { _lock: lock },
             });
         }
         reject_auth_overrides()?;
-        ensure!(
-            !std::env::var_os("CLAUDE_CODE_PROJECT_DIR_NAME").is_some_and(|v| !v.is_empty()),
-            "CLAUDE_CODE_PROJECT_DIR_NAME is unsupported"
-        );
-        check_worktree_args(args)?;
         let mut profile = profile_expected(target, false, expected_identity, false, false)?
             .context("unknown profile")?;
         let initial_identity = identity(&profile.dir)?;
         profile.recheck()?;
-        transcripts::check_project_before_stop(&profile.dir, &default_dir, cwd)?;
+        session_data::check(&profile.dir, &home)?;
         shared_config::check_before_stop(
             &profile.dir,
             profile.path(),
@@ -259,7 +137,6 @@ impl PreparedTarget {
             target: target.to_owned(),
             cwd: cwd.to_path_buf(),
             home,
-            default_dir,
             expected_identity: expected_identity.map(str::to_owned),
             initial_identity,
             kind: TargetKind::Named(profile),
@@ -289,45 +166,13 @@ impl PreparedTarget {
         Ok(())
     }
 
-    pub(crate) fn finish_after_stop(&mut self, interrupted: &dyn Fn() -> bool) -> Result<()> {
-        ensure!(!interrupted(), "switch interrupted");
-        recheck_cwd(&self.cwd)?;
-        match &self.kind {
-            TargetKind::Default { .. } => {
-                let actual = default_identity();
-                self.verify_identity(actual.as_deref())?;
-            }
-            TargetKind::Named(profile) => {
-                profile.recheck()?;
-                ensure!(
-                    store::private_read(&profile.dir, ".duolane-ready", 64)?.is_some(),
-                    "unknown profile"
-                );
-                let before = identity(&profile.dir)?;
-                self.verify_identity(before.as_deref())?;
-                let target = self.target.clone();
-                link_launch(profile, &self.default_dir, &self.cwd, |source| {
-                    confirm_project_share(source, &target, interrupted)
-                })?;
-                ensure!(!interrupted(), "switch interrupted");
-                recheck_cwd(&self.cwd)?;
-                profile.recheck()?;
-                ensure!(
-                    store::private_read(&profile.dir, ".duolane-ready", 64)?.is_some(),
-                    "unknown profile"
-                );
-                let after = identity(&profile.dir)?;
-                self.verify_identity(after.as_deref())?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn prepare_config_after_stop(
+    pub(crate) fn prepare_after_stop(
         &self,
         intercept_port: u16,
         intercept_password: &str,
+        interrupted: &dyn Fn() -> bool,
     ) -> Result<PreparedTargetConfig> {
+        ensure!(!interrupted(), "switch interrupted");
         recheck_cwd(&self.cwd)?;
         match &self.kind {
             TargetKind::Default { .. } => {
@@ -360,6 +205,7 @@ impl PreparedTarget {
                     &self.home,
                     intercept_port,
                 )?;
+                session_data::prepare(&profile.dir, &self.home, &mut |msg| eprintln!("{msg}"))?;
                 let check = match profile.settings()? {
                     Some(bytes) => {
                         crate::intercept::settings_env::check_effective_user_settings_bytes(
@@ -375,6 +221,8 @@ impl PreparedTarget {
                         cleanup_note: None,
                     },
                 };
+                ensure!(!interrupted(), "switch interrupted");
+                recheck_cwd(&self.cwd)?;
                 profile.recheck()?;
                 ensure!(
                     store::private_read(&profile.dir, ".duolane-ready", 64)?.is_some(),
@@ -437,6 +285,7 @@ impl PreparedTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
 
@@ -500,16 +349,9 @@ mod tests {
         )
         .unwrap();
 
-        let mut prepared = PreparedTarget::prepare_before_stop(
-            "backup",
-            "default",
-            None,
-            &project,
-            &[],
-            18766,
-            "toy",
-        )
-        .unwrap();
+        let prepared =
+            PreparedTarget::prepare_before_stop("backup", "default", None, &project, 18766, "toy")
+                .unwrap();
         let accounts_dir = selector_dir(false).unwrap().unwrap();
         assert_eq!(
             store::lock_profile(&accounts_dir, "backup", false)
@@ -526,7 +368,16 @@ mod tests {
             Some("private store lock is busy")
         );
 
-        prepared.finish_after_stop(&|| false).unwrap();
+        prepared
+            .prepare_after_stop(18766, "toy", &|| false)
+            .unwrap();
+        assert!(!backup.join(".duolane-projects").exists());
+        assert!(
+            std::fs::symlink_metadata(backup.join("projects"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         prepared.save_selection_while_locked(&|| false).unwrap();
 
         assert_eq!(
@@ -542,16 +393,9 @@ mod tests {
         )
         .unwrap();
 
-        let timed_out_target = PreparedTarget::prepare_before_stop(
-            "default",
-            "backup",
-            None,
-            &project,
-            &[],
-            18766,
-            "toy",
-        )
-        .unwrap();
+        let timed_out_target =
+            PreparedTarget::prepare_before_stop("default", "backup", None, &project, 18766, "toy")
+                .unwrap();
         let err = timed_out_target
             .save_selection_while_locked_with(
                 Duration::from_millis(60),
@@ -566,16 +410,9 @@ mod tests {
         );
         assert!(default_login::lock_default(false).unwrap().is_some());
 
-        let interrupted_target = PreparedTarget::prepare_before_stop(
-            "default",
-            "backup",
-            None,
-            &project,
-            &[],
-            18766,
-            "toy",
-        )
-        .unwrap();
+        let interrupted_target =
+            PreparedTarget::prepare_before_stop("default", "backup", None, &project, 18766, "toy")
+                .unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let trigger = stop.clone();
         let stopper = std::thread::spawn(move || {
@@ -600,16 +437,9 @@ mod tests {
         assert!(default_login::lock_default(false).unwrap().is_some());
         drop(held_selector);
 
-        let mut back = PreparedTarget::prepare_before_stop(
-            "default",
-            "backup",
-            None,
-            &project,
-            &[],
-            18766,
-            "toy",
-        )
-        .unwrap();
+        let back =
+            PreparedTarget::prepare_before_stop("default", "backup", None, &project, 18766, "toy")
+                .unwrap();
         assert_eq!(
             default_login::lock_default(false)
                 .err()
@@ -617,47 +447,13 @@ mod tests {
                 .as_deref(),
             Some("private store lock is busy")
         );
-        back.finish_after_stop(&|| false).unwrap();
+        back.prepare_after_stop(18766, "toy", &|| false).unwrap();
         back.save_selection_while_locked(&|| false).unwrap();
         assert_eq!(
             std::fs::read_to_string(accounts.join(".selected")).unwrap(),
             "default\n"
         );
         assert!(default_login::lock_default(false).unwrap().is_some());
-    }
-
-    #[test]
-    fn confirmation_read_wakes_on_shutdown_without_input() {
-        use std::os::fd::FromRawFd;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let pipe = || -> (File, File) {
-            let mut fds = [-1; 2];
-            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-            unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
-        };
-
-        let (read_end, _write_end) = pipe();
-        let stop = Arc::new(AtomicBool::new(false));
-        let trigger = stop.clone();
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            trigger.store(true, Ordering::Release);
-        });
-        let started = Instant::now();
-        let err = read_confirmation_line(&read_end, &|| stop.load(Ordering::Acquire)).unwrap_err();
-        stopper.join().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(err.to_string().contains("switch interrupted"));
-
-        let (read_yes, mut write_yes) = pipe();
-        write_yes.write_all(b"yes\n").unwrap();
-        assert!(read_confirmation_line(&read_yes, &|| false).unwrap());
-
-        let (read_no, mut write_no) = pipe();
-        write_no.write_all(b"no\n").unwrap();
-        assert!(!read_confirmation_line(&read_no, &|| false).unwrap());
     }
 
     #[test]

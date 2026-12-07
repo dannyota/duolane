@@ -22,7 +22,6 @@ use anyhow::Result;
 
 use ops::RealOps;
 
-#[allow(dead_code)]
 pub(crate) const SHARED_SESSION_DIRS: [&str; 5] =
     ["projects", "file-history", "plans", "tasks", "paste-cache"];
 
@@ -45,12 +44,10 @@ impl Limits {
     };
 }
 
-#[allow(dead_code)]
 pub(crate) fn check(profile_dir: &File, home: &Path) -> Result<()> {
     validate::validate_phase1(profile_dir, home, Limits::PRODUCTION).map(|_| ())
 }
 
-#[allow(dead_code)]
 pub(crate) fn prepare(profile_dir: &File, home: &Path, warn: &mut dyn FnMut(&str)) -> Result<()> {
     let mut ops = RealOps;
     migrate::run_prepare(profile_dir, home, Limits::PRODUCTION, &mut ops, warn)
