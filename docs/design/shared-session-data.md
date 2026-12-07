@@ -170,11 +170,13 @@ Phase 2 opens `~/.claude` until Step 5 ends, migration also holds an exclusive
 lock on `<duolane config>/claude-accounts/.session-migration.lock`, taken like
 the [profile locks](claude-accounts.md) on a regular file opened for writing (so
 it also works where `flock` is emulated with POSIX locks, as on Linux NFS) and
-never inherited by the child. Launches of two profiles therefore never migrate
-at the same time. It waits up to 30 seconds for the lock and then refuses the
-launch. Claude Code does not take this lock, so concurrent writes by active
-Claude Code sessions must still be handled safely. Close any Claude Code session
-using the target profile before migration.
+never inherited by the child. Launches of profiles in one account store
+therefore never migrate at the same time; two account stores (through
+`DUOLANE_CONFIG_DIR`) sharing one `~/.claude` are not serialized. It waits up to
+30 seconds for the lock and then refuses the launch. Claude Code does not take
+this lock, so concurrent writes by active Claude Code sessions must still be
+handled safely. Close any Claude Code session using the target profile before
+migration.
 
 1. **Phase 1 (validate, read-only).** Validate `<profile>`, `<home>`,
    `<profile>/.duolane-config` and `<profile>/.duolane-config/backups` (when
