@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::fs::File;
 
 #[cfg(not(target_os = "macos"))]
@@ -8,6 +8,7 @@ pub(crate) fn check_acl(_: &File) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn check_acl(file: &File) -> Result<()> {
+    use anyhow::ensure;
     use std::ffi::c_void;
     use std::os::fd::AsRawFd;
     unsafe extern "C" {

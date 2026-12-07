@@ -168,7 +168,7 @@ fn flush() {
             "claude_usage_not_saved",
             Some(serde_json::Map::from_iter([(
                 "error".to_string(),
-                serde_json::Value::String(error.to_string()),
+                serde_json::Value::String(format!("{error:#}")),
             )])),
         );
     }
