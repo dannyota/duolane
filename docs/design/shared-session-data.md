@@ -140,6 +140,13 @@ the account store:
   comparison and cross-filesystem copies use a fixed 64 KiB buffer.
 - Atomic no-replace rename (`NOREPLACE`) is required, supported on macOS and
   Linux builds.
+- Refuse when `~/.claude` is the same directory as `<profile>` (equal
+  `(dev, ino)`), or when any `~/.claude/<item>` is the same directory as a real
+  `<profile>/<item>`, both in Phase 1 and again after Phase 2. Migration never
+  merges a directory into itself: every source and target directory pair is
+  checked for distinct `(dev, ino)` before entries move. Otherwise an owner
+  symlink such as `~/.claude -> <profile>` makes every file collide with itself
+  and the identical-content dedup would delete the only copy.
 
 ## Migration
 
@@ -244,15 +251,22 @@ using the target profile before migration.
      - Once `<profile>/<item>` is empty, remove it with `REMOVEDIR`, create the
        symlink `<profile>/<item>` -> `<canonical-home>/.claude/<item>`, and
        verify target `(dev, ino)` and the created link.
-4. **Remove obsolete `.duolane-projects`.** After all five items are linked, if
+4. **Remove leftover temporaries (within Step 3).** Before migrating entries
+   into a target directory, unlink owner-owned regular files in it whose names
+   match `.duolane-migrate-<uuid>` exactly. They are unpublished copies from an
+   interrupted `EXDEV` move; their sources are still in the profile.
+5. **Remove obsolete `.duolane-projects`.** After all five items are linked, if
    `<profile>/.duolane-projects` exists, recheck it, unlink each verified
    regular file inside it with `O_NOFOLLOW`, and remove the empty directory with
    `REMOVEDIR`.
-5. **Directory durability.** `fsync` each `EXDEV` temporary file before publish,
-   follow the per-directory `EXDEV` target-`fsync`-before-unlink order above,
-   and `fsync` every other touched source, target, backup, and profile directory
-   once per directory after finishing updates in that directory, rather than per
-   entry.
+6. **Directory durability.** `fsync` the parent directory right after creating
+   any directory that will receive data (an `EXDEV` target directory,
+   `<profile>/.duolane-config`, and every backup directory) before moving data
+   under it or unlinking a source. `fsync` each `EXDEV` temporary file before
+   publish, follow the per-directory `EXDEV` target-`fsync`-before-unlink order
+   above, and `fsync` every other touched source, target, backup, and profile
+   directory once per directory after finishing updates in that directory,
+   rather than per entry.
 
 If a crash or error interrupts Phase 2 after moving some entries, after an
 `EXDEV` publish before source unlink, or after removing an empty item before
@@ -308,8 +322,12 @@ while one test asserts the production constants (depth `16`, `50,000` entries,
   dangling `~/.claude` symlink, symlink or non-`0700` `.duolane-config` or
   `.duolane-config/backups`, symlink or subdirectory inside `.duolane-projects`,
   regular file at `<profile>/<item>`, group/other-writable directory or file,
-  and reduced-limit depth, entry count, and file size bound violations all
-  refuse with filtered paths and leave earlier items unchanged.
+  `~/.claude` resolving to `<profile>`, and reduced-limit depth, entry count,
+  and file size bound violations all refuse with filtered paths. Each refusal
+  test compares a snapshot of the whole case tree (paths, types, and modes)
+  before and after the call.
+- A leftover `.duolane-migrate-<uuid>` file in a target directory is removed,
+  and a file with a similar but different name stays.
 - Named launch accepts non-ASCII working directories, over-200-byte working
   directories, `CLAUDE_CODE_PROJECT_DIR_NAME`, `--worktree`, and `-w`;
   `--worktree` and `-w` still disable switch in place.
