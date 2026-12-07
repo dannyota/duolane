@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.23.1
+
+### Fixed
+
+- On systems with `umask 0002`, such as Ubuntu, duolane accepts directories and
+  files you own that your own primary group can write, such as `~/.claude` at
+  `0775`. Write access by another group or by others is still refused.
+- Account store errors name the path, its mode, and the `chmod` command that
+  fixes it, instead of only `Permission denied (os error 13)`. A config
+  directory its owner cannot write, such as `~/.config/duolane` at `0555`, is
+  reported before sign-in starts.
+- `duolane accounts login` says how to install Claude Code when `claude` is not
+  on `PATH`.
+- serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Deeply
+  nested JSON from a model, a client, or an upstream could overflow the stack
+  and stop the proxy.
+
 ## 0.23.0
 
 ### Changed
