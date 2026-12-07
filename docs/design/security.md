@@ -251,6 +251,8 @@ Linux execution and newer formats remain unverified.
 | Session-data migration depth        | 16 directories            |
 | Session-data migration entries      | 50,000 per launch         |
 | Session-data migrated file size     | 256 MiB                   |
+| Session-data migration lock wait    | 30 seconds                |
+| Profile removal depth               | 128 directories           |
 | Launch session file                 | 64 bytes                  |
 | Other launch control files          | 512 bytes each            |
 | Launches with a remembered session  | 64                        |

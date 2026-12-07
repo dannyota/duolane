@@ -88,7 +88,8 @@ next named launch recreates the missing target (`0700`).
   targets, including the five session-data links and any legacy
   `<profile>/projects/<project>` links in an unmigrated profile, and deletes
   profile-local metadata and collision backups. Shared session data under
-  `~/.claude` stays intact.
+  `~/.claude` stays intact: removal refuses before logout when the resolved
+  `~/.claude` lies inside the profile.
 
 ## Path safety and bounds
 

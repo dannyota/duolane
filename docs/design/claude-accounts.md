@@ -41,14 +41,16 @@ it under another profile. Codex is unchanged.
   that holds the same account as an earlier row.
 - `duolane accounts remove <name>` signs a named profile out with
   `claude auth logout`, then deletes its directory. It asks for confirmation on
-  a terminal unless `--yes` is given, and refuses `default`. If logout fails,
-  the profile stays. If the profile is still selected after logout, removal
-  resets the selection to `default`. Deleting removes profile-local metadata and
-  configuration backups using recursive `O_NOFOLLOW` removal that unlinks
-  symlinks at every depth without following their targets (including shared
-  configuration links, session-data links, and legacy
-  `<profile>/projects/<project>` links in an unmigrated profile). Close any
-  Claude Code process using the profile first.
+  a terminal unless `--yes` is given, and refuses `default`. Before logout it
+  walks the profile read-only and refuses, changing nothing, when a directory
+  cannot be read, the tree is deeper than 128 directories, or the resolved
+  `~/.claude` lies inside the profile. If logout fails, the profile stays. If
+  the profile is still selected after logout, removal resets the selection to
+  `default`. Deleting removes profile-local metadata and configuration backups
+  using recursive `O_NOFOLLOW` removal that unlinks symlinks at every depth
+  without following their targets (including shared configuration links,
+  session-data links, and legacy `<profile>/projects/<project>` links in an
+  unmigrated profile). Close any Claude Code process using the profile first.
 - `duolane claude` still uses the intercept wrapper. If a named account is
   selected, it sets `CLAUDE_CONFIG_DIR` for that child only. The
   [shared user configuration](shared-claude-config.md) supplies the default
