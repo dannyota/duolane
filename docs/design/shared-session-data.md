@@ -149,10 +149,12 @@ the account store:
   distinct `(dev, ino)` before entries move. Otherwise an owner symlink such as
   `~/.claude -> <profile>` makes every file collide with itself and the
   identical-content dedup would delete the only copy.
-- Refuse when the canonical path of a `~/.claude/<item>` equals or lies inside
-  `<profile>`, or `<profile>` lies inside a `~/.claude/<item>`. Otherwise a link
-  such as `~/.claude -> <profile>/projects` makes migration move a directory
-  into its own subtree.
+- Refuse when the resolved `~/.claude` equals or lies inside the duolane account
+  store (`<duolane config>/claude-accounts/`, which holds every profile), or
+  when `<profile>` lies inside a `~/.claude/<item>`. Otherwise a link such as
+  `~/.claude -> <profile>/projects` makes migration move a directory into its
+  own subtree, and `~/.claude -> <other profile>` puts the shared data where
+  `duolane accounts remove` deletes it.
 
 ## Migration
 
@@ -335,8 +337,8 @@ while one test asserts the production constants (depth `16`, `50,000` entries,
   dangling `~/.claude` symlink, symlink or non-`0700` `.duolane-config` or
   `.duolane-config/backups`, symlink or subdirectory inside `.duolane-projects`,
   regular file at `<profile>/<item>`, group/other-writable directory or file,
-  `~/.claude` resolving to `<profile>`, `~/.claude` resolving inside
-  `<profile>`, and reduced-limit depth, entry count, and file size bound
+  `~/.claude` resolving to `<profile>`, `~/.claude` resolving inside `<profile>`
+  or another profile, and reduced-limit depth, entry count, and file size bound
   violations all refuse with filtered paths. Each refusal test compares a
   snapshot of the whole test root (paths, types, modes, link targets, and file
   bytes, including directories reached through `~/.claude` and other links)
