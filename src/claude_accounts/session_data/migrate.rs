@@ -8,13 +8,16 @@ use rustix::io::Errno;
 
 use super::backup::BackupRun;
 use super::files::{PendingExdevUnlink, migrate_regular_file, tighten_file};
+use super::lock::ClaudeDirLock;
 use super::ops::{
     DirRole, FileFingerprint, MkdirKind, Ops, RenameKind, UnlinkVerifyPoint, create_private_dir,
     ensure_dir, ensure_distinct_dirs, open_dir_nofollow, open_reg_nofollow, safe_path,
 };
+use super::overlap::ensure_no_overlap;
 use super::temps::remove_leftover_temps;
 use super::validate::{
-    CheckedContext, ensure_no_self_merge, validate_phase1, verify_profile_link, verify_target_item,
+    CheckedContext, ensure_claude_distinct, ensure_no_self_merge, validate_phase1,
+    verify_profile_link, verify_target_item,
 };
 use super::{LEGACY_PROJECTS_DIR, Limits, SHARED_SESSION_DIRS};
 use crate::claude_accounts::shared_config::paths::{
@@ -59,8 +62,18 @@ pub(super) fn run_prepare(
     let checked = validate_phase1(profile_dir, home, limits)?;
 
     let (claude_dir, claude_id) = ensure_claude_root(&checked, ops)?;
+    let _claude_lock =
+        ClaudeDirLock::acquire(&claude_dir, &checked.logical_claude, limits.lock_wait)?;
+    ensure_claude_distinct(checked.profile_id, claude_id)?;
+    ensure_no_overlap(profile_dir, checked.profile_id, &claude_dir, &[None; 5])?;
     let (target_dirs, target_ids) = ensure_target_items(&claude_dir, &checked.logical_claude, ops)?;
     ensure_no_self_merge(profile_dir, checked.profile_id, claude_id, &target_ids)?;
+    ensure_no_overlap(
+        profile_dir,
+        checked.profile_id,
+        &claude_dir,
+        &target_ids.map(Some),
+    )?;
 
     let mut ctx = MigrationCtx {
         profile_dir,
@@ -244,7 +257,7 @@ fn migrate_dir(
     ctx.entries_migrated += entries.len();
 
     let mut src_touched = false;
-    let mut dst_touched = remove_leftover_temps(dst_dir, rel_dir, ctx.ops)?;
+    let mut dst_touched = remove_leftover_temps(dst_dir, rel_dir, ctx.limits.max_entries, ctx.ops)?;
     let mut pending_exdev_unlinks: Vec<PendingExdevUnlink> = Vec::new();
 
     for name in entries {
@@ -574,3 +587,6 @@ fn remove_legacy_projects_meta(
     )?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod guard_tests;

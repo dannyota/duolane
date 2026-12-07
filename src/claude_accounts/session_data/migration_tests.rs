@@ -423,6 +423,16 @@ fn leftover_migrate_temps_are_removed_and_similar_names_stay() {
         fs::Permissions::from_mode(0o600),
     )
     .unwrap();
+    let link_name = format!(
+        ".duolane-migrate-{}",
+        "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d"
+    );
+    let dir_name = format!(
+        ".duolane-migrate-{}",
+        "3b4c5d6e-7f8a-4b9c-8d1e-2f3a4b5c6d7e"
+    );
+    std::os::unix::fs::symlink(root.join("elsewhere"), plans.join(&link_name)).unwrap();
+    fs::create_dir(plans.join(&dir_name)).unwrap();
 
     prepare(&profile_fd, &home, &mut |_| {}).unwrap();
 
@@ -431,6 +441,13 @@ fn leftover_migrate_temps_are_removed_and_similar_names_stay() {
     assert!(plans.join(&suffixed).exists());
     assert!(plans.join(&uppercase).exists());
     assert!(plans.join(".duolane-migrate-notauuid").exists());
+    assert!(
+        fs::symlink_metadata(plans.join(&link_name))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(plans.join(&dir_name).is_dir());
     assert_eq!(fs::read(plans.join("new.md")).unwrap(), b"new");
     assert_eq!(fs::read(plans.join("sub/x.md")).unwrap(), b"x");
 }

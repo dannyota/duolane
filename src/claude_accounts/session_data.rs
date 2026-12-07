@@ -1,7 +1,9 @@
 mod backup;
 mod files;
+mod lock;
 mod migrate;
 mod ops;
+mod overlap;
 mod temps;
 mod validate;
 
@@ -10,14 +12,19 @@ mod core_tests;
 #[cfg(test)]
 mod exdev_tests;
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 mod migration_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
 mod safety_tests;
+#[cfg(test)]
+mod temps_tests;
 
 use std::fs::File;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Result;
 
@@ -36,6 +43,7 @@ pub(crate) struct Limits {
     pub(crate) max_entries: usize,
     pub(crate) max_file_bytes: u64,
     pub(crate) buffer_bytes: usize,
+    pub(crate) lock_wait: Duration,
 }
 
 impl Limits {
@@ -44,6 +52,7 @@ impl Limits {
         max_entries: 50_000,
         max_file_bytes: 256 * 1024 * 1024,
         buffer_bytes: 64 * 1024,
+        lock_wait: Duration::from_secs(30),
     };
 }
 

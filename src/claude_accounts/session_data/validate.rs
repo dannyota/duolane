@@ -10,6 +10,7 @@ use rustix::io::Errno;
 use super::ops::{
     check_file_size, ensure_distinct_dirs, open_dir_nofollow, open_reg_nofollow, safe_path,
 };
+use super::overlap::ensure_no_overlap;
 use super::{LEGACY_PROJECTS_DIR, Limits, SHARED_SESSION_DIRS};
 use crate::claude_accounts::shared_config::copies::{BACKUPS_DIR, META_DIR};
 use crate::claude_accounts::shared_config::paths::{
@@ -85,13 +86,6 @@ pub(super) fn validate_phase1(
             safe_path(&logical_claude)
         )
     })?;
-    if let Some(resolved) = &claude_resolved {
-        ensure!(
-            resolved.id != profile_id,
-            "default Claude directory {} is the profile directory",
-            safe_path(&logical_claude)
-        );
-    }
     let claude_was_symlink = claude_resolved
         .as_ref()
         .is_some_and(|resolved| resolved.was_symlink);
@@ -99,7 +93,18 @@ pub(super) fn validate_phase1(
         .as_ref()
         .map_or_else(|| logical_claude.clone(), |r| r.canonical.clone());
 
+    let base_dir = claude_resolved
+        .as_ref()
+        .map_or(&home_resolved.dir, |resolved| &resolved.dir);
+    ensure_no_overlap(profile_dir, profile_id, base_dir, &[None; 5])?;
     let target_items = validate_target_items(claude_resolved.as_ref(), &logical_claude)?;
+    let mut target_ids: [Option<FileId>; 5] = [None; 5];
+    for (idx, dir) in target_items.iter().enumerate() {
+        if let Some(dir) = dir {
+            target_ids[idx] = Some(file_id(&fs::fstat(dir)?));
+        }
+    }
+    ensure_no_overlap(profile_dir, profile_id, base_dir, &target_ids)?;
 
     let legacy_roots = LegacyProjectRoots {
         raw_checked_home,
@@ -347,16 +352,21 @@ fn validate_legacy_projects_meta(
     Ok(())
 }
 
+pub(super) fn ensure_claude_distinct(profile_id: FileId, claude_id: FileId) -> Result<()> {
+    ensure!(
+        claude_id != profile_id,
+        "default Claude directory is the profile directory"
+    );
+    Ok(())
+}
+
 pub(super) fn ensure_no_self_merge(
     profile_dir: &File,
     profile_id: FileId,
     claude_id: FileId,
     target_ids: &[FileId; 5],
 ) -> Result<()> {
-    ensure!(
-        claude_id != profile_id,
-        "default Claude directory is the profile directory"
-    );
+    ensure_claude_distinct(profile_id, claude_id)?;
     for (idx, item) in SHARED_SESSION_DIRS.iter().enumerate() {
         let stat = match fs::statat(profile_dir, *item, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,

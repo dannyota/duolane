@@ -12,7 +12,9 @@ use super::{Limits, SHARED_SESSION_DIRS, check, prepare, prepare_with};
 use crate::claude_accounts::shared_config::paths::rename_noreplace_errno;
 
 pub(super) fn make_profile(root: &Path, name: &str) -> (PathBuf, File) {
-    let profile = root.join(name);
+    let store = root.join("accounts");
+    fs::create_dir_all(&store).unwrap();
+    let profile = store.join(name);
     fs::create_dir(&profile).unwrap();
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
     let fd = File::open(&profile).unwrap();
@@ -41,6 +43,10 @@ fn production_limits_match_security_design() {
     assert_eq!(Limits::PRODUCTION.max_entries, 50_000);
     assert_eq!(Limits::PRODUCTION.max_file_bytes, 256 * 1024 * 1024);
     assert_eq!(Limits::PRODUCTION.buffer_bytes, 64 * 1024);
+    assert_eq!(
+        Limits::PRODUCTION.lock_wait,
+        std::time::Duration::from_secs(30)
+    );
 }
 
 #[test]
