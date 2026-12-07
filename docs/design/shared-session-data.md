@@ -143,10 +143,12 @@ the account store:
   Linux builds.
 - Refuse when `~/.claude` is the same directory as `<profile>` (equal
   `(dev, ino)`), or when any `~/.claude/<item>` is the same directory as a real
-  `<profile>/<item>`: in Phase 1, again as soon as Phase 2 opens `~/.claude`
-  (before it creates any item), and again after Phase 2. Migration never merges
-  a directory into itself: every source and target directory pair is checked for
-  distinct `(dev, ino)` before entries move. Otherwise an owner symlink such as
+  `<profile>/<item>`. Check the `~/.claude` pair in Phase 1 and again as soon as
+  Phase 2 opens `~/.claude`, before it creates any item; check the item pairs in
+  Phase 1 and again after Phase 2 (a refusal there can leave empty item
+  directories that Phase 2 creates anyway). Migration never merges a directory
+  into itself: every source and target directory pair is checked for distinct
+  `(dev, ino)` before entries move. Otherwise an owner symlink such as
   `~/.claude -> <profile>` makes every file collide with itself and the
   identical-content dedup would delete the only copy.
 - Refuse when the resolved `~/.claude` equals or lies inside the duolane account
@@ -154,18 +156,25 @@ the account store:
   when `<profile>` lies inside a `~/.claude/<item>`. Otherwise a link such as
   `~/.claude -> <profile>/projects` makes migration move a directory into its
   own subtree, and `~/.claude -> <other profile>` puts the shared data where
-  `duolane accounts remove` deletes it.
+  `duolane accounts remove` deletes it. Compare canonical paths from the checked
+  traversal, confirm each path still names the open directory's `(dev, ino)`,
+  and never open ancestor directories, which may grant search but not read
+  permission. Check `~/.claude` in Phase 1 and as soon as Phase 2 opens it, and
+  the items in Phase 1 and after Phase 2.
 
 ## Migration
 
 Migration runs under the exclusive profile lock before the child starts, is
 idempotent across retries and crashes, and never loses data. From the moment
 Phase 2 opens `~/.claude` until Step 5 ends, migration also holds an exclusive
-advisory lock (`flock`) on that open directory, so launches of two profiles
-never migrate at the same time. It waits up to 30 seconds for the lock and then
-refuses the launch. Claude Code does not take this lock, so concurrent writes by
-active Claude Code sessions must still be handled safely. Close any Claude Code
-session using the target profile before migration.
+lock on `<duolane config>/claude-accounts/.session-migration.lock`, taken like
+the [profile locks](claude-accounts.md) on a regular file opened for writing (so
+it also works where `flock` is emulated with POSIX locks, as on Linux NFS) and
+never inherited by the child. Launches of two profiles therefore never migrate
+at the same time. It waits up to 30 seconds for the lock and then refuses the
+launch. Claude Code does not take this lock, so concurrent writes by active
+Claude Code sessions must still be handled safely. Close any Claude Code session
+using the target profile before migration.
 
 1. **Phase 1 (validate, read-only).** Validate `<profile>`, `<home>`,
    `<profile>/.duolane-config` and `<profile>/.duolane-config/backups` (when
