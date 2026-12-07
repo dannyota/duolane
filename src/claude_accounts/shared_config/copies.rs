@@ -25,8 +25,8 @@ pub(crate) const MAX_COPY_BYTES: u64 = 1_048_576;
 pub(crate) const MAX_CLAUDE_JSON_BYTES: u64 = 8_388_608;
 pub(crate) const MAX_METADATA_BYTES: u64 = 65_536;
 
-pub(super) const META_DIR: &str = ".duolane-config";
-pub(super) const BACKUPS_DIR: &str = "backups";
+pub(crate) const META_DIR: &str = ".duolane-config";
+pub(crate) const BACKUPS_DIR: &str = "backups";
 const METADATA_FILE: &str = "copies.json";
 const CLAUDE_JSON: &str = ".claude.json";
 const MCP_SERVERS_KEY: &str = "mcpServers";
@@ -183,12 +183,14 @@ pub(super) fn inspect_profile_file_meta(profile_dir: &File, name: &str) -> Resul
     Ok(Some(file_id(&stat)))
 }
 
-pub(super) fn open_backups_dir(profile_dir: &File) -> Result<File> {
+pub(crate) fn open_backups_dir(profile_dir: &File) -> Result<File> {
     check_profile_root(profile_dir)?;
     let meta_dir = store::checked_private_child(profile_dir, META_DIR, true)?
         .context("metadata directory unavailable")?;
-    store::checked_private_child(&meta_dir, BACKUPS_DIR, true)?
-        .context("backups directory unavailable")
+    let backups = store::checked_private_child(&meta_dir, BACKUPS_DIR, true)?
+        .context("backups directory unavailable")?;
+    fs::fsync(&meta_dir)?;
+    Ok(backups)
 }
 
 pub(super) fn save_backup_bytes(

@@ -10,8 +10,8 @@ use rustix::io::Errno;
 use super::copies::{self, BACKUPS_DIR, CopyMetadata, DesiredCopy, META_DIR, open_backups_dir};
 use super::links::{self, LinkConflict, LinkTargetKind, PendingLink};
 use super::paths::{
-    FileId, LinkDestState, check_profile_root, check_reg_fd, inspect_link_dest,
-    open_profile_skills, rename_noreplace,
+    FileId, LinkDestState, check_profile_root, check_reg_fd, cleanup_created_dir,
+    inspect_link_dest, open_profile_skills, private_file_mode, rename_noreplace,
 };
 use crate::claude_accounts::store;
 
@@ -53,21 +53,37 @@ pub(super) fn prompt_migration_confirmation(
     Ok(response == "yes\n" || response == "yes\r\n")
 }
 
-fn create_unique_backup_run_dir(profile_dir: &File) -> Result<File> {
+pub(crate) fn create_unique_backup_run_dir(
+    profile_dir: &File,
+    prefix: &str,
+) -> Result<(File, String)> {
     let backups = open_backups_dir(profile_dir)?;
     for _ in 0..8 {
-        let name = format!("migration-{}", uuid::Uuid::new_v4());
+        let name = format!("{prefix}-{}", uuid::Uuid::new_v4());
         match fs::mkdirat(&backups, name.as_str(), Mode::RWXU) {
             Ok(()) => {
-                let dir = File::from(fs::openat(
+                let created_stat = fs::statat(&backups, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+                let dir = match fs::openat(
                     &backups,
                     name.as_str(),
                     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                     Mode::empty(),
-                )?);
-                fs::fchmod(&dir, Mode::RWXU)?;
+                ) {
+                    Ok(fd) => File::from(fd),
+                    Err(err) => {
+                        cleanup_created_dir(&backups, OsStr::new(name.as_str()), &created_stat);
+                        return Err(err.into());
+                    }
+                };
+                if let Err(err) = fs::fchmod(&dir, Mode::RWXU)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| check_profile_root(&dir).map(|_| ()))
+                {
+                    cleanup_created_dir(&backups, OsStr::new(name.as_str()), &created_stat);
+                    return Err(err);
+                }
                 fs::fsync(&backups)?;
-                return Ok(dir);
+                return Ok((dir, name));
             }
             Err(Errno::EXIST) => continue,
             Err(err) => return Err(err.into()),
@@ -88,12 +104,7 @@ fn tighten_backed_up_regular_file(parent: &File, name: &OsStr) -> Result<()> {
         Mode::empty(),
     )?);
     let fstat = check_reg_fd(&file)?;
-    let mode = if (fstat.st_mode & 0o100) != 0 {
-        Mode::RWXU
-    } else {
-        Mode::RUSR | Mode::WUSR
-    };
-    fs::fchmod(&file, mode)?;
+    fs::fchmod(&file, private_file_mode((fstat.st_mode & 0o100) != 0))?;
     file.sync_all()?;
     Ok(())
 }
@@ -107,7 +118,7 @@ pub(super) fn migrate_conflicts(
     warn: &mut dyn FnMut(&str),
 ) -> Result<()> {
     check_profile_root(profile_dir)?;
-    let run_dir = create_unique_backup_run_dir(profile_dir)?;
+    let (run_dir, _) = create_unique_backup_run_dir(profile_dir, "migration")?;
 
     for conflict in link_conflicts {
         match &conflict.kind {

@@ -13,6 +13,8 @@ pub(crate) mod profile_state;
 #[cfg(unix)]
 pub(crate) mod roster;
 #[cfg(unix)]
+pub(crate) mod session_data;
+#[cfg(unix)]
 pub(crate) mod shared_config;
 #[cfg(unix)]
 pub(crate) mod store;
