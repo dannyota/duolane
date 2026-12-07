@@ -143,19 +143,27 @@ the account store:
   Linux builds.
 - Refuse when `~/.claude` is the same directory as `<profile>` (equal
   `(dev, ino)`), or when any `~/.claude/<item>` is the same directory as a real
-  `<profile>/<item>`, both in Phase 1 and again after Phase 2. Migration never
-  merges a directory into itself: every source and target directory pair is
-  checked for distinct `(dev, ino)` before entries move. Otherwise an owner
-  symlink such as `~/.claude -> <profile>` makes every file collide with itself
-  and the identical-content dedup would delete the only copy.
+  `<profile>/<item>`: in Phase 1, again as soon as Phase 2 opens `~/.claude`
+  (before it creates any item), and again after Phase 2. Migration never merges
+  a directory into itself: every source and target directory pair is checked for
+  distinct `(dev, ino)` before entries move. Otherwise an owner symlink such as
+  `~/.claude -> <profile>` makes every file collide with itself and the
+  identical-content dedup would delete the only copy.
+- Refuse when the canonical path of a `~/.claude/<item>` equals or lies inside
+  `<profile>`, or `<profile>` lies inside a `~/.claude/<item>`. Otherwise a link
+  such as `~/.claude -> <profile>/projects` makes migration move a directory
+  into its own subtree.
 
 ## Migration
 
 Migration runs under the exclusive profile lock before the child starts, is
-idempotent across retries and crashes, and never loses data. Named launches lock
-only the profile, not `~/.claude`, so concurrent operations on `~/.claude` and
-active Claude Code writers must be handled safely. Close any Claude Code session
-using the target profile before migration.
+idempotent across retries and crashes, and never loses data. From the moment
+Phase 2 opens `~/.claude` until Step 5 ends, migration also holds an exclusive
+advisory lock (`flock`) on that open directory, so launches of two profiles
+never migrate at the same time. It waits up to 30 seconds for the lock and then
+refuses the launch. Claude Code does not take this lock, so concurrent writes by
+active Claude Code sessions must still be handled safely. Close any Claude Code
+session using the target profile before migration.
 
 1. **Phase 1 (validate, read-only).** Validate `<profile>`, `<home>`,
    `<profile>/.duolane-config` and `<profile>/.duolane-config/backups` (when
@@ -254,8 +262,12 @@ using the target profile before migration.
        verify target `(dev, ino)` and the created link.
 4. **Remove leftover temporaries (within Step 3).** Before migrating entries
    into a target directory, unlink owner-owned regular files in it whose names
-   match `.duolane-migrate-<uuid>` exactly. They are unpublished copies from an
-   interrupted `EXDEV` move; their sources are still in the profile.
+   are exactly `.duolane-migrate-<uuid>` with a lowercase hyphenated UUID. Under
+   the `~/.claude` lock they can only be unpublished copies from an interrupted
+   `EXDEV` move; their sources are still in the profile. Symlinks, directories,
+   and other entries with such a name stay, and an entry already gone counts as
+   removed. The scan reads at most 50,000 entries of the target directory and
+   leaves the rest.
 5. **Remove obsolete `.duolane-projects`.** After all five items are linked, if
    `<profile>/.duolane-projects` exists, recheck it, unlink each verified
    regular file inside it with `O_NOFOLLOW`, and remove the empty directory with
@@ -323,12 +335,19 @@ while one test asserts the production constants (depth `16`, `50,000` entries,
   dangling `~/.claude` symlink, symlink or non-`0700` `.duolane-config` or
   `.duolane-config/backups`, symlink or subdirectory inside `.duolane-projects`,
   regular file at `<profile>/<item>`, group/other-writable directory or file,
-  `~/.claude` resolving to `<profile>`, and reduced-limit depth, entry count,
-  and file size bound violations all refuse with filtered paths. Each refusal
-  test compares a snapshot of the whole case tree (paths, types, and modes)
+  `~/.claude` resolving to `<profile>`, `~/.claude` resolving inside
+  `<profile>`, and reduced-limit depth, entry count, and file size bound
+  violations all refuse with filtered paths. Each refusal test compares a
+  snapshot of the whole test root (paths, types, modes, link targets, and file
+  bytes, including directories reached through `~/.claude` and other links)
   before and after the call.
-- A leftover `.duolane-migrate-<uuid>` file in a target directory is removed,
-  and a file with a similar but different name stays.
+- The checks after Phase 2 and in each `migrate_dir` call refuse a directory
+  pair with equal `(dev, ino)`.
+- A leftover `.duolane-migrate-<uuid>` file in a target directory is removed; a
+  file with a similar but different name, and a symlink or directory with the
+  exact name, stay.
+- A second migration waits while another holds the `~/.claude` lock and refuses
+  after the wait limit, which tests shorten.
 - Named launch accepts non-ASCII working directories, over-200-byte working
   directories, `CLAUDE_CODE_PROJECT_DIR_NAME`, `--worktree`, and `-w`;
   `--worktree` and `-w` still disable switch in place.
