@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.23.0
+
+### Changed
+
+- Named Claude profiles share Claude Code session data with `~/.claude` on every
+  named launch, with no prompt. `projects/`, `file-history/`, `plans/`,
+  `tasks/`, and `paste-cache/` become links to the same folders in `~/.claude`,
+  so a session resumes under any profile and `/rewind` works after a switch. The
+  first launch moves existing profile session data into `~/.claude`; differing
+  files go to `<profile>/.duolane-config/backups/`. Prompt recall
+  (`history.jsonl`) stays per profile.
+- The typed `yes` before sharing a project's history is gone. Named launches
+  accept non-ASCII and long working directories, `CLAUDE_CODE_PROJECT_DIR_NAME`,
+  `--worktree`, and `-w`; `--worktree` and `-w` still cannot switch in place.
+- `duolane accounts remove` checks the whole profile before signing out and
+  never follows the profile's links into `~/.claude`.
+
+### Fixed
+
+- The usage check no longer leaves an empty project folder in
+  `~/.claude/projects`.
+
 ## 0.22.0
 
 ### Added
