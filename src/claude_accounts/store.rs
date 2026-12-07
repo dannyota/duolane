@@ -1,3 +1,6 @@
+use super::remove_preflight::{
+    MAX_REMOVAL_DEPTH, list_entries_nofollow, open_owned_subdir_nofollow,
+};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{self, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -344,45 +347,17 @@ pub(crate) fn checked_private_child(dir: &File, name: &str, create: bool) -> Res
 
 fn clear_dir_nofollow(dir: &File, depth: usize) -> Result<()> {
     ensure!(
-        depth <= 128,
+        depth <= MAX_REMOVAL_DEPTH,
         "profile directory nesting exceeds removal limit"
     );
-    let dup = File::from(fs::openat(
-        dir,
-        ".",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    let mut entries = Vec::new();
-    let mut reader = fs::Dir::new(dup)?;
-    while let Some(entry) = reader.read() {
-        let entry = entry?;
-        let bytes = entry.file_name().to_bytes();
-        if bytes != b"." && bytes != b".." {
-            entries.push(OsString::from_vec(bytes.to_vec()));
-        }
-    }
-    drop(reader);
-    let uid = rustix::process::getuid().as_raw();
-    for entry in entries {
+    for entry in list_entries_nofollow(dir)? {
         let stat = match fs::statat(dir, &entry, fs::AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
             Err(Errno::NOENT) => continue,
             Err(err) => return Err(err.into()),
         };
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            let sub = File::from(fs::openat(
-                dir,
-                &entry,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?);
-            let sub_stat = fs::fstat(&sub)?;
-            ensure!(
-                FileType::from_raw_mode(sub_stat.st_mode) == FileType::Directory
-                    && sub_stat.st_uid == uid,
-                "unsafe directory inside profile during removal"
-            );
+            let (sub, sub_stat) = open_owned_subdir_nofollow(dir, &entry)?;
             if (sub_stat.st_mode & 0o700) != 0o700 {
                 fs::fchmod(&sub, Mode::RWXU)?;
             }

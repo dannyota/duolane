@@ -346,29 +346,6 @@ pub(super) fn run(
                         });
                     }
                 };
-                let resume_session = match registration.as_ref().and_then(|reg| reg.session()) {
-                    Some(session) => session,
-                    None => {
-                        drop(prepared.target);
-                        drop(registration);
-                        anyhow::bail!(
-                            "session id is missing or invalid; run `duolane claude --resume {pre_stop_session}`"
-                        );
-                    }
-                };
-                let resume_args = classified.resume_arguments(&resume_session);
-                if let Some(cwd) = original_cwd.as_deref()
-                    && let Err(error) =
-                        super::settings_env::check_non_user_settings(cwd, &resume_args)
-                {
-                    drop(prepared.target);
-                    drop(registration);
-                    return Err(error).with_context(|| {
-                        format!(
-                            "could not restart under {target_name}; run `duolane claude --resume {pre_stop_session}`"
-                        )
-                    });
-                }
                 let target_config = match prepared.target.prepare_after_stop(
                     install.port,
                     &install.password,
@@ -392,6 +369,29 @@ pub(super) fn run(
                         });
                     }
                 };
+                let resume_session = match registration.as_ref().and_then(|reg| reg.session()) {
+                    Some(session) => session,
+                    None => {
+                        drop(prepared.target);
+                        drop(registration);
+                        anyhow::bail!(
+                            "session id is missing or invalid; run `duolane claude --resume {pre_stop_session}`"
+                        );
+                    }
+                };
+                let resume_args = classified.resume_arguments(&resume_session);
+                if let Some(cwd) = original_cwd.as_deref()
+                    && let Err(error) =
+                        super::settings_env::check_non_user_settings(cwd, &resume_args)
+                {
+                    drop(prepared.target);
+                    drop(registration);
+                    return Err(error).with_context(|| {
+                        format!(
+                            "could not restart under {target_name}; run `duolane claude --resume {pre_stop_session}`"
+                        )
+                    });
+                }
                 if let Some(note) = &target_config.cleanup_note {
                     eprintln!("{note}");
                 }

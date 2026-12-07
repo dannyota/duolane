@@ -970,6 +970,55 @@ async fn switch_second_uuid_check_refuses_corrupted_session_after_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn switch_session_data_preparation_failure_after_stop_keeps_selection_and_prints_resume() {
+    let sandbox = sandbox().await;
+    let target = sandbox.config.join("claude-accounts/backup");
+
+    let hold_prefix = sandbox.path("hold");
+    let mut claude = sandbox.command();
+    claude
+        .env("FAKE_HOLD_ON_TERM_FILE", &hold_prefix)
+        .args(["claude"])
+        .stderr(Stdio::piped());
+    let (claude, _pty) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    sandbox.wait_for(|line| line == "trap-ready");
+    let dir = sandbox.state.join("launches").join(&launch);
+    private_file(&dir.join("session"), SESSION);
+
+    let accepted = sandbox
+        .command()
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "switch", "--here", "backup"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(accepted.status.success());
+
+    let stopping_marker = PathBuf::from(format!("{}.stopping", hold_prefix.display()));
+    wait_until(|| stopping_marker.exists(), "child entered stop phase");
+    std::fs::write(target.join("plans"), b"not a directory").unwrap();
+    std::fs::write(format!("{}.go", hold_prefix.display()), b"").unwrap();
+
+    let output = tokio::task::spawn_blocking(move || claude.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("could not prepare backup"));
+    assert!(stderr.contains(&format!("duolane claude --resume {SESSION}")));
+    assert!(!sandbox.config.join("claude-accounts/.selected").exists());
+    assert_eq!(
+        std::fs::read(target.join("plans")).unwrap(),
+        b"not a directory"
+    );
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn switch_acceptance_expiry_releases_profile_lock_and_shutdown_during_delivery_aborts() {
     let sandbox = sandbox().await;
     let mut claude = sandbox.command();

@@ -371,10 +371,6 @@ fn claude_accounts_launch_probe() {
     match std::env::var("EXPECTED").unwrap().as_str() {
         "none" => assert!(matches!(result, Ok((None, _, _)))),
         "some" => assert!(matches!(result, Ok((Some(_), None, _)))),
-        "err_not_config_prompt" => {
-            let err = result.err().expect("expected error").to_string();
-            assert!(!err.contains("configuration migration"), "{err}");
-        }
         reason => assert_eq!(
             result.err().map(|error| error.to_string()).as_deref(),
             Some(reason)
@@ -441,7 +437,7 @@ fn claude_accounts_launch_precedence_and_rejections() {
     std::fs::write(root.join(".claude/settings.json"), b"{\"model\":\"opus\"}\n").unwrap();
     std::fs::write(path.join("settings.json"), b"{\"model\":\"old\"}\n").unwrap();
     std::fs::write(path.join("plans"), b"not-a-dir").unwrap();
-    run("err_not_config_prompt", &[]);
+    run("unexpected file type at plans", &[]);
     assert!(!path.join(".duolane-config").exists());
     assert!(!path.join("projects").exists());
     std::fs::remove_file(path.join("plans")).unwrap();

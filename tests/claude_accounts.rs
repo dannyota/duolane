@@ -595,3 +595,64 @@ fn claude_accounts_remove_deletes_config_metadata_backups_and_preserves_shared_s
         );
     }
 }
+
+fn selected_backup_sandbox() -> Sandbox {
+    let sandbox = Sandbox::new();
+    sandbox.login("backup");
+    assert!(
+        sandbox
+            .run(&["accounts", "use", "backup"], &[])
+            .status
+            .success()
+    );
+    sandbox
+}
+
+fn assert_removal_refused_untouched(sandbox: &Sandbox, output: Output) {
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("cannot be removed safely"));
+    assert!(sandbox.profile("backup").join(".duolane-ready").exists());
+    assert!(!sandbox.logout_file().exists());
+    assert_eq!(
+        std::fs::read(sandbox.config().join("claude-accounts/.selected")).unwrap(),
+        b"backup\n"
+    );
+}
+
+#[test]
+fn claude_accounts_remove_refuses_unreadable_nested_directory_before_logout() {
+    let sandbox = selected_backup_sandbox();
+    let locked = sandbox.profile("backup").join("sub/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("kept.txt"), b"kept").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let refused = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_removal_refused_untouched(&sandbox, refused);
+    assert_eq!(std::fs::read(locked.join("kept.txt")).unwrap(), b"kept");
+
+    let removed = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert!(removed.status.success());
+    assert!(!sandbox.profile("backup").exists());
+}
+
+#[test]
+fn claude_accounts_remove_refuses_default_claude_directory_inside_profile() {
+    let sandbox = selected_backup_sandbox();
+    let inside = sandbox.profile("backup").join("sub");
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let default_dir = sandbox.root.path().join(".claude");
+    symlink(&inside, &default_dir).unwrap();
+
+    let refused = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert_removal_refused_untouched(&sandbox, refused);
+    assert_eq!(std::fs::read_link(&default_dir).unwrap(), inside);
+    assert!(inside.is_dir());
+
+    std::fs::remove_file(&default_dir).unwrap();
+    let removed = sandbox.run(&["accounts", "remove", "backup", "--yes"], &[]);
+    assert!(removed.status.success());
+    assert!(!sandbox.profile("backup").exists());
+}

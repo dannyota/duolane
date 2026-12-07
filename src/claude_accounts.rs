@@ -11,6 +11,8 @@ pub mod live_usage;
 mod picker;
 pub(crate) mod profile_state;
 #[cfg(unix)]
+mod remove_preflight;
+#[cfg(unix)]
 pub(crate) mod roster;
 #[cfg(unix)]
 pub(crate) mod session_data;
@@ -50,7 +52,7 @@ mod unix {
         auth_overrides::{reject_auth_overrides, strip_child_env},
         default_login::inherit_login_lock,
         identity::identity,
-        limits, picker, roster, session_data, shared_config, store,
+        limits, picker, remove_preflight, roster, session_data, shared_config, store,
         switch_target::recheck_cwd,
         valid_name,
     };
@@ -370,6 +372,7 @@ mod unix {
             );
         }
         read_selection()?;
+        remove_preflight::check(&path, &dir, &paths::home_dir()?)?;
         if !yes {
             ensure!(
                 std::io::stdin().is_terminal(),
