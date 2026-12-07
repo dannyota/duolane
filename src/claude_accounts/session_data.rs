@@ -2,6 +2,7 @@ mod backup;
 mod files;
 mod migrate;
 mod ops;
+mod temps;
 mod validate;
 
 #[cfg(test)]

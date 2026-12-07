@@ -94,7 +94,11 @@ impl BackupRun {
                 ops,
             )?;
             if created {
-                self.touched_rel_dirs.insert(cur_rel);
+                ops.fsync_dir(
+                    DirRole::Backup,
+                    &self.backup_display_path(&cur_rel),
+                    &current,
+                )?;
             }
             current = child;
             cur_rel = next_rel;

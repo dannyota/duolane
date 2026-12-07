@@ -387,3 +387,50 @@ fn unique_moves_recursive_merge_identical_dedup_and_backups_with_filtered_stderr
     assert!(dedup_warnings.is_empty());
     assert!(!dedup_only_profile.join(".duolane-config").exists());
 }
+
+#[test]
+fn leftover_migrate_temps_are_removed_and_similar_names_stay() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    fs::create_dir(&home).unwrap();
+    let (profile, profile_fd) = make_profile(&root, "profile");
+    fs::create_dir_all(profile.join("plans/sub")).unwrap();
+    fs::write(profile.join("plans/new.md"), b"new").unwrap();
+    fs::write(profile.join("plans/sub/x.md"), b"x").unwrap();
+
+    let plans = home.join(".claude/plans");
+    fs::create_dir_all(plans.join("sub")).unwrap();
+    let id = "0b9a5d4e-8c1f-4d7a-9a3e-2f6c1d5b7e90";
+    let leftover = format!(".duolane-migrate-{id}");
+    let suffixed = format!(".duolane-migrate-{id}.bak");
+    let uppercase = format!(
+        ".duolane-migrate-{}",
+        "1C4F7A2B-3D5E-4F60-8A9B-0C1D2E3F4A5B"
+    );
+    for name in [
+        &leftover,
+        &suffixed,
+        &uppercase,
+        &".duolane-migrate-notauuid".to_owned(),
+    ] {
+        fs::write(plans.join(name), b"partial").unwrap();
+        fs::set_permissions(plans.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::write(plans.join("sub").join(&leftover), b"partial").unwrap();
+    fs::set_permissions(
+        plans.join("sub").join(&leftover),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    prepare(&profile_fd, &home, &mut |_| {}).unwrap();
+
+    assert!(!plans.join(&leftover).exists());
+    assert!(!plans.join("sub").join(&leftover).exists());
+    assert!(plans.join(&suffixed).exists());
+    assert!(plans.join(&uppercase).exists());
+    assert!(plans.join(".duolane-migrate-notauuid").exists());
+    assert_eq!(fs::read(plans.join("new.md")).unwrap(), b"new");
+    assert_eq!(fs::read(plans.join("sub/x.md")).unwrap(), b"x");
+}

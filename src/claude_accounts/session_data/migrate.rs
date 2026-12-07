@@ -3,20 +3,22 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{self, AtFlags, FileType, Mode};
 use rustix::io::Errno;
 
 use super::backup::BackupRun;
 use super::files::{PendingExdevUnlink, migrate_regular_file, tighten_file};
 use super::ops::{
-    DirRole, FileFingerprint, MkdirKind, Ops, RenameKind, UnlinkVerifyPoint, ensure_dir,
-    open_dir_nofollow, open_reg_nofollow, safe_path,
+    DirRole, FileFingerprint, MkdirKind, Ops, RenameKind, UnlinkVerifyPoint, create_private_dir,
+    ensure_dir, ensure_distinct_dirs, open_dir_nofollow, open_reg_nofollow, safe_path,
 };
-use super::validate::{CheckedContext, validate_phase1, verify_profile_link, verify_target_item};
+use super::temps::remove_leftover_temps;
+use super::validate::{
+    CheckedContext, ensure_no_self_merge, validate_phase1, verify_profile_link, verify_target_item,
+};
 use super::{LEGACY_PROJECTS_DIR, Limits, SHARED_SESSION_DIRS};
 use crate::claude_accounts::shared_config::paths::{
-    FileId, check_dir_fd, check_profile_root, check_single_name, cleanup_created_dir, file_id,
-    list_dir_entries_bounded, resolve_checked_dir,
+    FileId, check_dir_fd, check_single_name, file_id, list_dir_entries_bounded, resolve_checked_dir,
 };
 
 pub(super) struct MigrationCtx<'a> {
@@ -58,6 +60,7 @@ pub(super) fn run_prepare(
 
     let (claude_dir, claude_id) = ensure_claude_root(&checked, ops)?;
     let (target_dirs, target_ids) = ensure_target_items(&claude_dir, &checked.logical_claude, ops)?;
+    ensure_no_self_merge(profile_dir, checked.profile_id, claude_id, &target_ids)?;
 
     let mut ctx = MigrationCtx {
         profile_dir,
@@ -229,6 +232,7 @@ fn migrate_dir(
     is_projects: bool,
     ctx: &mut MigrationCtx<'_>,
 ) -> Result<()> {
+    ensure_distinct_dirs(src_dir, dst_dir, rel_dir)?;
     let remaining = ctx.limits.max_entries.saturating_sub(ctx.entries_migrated);
     let entries = list_dir_entries_bounded(src_dir, remaining).with_context(|| {
         format!(
@@ -240,7 +244,7 @@ fn migrate_dir(
     ctx.entries_migrated += entries.len();
 
     let mut src_touched = false;
-    let mut dst_touched = false;
+    let mut dst_touched = remove_leftover_temps(dst_dir, rel_dir, ctx.ops)?;
     let mut pending_exdev_unlinks: Vec<PendingExdevUnlink> = Vec::new();
 
     for name in entries {
@@ -379,38 +383,15 @@ fn migrate_subdirectory(
                     Ok(())
                 }
                 Err(Errno::XDEV) => {
-                    match ctx
-                        .ops
-                        .mkdirat(MkdirKind::ExdevDir, rel_entry, dst_dir, name, Mode::RWXU)
-                    {
-                        Ok(()) => {
-                            let created_stat =
-                                fs::statat(dst_dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-                            let dst_child = match fs::openat(
-                                dst_dir,
-                                name,
-                                OFlags::RDONLY
-                                    | OFlags::DIRECTORY
-                                    | OFlags::NOFOLLOW
-                                    | OFlags::CLOEXEC,
-                                Mode::empty(),
-                            ) {
-                                Ok(fd) => File::from(fd),
-                                Err(err) => {
-                                    cleanup_created_dir(dst_dir, name, &created_stat);
-                                    bail!("cannot safely open {}: {err}", safe_path(dst_label));
-                                }
-                            };
-                            if let Err(err) = fs::fchmod(&dst_child, Mode::RWXU)
-                                .map_err(anyhow::Error::from)
-                                .and_then(|()| check_profile_root(&dst_child).map(|_| ()))
-                            {
-                                cleanup_created_dir(dst_dir, name, &created_stat);
-                                return Err(err).with_context(|| {
-                                    format!("unsafe directory {}", safe_path(dst_label))
-                                });
-                            }
-                            *dst_touched = true;
+                    match create_private_dir(
+                        MkdirKind::ExdevDir,
+                        rel_entry,
+                        dst_dir,
+                        name,
+                        ctx.ops,
+                    )? {
+                        Some((dst_child, _)) => {
+                            ctx.ops.fsync_dir(DirRole::Target, rel_dir, dst_dir)?;
                             migrate_dir(
                                 &src_child, &dst_child, rel_entry, dst_label, next_depth, false,
                                 ctx,
@@ -421,16 +402,13 @@ fn migrate_subdirectory(
                             *src_touched = true;
                             Ok(())
                         }
-                        Err(Errno::EXIST) => {
+                        None => {
                             handle_dir_collision(
                                 src_dir, src_child, dst_dir, name, rel_dir, rel_entry, dst_label,
                                 next_depth, true, ctx,
                             )?;
                             *src_touched = true;
                             Ok(())
-                        }
-                        Err(err) => {
-                            bail!("cannot create directory {}: {err}", safe_path(dst_label))
                         }
                     }
                 }

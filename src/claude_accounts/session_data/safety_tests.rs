@@ -1,33 +1,53 @@
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::core_tests::make_profile;
-use super::ops::RealOps;
+use super::ops::{RealOps, ensure_distinct_dirs};
 use super::{Limits, check, check_with, prepare, prepare_with};
 
-fn assert_refused_zero_mutation(profile: &Path, profile_fd: &fs::File, home: &Path) -> String {
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, String> {
+    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let mode = meta.permissions().mode() & 0o7777;
+            let kind = if meta.file_type().is_symlink() {
+                format!("symlink {:?}", fs::read_link(&path).unwrap())
+            } else if meta.is_dir() {
+                "dir".to_owned()
+            } else if meta.is_file() {
+                format!("file {:?}", fs::read(&path).unwrap())
+            } else {
+                "other".to_owned()
+            };
+            out.insert(path.clone(), format!("{kind} {mode:o}"));
+            if meta.is_dir() {
+                walk(&path, out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, &mut out);
+    out
+}
+
+fn assert_refused_zero_mutation(_profile: &Path, profile_fd: &fs::File, home: &Path) -> String {
+    let case_root = home.parent().unwrap();
+    let before = snapshot_tree(case_root);
     let check_err = check(profile_fd, home).unwrap_err().to_string();
     assert!(!check_err.contains('\x1b'));
+    assert_eq!(snapshot_tree(case_root), before);
     let mut warnings = Vec::new();
     let prep_err = prepare(profile_fd, home, &mut |msg| warnings.push(msg.to_owned()))
         .unwrap_err()
         .to_string();
     assert!(!prep_err.contains('\x1b'));
     assert!(warnings.is_empty());
-    assert!(
-        !fs::symlink_metadata(profile.join("projects"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(
-        fs::read(profile.join("projects/untouched.jsonl")).unwrap(),
-        b"untouched"
-    );
-    assert!(!home.join(".claude/projects/untouched.jsonl").exists());
+    assert_eq!(snapshot_tree(case_root), before);
     prep_err
 }
 
@@ -104,6 +124,13 @@ fn unsafe_paths_refuse_with_filtered_paths_and_zero_mutation() {
     symlink(root.join("missing-claude"), home.join(".claude")).unwrap();
     assert_refused_zero_mutation(&profile, &fd, &home);
     assert!(!root.join("missing-claude").exists());
+
+    let (home, profile, fd) = setup_case(&root, "claude-symlink-to-profile");
+    fs::create_dir(profile.join("plans")).unwrap();
+    fs::write(profile.join("plans/plan.md"), b"only-copy").unwrap();
+    symlink(&profile, home.join(".claude")).unwrap();
+    let msg = assert_refused_zero_mutation(&profile, &fd, &home);
+    assert!(msg.contains("profile directory"));
 
     let (home, profile, fd) = setup_case(&root, "cycle-claude-symlink");
     symlink("loop-b", home.join("loop-a")).unwrap();
@@ -284,4 +311,17 @@ fn reduced_limit_bounds_allow_at_limit_and_refuse_over_limit_with_zero_mutation(
         fs::read(home.join(".claude/plans/big.md")).unwrap(),
         [b'a'; 16]
     );
+}
+
+#[test]
+fn same_directory_pair_is_refused_before_entries_move() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    fs::create_dir(root.join("b")).unwrap();
+    let a1 = fs::File::open(root.join("a")).unwrap();
+    let a2 = fs::File::open(root.join("a")).unwrap();
+    let b = fs::File::open(root.join("b")).unwrap();
+    assert!(ensure_distinct_dirs(&a1, &a2, Path::new("projects")).is_err());
+    ensure_distinct_dirs(&a1, &b, Path::new("projects")).unwrap();
 }

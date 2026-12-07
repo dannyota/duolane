@@ -13,6 +13,7 @@ use super::ops::{
     FileFingerprint, ReadVerifyPoint, RenameKind, UnlinkVerifyPoint, check_file_size,
     open_dir_nofollow, open_reg_nofollow, safe_path,
 };
+use super::temps::TEMP_PREFIX;
 use crate::claude_accounts::shared_config::paths::{check_reg_fd, private_file_mode};
 
 pub(super) struct PendingExdevUnlink {
@@ -167,7 +168,7 @@ fn exdev_copy_file(
 
 fn create_exdev_temp(dst_dir: &File, mode: Mode, rel_entry: &Path) -> Result<(String, File)> {
     for _ in 0..8 {
-        let tmp_name = format!(".duolane-migrate-{}", uuid::Uuid::new_v4());
+        let tmp_name = format!("{TEMP_PREFIX}{}", uuid::Uuid::new_v4());
         let fd = match fs::openat(
             dst_dir,
             tmp_name.as_str(),

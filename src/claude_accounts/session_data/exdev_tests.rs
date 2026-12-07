@@ -163,10 +163,12 @@ fn exdev_ordering_fsyncs_temps_then_target_dir_before_source_unlinks_and_support
     let pub_a = pos(Event::Publish(PathBuf::from("projects/p1/a.jsonl")));
     let fsync_b = pos(Event::FsyncFile(PathBuf::from("projects/p1/b.sh")));
     let pub_b = pos(Event::Publish(PathBuf::from("projects/p1/b.sh")));
-    let target_fsync = pos(Event::FsyncDir(
-        DirRole::Target,
-        PathBuf::from("projects/p1"),
-    ));
+    let target_fsync = ops
+        .events
+        .iter()
+        .rposition(|e| *e == Event::FsyncDir(DirRole::Target, PathBuf::from("projects/p1")))
+        .unwrap();
+    let parent_fsync = pos(Event::FsyncDir(DirRole::Target, PathBuf::from("projects")));
     let unlink_a = pos(Event::Unlink(PathBuf::from("projects/p1/a.jsonl")));
     let unlink_b = pos(Event::Unlink(PathBuf::from("projects/p1/b.sh")));
     let source_fsync = pos(Event::FsyncDir(
@@ -174,6 +176,9 @@ fn exdev_ordering_fsyncs_temps_then_target_dir_before_source_unlinks_and_support
         PathBuf::from("projects/p1"),
     ));
 
+    assert!(parent_fsync < fsync_a);
+    assert!(parent_fsync < unlink_a);
+    assert!(parent_fsync < unlink_b);
     assert!(fsync_a < pub_a);
     assert!(fsync_b < pub_b);
     assert!(pub_a < target_fsync);
@@ -187,7 +192,7 @@ fn exdev_ordering_fsyncs_temps_then_target_dir_before_source_unlinks_and_support
             .iter()
             .filter(|e| **e == Event::FsyncDir(DirRole::Target, PathBuf::from("projects/p1")))
             .count(),
-        1
+        2
     );
     assert_eq!(
         ops.events

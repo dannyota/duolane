@@ -7,7 +7,9 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{self, AtFlags, FileType};
 use rustix::io::Errno;
 
-use super::ops::{check_file_size, open_dir_nofollow, open_reg_nofollow, safe_path};
+use super::ops::{
+    check_file_size, ensure_distinct_dirs, open_dir_nofollow, open_reg_nofollow, safe_path,
+};
 use super::{LEGACY_PROJECTS_DIR, Limits, SHARED_SESSION_DIRS};
 use crate::claude_accounts::shared_config::copies::{BACKUPS_DIR, META_DIR};
 use crate::claude_accounts::shared_config::paths::{
@@ -83,6 +85,13 @@ pub(super) fn validate_phase1(
             safe_path(&logical_claude)
         )
     })?;
+    if let Some(resolved) = &claude_resolved {
+        ensure!(
+            resolved.id != profile_id,
+            "default Claude directory {} is the profile directory",
+            safe_path(&logical_claude)
+        );
+    }
     let claude_was_symlink = claude_resolved
         .as_ref()
         .is_some_and(|resolved| resolved.was_symlink);
@@ -204,6 +213,9 @@ fn validate_profile_tree(
     limits: Limits,
     entries_counted: &mut usize,
 ) -> Result<()> {
+    if let Some(dst_dir) = dst_dir {
+        ensure_distinct_dirs(src_dir, dst_dir, src_rel)?;
+    }
     let remaining = limits.max_entries.saturating_sub(*entries_counted);
     let entries = list_dir_entries_bounded(src_dir, remaining).with_context(|| {
         format!(
@@ -331,6 +343,32 @@ fn validate_legacy_projects_meta(
             safe_path(&entry_rel)
         );
         let _ = open_reg_nofollow(&dir, &name, true, &entry_rel)?;
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_no_self_merge(
+    profile_dir: &File,
+    profile_id: FileId,
+    claude_id: FileId,
+    target_ids: &[FileId; 5],
+) -> Result<()> {
+    ensure!(
+        claude_id != profile_id,
+        "default Claude directory is the profile directory"
+    );
+    for (idx, item) in SHARED_SESSION_DIRS.iter().enumerate() {
+        let stat = match fs::statat(profile_dir, *item, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(err) => bail!("cannot inspect {}: {err}", safe_path(Path::new(item))),
+        };
+        ensure!(
+            FileType::from_raw_mode(stat.st_mode) != FileType::Directory
+                || file_id(&stat) != target_ids[idx],
+            "session directory {} is the same directory as its migration target",
+            safe_path(Path::new(item))
+        );
     }
     Ok(())
 }

@@ -187,6 +187,7 @@ pub(crate) fn open_backups_dir(profile_dir: &File) -> Result<File> {
     check_profile_root(profile_dir)?;
     let meta_dir = store::checked_private_child(profile_dir, META_DIR, true)?
         .context("metadata directory unavailable")?;
+    fs::fsync(profile_dir)?;
     let backups = store::checked_private_child(&meta_dir, BACKUPS_DIR, true)?
         .context("backups directory unavailable")?;
     fs::fsync(&meta_dir)?;

@@ -8,7 +8,7 @@ use rustix::io::Errno;
 
 use crate::claude_accounts::shared_config::paths::{
     check_dir_fd, check_profile_root, check_reg_fd_nlink, check_single_name, cleanup_created_dir,
-    rename_noreplace_errno, stat_dev,
+    file_id, rename_noreplace_errno, stat_dev,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,24 +203,22 @@ pub(super) fn check_file_size(stat: &fs::Stat, max_file_bytes: u64, label: &Path
     Ok(size)
 }
 
-pub(super) fn ensure_dir(
-    parent: &File,
-    name: &OsStr,
-    strict_mode: bool,
+pub(super) fn create_private_dir(
     kind: MkdirKind,
     rel: &Path,
+    parent: &File,
+    name: &OsStr,
     ops: &mut dyn Ops,
-) -> Result<(File, fs::Stat, bool)> {
+) -> Result<Option<(File, fs::Stat)>> {
     check_single_name(name).with_context(|| format!("invalid name {}", safe_path(rel)))?;
     check_dir_fd(parent, true)?;
-    let created = match ops.mkdirat(kind, rel, parent, name, Mode::RWXU) {
-        Ok(()) => Some(
-            fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-                .with_context(|| format!("cannot inspect created directory {}", safe_path(rel)))?,
-        ),
-        Err(Errno::EXIST) => None,
+    match ops.mkdirat(kind, rel, parent, name, Mode::RWXU) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Ok(None),
         Err(err) => bail!("cannot create directory {}: {err}", safe_path(rel)),
-    };
+    }
+    let created = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        .with_context(|| format!("cannot inspect created directory {}", safe_path(rel)))?;
     let child = match fs::openat(
         parent,
         name,
@@ -229,40 +227,61 @@ pub(super) fn ensure_dir(
     ) {
         Ok(fd) => File::from(fd),
         Err(err) => {
-            if let Some(stat) = &created {
-                cleanup_created_dir(parent, name, stat);
-            }
+            cleanup_created_dir(parent, name, &created);
             bail!("cannot safely open directory {}: {err}", safe_path(rel));
         }
     };
-    if created.is_some()
-        && let Err(err) = fs::fchmod(&child, Mode::RWXU)
-    {
-        if let Some(stat) = &created {
-            cleanup_created_dir(parent, name, stat);
+    let validated = fs::fchmod(&child, Mode::RWXU)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| check_profile_root(&child));
+    match validated {
+        Ok(stat) => Ok(Some((child, stat))),
+        Err(err) => {
+            cleanup_created_dir(parent, name, &created);
+            Err(err).with_context(|| format!("unsafe directory {}", safe_path(rel)))
         }
-        bail!("cannot set permissions on {}: {err}", safe_path(rel));
     }
-    let validated = if strict_mode || created.is_some() {
+}
+
+pub(super) fn ensure_dir(
+    parent: &File,
+    name: &OsStr,
+    strict_mode: bool,
+    kind: MkdirKind,
+    rel: &Path,
+    ops: &mut dyn Ops,
+) -> Result<(File, fs::Stat, bool)> {
+    if let Some((child, stat)) = create_private_dir(kind, rel, parent, name, ops)? {
+        return Ok((child, stat, true));
+    }
+    let child = File::from(
+        fs::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .with_context(|| format!("cannot safely open directory {}", safe_path(rel)))?,
+    );
+    let validated = if strict_mode {
         check_profile_root(&child)
     } else {
         check_dir_fd(&child, true)
     };
-    let stat = match validated {
-        Ok(stat) => {
-            ensure!(
-                FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
-                "unsafe directory type for {}",
-                safe_path(rel)
-            );
-            stat
-        }
-        Err(err) => {
-            if let Some(stat) = &created {
-                cleanup_created_dir(parent, name, stat);
-            }
-            return Err(err).with_context(|| format!("unsafe directory {}", safe_path(rel)));
-        }
-    };
-    Ok((child, stat, created.is_some()))
+    let stat = validated.with_context(|| format!("unsafe directory {}", safe_path(rel)))?;
+    ensure!(
+        FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+        "unsafe directory type for {}",
+        safe_path(rel)
+    );
+    Ok((child, stat, false))
+}
+
+pub(super) fn ensure_distinct_dirs(source: &File, target: &File, label: &Path) -> Result<()> {
+    ensure!(
+        file_id(&fs::fstat(source)?) != file_id(&fs::fstat(target)?),
+        "session directory {} is the same directory as its migration target",
+        safe_path(label)
+    );
+    Ok(())
 }
