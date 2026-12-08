@@ -99,6 +99,10 @@ impl Usage {
     }
 
     pub fn refresh_at(&mut self, now: Instant) {
+        self.start_refresh(now, None);
+    }
+
+    fn start_refresh(&mut self, now: Instant, timed_limit: Option<usize>) {
         self.poll();
         if self.next.is_none() {
             self.next = Some(now + REFRESH_INTERVAL);
@@ -113,14 +117,19 @@ impl Usage {
         let Some(program) = self.program.clone() else {
             return;
         };
-        let Some(permit) = self
-            .bridge
-            .as_ref()
-            .and_then(|bridge| bridge.usage_permit())
-        else {
+        let Some(bridge) = self.bridge.as_ref() else {
+            return;
+        };
+        let permit = match timed_limit {
+            Some(limit) => bridge.usage_permit_below(limit),
+            None => bridge.usage_permit(),
+        };
+        let Some(permit) = permit else {
             self.next = Some(now + REFRESH_INTERVAL);
-            self.limit_reached = true;
-            self.value = None;
+            if timed_limit.is_none() {
+                self.limit_reached = true;
+                self.value = None;
+            }
             return;
         };
         self.limit_reached = false;
@@ -128,9 +137,11 @@ impl Usage {
         self.next = Some(now + REFRESH_INTERVAL);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        let shutdown = bridge.shutdown_flag();
+        let children = bridge.children();
         let worker = std::thread::spawn(move || {
             let _permit = permit;
-            run_usage(&program, &flag)
+            run_usage(&program, &flag, &shutdown, &children)
         });
         self.worker = Some(Worker {
             cancel,
@@ -149,18 +160,16 @@ impl Usage {
         }
     }
 
-    pub fn tick_at(&mut self, now: Instant, reserved_slots: usize) {
+    pub fn tick_at(&mut self, now: Instant) {
         self.poll();
         if self.next.is_some_and(|next| now >= next) {
-            let reserved = self
-                .bridge
-                .as_ref()
-                .map_or(reserved_slots, |bridge| bridge.processes_in_use());
-            if reserved >= TIMED_REFRESH_SLOT_LIMIT {
-                self.next = Some(now + REFRESH_INTERVAL);
-                return;
-            }
-            self.refresh_at(now);
+            self.start_refresh(now, Some(TIMED_REFRESH_SLOT_LIMIT));
+        }
+    }
+
+    pub fn request_cancel(&self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel.store(true, Ordering::Release);
         }
     }
 
@@ -247,6 +256,15 @@ impl Usage {
     pub(in crate::tui::agy_bridge) fn next_due(&self) -> Option<Instant> {
         self.next
     }
+
+    #[cfg(test)]
+    pub(in crate::tui::agy_bridge) fn install_test_worker(
+        &mut self,
+        cancel: Arc<AtomicBool>,
+        handle: std::thread::JoinHandle<Result<LiveAgyUsage, LiveAgyFailure>>,
+    ) {
+        self.worker = Some(Worker { cancel, handle });
+    }
 }
 
 impl Drop for Usage {
@@ -303,8 +321,74 @@ mod tests {
         usage.refresh_at(t0 + Duration::from_secs(10));
         assert!(usage.worker.is_none());
         assert_eq!(usage.next, Some(t0 + Duration::from_secs(310)));
-        usage.tick_at(t0 + Duration::from_secs(310), 0);
+        usage.tick_at(t0 + Duration::from_secs(310));
         assert!(usage.worker.is_some());
         usage.shutdown();
+    }
+
+    #[test]
+    fn timed_refresh_uses_atomic_40_slot_cap_and_preserves_fresh_value_on_skip() {
+        let now = SystemTime::now();
+        let fresh = LiveAgyUsage {
+            observed_at: now,
+            groups: vec![crate::agy::live_usage::LiveAgyGroup {
+                name: "Gemini".into(),
+                five_hour: None,
+                weekly: None,
+            }],
+        };
+        let bridge = crate::agy::Bridge::new(PathBuf::from("/bin/false"), false, true);
+        let mut permits: Vec<_> = (0..39).map(|_| bridge.usage_permit().unwrap()).collect();
+        let capped = bridge.usage_permit_below(TIMED_REFRESH_SLOT_LIMIT).unwrap();
+        assert_eq!(bridge.screen(None).processes_in_use, 40);
+        assert!(
+            bridge
+                .usage_permit_below(TIMED_REFRESH_SLOT_LIMIT)
+                .is_none()
+        );
+        let extra = bridge.usage_permit().unwrap();
+        assert_eq!(bridge.screen(None).processes_in_use, 41);
+        drop(extra);
+        permits.push(capped);
+
+        let mut usage = Usage::default();
+        usage.set_bridge(Some(bridge.clone()));
+        usage.set_test_value(Some(Ok(fresh.clone())));
+        let t0 = Instant::now();
+        usage.next = Some(t0);
+        usage.tick_at(t0);
+        assert!(usage.worker.is_none());
+        assert!(matches!(usage.card_view(now), AgyCardView::Fresh { .. }));
+        assert_eq!(usage.next, Some(t0 + REFRESH_INTERVAL));
+        assert_eq!(bridge.screen(None).processes_in_use, 40);
+
+        while permits.len() < 50 {
+            permits.push(bridge.usage_permit().unwrap());
+        }
+        let t1 = t0 + REFRESH_INTERVAL;
+        usage.tick_at(t1);
+        assert!(usage.worker.is_none());
+        assert!(matches!(usage.card_view(now), AgyCardView::Fresh { .. }));
+        assert_eq!(usage.next, Some(t1 + REFRESH_INTERVAL));
+
+        permits.truncate(39);
+        let t2 = t1 + REFRESH_INTERVAL;
+        usage.tick_at(t2);
+        assert!(usage.worker.is_some());
+        usage.shutdown();
+        drop(permits);
+
+        let stopping_bridge = crate::agy::Bridge::new(PathBuf::from("/bin/false"), false, true);
+        let mut stopping_usage = Usage::default();
+        stopping_usage.set_bridge(Some(stopping_bridge.clone()));
+        stopping_usage.set_test_value(Some(Ok(fresh)));
+        stopping_usage.next = Some(t2);
+        stopping_bridge.begin_shutdown();
+        stopping_usage.tick_at(t2);
+        assert!(matches!(
+            stopping_usage.card_view(now),
+            AgyCardView::Fresh { .. }
+        ));
+        assert_eq!(stopping_usage.next, Some(t2 + REFRESH_INTERVAL));
     }
 }

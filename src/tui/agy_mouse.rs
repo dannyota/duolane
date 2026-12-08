@@ -214,7 +214,7 @@ pub(super) struct MouseTargets {
     pub(super) tasks: VisibleRows<Uuid>,
     pub(super) drawer: Option<DrawerTarget>,
     pub(super) card_buttons: Vec<Rect>,
-    pub(super) plan_click_areas: Vec<Rect>,
+    pub(super) plan_click_areas: Vec<(selection::PlanCardId, Rect)>,
     pub(super) one_line_band: Option<(Rect, Rect)>,
     pub(super) footer: Vec<(Rect, FooterAction)>,
     pub(super) selection: Vec<selection::Target>,
@@ -291,8 +291,11 @@ impl MouseTargets {
             .then_some(ArmedTarget::RefreshPlan)
     }
 
-    pub(super) fn is_plan_body(&self, at: Position) -> bool {
-        self.plan_click_areas.iter().any(|rect| rect.contains(at))
+    pub(super) fn plan_card_at(&self, at: Position) -> Option<&selection::PlanCardId> {
+        self.plan_click_areas
+            .iter()
+            .find(|(_, rect)| rect.contains(at))
+            .map(|(id, _)| id)
     }
 
     pub(super) fn footer_action(&self, column: u16, row: u16) -> Option<FooterAction> {
@@ -454,6 +457,11 @@ impl MouseState {
                 return dashboard::Action::None;
             }
             MouseEventKind::Up(MouseButton::Left) if self.selection.active() => {
+                if !self.selection.region_present(&self.targets.selection) {
+                    self.selection.clear();
+                    self.dragging = false;
+                    return dashboard::Action::None;
+                }
                 if let Some(action) = self.selection.release(at) {
                     match action {
                         selection::ClickAction::RefreshUsage
@@ -465,9 +473,9 @@ impl MouseState {
                         {
                             dashboard.usage.refresh_at(now);
                         }
-                        selection::ClickAction::OpenUsage
+                        selection::ClickAction::OpenUsage(card_id)
                             if self.targets.layer == ScreenLayer::Dashboard
-                                && self.targets.is_plan_body(at) =>
+                                && self.targets.plan_card_at(at) == Some(&card_id) =>
                         {
                             dashboard.open_usage(now);
                         }
@@ -599,20 +607,24 @@ pub(super) fn handle_mouse<B: ratatui::backend::Backend, H: screen_loop::ScreenB
     mouse_state.reconcile_generation(latest.pending_generation);
     if latest.pending.is_some() {
         use crossterm::event::{MouseButton, MouseEventKind};
-        let text_gesture = matches!(
+        let blocked_gesture = matches!(
             event.kind,
             MouseEventKind::Down(MouseButton::Left)
                 | MouseEventKind::Drag(MouseButton::Left)
                 | MouseEventKind::Up(MouseButton::Left)
         ) && (mouse_state.selection.active()
             && !matches!(event.kind, MouseEventKind::Down(_))
+            || mouse_state
+                .targets
+                .card_button(event.column, event.row)
+                .is_some()
             || mouse_state.targets.selection.iter().any(|target| {
                 target
                     .region
                     .area
                     .contains(ratatui::layout::Position::new(event.column, event.row))
             }));
-        if hub.review() || text_gesture || mouse_state.armed.is_armed() {
+        if hub.review() || blocked_gesture || mouse_state.armed.is_armed() {
             mouse_state.cancel();
             return dashboard::Action::None;
         }

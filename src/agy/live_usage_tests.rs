@@ -397,3 +397,123 @@ fn proc_stat_state_reads_state_after_last_paren() {
     assert_eq!(proc_stat_state("12345 (sleep) S 1 12344"), Some('S'));
     assert_eq!(proc_stat_state("malformed"), None);
 }
+
+#[test]
+fn usage_registers_in_children_aborts_on_shutdown_and_bounds_setup_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let shutdown = AtomicBool::new(false);
+    let children = super::super::children::Children::new();
+
+    assert_eq!(
+        run_usage_with(
+            Path::new("/nonexistent-agy-binary"),
+            Duration::ZERO,
+            &cancel,
+            &shutdown,
+            &children,
+            || {},
+        ),
+        Err(LiveAgyFailure::TimedOut)
+    );
+
+    let marker = root.path().join("spawned");
+    let mark_script = fake_agy(
+        root.path(),
+        &format!(
+            "#!/bin/sh\n/usr/bin/touch '{}'\nprintf '%s' '{{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{{\"data\":{{\"groups\":[{{\"name\":\"Ok\",\"buckets\":[]}}]}}}}}}'\n",
+            marker.display()
+        ),
+    );
+
+    assert_eq!(
+        run_usage_with(
+            &mark_script,
+            Duration::from_millis(20),
+            &cancel,
+            &shutdown,
+            &children,
+            || std::thread::sleep(Duration::from_millis(40)),
+        ),
+        Err(LiveAgyFailure::TimedOut)
+    );
+    assert!(!marker.exists());
+
+    let shutdown_during_setup = AtomicBool::new(false);
+    assert_eq!(
+        run_usage_with(
+            &mark_script,
+            Duration::from_secs(5),
+            &cancel,
+            &shutdown_during_setup,
+            &children,
+            || shutdown_during_setup.store(true, Ordering::Release),
+        ),
+        Err(LiveAgyFailure::Failed)
+    );
+    assert!(!marker.exists());
+
+    let ok = run_usage(&mark_script, &cancel, &shutdown, &children).unwrap();
+    assert_eq!(ok.groups[0].name, "Ok");
+    assert!(marker.exists());
+
+    let watchdog_marker = root.path().join("watchdog-grandchild-alive");
+    let watchdog_pid = root.path().join("watchdog-grandchild.pid");
+    let sleep_script = fake_agy(
+        root.path(),
+        &format!(
+            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
+            watchdog_marker.display(),
+            watchdog_pid.display(),
+            watchdog_pid.display(),
+            watchdog_pid.display(),
+        ),
+    );
+    let bridge = crate::agy::Bridge::new(sleep_script.clone(), false, true);
+    let bridge_children = bridge.children();
+    let bridge_shutdown = bridge.shutdown_flag();
+    let worker_script = sleep_script.clone();
+    let handle = std::thread::spawn(move || {
+        let cancel = AtomicBool::new(false);
+        run_usage(&worker_script, &cancel, &bridge_shutdown, &bridge_children)
+    });
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    let mut gpid = None;
+    while Instant::now() < wait_deadline {
+        if let Some(pid) = std::fs::read_to_string(&watchdog_pid)
+            .ok()
+            .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+        {
+            gpid = Some(pid);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let gpid = gpid.expect("watchdog grandchild did not start");
+    let killed_at = Instant::now();
+    bridge.kill_children();
+    assert_eq!(handle.join().unwrap(), Err(LiveAgyFailure::Failed));
+    assert!(killed_at.elapsed() < Duration::from_secs(2));
+    assert!(wait_process_gone(gpid));
+    assert!(!watchdog_marker.exists());
+
+    let late_pid = root.path().join("late-grandchild.pid");
+    let late_script = fake_agy(
+        root.path(),
+        &format!(
+            "#!/bin/sh\necho $$ > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
+            late_pid.display(),
+            late_pid.display(),
+            late_pid.display(),
+        ),
+    );
+    assert_eq!(
+        run_usage(&late_script, &cancel, &shutdown, &bridge.children()),
+        Err(LiveAgyFailure::Failed)
+    );
+    if let Ok(text) = std::fs::read_to_string(&late_pid)
+        && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+    {
+        assert!(wait_process_gone(pid));
+    }
+}

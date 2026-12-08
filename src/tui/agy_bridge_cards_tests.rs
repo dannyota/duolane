@@ -268,7 +268,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
 
     let mut permits: Vec<_> = (0..40).map(|_| bridge.usage_permit().unwrap()).collect();
     let t5 = t0 + Duration::from_secs(300);
-    dashboard.usage.tick_at(t5, 40);
+    dashboard.usage.tick_at(t5);
     assert!(!dashboard.usage.is_refreshing());
     assert_eq!(std::fs::read(&count_file).unwrap().len(), 1);
     assert_eq!(
@@ -279,7 +279,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     permits.pop();
     let t10 = t5 + Duration::from_secs(300);
     std::fs::write(&gate_file, b"hold").unwrap();
-    dashboard.usage.tick_at(t10, 39);
+    dashboard.usage.tick_at(t10);
     assert!(dashboard.usage.is_refreshing());
 
     let screen = sample_screen();

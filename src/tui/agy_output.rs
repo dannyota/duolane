@@ -45,6 +45,7 @@ impl Notices {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_loop_owned<H: screen_loop::ScreenBridge>(
     hub: &H,
     stop: &AtomicBool,
@@ -53,8 +54,9 @@ pub(super) fn run_loop_owned<H: screen_loop::ScreenBridge>(
     clock: &impl screen_loop::Clock,
     size: &mut impl screen_loop::TerminalSize<CrosstermBackend<Stdout>>,
     entered: &AtomicBool,
+    dashboard: &mut dashboard::Dashboard,
 ) -> Result<(), anyhow::Error> {
-    screen_loop::run_loop_output(
+    screen_loop::run_loop_with_dashboard(
         hub,
         stop,
         terminal,
@@ -65,6 +67,7 @@ pub(super) fn run_loop_owned<H: screen_loop::ScreenBridge>(
         Some((entered, &mut |backend, text| {
             crate::tui::clipboard::send(backend, text)
         })),
+        dashboard,
     )
 }
 

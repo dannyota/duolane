@@ -150,14 +150,33 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<LiveAgyUsage,
     })
 }
 
-pub fn run_usage(program: &Path, cancel: &AtomicBool) -> Result<LiveAgyUsage, LiveAgyFailure> {
-    run_usage_with_timeout(program, TIMEOUT, cancel)
+pub(crate) fn run_usage(
+    program: &Path,
+    cancel: &AtomicBool,
+    shutdown: &AtomicBool,
+    children: &super::children::Children,
+) -> Result<LiveAgyUsage, LiveAgyFailure> {
+    run_usage_with(program, TIMEOUT, cancel, shutdown, children, || {})
 }
 
+#[cfg(test)]
 fn run_usage_with_timeout(
     program: &Path,
     timeout: Duration,
     cancel: &AtomicBool,
+) -> Result<LiveAgyUsage, LiveAgyFailure> {
+    let shutdown = AtomicBool::new(false);
+    let children = super::children::Children::new();
+    run_usage_with(program, timeout, cancel, &shutdown, &children, || {})
+}
+
+fn run_usage_with(
+    program: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    shutdown: &AtomicBool,
+    children: &super::children::Children,
+    after_setup: impl FnOnce(),
 ) -> Result<LiveAgyUsage, LiveAgyFailure> {
     struct PrivateDir(PathBuf);
     impl Drop for PrivateDir {
@@ -165,8 +184,13 @@ fn run_usage_with_timeout(
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    if cancel.load(Ordering::Relaxed) || !program.is_absolute() {
+    let deadline = Instant::now() + timeout;
+    let cancelled = || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire);
+    if cancelled() || !program.is_absolute() {
         return Err(LiveAgyFailure::Failed);
+    }
+    if Instant::now() >= deadline {
+        return Err(LiveAgyFailure::TimedOut);
     }
     let path = std::env::temp_dir().join(format!("duolane-agy-usage-{}", uuid::Uuid::new_v4()));
     std::fs::DirBuilder::new()
@@ -174,7 +198,13 @@ fn run_usage_with_timeout(
         .create(&path)
         .map_err(|_| LiveAgyFailure::Failed)?;
     let dir = PrivateDir(path);
-    let deadline = Instant::now() + timeout;
+    after_setup();
+    if cancelled() {
+        return Err(LiveAgyFailure::Failed);
+    }
+    if Instant::now() >= deadline {
+        return Err(LiveAgyFailure::TimedOut);
+    }
     let mut command = Command::new(program);
     super::apply_child_env(&mut command);
     let mut child = command
@@ -186,7 +216,16 @@ fn run_usage_with_timeout(
         .process_group(0)
         .spawn()
         .map_err(|_| LiveAgyFailure::Failed)?;
-    let pid = rustix::process::Pid::from_raw(child.id() as i32);
+    let child_id = child.id();
+    let pid = rustix::process::Pid::from_raw(child_id as i32);
+    let Some(slot) = children.insert(child_id) else {
+        if let Some(pid) = pid {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(LiveAgyFailure::Failed);
+    };
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or(LiveAgyFailure::Failed)?;
         rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)
@@ -194,7 +233,7 @@ fn run_usage_with_timeout(
         let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if cancelled() {
                 return Err(LiveAgyFailure::Failed);
             }
             if Instant::now() >= deadline {
@@ -217,7 +256,7 @@ fn run_usage_with_timeout(
             }
         }
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if cancelled() {
                 return Err(LiveAgyFailure::Failed);
             }
             if Instant::now() >= deadline {
@@ -243,8 +282,23 @@ fn run_usage_with_timeout(
     })();
     if let Some(pid) = pid {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    } else {
+        let _ = child.kill();
     }
-    let _ = child.wait();
+    loop {
+        if children.poll(slot, child_id, || match child.try_wait() {
+            Ok(Some(_)) => true,
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => true,
+            _ => false,
+        }) {
+            break;
+        }
+        if let Some(pid) = pid {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = child.kill();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     result
 }
 

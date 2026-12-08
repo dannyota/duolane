@@ -45,7 +45,7 @@ struct Inner {
     interactive: Arc<std::sync::atomic::AtomicBool>,
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
-    shutdown_begun: std::sync::atomic::AtomicBool,
+    shutdown_begun: Arc<std::sync::atomic::AtomicBool>,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
     state: Mutex<State>,
     limit: usize,
@@ -108,7 +108,7 @@ impl Bridge {
                 interactive: Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
-                shutdown_begun: std::sync::atomic::AtomicBool::new(false),
+                shutdown_begun: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 permissions: Arc::new(Mutex::new(super::task::PermissionQueue::default())),
                 state: Mutex::new(State {
                     stopping: false,
@@ -340,15 +340,21 @@ impl Bridge {
     pub(crate) fn program(&self) -> &Path {
         &self.inner.program
     }
-    pub(crate) fn processes_in_use(&self) -> usize {
-        self.inner.processes.load(Ordering::Acquire)
+    pub(crate) fn children(&self) -> Arc<super::children::Children> {
+        self.inner.children.clone()
+    }
+    pub(crate) fn shutdown_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.inner.shutdown_begun.clone()
     }
     pub(crate) fn usage_permit(&self) -> Option<super::ProcessPermit> {
+        self.usage_permit_below(super::children::PROCESS_LIMIT)
+    }
+    pub(crate) fn usage_permit_below(&self, limit: usize) -> Option<super::ProcessPermit> {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.stopping || self.inner.shutdown_begun.load(Ordering::Acquire) {
             return None;
         }
-        if !super::children::try_acquire(&self.inner.processes) {
+        if !super::children::try_acquire_below(&self.inner.processes, limit) {
             return None;
         }
         Some(super::ProcessPermit {

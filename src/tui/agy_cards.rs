@@ -35,6 +35,7 @@ pub(super) fn band_height(mode: BandMode) -> u16 {
 }
 
 struct OwnedPlanCard {
+    id: selection::PlanCardId,
     title: String,
     header_right: CardHeaderRight,
     content: CardContent,
@@ -71,7 +72,9 @@ fn plan_cards(usage: &usage::Usage, now: SystemTime) -> Vec<OwnedPlanCard> {
             usage
                 .groups
                 .into_iter()
-                .map(|group| OwnedPlanCard {
+                .enumerate()
+                .map(|(index, group)| OwnedPlanCard {
+                    id: selection::PlanCardId::Group(index, group.name.clone()),
                     title: group.name,
                     header_right: CardHeaderRight::Button {
                         refreshing,
@@ -88,6 +91,7 @@ fn plan_cards(usage: &usage::Usage, now: SystemTime) -> Vec<OwnedPlanCard> {
                 .collect()
         }
         AgyCardView::Refreshing => vec![OwnedPlanCard {
+            id: selection::PlanCardId::State,
             title: "Antigravity plan".into(),
             header_right: CardHeaderRight::Button {
                 refreshing: true,
@@ -99,6 +103,7 @@ fn plan_cards(usage: &usage::Usage, now: SystemTime) -> Vec<OwnedPlanCard> {
             },
         }],
         AgyCardView::Stale { age } => vec![OwnedPlanCard {
+            id: selection::PlanCardId::State,
             title: "Antigravity plan".into(),
             header_right: CardHeaderRight::Button {
                 refreshing: false,
@@ -110,6 +115,7 @@ fn plan_cards(usage: &usage::Usage, now: SystemTime) -> Vec<OwnedPlanCard> {
             },
         }],
         AgyCardView::Failed(reason) => vec![OwnedPlanCard {
+            id: selection::PlanCardId::State,
             title: "Antigravity plan".into(),
             header_right: CardHeaderRight::Button {
                 refreshing: false,
@@ -121,6 +127,7 @@ fn plan_cards(usage: &usage::Usage, now: SystemTime) -> Vec<OwnedPlanCard> {
             },
         }],
         AgyCardView::Unknown => vec![OwnedPlanCard {
+            id: selection::PlanCardId::State,
             title: "Antigravity plan".into(),
             header_right: CardHeaderRight::Button {
                 refreshing: false,
@@ -262,14 +269,14 @@ pub(super) fn render(
         targets.card_buttons.push(rect);
     }
     for (index, body, border) in band_targets.plan_bodies {
-        targets.plan_click_areas.push(body);
+        let Some(card) = owned.get(index) else {
+            continue;
+        };
+        targets.plan_click_areas.push((card.id.clone(), body));
         if mode == BandMode::Full {
-            let title = owned
-                .get(index)
-                .map_or_else(String::new, |card| card.title.clone());
             selection::register_marked(
                 &mut targets.selection,
-                selection::RegionId::PlanCard(index, title),
+                selection::RegionId::PlanCard(card.id.clone()),
                 body,
                 border,
                 selection::MarkLocation::BottomBorder,

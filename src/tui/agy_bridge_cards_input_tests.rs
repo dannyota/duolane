@@ -421,3 +421,269 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
     assert!(sframes[4].join("\n").contains("Keys"));
     assert!(sframes[5][15].contains("Stop the bridge? y/N"));
 }
+
+#[test]
+fn plan_card_body_and_one_line_clicks_require_matching_card_identity_on_release() {
+    use crossterm::event::MouseEvent;
+
+    let screen = sample_screen();
+    let now = SystemTime::now();
+    let t0 = Instant::now();
+    let render_frame = |width: u16,
+                        height: u16,
+                        dashboard: &mut dashboard::Dashboard,
+                        mouse: &mut mouse::MouseState|
+     -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut targets = mouse::MouseTargets::default();
+        terminal
+            .draw(|frame| {
+                targets = dashboard::render_with_targets(frame, &screen, dashboard, false);
+                mouse
+                    .selection
+                    .render(frame.buffer_mut(), &targets.selection, targets.valid);
+                targets.buffer = Some(frame.buffer_mut().clone());
+            })
+            .unwrap();
+        mouse.mark_frame(targets, t0);
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    };
+    let find_in = |rows: &[String], needle: &str| -> (u16, u16) {
+        for (y, row) in rows.iter().enumerate() {
+            if let Some(byte) = row.find(needle) {
+                return (cells::display_width(&row[..byte]) as u16, y as u16);
+            }
+        }
+        panic!("missing {needle:?} in:\n{}", rows.join("\n"));
+    };
+    let mouse_ev = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    let mut dashboard = dashboard::Dashboard::default();
+    let mut mouse = mouse::MouseState::default();
+    let rows = render_frame(110, 32, &mut dashboard, &mut mouse);
+    let (x, y) = find_in(&rows, "Antigravity plan");
+    mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Down(MouseButton::Left), x, y),
+        &mut dashboard,
+        &screen,
+        t0,
+    );
+    dashboard
+        .usage
+        .set_test_value(Some(Ok(sample_usage(now, 2))));
+    render_frame(110, 32, &mut dashboard, &mut mouse);
+    mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Up(MouseButton::Left), x, y),
+        &mut dashboard,
+        &screen,
+        t0,
+    );
+    assert!(!dashboard.usage_open);
+
+    let rows = render_frame(110, 32, &mut dashboard, &mut mouse);
+    let (gx, gy) = find_in(&rows, "wk 40.0%");
+    mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Down(MouseButton::Left), gx, gy),
+        &mut dashboard,
+        &screen,
+        t0,
+    );
+    dashboard.usage.set_test_value(Some(Ok(LiveAgyUsage {
+        observed_at: now,
+        groups: vec![
+            LiveAgyGroup {
+                name: "G".into(),
+                five_hour: None,
+                weekly: None,
+            },
+            LiveAgyGroup {
+                name: "Claude and GPT models".into(),
+                five_hour: Some(LiveAgyWindow {
+                    used_percent: 25.0,
+                    reset_at: Some(now + Duration::from_secs(3600)),
+                }),
+                weekly: None,
+            },
+        ],
+    })));
+    render_frame(110, 32, &mut dashboard, &mut mouse);
+    mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Up(MouseButton::Left), gx, gy),
+        &mut dashboard,
+        &screen,
+        t0,
+    );
+    assert!(!dashboard.usage_open);
+
+    let mut full_dash = dashboard::Dashboard::default();
+    let mut full_mouse = mouse::MouseState::default();
+    let rows = render_frame(150, 36, &mut full_dash, &mut full_mouse);
+    let (fx, fy) = find_in(&rows, "not checked");
+    full_mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Down(MouseButton::Left), fx, fy),
+        &mut full_dash,
+        &screen,
+        t0,
+    );
+    full_dash.usage.set_test_value(Some(Ok(LiveAgyUsage {
+        observed_at: now,
+        groups: vec![LiveAgyGroup {
+            name: "Antigravity plan".into(),
+            five_hour: Some(LiveAgyWindow {
+                used_percent: 20.0,
+                reset_at: Some(now + Duration::from_secs(3600)),
+            }),
+            weekly: None,
+        }],
+    })));
+    render_frame(150, 36, &mut full_dash, &mut full_mouse);
+    full_mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Up(MouseButton::Left), fx, fy),
+        &mut full_dash,
+        &screen,
+        t0,
+    );
+    assert!(!full_dash.usage_open);
+
+    let rows = render_frame(110, 32, &mut dashboard, &mut mouse);
+    let (cx, cy) = find_in(&rows, "Claude and GPT");
+    mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Down(MouseButton::Left), cx, cy),
+        &mut dashboard,
+        &screen,
+        t0,
+    );
+    render_frame(110, 32, &mut dashboard, &mut mouse);
+    mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Up(MouseButton::Left), cx, cy),
+        &mut dashboard,
+        &screen,
+        t0,
+    );
+    assert!(dashboard.usage_open);
+
+    let rows = render_frame(150, 36, &mut full_dash, &mut full_mouse);
+    let (gx, gy) = find_in(&rows, "20.0%");
+    full_mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Down(MouseButton::Left), gx, gy),
+        &mut full_dash,
+        &screen,
+        t0,
+    );
+    render_frame(150, 36, &mut full_dash, &mut full_mouse);
+    full_mouse.dispatch_at(
+        mouse_ev(MouseEventKind::Up(MouseButton::Left), gx, gy),
+        &mut full_dash,
+        &screen,
+        t0,
+    );
+    assert!(full_dash.usage_open);
+}
+
+#[test]
+fn refresh_button_cannot_arm_while_pending_permission_exists_in_bypass_mode() {
+    use crossterm::event::MouseEvent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = write_fake_agy(dir.path(), "/bin/sleep 60");
+    let rig = Rig::new(150, 36);
+    rig.0.review.set(false);
+    rig.set_pending();
+
+    let mut terminal = Terminal::new(TestBackend::new(150, 36)).unwrap();
+    let mut dashboard = dashboard::Dashboard::default();
+    dashboard
+        .usage
+        .set_bridge(Some(crate::agy::Bridge::new(program, false, true)));
+    let mut mouse = mouse::MouseState::default();
+    let confirming = QuitPrompt::default();
+    let t0 = Instant::now();
+    let draw = |terminal: &mut Terminal<TestBackend>,
+                dashboard: &mut dashboard::Dashboard,
+                mouse: &mut mouse::MouseState| {
+        let screen = rig.screen(None);
+        let mut targets = mouse::MouseTargets::default();
+        terminal
+            .draw(|frame| {
+                targets = dashboard::render_with_targets(frame, &screen, dashboard, false);
+                targets.generation = screen.pending_generation;
+                targets.buffer = Some(frame.buffer_mut().clone());
+            })
+            .unwrap();
+        let btn = targets.card_buttons[0];
+        mouse.mark_frame(targets, t0);
+        btn
+    };
+    let btn = draw(&mut terminal, &mut dashboard, &mut mouse);
+
+    struct FixedSize;
+    impl screen_loop::TerminalSize<TestBackend> for FixedSize {
+        fn size(&mut self, _: &mut Terminal<TestBackend>) -> std::io::Result<(u16, u16)> {
+            Ok((150, 36))
+        }
+    }
+    let mut size = FixedSize;
+    let mut send = |kind,
+                    terminal: &mut Terminal<TestBackend>,
+                    dashboard: &mut dashboard::Dashboard,
+                    mouse: &mut mouse::MouseState| {
+        let ev = MouseEvent {
+            kind,
+            column: btn.x,
+            row: btn.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        mouse::handle_mouse(
+            &rig,
+            terminal,
+            &mut size,
+            dashboard,
+            &confirming,
+            mouse,
+            ev,
+            t0,
+            t0,
+        );
+    };
+
+    send(
+        MouseEventKind::Down(MouseButton::Left),
+        &mut terminal,
+        &mut dashboard,
+        &mut mouse,
+    );
+    assert!(!mouse.armed.is_armed());
+    *rig.0.pending.borrow_mut() = None;
+    send(
+        MouseEventKind::Up(MouseButton::Left),
+        &mut terminal,
+        &mut dashboard,
+        &mut mouse,
+    );
+    assert!(!dashboard.usage.is_refreshing());
+
+    draw(&mut terminal, &mut dashboard, &mut mouse);
+    send(
+        MouseEventKind::Down(MouseButton::Left),
+        &mut terminal,
+        &mut dashboard,
+        &mut mouse,
+    );
+    assert!(mouse.armed.is_armed());
+    send(
+        MouseEventKind::Up(MouseButton::Left),
+        &mut terminal,
+        &mut dashboard,
+        &mut mouse,
+    );
+    assert!(dashboard.usage.is_refreshing());
+    dashboard.usage.shutdown();
+}

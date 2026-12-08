@@ -123,6 +123,7 @@ where
 type CopyWriter<'a, B> =
     &'a mut dyn FnMut(&mut B, &str) -> io::Result<crate::tui::clipboard::CopyResult>;
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_loop_output<B: ratatui::backend::Backend, H: ScreenBridge>(
     hub: &H,
@@ -132,13 +133,41 @@ pub(super) fn run_loop_output<B: ratatui::backend::Backend, H: ScreenBridge>(
     clock: &impl Clock,
     size: &mut impl TerminalSize<B>,
     mouse_state: &mut mouse::MouseState,
+    writer: Option<(&AtomicBool, CopyWriter<'_, B>)>,
+) -> Result<(), anyhow::Error>
+where
+    B::Error: Send + Sync + 'static,
+{
+    let mut dashboard = dashboard::Dashboard::default();
+    run_loop_with_dashboard(
+        hub,
+        stop,
+        terminal,
+        source,
+        clock,
+        size,
+        mouse_state,
+        writer,
+        &mut dashboard,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_loop_with_dashboard<B: ratatui::backend::Backend, H: ScreenBridge>(
+    hub: &H,
+    stop: &AtomicBool,
+    terminal: &mut Terminal<B>,
+    source: &mut impl Events,
+    clock: &impl Clock,
+    size: &mut impl TerminalSize<B>,
+    mouse_state: &mut mouse::MouseState,
     mut writer: Option<(&AtomicBool, CopyWriter<'_, B>)>,
+    dashboard: &mut dashboard::Dashboard,
 ) -> Result<(), anyhow::Error>
 where
     B::Error: Send + Sync + 'static,
 {
     let mut confirming = QuitPrompt::default();
-    let mut dashboard = dashboard::Dashboard::default();
     dashboard.usage.set_bridge(hub.usage_bridge());
     dashboard.usage.load_display();
     let mut usage_started = false;
@@ -161,9 +190,7 @@ where
             None => summary,
         };
         if usage_started {
-            dashboard
-                .usage
-                .tick_at(clock.now(), screen.processes_in_use);
+            dashboard.usage.tick_at(clock.now());
         } else {
             dashboard.usage.poll();
         }
@@ -178,7 +205,7 @@ where
             None
         };
         reconcile_prompts(
-            &mut dashboard,
+            dashboard,
             &mut confirming,
             &screen,
             pending.as_ref().map(|request| request.id),
@@ -217,7 +244,7 @@ where
                 "q / Ctrl+C: quit".to_owned()
             };
             let mut targets =
-                dashboard::render_with_targets(frame, &screen, &mut dashboard, hub.review());
+                dashboard::render_with_targets(frame, &screen, dashboard, hub.review());
             if pending.is_none()
                 && screen.pending.is_none()
                 && !confirming.is_open()
@@ -468,7 +495,7 @@ where
                     hub,
                     terminal,
                     size,
-                    &mut dashboard,
+                    dashboard,
                     &confirming,
                     mouse_state,
                     event,

@@ -10,9 +10,15 @@ pub(super) enum MarkLocation {
     Slot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PlanCardId {
+    State,
+    Group(usize, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ClickAction {
-    OpenUsage,
+    OpenUsage(PlanCardId),
     RefreshUsage,
 }
 
@@ -23,7 +29,7 @@ pub(super) enum RegionId {
     Outcome(Uuid),
     Events(Uuid),
     Usage,
-    PlanCard(usize, String),
+    PlanCard(PlanCardId),
     BridgeCard,
     OneLineBand,
 }
@@ -105,7 +111,7 @@ impl State {
         };
         let id = match region.id {
             RegionId::Usage
-            | RegionId::PlanCard(_, _)
+            | RegionId::PlanCard(_)
             | RegionId::BridgeCard
             | RegionId::OneLineBand => return true,
             RegionId::Live(id)
@@ -116,10 +122,16 @@ impl State {
         screen.tasks.iter().any(|task| task.id == id)
     }
 
+    pub fn region_present(&self, targets: &[Target]) -> bool {
+        self.selection
+            .region()
+            .is_some_and(|region| targets.iter().any(|target| target.region == *region))
+    }
+
     pub fn press(
         &mut self,
         targets: &[Target],
-        plan_click_areas: &[Rect],
+        plan_click_areas: &[(PlanCardId, Rect)],
         buffer: Option<&Buffer>,
         at: Position,
     ) -> bool {
@@ -133,13 +145,12 @@ impl State {
             self.clear();
             return false;
         };
-        let action = match target.region.id {
+        let action = match &target.region.id {
             RegionId::Usage => Some(ClickAction::RefreshUsage),
-            RegionId::PlanCard(_, _) | RegionId::OneLineBand
-                if plan_click_areas.iter().any(|rect| rect.contains(at)) =>
-            {
-                Some(ClickAction::OpenUsage)
-            }
+            RegionId::PlanCard(_) | RegionId::OneLineBand => plan_click_areas
+                .iter()
+                .find(|(_, rect)| rect.contains(at))
+                .map(|(id, _)| ClickAction::OpenUsage(id.clone())),
             _ => None,
         };
         self.selection

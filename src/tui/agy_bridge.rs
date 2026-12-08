@@ -70,11 +70,34 @@ impl Drop for SigttouGuard {
     }
 }
 
-struct BridgeTerminalGuard<'a> {
-    hub: &'a crate::agy::Bridge,
-    terminal: Option<std::mem::ManuallyDrop<Terminal<CrosstermBackend<Stdout>>>>,
-    source: Option<input::EventSource>,
-    entered: &'a AtomicBool,
+fn run_session<R>(
+    hub: &crate::agy::Bridge,
+    restore: impl FnOnce(Option<input::EventSource>),
+    body: impl FnOnce(&mut dashboard::Dashboard, &mut Option<input::EventSource>) -> R,
+) -> R {
+    struct SessionGuard<'a, F: FnOnce(Option<input::EventSource>)> {
+        hub: &'a crate::agy::Bridge,
+        source: Option<input::EventSource>,
+        restore: Option<F>,
+    }
+    impl<F: FnOnce(Option<input::EventSource>)> Drop for SessionGuard<'_, F> {
+        fn drop(&mut self) {
+            self.hub.begin_shutdown();
+            if let Some(restore) = self.restore.take() {
+                restore(self.source.take());
+            }
+        }
+    }
+    let mut dashboard = dashboard::Dashboard::default();
+    let mut guard = SessionGuard {
+        hub,
+        source: None,
+        restore: Some(restore),
+    };
+    let result = body(&mut dashboard, &mut guard.source);
+    dashboard.usage.request_cancel();
+    drop(guard);
+    result
 }
 
 fn restore_once(entered: &AtomicBool, restore: impl FnOnce()) {
@@ -113,13 +136,6 @@ pub(crate) fn restore_terminal(entered: &AtomicBool) {
         return;
     };
     restore_terminal_output(entered, &mut io::stdout());
-}
-
-impl Drop for BridgeTerminalGuard<'_> {
-    fn drop(&mut self) {
-        self.hub.begin_shutdown();
-        stop_input_and_restore(self.source.take(), || restore_terminal(self.entered));
-    }
 }
 
 fn stop_input_and_restore(source: Option<input::EventSource>, restore: impl FnOnce()) {
@@ -343,52 +359,52 @@ pub(super) fn run(
     entered: &AtomicBool,
     reader_stop: std::sync::Arc<AtomicBool>,
 ) -> Result<(), anyhow::Error> {
-    let mut guard = BridgeTerminalGuard {
-        hub: &hub,
-        terminal: None,
-        source: None,
-        entered,
-    };
-    let setup = (|| -> Result<(), anyhow::Error> {
-        let _output = output::lock();
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        enable_raw_mode()?;
-        entered.store(true, Ordering::Release);
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            event::EnableMouseCapture,
-            event::EnableFocusChange,
-            event::EnableBracketedPaste
-        )?;
-        guard.terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
-            CrosstermBackend::new(io::stdout()),
-        )?));
-        Ok(())
-    })();
-    setup?;
-    if !entered.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    guard.source = Some(input::EventSource::terminal(reader_stop));
-    let terminal = guard
-        .terminal
-        .as_mut()
-        .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
-    let source = guard
-        .source
-        .as_mut()
-        .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
-    output::run_loop_owned(
+    run_session(
         &hub,
-        stop,
-        terminal,
-        source,
-        &screen_loop::RealClock,
-        &mut screen_loop::RealSize(std::io::stdin()),
-        entered,
+        |source| stop_input_and_restore(source, || restore_terminal(entered)),
+        |dashboard, source_slot| {
+            let mut terminal = None;
+            let setup = (|| -> Result<(), anyhow::Error> {
+                let _output = output::lock();
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                enable_raw_mode()?;
+                entered.store(true, Ordering::Release);
+                execute!(
+                    io::stdout(),
+                    EnterAlternateScreen,
+                    event::EnableMouseCapture,
+                    event::EnableFocusChange,
+                    event::EnableBracketedPaste
+                )?;
+                terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
+                    CrosstermBackend::new(io::stdout()),
+                )?));
+                Ok(())
+            })();
+            setup?;
+            if !entered.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            *source_slot = Some(input::EventSource::terminal(reader_stop));
+            let terminal = terminal
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
+            let source = source_slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
+            output::run_loop_owned(
+                &hub,
+                stop,
+                terminal,
+                source,
+                &screen_loop::RealClock,
+                &mut screen_loop::RealSize(std::io::stdin()),
+                entered,
+                dashboard,
+            )
+        },
     )
 }
 
