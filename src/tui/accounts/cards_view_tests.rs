@@ -6,6 +6,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 #[path = "cards_mouse_tests.rs"]
 mod mouse_tests;
 
+#[cfg(unix)]
+#[path = "cards_review_tests.rs"]
+mod review_tests;
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }

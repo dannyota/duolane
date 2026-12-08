@@ -192,6 +192,7 @@ pub(super) struct LiveUsage {
     paused: bool,
     paused_at: Option<Instant>,
     open_epoch: u64,
+    chat_enabled: bool,
     chat_running: Option<RunningChat>,
     finishing_chats: Vec<std::thread::JoinHandle<()>>,
     chat_attempt: Option<Instant>,
@@ -302,6 +303,7 @@ impl LiveUsage {
             paused: false,
             paused_at: None,
             open_epoch: 0,
+            chat_enabled: true,
             chat_running: None,
             finishing_chats: Vec::new(),
             chat_attempt: None,
@@ -312,6 +314,11 @@ impl LiveUsage {
             tx,
             rx,
         }
+    }
+
+    pub(in crate::tui::accounts) fn with_chat_enabled(mut self, enabled: bool) -> Self {
+        self.chat_enabled = enabled;
+        self
     }
 
     fn next_id(&mut self) -> u64 {

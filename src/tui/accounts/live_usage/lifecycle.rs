@@ -59,7 +59,8 @@ impl LiveUsage {
     }
 
     pub(super) fn start_chat(&mut self) {
-        if self.paused
+        if !self.chat_enabled
+            || self.paused
             || !self.is_active()
             || self.chat_running.is_some()
             || self.chat_attempt.is_some_and(|at| at.elapsed() < COOLDOWN)
@@ -445,6 +446,10 @@ impl LiveUsage {
             && matches!(profile.state, Some(ResultState::Refreshing))
         {
             if let Some((value, account, observed, identity)) = &profile.previous
+                && profile
+                    .account
+                    .as_ref()
+                    .is_none_or(|current| current == account)
                 && claude_is_fresh(value, *observed, now)
             {
                 return CardRow::Fresh {
@@ -576,6 +581,18 @@ impl LiveUsage {
 impl LiveUsage {
     pub(in crate::tui::accounts) fn identity(&self, name: &str) -> Option<&str> {
         self.profiles.get(name)?.identity.as_deref()
+    }
+
+    pub(in crate::tui::accounts) fn account_for_identity(
+        &self,
+        name: &str,
+        identity: Option<&str>,
+    ) -> Option<&LiveAccount> {
+        let identity = identity?;
+        let profile = self.profiles.get(name)?;
+        (profile.identity.as_deref() == Some(identity))
+            .then_some(profile.account.as_ref())
+            .flatten()
     }
 
     pub(in crate::tui::accounts) fn profile_current(

@@ -100,6 +100,7 @@ impl Accounts {
                         )
                     },
                 )
+                .with_chat_enabled(false)
             }),
             controls: Default::default(),
             limits: Default::default(),
@@ -178,7 +179,8 @@ impl Accounts {
                     chat.runtime
                         .block_on(chat.provider.read_live_usage(&chat.sources, cancel))
                 },
-            );
+            )
+            .with_chat_enabled(self.chat_configured);
             self.live = Some(live);
         }
         #[cfg(not(unix))]

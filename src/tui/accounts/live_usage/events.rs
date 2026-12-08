@@ -233,6 +233,9 @@ impl LiveUsage {
                 return;
             }
         };
+        if profile.account.as_ref() != Some(&account) {
+            profile.previous = None;
+        }
         profile.account = Some(account.clone());
         profile.signed_out_at = None;
         profile.due = None;
@@ -520,7 +523,9 @@ impl LiveUsage {
     }
 
     pub(super) fn is_chat_due(&self, now: Instant) -> bool {
-        self.chat_running.is_none() && self.chat_due.is_some_and(|due| now >= due)
+        self.chat_enabled
+            && self.chat_running.is_none()
+            && self.chat_due.is_some_and(|due| now >= due)
     }
 
     fn has_inflight_profile(&self, name: &str) -> bool {

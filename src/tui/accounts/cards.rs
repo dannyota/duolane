@@ -243,7 +243,11 @@ impl Accounts {
             .as_ref()
             .and_then(|map| map.get(&name))
             .and_then(Option::as_ref);
-        let extra_line = self.claude_extra_line(&name, detail_account, details.as_ref(), now);
+        let live_account = self.live.as_ref().and_then(|live| {
+            live.account_for_identity(&name, self.identities.get(&name).map(String::as_str))
+        });
+        let extra_line =
+            self.claude_extra_line(&name, detail_account, live_account, details.as_ref(), now);
         let row = self
             .live
             .as_ref()
@@ -377,7 +381,8 @@ impl Accounts {
     fn claude_extra_line(
         &self,
         card_name: &str,
-        card_account: Option<&crate::claude_accounts::live_usage::LiveAccount>,
+        detail_account: Option<&crate::claude_accounts::live_usage::LiveAccount>,
+        live_account: Option<&crate::claude_accounts::live_usage::LiveAccount>,
         details: Option<
             &std::collections::BTreeMap<
                 String,
@@ -410,7 +415,7 @@ impl Accounts {
             };
             let verified = self.identities.get(name).map(String::as_str) == identity.as_deref()
                 && details.and_then(|map| map.get(name)) == Some(&Some(account.clone()));
-            if !verified || card_account == Some(&account) {
+            if !verified || detail_account == Some(&account) || live_account == Some(&account) {
                 continue;
             }
             let Some(week) = value.seven_day else {
