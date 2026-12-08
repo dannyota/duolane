@@ -80,3 +80,83 @@ async fn background_catalog_refresh_does_not_queue_tasks() {
     release.notify_one();
     server.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn background_catalog_refresh_throttles_until_interval_elapses() {
+    use crate::providers::codex::client_test_support::{hold_paused_clock, watchdog};
+    use axum::routing::get;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let _clock = hold_paused_clock();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Url::parse(&format!("http://{}/v1", listener.local_addr().unwrap())).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/models",
+        get({
+            let calls = calls.clone();
+            move || {
+                let calls = calls.clone();
+                async move {
+                    let count = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    Json(json!({"data":[{"id":format!("gpt-99.{count}-sol")}]}))
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = Arc::new(ApiClient::new(base, OpenAiKey::parse(b"toy-key").unwrap()).unwrap());
+
+    let t0 = Instant::now();
+    watchdog(client.refresh_models()).await;
+    assert_eq!(*client.catalog.attempt.lock().await, Some(t0));
+    assert!(!client.refresh_models_if_due_in_background());
+
+    tokio::time::advance(super::REFRESH_INTERVAL - Duration::from_secs(1)).await;
+    assert!(!client.refresh_models_if_due_in_background());
+    assert_eq!(*client.catalog.attempt.lock().await, Some(t0));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let t1 = Instant::now();
+    assert!(client.refresh_models_if_due_in_background());
+    assert!(!client.refresh_models_if_due_in_background());
+    watchdog(async {
+        let attempt = client.catalog.attempt.lock().await;
+        assert_eq!(*attempt, Some(t1));
+    })
+    .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        client.catalog().as_deref(),
+        Some(&["gpt-99.2-sol".to_string()][..])
+    );
+
+    assert!(!client.refresh_models_if_due_in_background());
+    tokio::time::advance(super::REFRESH_INTERVAL - Duration::from_secs(1)).await;
+    assert!(!client.refresh_models_if_due_in_background());
+    assert_eq!(*client.catalog.attempt.lock().await, Some(t1));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let t2 = Instant::now();
+    assert!(client.refresh_models_if_due_in_background());
+    watchdog(async {
+        let attempt = client.catalog.attempt.lock().await;
+        assert_eq!(*attempt, Some(t2));
+    })
+    .await;
+    assert!(!client.refresh_models_if_due_in_background());
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        client.catalog().as_deref(),
+        Some(&["gpt-99.3-sol".to_string()][..])
+    );
+
+    server.abort();
+}

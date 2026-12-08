@@ -359,11 +359,25 @@ async fn bridge_distinguishes_unsupported_json_invalid_input_and_bad_peer() {
     task.await.unwrap();
 }
 
+async fn hold_paused_clock() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = held.recv();
+    });
+    ready.await.unwrap();
+    (release, handle)
+}
+
 #[tokio::test(start_paused = true)]
 async fn bridge_replies_invalid_request_on_read_timeout() {
+    let (clock_release, clock_handle) = hold_paused_clock().await;
     let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     let (mut client, server) = UnixStream::pair().unwrap();
     let task = tokio::spawn(handle(server, bridge, false));
+    tokio::task::yield_now().await;
+    tokio::time::advance(IO_TIMEOUT).await;
     let reply = wire::Reader::new(&mut client)
         .next()
         .await
@@ -371,6 +385,8 @@ async fn bridge_replies_invalid_request_on_read_timeout() {
         .unwrap();
     assert_eq!(reply, json!({"error":"invalid request"}));
     task.await.unwrap();
+    drop(clock_release);
+    clock_handle.await.unwrap();
 }
 
 #[tokio::test]

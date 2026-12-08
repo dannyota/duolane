@@ -295,14 +295,17 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let calls = Arc::new(AtomicUsize::new(0));
+    let (fetched_tx, mut fetched_rx) = tokio::sync::mpsc::unbounded_channel();
     let seen = calls.clone();
     let upstream = Router::new()
         .route(
             "/v1/models",
             get(move || {
                 let seen = seen.clone();
+                let fetched_tx = fetched_tx.clone();
                 async move {
-                    seen.fetch_add(1, Ordering::SeqCst);
+                    let count = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = fetched_tx.send(count);
                     Json(json!({"data":[{"id":"gpt-99-sol"}]}))
                 }
             }),
@@ -323,8 +326,10 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
     )
     .await
     .unwrap();
+    assert_eq!(fetched_rx.try_recv().ok(), Some(1));
+    assert!(fetched_rx.try_recv().is_err());
     let router = app(Arc::new(registry));
-    for after in [false, true] {
+    for (after, expected) in [(false, 1), (true, 2), (false, 2)] {
         if after {
             tokio::time::pause();
             tokio::time::advance(std::time::Duration::from_secs(3601)).await;
@@ -340,13 +345,15 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
             ))
             .unwrap();
         let _ = router.clone().oneshot(request).await.unwrap();
-        let expected = if after { 2 } else { 1 };
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        while calls.load(Ordering::SeqCst) < expected && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        if after {
+            let count = tokio::time::timeout(std::time::Duration::from_secs(5), fetched_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(count, expected);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(calls.load(Ordering::SeqCst), expected);
+        assert!(fetched_rx.try_recv().is_err());
     }
     server.abort();
 }
