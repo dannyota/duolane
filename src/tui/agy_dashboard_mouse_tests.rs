@@ -61,6 +61,7 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
     for expected in [
         "p proj",
         "u plan",
+        "f filt",
         "c cancel",
         "Esc clear",
         "? help",
@@ -77,6 +78,7 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
         vec![
             mouse::FooterAction::ProjectFilter,
             mouse::FooterAction::Usage,
+            mouse::FooterAction::Filter,
             mouse::FooterAction::Cancel,
             mouse::FooterAction::Escape,
             mouse::FooterAction::Help,

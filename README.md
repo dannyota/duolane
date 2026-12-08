@@ -65,12 +65,13 @@ bridge too. Each Claude Code session then works with the Antigravity sessions of
 its own project directory, and either Claude Code model can delegate to the same
 session. Turns run without a deadline by default. The bridge TUI shows
 Antigravity plan usage cards (collapsing to one line below 120 by 36); press `u`
-or click a plan card body for full usage details, `Esc` to return, and `r` or a
-card's refresh button to refresh. By default Antigravity acts without asking for
-permission. See the [CLI guide][agy-cli] for session selection, permissions, and
-live output. Requested effort automatically lowers to a supported level when
-needed; status reports the applied level. Recognized quota notices fail the
-task.
+or click a plan card body for full usage details, `r` or a card's refresh button
+to refresh, `f` or a Tasks `All` / `Running` / `Failed` chip to filter tasks,
+and `Esc` to clear the chip, clear a project filter, or return from details. By
+default Antigravity acts without asking for permission. See the [CLI
+guide][agy-cli] for session selection, permissions, and live output. Requested
+effort automatically lowers to a supported level when needed; status reports the
+applied level. Recognized quota notices fail the task.
 
 ## Everyday commands
 

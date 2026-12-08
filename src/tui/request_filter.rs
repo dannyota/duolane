@@ -55,10 +55,12 @@ impl RequestFilter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FilterChipTarget {
-    pub(super) filter: RequestFilter,
+pub(super) struct ChipTarget<T> {
+    pub(super) filter: T,
     pub(super) area: Rect,
 }
+
+pub(super) type FilterChipTarget = ChipTarget<RequestFilter>;
 
 pub(super) fn is_error_request(request: &CompletedSnapshot) -> bool {
     !request.retry_requested
@@ -84,47 +86,56 @@ pub(super) fn filtered_indices(recent: &[CompletedSnapshot], filter: RequestFilt
         .collect()
 }
 
-pub(super) fn recent_block(
+pub(super) fn filter_chips_block<T: Copy + Eq>(
     area: Rect,
     focused: bool,
-    current: RequestFilter,
-    errors: usize,
-    retries: usize,
-    chips: &mut Vec<FilterChipTarget>,
+    title: &str,
+    items: &[(T, String)],
+    current: T,
+    right_title: Option<(String, Style)>,
+    chips: &mut Vec<ChipTarget<T>>,
 ) -> Block<'static> {
     let border_color = if focused { TEAL } else { SEPARATOR };
     let title_color = if focused { TEAL } else { DIM_WHITE };
     let inner_w = usize::from(area.width.saturating_sub(2));
-    let chip_text = |chip: RequestFilter| -> String {
-        let label = chip.label(errors);
+    let chip_text = |chip: T, label: &str| -> String {
         if chip == current {
             format!("[{label}]")
         } else {
-            label
+            label.to_owned()
         }
     };
 
-    let prefix = " Recent requests";
-    let prefix_w = display_width(prefix);
-    let mut shown: Vec<RequestFilter> = RequestFilter::ALL.to_vec();
-    let total_left = |items: &[RequestFilter]| -> usize {
-        let chips_w: usize = items
+    let prefix = format!(" {title}");
+    let prefix_w = display_width(&prefix);
+    let mut shown: Vec<(T, &str)> = items
+        .iter()
+        .map(|(chip, label)| (*chip, label.as_str()))
+        .collect();
+    let total_left = |list: &[(T, &str)]| -> usize {
+        let chips_w: usize = list
             .iter()
-            .map(|&chip| 2 + display_width(&chip_text(chip)))
+            .map(|&(chip, label)| 2 + display_width(&chip_text(chip, label)))
             .sum();
         prefix_w + chips_w + 1
     };
 
-    let retry_text = (retries > 0).then(|| format!(" Retry requested: {retries} "));
-    let retry_w = retry_text.as_deref().map_or(0, display_width);
-    let draw_retry = retry_w > 0 && total_left(&[current]).saturating_add(retry_w) <= inner_w;
-    let left_budget = if draw_retry {
-        inner_w - retry_w
+    let current_only: Vec<(T, &str)> = shown
+        .iter()
+        .copied()
+        .filter(|(chip, _)| *chip == current)
+        .collect();
+    let right_w = right_title
+        .as_ref()
+        .map_or(0, |(text, _)| display_width(text));
+    let draw_right = right_w > 0 && total_left(&current_only).saturating_add(right_w) <= inner_w;
+    let left_budget = if draw_right {
+        inner_w - right_w
     } else {
         inner_w
     };
     while total_left(&shown) > left_budget {
-        if let Some(pos) = shown.iter().rposition(|&chip| chip != current) {
+        if let Some(pos) = shown.iter().rposition(|&(chip, _)| chip != current) {
             shown.remove(pos);
         } else {
             break;
@@ -142,8 +153,8 @@ pub(super) fn recent_block(
         .saturating_add(1)
         .saturating_add(left_budget.min(inner_w) as u16);
     let mut x = area.x.saturating_add(1).saturating_add(prefix_w as u16);
-    for chip in shown {
-        let text = chip_text(chip);
+    for (chip, label) in shown {
+        let text = chip_text(chip, label);
         let w = display_width(&text) as u16;
         spans.push(Span::raw("  "));
         x = x.saturating_add(2);
@@ -154,7 +165,7 @@ pub(super) fn recent_block(
         };
         spans.push(Span::styled(text, style));
         if area.height > 0 && w > 0 && x.saturating_add(w) <= right_limit {
-            chips.push(FilterChipTarget {
+            chips.push(ChipTarget {
                 filter: chip,
                 area: Rect::new(x, area.y, w, 1),
             });
@@ -169,9 +180,37 @@ pub(super) fn recent_block(
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(PANEL_BG));
-    if draw_retry && let Some(text) = retry_text {
-        block = block
-            .title_top(Line::from(Span::styled(text, Style::default().fg(YELLOW))).right_aligned());
+    if draw_right && let Some((text, style)) = right_title {
+        block = block.title_top(Line::from(Span::styled(text, style)).right_aligned());
     }
     block
+}
+
+pub(super) fn recent_block(
+    area: Rect,
+    focused: bool,
+    current: RequestFilter,
+    errors: usize,
+    retries: usize,
+    chips: &mut Vec<FilterChipTarget>,
+) -> Block<'static> {
+    let items: Vec<_> = RequestFilter::ALL
+        .into_iter()
+        .map(|chip| (chip, chip.label(errors)))
+        .collect();
+    let right = (retries > 0).then(|| {
+        (
+            format!(" Retry requested: {retries} "),
+            Style::default().fg(YELLOW),
+        )
+    });
+    filter_chips_block(
+        area,
+        focused,
+        "Recent requests",
+        &items,
+        current,
+        right,
+        chips,
+    )
 }

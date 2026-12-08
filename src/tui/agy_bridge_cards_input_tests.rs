@@ -284,6 +284,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
     let f100 = &rows_100[29];
     assert!(f100.starts_with(' '), "{f100:?}");
     assert!(f100.contains("↑↓ move"), "{f100:?}");
+    assert!(f100.contains("f filter"), "{f100:?}");
     assert!(f100.contains("q quit"), "{f100:?}");
     assert!(!f100.contains("Ctrl+C"), "{f100:?}");
     let actions_100: Vec<_> = targets_100.footer.iter().map(|(_, a)| *a).collect();
@@ -294,6 +295,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
             mouse::FooterAction::ProjectFilter,
             mouse::FooterAction::ToggleDrawer,
             mouse::FooterAction::Usage,
+            mouse::FooterAction::Filter,
             mouse::FooterAction::Cancel,
             mouse::FooterAction::Help,
             mouse::FooterAction::Quit,
@@ -307,6 +309,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
     let (rows_100f, targets_100f) = draw_screen(100, 30, &screen, &mut dashboard);
     let f100f = &rows_100f[29];
     assert!(!f100f.contains("↑↓ move"), "{f100f:?}");
+    assert!(f100f.contains("f filter"), "{f100f:?}");
     assert!(f100f.contains("Esc clear"), "{f100f:?}");
     let actions_100f: Vec<_> = targets_100f.footer.iter().map(|(_, a)| *a).collect();
     assert_eq!(
@@ -316,6 +319,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
             mouse::FooterAction::ProjectFilter,
             mouse::FooterAction::ToggleDrawer,
             mouse::FooterAction::Usage,
+            mouse::FooterAction::Filter,
             mouse::FooterAction::Cancel,
             mouse::FooterAction::Escape,
             mouse::FooterAction::Help,
@@ -333,6 +337,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
     for expected in [
         "p proj",
         "u plan",
+        "f filt",
         "c cancel",
         "Esc clear",
         "? help",
@@ -346,6 +351,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
         vec![
             mouse::FooterAction::ProjectFilter,
             mouse::FooterAction::Usage,
+            mouse::FooterAction::Filter,
             mouse::FooterAction::Cancel,
             mouse::FooterAction::Escape,
             mouse::FooterAction::Help,

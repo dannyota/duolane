@@ -1,310 +1,14 @@
 use super::*;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use std::path::PathBuf;
 use std::time::Instant;
-use uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ScreenLayer {
-    Small,
-    Permission,
-    Prompt,
-    Help,
-    Dashboard,
-    Usage,
-    Details(Uuid),
-}
-
-impl ScreenLayer {
-    pub(super) fn interactive(self) -> bool {
-        matches!(self, Self::Dashboard | Self::Usage | Self::Details(_))
-    }
-}
-
-pub(super) fn active_layer(
-    size: (u16, u16),
-    pending: bool,
-    prompt: bool,
-    help: bool,
-    details: Option<Uuid>,
-) -> ScreenLayer {
-    if size.0 < 60 || size.1 < 16 {
-        ScreenLayer::Small
-    } else if pending {
-        ScreenLayer::Permission
-    } else if prompt {
-        ScreenLayer::Prompt
-    } else if help {
-        ScreenLayer::Help
-    } else if let Some(id) = details {
-        ScreenLayer::Details(id)
-    } else {
-        ScreenLayer::Dashboard
-    }
-}
-
-pub(super) fn usage_layer(layer: ScreenLayer, open: bool) -> ScreenLayer {
-    if open && layer == ScreenLayer::Dashboard {
-        ScreenLayer::Usage
-    } else {
-        layer
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum FooterAction {
-    Tab,
-    ProjectFilter,
-    ToggleDrawer,
-    Cancel,
-    Follow,
-    Wrap,
-    Help,
-    Escape,
-    Quit,
-    Refresh,
-    Usage,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct FooterHint {
-    pub(super) text: &'static str,
-    pub(super) action: Option<FooterAction>,
-    pub(super) dimmed: bool,
-}
-
-impl FooterHint {
-    pub(super) const fn label(text: &'static str) -> Self {
-        Self {
-            text,
-            action: None,
-            dimmed: false,
-        }
-    }
-
-    pub(super) const fn action(text: &'static str, action: FooterAction) -> Self {
-        Self {
-            text,
-            action: Some(action),
-            dimmed: false,
-        }
-    }
-
-    pub(super) const fn action_dimmed(
-        text: &'static str,
-        action: FooterAction,
-        dimmed: bool,
-    ) -> Self {
-        Self {
-            text,
-            action: Some(action),
-            dimmed,
-        }
-    }
-}
-
-pub(super) fn render_footer_hints(
-    frame: &mut ratatui::Frame<'_>,
-    area: Rect,
-    hints: &[FooterHint],
-    targets: &mut Vec<(Rect, FooterAction)>,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    frame.render_widget(
-        Paragraph::new("").style(Style::default().bg(PANEL_BG)),
-        area,
-    );
-    let mut x = area.x.saturating_add(1);
-    for (index, hint) in hints.iter().enumerate() {
-        if index > 0 {
-            x = x.saturating_add(2);
-        }
-        if x >= area.right() {
-            break;
-        }
-        let width = cells::display_width(hint.text).min(usize::from(area.right() - x)) as u16;
-        if width == 0 {
-            break;
-        }
-        let rect = Rect::new(x, area.y, width, area.height);
-        let fg = if hint.dimmed { DIM } else { TEAL };
-        frame.render_widget(
-            Paragraph::new(hint.text).style(Style::default().fg(fg).bg(PANEL_BG)),
-            rect,
-        );
-        if let Some(action) = hint.action {
-            targets.push((rect, action));
-        }
-        x = x.saturating_add(width);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct VisibleRows<T> {
-    pub(super) body: Rect,
-    pub(super) items: Vec<T>,
-}
-
-impl<T> Default for VisibleRows<T> {
-    fn default() -> Self {
-        Self {
-            body: Rect::default(),
-            items: Vec::new(),
-        }
-    }
-}
-
-impl<T> VisibleRows<T> {
-    pub(super) fn hit(&self, column: u16, row: u16) -> Option<&T> {
-        if !self.body.contains(Position::new(column, row)) {
-            return None;
-        }
-        self.items.get(usize::from(row - self.body.y))
-    }
-}
-
-pub(super) fn table_body(area: Rect, block: &Block<'_>) -> Rect {
-    let inner = block.inner(area);
-    let header_height = 1u16.min(inner.height);
-    Rect::new(
-        inner.x,
-        inner.y.saturating_add(header_height),
-        inner.width,
-        inner.height - header_height,
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct DrawerTarget {
-    pub(super) area: Rect,
-    pub(super) available: u16,
-}
-
-impl DrawerTarget {
-    pub(super) fn top_border(&self, column: u16, row: u16) -> bool {
-        row == self.area.y && column >= self.area.x && column < self.area.right()
-    }
-
-    pub(super) fn drag_height(&self, row: u16) -> Option<u16> {
-        let max = self.available.checked_sub(4)?;
-        if max < 3 {
-            return None;
-        }
-        Some(self.area.bottom().saturating_sub(row).clamp(3, max))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ArmedTarget {
-    RefreshPlan,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MouseTargets {
-    pub(super) layer: ScreenLayer,
-    pub(super) size: (u16, u16),
-    pub(super) generation: u64,
-    pub(super) valid: bool,
-    pub(super) projects_panel: Option<Rect>,
-    pub(super) tasks_panel: Option<Rect>,
-    pub(super) projects: VisibleRows<PathBuf>,
-    pub(super) tasks: VisibleRows<Uuid>,
-    pub(super) drawer: Option<DrawerTarget>,
-    pub(super) card_buttons: Vec<Rect>,
-    pub(super) plan_click_areas: Vec<(selection::PlanCardId, Rect)>,
-    pub(super) one_line_band: Option<(Rect, Rect)>,
-    pub(super) footer: Vec<(Rect, FooterAction)>,
-    pub(super) selection: Vec<selection::Target>,
-    pub(super) buffer: Option<ratatui::buffer::Buffer>,
-}
-
-impl Default for MouseTargets {
-    fn default() -> Self {
-        Self::empty(ScreenLayer::Small, (0, 0))
-    }
-}
-
-impl MouseTargets {
-    pub(super) fn for_frame(layer: ScreenLayer, size: (u16, u16)) -> Self {
-        Self {
-            layer,
-            size,
-            generation: 0,
-            valid: layer.interactive(),
-            projects_panel: None,
-            tasks_panel: None,
-            projects: VisibleRows::default(),
-            tasks: VisibleRows::default(),
-            drawer: None,
-            card_buttons: Vec::new(),
-            plan_click_areas: Vec::new(),
-            one_line_band: None,
-            footer: Vec::new(),
-            selection: Vec::new(),
-            buffer: None,
-        }
-    }
-
-    pub(super) fn empty(layer: ScreenLayer, size: (u16, u16)) -> Self {
-        Self {
-            layer,
-            size,
-            generation: 0,
-            valid: false,
-            projects_panel: None,
-            tasks_panel: None,
-            projects: VisibleRows::default(),
-            tasks: VisibleRows::default(),
-            drawer: None,
-            card_buttons: Vec::new(),
-            plan_click_areas: Vec::new(),
-            one_line_band: None,
-            footer: Vec::new(),
-            selection: Vec::new(),
-            buffer: None,
-        }
-    }
-
-    pub(super) fn clear_hits(&mut self) {
-        self.valid = false;
-        self.projects_panel = None;
-        self.tasks_panel = None;
-        self.projects = VisibleRows::default();
-        self.tasks = VisibleRows::default();
-        self.drawer = None;
-        self.card_buttons.clear();
-        self.plan_click_areas.clear();
-        self.one_line_band = None;
-        self.footer.clear();
-        self.selection.clear();
-        self.buffer = None;
-    }
-
-    pub(super) fn card_button(&self, column: u16, row: u16) -> Option<ArmedTarget> {
-        let pos = Position::new(column, row);
-        self.card_buttons
-            .iter()
-            .any(|rect| rect.contains(pos))
-            .then_some(ArmedTarget::RefreshPlan)
-    }
-
-    pub(super) fn plan_card_at(&self, at: Position) -> Option<&selection::PlanCardId> {
-        self.plan_click_areas
-            .iter()
-            .find(|(_, rect)| rect.contains(at))
-            .map(|(id, _)| id)
-    }
-
-    pub(super) fn footer_action(&self, column: u16, row: u16) -> Option<FooterAction> {
-        self.footer
-            .iter()
-            .find(|(rect, _)| rect.contains(Position::new(column, row)))
-            .map(|(_, action)| *action)
-    }
-}
+#[path = "agy_mouse_targets.rs"]
+mod targets;
+pub(super) use targets::{
+    ArmedTarget, DrawerTarget, FooterAction, FooterHint, MouseTargets, ScreenLayer, VisibleRows,
+    active_layer, render_footer_hints, table_body, usage_layer,
+};
 
 #[derive(Default)]
 pub(super) struct MouseState {
@@ -410,7 +114,7 @@ impl MouseState {
                     .as_ref()
                     .is_some_and(|drawer| drawer.top_border(event.column, event.row));
                 if !on_drawer
-                    && let Some(target) = self.targets.card_button(event.column, event.row)
+                    && let Some(target) = self.targets.armed_target(event.column, event.row)
                 {
                     self.selection.clear();
                     self.dragging = false;
@@ -440,14 +144,19 @@ impl MouseState {
                 return dashboard::Action::None;
             }
             MouseEventKind::Up(MouseButton::Left) if self.armed.is_armed() => {
-                let current = self.targets.card_button(event.column, event.row);
-                if let Some(ArmedTarget::RefreshPlan) = self.armed.release(
+                let current = self.targets.armed_target(event.column, event.row);
+                match self.armed.release(
                     at,
                     &(self.targets.layer, self.targets.generation),
                     self.targets.size,
                     current.as_ref(),
                 ) {
-                    dashboard.usage.refresh_at(now);
+                    Some(ArmedTarget::RefreshPlan) => dashboard.usage.refresh_at(now),
+                    Some(ArmedTarget::TaskFilter(filter)) => {
+                        self.selection.clear();
+                        dashboard.set_task_filter(filter, screen);
+                    }
+                    None => {}
                 }
                 self.dragging = false;
                 return dashboard::Action::None;
@@ -616,7 +325,7 @@ pub(super) fn handle_mouse<B: ratatui::backend::Backend, H: screen_loop::ScreenB
             && !matches!(event.kind, MouseEventKind::Down(_))
             || mouse_state
                 .targets
-                .card_button(event.column, event.row)
+                .armed_target(event.column, event.row)
                 .is_some()
             || mouse_state.targets.selection.iter().any(|target| {
                 target
