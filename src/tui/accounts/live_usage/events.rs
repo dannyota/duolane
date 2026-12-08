@@ -120,6 +120,7 @@ impl LiveUsage {
                             .filter(|p| p.version == version)
                     {
                         let due = started_at + PERIOD;
+                        profile.previous = None;
                         profile.state = Some(match result {
                             Ok(found) if found == account => ResultState::Value(
                                 usage.clone(),
@@ -157,6 +158,7 @@ impl LiveUsage {
                                 .map_or(started_at, |prev| prev.max(started_at)),
                         );
                         self.chat_due = Some(started_at + PERIOD);
+                        self.chat_previous = None;
                         match result {
                             Ok(usage) => {
                                 self.chat_tag = Some(usage.account_tag.clone());
@@ -226,10 +228,14 @@ impl LiveUsage {
                 }
                 profile.signed_out_at = Some(started_at);
                 profile.due = Some(started_at + PERIOD);
+                profile.previous = None;
                 profile.state = Some(ResultState::Failed(error));
                 return;
             }
         };
+        if profile.account.as_ref() != Some(&account) {
+            profile.previous = None;
+        }
         profile.account = Some(account.clone());
         profile.signed_out_at = None;
         profile.due = None;
@@ -260,6 +266,7 @@ impl LiveUsage {
                         .map(|id| (attempt.source.clone(), id)),
                 );
             } else {
+                profile.previous = None;
                 profile.state = None;
             }
         } else {
@@ -287,6 +294,7 @@ impl LiveUsage {
                     && matches!(profile.state, Some(ResultState::Refreshing))
                 {
                     profile.state = None;
+                    profile.previous = None;
                 }
                 continue;
             }
@@ -429,16 +437,21 @@ impl LiveUsage {
                 None
             };
             match &result {
-                Err(error) => profile.state = Some(ResultState::Failed(*error)),
+                Err(error) => {
+                    profile.previous = None;
+                    profile.state = Some(ResultState::Failed(*error));
+                }
                 Ok(usage) if index == 0 && group.running => {
+                    profile.previous = None;
                     profile.state = Some(ResultState::Value(
                         usage.clone(),
                         group.account.clone(),
                         timestamp_time(usage.observed).unwrap_or(now),
-                    ))
+                    ));
                 }
                 Ok(usage) => {
                     if self.paused || Some(name.as_str()) == self.blocked_profile.as_deref() {
+                        profile.previous = None;
                         profile.state = None;
                     } else {
                         verifies.push((name, version, group.account.clone(), usage.clone()));
@@ -510,7 +523,9 @@ impl LiveUsage {
     }
 
     pub(super) fn is_chat_due(&self, now: Instant) -> bool {
-        self.chat_running.is_none() && self.chat_due.is_some_and(|due| now >= due)
+        self.chat_enabled
+            && self.chat_running.is_none()
+            && self.chat_due.is_some_and(|due| now >= due)
     }
 
     fn has_inflight_profile(&self, name: &str) -> bool {

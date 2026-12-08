@@ -365,6 +365,9 @@ pub(super) fn render_events(
     area: Rect,
     recent: &[CompletedSnapshot],
 ) -> VisibleRows {
+    if area.height == 0 || area.width == 0 {
+        return VisibleRows::default();
+    }
     let retry_count = recent
         .iter()
         .filter(|request| request.retry_requested)

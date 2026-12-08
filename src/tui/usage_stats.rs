@@ -72,9 +72,13 @@ pub(super) fn lane_stats(
     recent: &[CompletedSnapshot],
     provider: &str,
 ) -> (Option<f64>, Option<f64>) {
+    let matches_provider = |value: Option<&str>| match provider {
+        "anthropic" | "claude" => matches!(value, Some("anthropic" | "claude")),
+        _ => value == Some(provider),
+    };
     let rows: Vec<_> = recent
         .iter()
-        .filter(|r| r.provider.as_deref() == Some(provider))
+        .filter(|r| matches_provider(r.provider.as_deref()))
         .cloned()
         .collect();
     let mut groups = groups(&rows);

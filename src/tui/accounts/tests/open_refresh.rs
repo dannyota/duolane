@@ -66,16 +66,21 @@ fn monitor_app(names: &[&str], live: live_usage::LiveUsage) -> crate::tui::Monit
     }
 }
 
-fn press(app: &mut crate::tui::MonitorApp, key: char) {
+fn press_key(app: &mut crate::tui::MonitorApp, code: crossterm::event::KeyCode) {
     let state = crate::monitor::mock_state().into();
     app.handle_key(
-        crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char(key),
-            crossterm::event::KeyModifiers::NONE,
-        ),
+        crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
         &state,
     );
     app.accounts.identity_checked = Some(Instant::now() + Duration::from_secs(3600));
+}
+
+fn press(app: &mut crate::tui::MonitorApp, key: char) {
+    press_key(app, crossterm::event::KeyCode::Char(key));
+}
+
+fn press_esc(app: &mut crate::tui::MonitorApp) {
+    press_key(app, crossterm::event::KeyCode::Esc);
 }
 
 fn wait_until(
@@ -111,7 +116,7 @@ fn reopen_within_cooldown_refreshes_claude_profile() {
     );
     let mut app = monitor_app(&["one"], live);
 
-    press(&mut app, '2');
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         matches!(
             app.accounts
@@ -125,8 +130,8 @@ fn reopen_within_cooldown_refreshes_claude_profile() {
     assert_eq!(checks.load(Ordering::SeqCst), 1);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 
-    press(&mut app, '1');
-    press(&mut app, '2');
+    press_esc(&mut app);
+    press(&mut app, 'u');
     assert!(matches!(
         app.accounts
             .live
@@ -193,10 +198,10 @@ fn rapid_reopen_cancels_inflight_read_and_settles_on_new_usage() {
     );
     let mut app = monitor_app(&["one"], live);
 
-    press(&mut app, '2');
+    press(&mut app, 'u');
     wait_until(&mut app, |_| reads.load(Ordering::SeqCst) == 1);
-    press(&mut app, '1');
-    press(&mut app, '2');
+    press_esc(&mut app);
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         reads.load(Ordering::SeqCst) == 2
             && cancelled.load(Ordering::SeqCst)
@@ -246,7 +251,7 @@ fn reopen_within_cooldown_rechecks_signed_out_profile() {
     );
     let mut app = monitor_app(&["one"], live);
 
-    press(&mut app, '2');
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         matches!(
             app.accounts
@@ -260,8 +265,8 @@ fn reopen_within_cooldown_rechecks_signed_out_profile() {
     assert_eq!(checks.load(Ordering::SeqCst), 1);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 
-    press(&mut app, '1');
-    press(&mut app, '2');
+    press_esc(&mut app);
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         matches!(
             app.accounts
@@ -299,7 +304,7 @@ fn r_key_within_cooldown_after_open_does_not_start_claude_check() {
     );
     let mut app = monitor_app(&["one", "signed-out"], live);
 
-    press(&mut app, '2');
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         let now = SystemTime::now();
         let live = app.accounts.live.as_ref().unwrap();
@@ -347,7 +352,7 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt() {
     );
     let mut app = monitor_app(&["one"], live);
 
-    press(&mut app, '2');
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         let now = SystemTime::now();
         let live = app.accounts.live.as_ref().unwrap();
@@ -357,8 +362,8 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt() {
     assert_eq!(claude_reads.load(Ordering::SeqCst), 1);
     assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
 
-    press(&mut app, '1');
-    press(&mut app, '2');
+    press_esc(&mut app);
+    press(&mut app, 'u');
     let now = SystemTime::now();
     let live = app.accounts.live.as_ref().unwrap();
     assert!(matches!(
@@ -408,7 +413,7 @@ fn open_and_reopen_with_shared_account_start_one_usage_child() {
     );
     let mut app = monitor_app(&["one", "two"], live);
 
-    press(&mut app, '2');
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         let now = SystemTime::now();
         let live = app.accounts.live.as_ref().unwrap();
@@ -418,8 +423,8 @@ fn open_and_reopen_with_shared_account_start_one_usage_child() {
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 
     gate.store(false, Ordering::SeqCst);
-    press(&mut app, '1');
-    press(&mut app, '2');
+    press_esc(&mut app);
+    press(&mut app, 'u');
     wait_until(&mut app, |app| {
         reads.load(Ordering::SeqCst) == 2
             && matches!(

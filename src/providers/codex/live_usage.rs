@@ -225,6 +225,13 @@ fn window(value: &serde_json::Value) -> Option<LiveChatGptWindow> {
 mod tests;
 
 impl super::CodexProvider {
+    pub(crate) fn live_usage_configured(
+        &self,
+        sources: &[crate::config::codex_auth::AuthSource],
+    ) -> bool {
+        configured(sources, &self.client.base_url)
+    }
+
     pub(crate) async fn read_live_usage(
         &self,
         sources: &[crate::config::codex_auth::AuthSource],

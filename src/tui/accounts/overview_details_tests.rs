@@ -455,7 +455,7 @@ fn probe_queue_full(root: &Path, config: &Path) {
     assert!(app.accounts.details.checking());
     assert_eq!(read_calls(root), vec!["default"]);
 
-    press_key(&mut app, '2');
+    press_key(&mut app, 'u');
     assert!(app.usage_open);
     std::thread::sleep(Duration::from_millis(40));
     assert_eq!(read_calls(root), vec!["default"]);
@@ -475,8 +475,9 @@ fn probe_queue_full(root: &Path, config: &Path) {
     assert!(calls[1..].iter().any(|name| name == "work"));
 
     clear_calls(root);
-    press_key(&mut app, '1');
-    press_key(&mut app, '2');
+    let state = crate::monitor::mock_state().into();
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &state);
+    press_key(&mut app, 'u');
     settle(&mut app, t0 + Duration::from_secs(1));
     assert!(read_calls(root).is_empty());
 }

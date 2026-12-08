@@ -41,10 +41,28 @@ pub(super) enum Row<T, A, E> {
     Unknown,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum CardRow<T, A, E> {
+    Fresh {
+        value: T,
+        account: A,
+        observed: SystemTime,
+        identity: Option<String>,
+        refreshing: bool,
+    },
+    Refreshing,
+    Stale {
+        age: Duration,
+    },
+    Failed(E),
+    Unknown,
+}
+
 struct Profile {
     account: Option<LiveAccount>,
     identity: Option<String>,
     state: Option<ResultState<LiveClaudeUsage, LiveAccount, LiveFailure>>,
+    previous: Option<(LiveClaudeUsage, LiveAccount, SystemTime, Option<String>)>,
     signed_out_at: Option<Instant>,
     due: Option<Instant>,
     version: u64,
@@ -58,6 +76,7 @@ impl Profile {
             account: None,
             identity: None,
             state: None,
+            previous: None,
             signed_out_at: None,
             due: None,
             version: 0,
@@ -173,12 +192,14 @@ pub(super) struct LiveUsage {
     paused: bool,
     paused_at: Option<Instant>,
     open_epoch: u64,
+    chat_enabled: bool,
     chat_running: Option<RunningChat>,
     finishing_chats: Vec<std::thread::JoinHandle<()>>,
     chat_attempt: Option<Instant>,
     chat_due: Option<Instant>,
     chat_tag: Option<String>,
     chat_state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
+    chat_previous: Option<(LiveChatGptUsage, String, SystemTime)>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -282,15 +303,22 @@ impl LiveUsage {
             paused: false,
             paused_at: None,
             open_epoch: 0,
+            chat_enabled: true,
             chat_running: None,
             finishing_chats: Vec::new(),
             chat_attempt: None,
             chat_due: None,
             chat_tag: None,
             chat_state: None,
+            chat_previous: None,
             tx,
             rx,
         }
+    }
+
+    pub(in crate::tui::accounts) fn with_chat_enabled(mut self, enabled: bool) -> Self {
+        self.chat_enabled = enabled;
+        self
     }
 
     fn next_id(&mut self) -> u64 {
@@ -359,7 +387,7 @@ impl LiveUsage {
         }
     }
 
-    pub(in crate::tui::accounts) fn refresh_overview(
+    pub(in crate::tui::accounts) fn refresh_overview_claude(
         &mut self,
         profile: Option<&str>,
         identities: &BTreeMap<String, String>,
@@ -375,6 +403,15 @@ impl LiveUsage {
         if let Some(name) = profile {
             self.refresh_profiles(&[name.to_owned()], identities, false);
         }
+    }
+
+    pub(in crate::tui::accounts) fn refresh_overview(
+        &mut self,
+        profile: Option<&str>,
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        self.refresh_overview_claude(profile, identities, now);
         self.start_chat();
     }
 
@@ -459,6 +496,12 @@ impl LiveUsage {
             profile.source = None;
             profile.sequence = Arc::new(AtomicU64::new(0));
             let sequence = profile.sequence.clone();
+            profile.previous = match profile.state.take() {
+                Some(ResultState::Value(value, account, observed)) => {
+                    Some((value, account, observed, profile.identity.clone()))
+                }
+                _ => None,
+            };
             profile.identity = Some(identity.clone());
             profile.state = Some(ResultState::Refreshing);
             self.check_queue.push_back(QueuedCheck {
@@ -580,6 +623,7 @@ impl LiveUsage {
                 profile.version = profile.version.wrapping_add(1);
                 if matches!(profile.state, Some(ResultState::Refreshing)) {
                     profile.state = None;
+                    profile.previous = None;
                 }
             }
         }

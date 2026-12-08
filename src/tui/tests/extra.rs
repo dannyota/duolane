@@ -64,8 +64,15 @@ fn dashboard_shows_codex_sources_at_24_rows() {
     let buffer = draw(140, 24, |frame| render(frame, &mut app, &state));
     let text = buffer_text(&buffer);
     assert!(text.contains("from chatgpt: usage limit"));
-    assert!(text.matches("chatgpt").count() >= 2);
     assert!(text.matches("api key").count() >= 2);
+    app.detail = None;
+    let overview = buffer_text(&draw(140, 24, |frame| render(frame, &mut app, &state)));
+    assert!(overview.contains("chatgpt") && overview.contains("api key"));
+    app.detail = Some(DetailView::Request(DetailSelection::Keyboard));
+    let taller = buffer_text(&draw(140, 31, |frame| render(frame, &mut app, &state)));
+    assert!(taller.contains("from chatgpt: usage limit"));
+    assert!(taller.matches("chatgpt").count() >= 2);
+    assert!(taller.matches("api key").count() >= 2);
 }
 
 #[test]

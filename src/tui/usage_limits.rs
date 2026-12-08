@@ -43,66 +43,6 @@ pub(super) fn bar(
     spans
 }
 
-fn line_width(line: &Line<'_>) -> usize {
-    line.spans
-        .iter()
-        .map(|span| cells::display_width(&span.content))
-        .sum()
-}
-
-#[cfg(unix)]
-pub(super) fn claude_fit(
-    label: &str,
-    limits: Option<&crate::claude_accounts::limits::Limits>,
-    length: u64,
-    now: u64,
-    display: display::UsageDisplay,
-    max_width: usize,
-) -> Line<'static> {
-    let window = limits.and_then(|limits| {
-        if length == 18_000 {
-            limits.five_hour.as_ref()
-        } else {
-            limits.seven_day.as_ref()
-        }
-    });
-    let valid = window.filter(|w| w.used.is_finite() && (0.0..=100.0).contains(&w.used));
-    let value = valid.zip(limits).map(|(w, l)| {
-        crate::claude_accounts::roster::percent(w, l.observed_at, length, now) as f64
-    });
-    let mut spans = vec![Span::raw(format!("  {label:<5} "))];
-    spans.extend(bar(value, PURPLE, false, display, None));
-    let reset = valid
-        .and_then(|w| w.resets_at)
-        .filter(|v| *v > now)
-        .map(|v| crate::claude_accounts::roster::span(v - now))
-        .unwrap_or_else(|| "Unknown".into());
-    let base: usize = spans
-        .iter()
-        .map(|span| cells::display_width(&span.content))
-        .sum();
-    let labeled = format!("  reset {reset}");
-    let suffix = if !display.is_left() || base + cells::display_width(&labeled) <= max_width {
-        labeled
-    } else {
-        format!("  {reset}")
-    };
-    spans.push(Span::raw(suffix));
-    Line::from(spans)
-}
-
-#[cfg(not(unix))]
-pub(super) fn claude_fit(
-    label: &str,
-    _: Option<&crate::claude_accounts::limits::Limits>,
-    _: u64,
-    _: u64,
-    _: display::UsageDisplay,
-    _: usize,
-) -> Line<'static> {
-    Line::from(format!("  {label:<5} Unknown"))
-}
-
 pub(super) fn codex_label(
     label: &str,
     window: Option<&crate::monitor::CodexQuotaWindow>,
@@ -191,28 +131,13 @@ pub(super) fn codex_in_zone(
     )
 }
 
-pub(super) fn codex_overview(
-    label: &str,
-    window: Option<&crate::monitor::CodexQuotaWindow>,
-    now: SystemTime,
-    zone: jiff::tz::TimeZone,
-    display: display::UsageDisplay,
-    max_width: usize,
-) -> Line<'static> {
-    let full = codex_line(label, window, now, zone.clone(), display, None, true);
-    if !display.is_left() || line_width(&full) <= max_width {
-        return full;
-    }
-    codex_line(label, window, now, zone, display, None, false)
-}
-
 #[cfg(unix)]
-fn relative_span(seconds: u64) -> String {
+pub(in crate::tui) fn relative_span(seconds: u64) -> String {
     crate::claude_accounts::roster::span(seconds)
 }
 
 #[cfg(not(unix))]
-fn relative_span(seconds: u64) -> String {
+pub(in crate::tui) fn relative_span(seconds: u64) -> String {
     match seconds {
         0..60 => "<1m".into(),
         60..3600 => format!("{}m", seconds / 60),
