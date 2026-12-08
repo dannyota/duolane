@@ -201,7 +201,7 @@ pub(super) fn render(
                     }
                 })
             };
-            let compact = |fallback: &str, w: Option<&crate::monitor::CodexQuotaWindow>, line| {
+            let compact = |fallback: &str, w: Option<&crate::monitor::CodexQuotaWindow>| {
                 let label = match w.and_then(|w| w.window_minutes) {
                     Some(300) => "5h".into(),
                     Some(10080) => "week".into(),
@@ -210,13 +210,17 @@ pub(super) fn render(
                 };
                 super::usage_limits::CompactWindow {
                     label,
-                    line,
+                    used_percent: w.and_then(|w| w.used_percent),
+                    lane: super::TEAL,
+                    decimals: true,
+                    display,
+                    pace: super::usage_limits::codex_pace(w, now),
                     reset: w.and_then(|w| w.reset_at),
                 }
             };
             let windows = [
-                compact("Primary", window(true), primary),
-                compact("Secondary", window(false), secondary),
+                compact("Primary", window(true)),
+                compact("Secondary", window(false)),
             ];
             if layout == QuotaLayout::TwoLines {
                 for window in windows {

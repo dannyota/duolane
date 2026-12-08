@@ -4,7 +4,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 const BAR: usize = 6;
-const WINDOW: usize = 11;
+const BAR_SLOT: usize = BAR + 1;
+const WINDOW: usize = 15;
 
 pub(super) struct Row<'a> {
     pub(super) name: &'a str,
@@ -85,8 +86,16 @@ fn longest<'a>(rows: &'a [Row<'a>], title: &str, text: impl Fn(&'a Row<'a>) -> S
 }
 
 impl Columns {
+    fn window_width(&self) -> usize {
+        if self.bars {
+            WINDOW + BAR_SLOT + 1
+        } else {
+            WINDOW
+        }
+    }
+
     fn width(&self) -> usize {
-        let window = if self.bars { WINDOW + BAR + 1 } else { WINDOW };
+        let window = self.window_width();
         3 + self.name
             + [
                 self.account,
@@ -164,35 +173,51 @@ impl Columns {
         &self,
         spans: &mut Vec<Span<'static>>,
         view: Option<&WindowView>,
+        length_secs: u64,
         base: Style,
         empty: &str,
         display: super::usage_limits::display::UsageDisplay,
     ) {
         let Some(view) = view else {
-            let width = if self.bars { WINDOW + BAR + 1 } else { WINDOW };
-            return Self::cell(spans, empty, width, base.fg(DIM));
+            return Self::cell(spans, empty, self.window_width(), base.fg(DIM));
         };
+        let pace = view.reset_in.and_then(|remaining| {
+            super::usage_limits::pace::PaceWindow::from_remaining(length_secs, remaining)
+        });
+        let used = view.percent.min(100) as f64;
+        let color = super::usage_limits::bar_color(used, PURPLE);
+        let rendered = super::usage_limits::pace::pace_bar(
+            used,
+            display,
+            if self.bars { BAR } else { 0 },
+            pace,
+        );
         spans.push(Span::styled("  ", base));
         if self.bars {
-            let color = match view.percent {
-                80.. => RED,
-                50.. => YELLOW,
-                _ => PURPLE,
-            };
-            let shown = display.shown(view.percent);
-            let filled = ((shown as usize * BAR) + 50) / 100;
-            spans.push(Span::styled("█".repeat(filled), base.fg(color)));
-            spans.push(Span::styled("░".repeat(BAR - filled), base.fg(DIM)));
-            spans.push(Span::styled(" ", base));
+            spans.extend(rendered.bar_spans(base, color));
+            spans.push(Span::styled(
+                if rendered.has_tick() { " " } else { "  " },
+                base,
+            ));
         }
         spans.push(Span::styled(
-            format!(
-                "{:>4} {:<6}",
-                format!("{}%", display.shown(view.percent)),
-                view.reset.as_deref().unwrap_or("")
-            ),
+            format!("{:>4}", format!("{}%", display.shown(view.percent))),
             base,
         ));
+        let marks = rendered.mark_spans(base, color);
+        let marks_width: usize = marks
+            .iter()
+            .map(|span| cells::display_width(&span.content))
+            .sum();
+        spans.extend(marks);
+        let reset = view.reset.as_deref().unwrap_or("");
+        let tail = if reset.is_empty() {
+            " ".repeat(WINDOW.saturating_sub(4 + marks_width))
+        } else {
+            let used_width = 4 + marks_width + 1 + cells::display_width(reset);
+            format!(" {reset}{}", " ".repeat(WINDOW.saturating_sub(used_width)))
+        };
+        spans.push(Span::styled(tail, base));
     }
 
     pub(super) fn header(
@@ -210,7 +235,7 @@ impl Columns {
             ),
             style,
         )];
-        let window = if self.bars { WINDOW + BAR + 1 } else { WINDOW };
+        let window = self.window_width();
         for (title, width) in [
             ("ACCOUNT", self.account),
             ("PLAN", self.plan),
@@ -268,9 +293,23 @@ impl Columns {
             });
         let first = if unchecked { "not checked" } else { "-" };
         let five = state.and_then(|s| s.five_hour.as_ref());
-        self.window(&mut spans, five, text, first, display);
+        self.window(
+            &mut spans,
+            five,
+            super::usage_limits::pace::FIVE_HOUR_SECONDS,
+            text,
+            first,
+            display,
+        );
         let week = state.and_then(|s| s.seven_day.as_ref());
-        self.window(&mut spans, week, text, "-", display);
+        self.window(
+            &mut spans,
+            week,
+            super::usage_limits::pace::SEVEN_DAY_SECONDS,
+            text,
+            "-",
+            display,
+        );
         let (login, login_tone) = login(state);
         Self::cell(
             &mut spans,
@@ -357,10 +396,12 @@ mod tests {
             five_hour: Some(WindowView {
                 percent: 23,
                 reset: Some("1h42m".into()),
+                reset_in: None,
             }),
             seven_day: Some(WindowView {
                 percent: 100,
                 reset: None,
+                reset_in: None,
             }),
             email: Some("first@example.com".into()),
             plan: Some("team".into()),
@@ -402,12 +443,12 @@ mod tests {
         let columns = Columns::fit(&rows, 140);
         assert_eq!(
             columns.header(UsageDisplay::Used).to_string().trim_end(),
-            "   PROFILE  ACCOUNT            PLAN  5H                  WEEK                LOGIN  STATUS       SEEN"
+            "   PROFILE  ACCOUNT            PLAN  5H                       WEEK                     LOGIN  STATUS       SEEN"
         );
         let line = columns.line(&rows[0], UsageDisplay::Used);
         assert_eq!(
             line.to_string().trim_end(),
-            "●★ backup   first@example.com  team  █░░░░░  23% 1h42m   ██████ 100%         2d     limited 29m  stale 2h  same as default"
+            "●★ backup   first@example.com  team  █░░░░░   23% 1h42m       ██████  100% !           2d     limited 29m  stale 2h  same as default"
         );
         let color = |text: &str| {
             line.spans
@@ -427,14 +468,14 @@ mod tests {
     fn narrow_table_drops_columns_but_keeps_name_windows_and_status() {
         let state = state();
         let rows = rows(&state);
-        for width in [100, 78, 60, 52] {
+        for width in [100, 78, 60, 57] {
             let columns = Columns::fit(&rows, width);
             let line = columns.line(&rows[0], UsageDisplay::Used).to_string();
             assert!(cells::display_width(&line) <= width, "{width}: {line}");
             assert!(
                 line.contains("backup")
                     && line.contains("23% 1h42m")
-                    && line.contains("100%")
+                    && line.contains("100% !")
                     && line.contains("limited 29m"),
                 "{width}: {line}"
             );
@@ -482,10 +523,12 @@ mod tests {
         mid.five_hour = Some(WindowView {
             percent: 60,
             reset: Some("2h".into()),
+            reset_in: None,
         });
         mid.seven_day = Some(WindowView {
             percent: 85,
             reset: Some("3d".into()),
+            reset_in: None,
         });
         let base = state();
         let rows = vec![
@@ -509,12 +552,12 @@ mod tests {
         assert!(header.contains("5H LEFT") && header.contains("WEEK LEFT"));
         let low = columns.line(&rows[0], UsageDisplay::Left);
         let low_text = low.to_string();
-        assert!(low_text.contains("█████░  77% 1h42m") && low_text.contains("░░░░░░   0%"));
+        assert!(low_text.contains("█████░   77% 1h42m") && low_text.contains("░░░░░░    0% !"));
         let low_bar = low.spans.iter().find(|s| s.content == "█████").unwrap();
         assert_eq!(low_bar.style.fg, Some(PURPLE));
         let high = columns.line(&rows[1], UsageDisplay::Left);
         let high_text = high.to_string();
-        assert!(high_text.contains("██░░░░  40% 2h") && high_text.contains("█░░░░░  15% 3d"));
+        assert!(high_text.contains("██░░░░   40% 2h") && high_text.contains("█░░░░░   15% ! 3d"));
         let mid_bar = high.spans.iter().find(|s| s.content == "██").unwrap();
         assert_eq!(mid_bar.style.fg, Some(YELLOW));
         let red_bar = high.spans.iter().find(|s| s.content == "█").unwrap();
@@ -529,5 +572,120 @@ mod tests {
             text,
             " backup · first@example.com (team) · 2d left · same account as default · ★ suggested: most room · checked 2m ago"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn weekly_past_pace_shows_tick_marks_and_keeps_column_width() {
+        use crate::claude_accounts::limits::{Limits, Window};
+        use crate::claude_accounts::profile_state::Roster;
+        use std::collections::BTreeMap;
+
+        let now = 1_800_000_000;
+        let roster = Roster::unknown(&["paced".into(), "plain".into()]);
+        let limits = BTreeMap::from([
+            (
+                "paced".into(),
+                Limits {
+                    five_hour: Some(Window {
+                        used: 0.20,
+                        resets_at: None,
+                    }),
+                    seven_day: Some(Window {
+                        used: 0.85,
+                        resets_at: Some(now + 3 * 86_400),
+                    }),
+                    observed_at: now,
+                },
+            ),
+            (
+                "plain".into(),
+                Limits {
+                    five_hour: Some(Window {
+                        used: 0.20,
+                        resets_at: None,
+                    }),
+                    seven_day: Some(Window {
+                        used: 0.20,
+                        resets_at: None,
+                    }),
+                    observed_at: now,
+                },
+            ),
+        ]);
+        let states = roster.states(&limits, now);
+        let rows = vec![
+            Row {
+                name: "paced",
+                saved: false,
+                focused: false,
+                state: Some(&states[0]),
+                label: None,
+            },
+            Row {
+                name: "plain",
+                saved: false,
+                focused: false,
+                state: Some(&states[1]),
+                label: None,
+            },
+        ];
+        let columns = Columns::fit(&rows, 140);
+        let paced = columns.line(&rows[0], UsageDisplay::Used);
+        let plain = columns.line(&rows[1], UsageDisplay::Used);
+        assert_eq!(paced.width(), plain.width());
+        let buf = crate::tui::tests::draw(140, 3, |frame| {
+            frame.render_widget(
+                ratatui::widgets::Paragraph::new(vec![
+                    columns.header(UsageDisplay::Used),
+                    paced.clone(),
+                    plain.clone(),
+                ]),
+                frame.area(),
+            );
+        });
+        let row_str = |y: u16| -> String {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let paced_row = row_str(1);
+        let plain_row = row_str(2);
+        assert!(paced_row.contains("85% ! ▲ 3d0h"), "{paced_row}");
+        let tick_x = (0..buf.area.width)
+            .find(|&x| buf[(x, 1)].symbol() == "┃")
+            .expect("pace tick missing");
+        assert_eq!(buf[(tick_x, 1)].fg, WHITE);
+        let bang_x = (0..buf.area.width)
+            .find(|&x| buf[(x, 1)].symbol() == "!")
+            .expect("! mark missing");
+        assert_eq!(buf[(bang_x, 1)].fg, RED);
+        let ahead_x = (0..buf.area.width)
+            .find(|&x| buf[(x, 1)].symbol() == "▲")
+            .expect("▲ mark missing");
+        assert_eq!(buf[(ahead_x, 1)].fg, YELLOW);
+        let col_of = |y: u16, needle: &str| -> usize {
+            (0..buf.area.width as usize)
+                .find(|&x| {
+                    let slice: String = (x..(x + needle.len()).min(buf.area.width as usize))
+                        .map(|c| buf[(c as u16, y)].symbol())
+                        .collect();
+                    slice == needle
+                })
+                .expect("column text missing")
+        };
+        assert_eq!(
+            col_of(1, "near limit"),
+            col_of(2, "available"),
+            "columns shifted:\n{paced_row}\n{plain_row}"
+        );
+
+        let no_bars = Columns::fit(&rows, 60);
+        assert!(!no_bars.bars);
+        let paced_narrow = no_bars.line(&rows[0], UsageDisplay::Used);
+        let plain_narrow = no_bars.line(&rows[1], UsageDisplay::Used);
+        assert_eq!(paced_narrow.width(), plain_narrow.width());
+        let narrow_text = paced_narrow.to_string();
+        assert!(!narrow_text.contains('┃') && narrow_text.contains("85% ! ▲ 3d0h"));
     }
 }

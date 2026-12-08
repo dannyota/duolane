@@ -346,3 +346,106 @@ fn scheduler_chatgpt_preserves_proxy_quota_and_observer() {
     );
     accounts.shutdown();
 }
+
+#[test]
+fn chatgpt_pane_weekly_past_pace_shows_tick_and_marks() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let now_secs = 1_800_000_000u64;
+    let now = UNIX_EPOCH + Duration::from_secs(now_secs);
+    let mut snapshot: crate::monitor::snapshot::MonitorSnapshot =
+        crate::monitor::mock_state().into();
+    snapshot.codex_quota = Some(crate::monitor::CodexQuotaSnapshot {
+        observed_at: now,
+        primary: Some(crate::monitor::CodexQuotaWindow {
+            used_percent: Some(20.0),
+            window_minutes: Some(300),
+            reset_at: None,
+        }),
+        secondary: Some(crate::monitor::CodexQuotaWindow {
+            used_percent: Some(85.0),
+            window_minutes: Some(10_080),
+            reset_at: Some(now_secs + 3 * 86_400),
+        }),
+    });
+    let mut accounts = Accounts::new(false);
+    let buf = crate::tui::tests::draw(120, 12, |frame| {
+        accounts.render_at(frame, frame.area(), &snapshot, now, jiff::tz::TimeZone::UTC);
+    });
+    let week_y = (0..buf.area.height)
+        .find(|&y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .contains("week")
+        })
+        .expect("week row missing");
+    let row: String = (0..buf.area.width)
+        .map(|x| buf[(x, week_y)].symbol())
+        .collect();
+    assert!(row.contains("85.0% ! ▲"), "{row}");
+    let tick_x = (0..buf.area.width)
+        .find(|&x| buf[(x, week_y)].symbol() == "┃")
+        .expect("pace tick missing");
+    assert_eq!(buf[(tick_x, week_y)].fg, crate::tui::WHITE);
+    let bang_x = (0..buf.area.width)
+        .find(|&x| buf[(x, week_y)].symbol() == "!")
+        .expect("! mark missing");
+    assert_eq!(buf[(bang_x, week_y)].fg, crate::tui::RED);
+    let ahead_x = (0..buf.area.width)
+        .find(|&x| buf[(x, week_y)].symbol() == "▲")
+        .expect("▲ mark missing");
+    assert_eq!(buf[(ahead_x, week_y)].fg, crate::tui::YELLOW);
+}
+
+#[test]
+fn narrow_chatgpt_pane_in_percent_left_without_bar_keeps_left_word_and_marks() {
+    use crate::tui::usage_limits::display::UsageDisplay;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let now_secs = 1_800_000_000u64;
+    let now = UNIX_EPOCH + Duration::from_secs(now_secs);
+    let mut snapshot: crate::monitor::snapshot::MonitorSnapshot =
+        crate::monitor::mock_state().into();
+    snapshot.codex_quota = Some(crate::monitor::CodexQuotaSnapshot {
+        observed_at: now,
+        primary: Some(crate::monitor::CodexQuotaWindow {
+            used_percent: Some(20.0),
+            window_minutes: Some(300),
+            reset_at: Some(now_secs + 10 * 3600 + 59 * 60),
+        }),
+        secondary: Some(crate::monitor::CodexQuotaWindow {
+            used_percent: Some(85.0),
+            window_minutes: Some(10_080),
+            reset_at: Some(now_secs + 3 * 86_400),
+        }),
+    });
+    let mut accounts = Accounts::new(false);
+    accounts.set_display(UsageDisplay::Left);
+    let buf = crate::tui::tests::draw(26, 8, |frame| {
+        crate::tui::subscription::render(
+            frame,
+            frame.area(),
+            &snapshot,
+            now,
+            jiff::tz::TimeZone::UTC,
+            UsageDisplay::Left,
+            crate::tui::subscription::Notes {
+                live_status: None,
+                focused: false,
+                local: false,
+                saved: "",
+                overridden: false,
+                focus_is_saved: false,
+                status: "",
+            },
+        );
+    });
+    let text = crate::tui::tests::buffer_text(&buf);
+    assert!(
+        !text.contains('█') && !text.contains('░') && !text.contains('┃'),
+        "{text}"
+    );
+    assert!(text.contains("80.0% left"), "{text}");
+    assert!(text.contains("15.0% left ! ▲"), "{text}");
+}
