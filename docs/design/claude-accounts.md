@@ -146,13 +146,14 @@ JSON output, the exit code, and the `loginExpiresAt` field. The `email`,
 and `other` for a `team` account. None is documented, so every field is optional
 and a profile without them shows as signed in or unknown.
 
-The plan is `planTier` when it refines `subscriptionType`, that is, when it
-starts with `subscriptionType` followed by `_`, such as `max_20x` for `max`;
-otherwise it is `subscriptionType`, so a `team` account with `planTier` `other`
-shows `team` (owner, 2026-12-08). With no `subscriptionType`, the plan is
-unknown. One reader serves every command and view that shows a profile's plan,
-including the `PLAN` column of `list` and of the monitor, so they all show the
-same plan, through the display filter and bound below.
+When `subscriptionType` is a non-empty string, the plan is `planTier` if
+`planTier` is a string that starts with `subscriptionType` followed by `_`, such
+as `max_20x` for `max`, and `subscriptionType` otherwise, so a `team` account
+with `planTier` `other` shows `team` (owner, 2026-12-08). Without a non-empty
+string `subscriptionType` the plan is unknown, whatever `planTier` holds. One
+reader serves every command and view that shows a profile's plan, including the
+`PLAN` column of `list` and of the monitor, so they all show the same plan,
+through the display filter and bound below.
 
 - The status and logout children run without the authentication override
   variables, so they describe the stored login, not the shell's override. They
