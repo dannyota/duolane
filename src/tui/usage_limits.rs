@@ -1,40 +1,46 @@
 use super::*;
 
 pub(super) mod display;
+pub(in crate::tui) mod pace;
 use ratatui::text::{Line, Span};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub(in crate::tui) fn bar_color(used: f64, lane: Color) -> Color {
+    if used >= 80.0 {
+        RED
+    } else if used >= 50.0 {
+        YELLOW
+    } else {
+        lane
+    }
+}
 
 pub(super) fn bar(
     value: Option<f64>,
     lane: Color,
     decimals: bool,
     display: display::UsageDisplay,
+    pace: Option<pace::PaceWindow>,
 ) -> Vec<Span<'static>> {
-    let Some(value) = value.filter(|v| v.is_finite() && (0.0..=100.0).contains(v)) else {
+    let Some(raw) = value.filter(|v| v.is_finite() && (0.0..=100.0).contains(v)) else {
         return vec![Span::raw("Unknown")];
     };
-    let color = if value >= 80.0 {
-        RED
-    } else if value >= 50.0 {
-        YELLOW
-    } else {
-        lane
-    };
+    let used = pace::round_displayed(raw, decimals);
+    let color = bar_color(used, lane);
+    let rendered = pace::pace_bar(used, display, 10, pace);
     let (shown, word) = if display.is_left() {
-        (display.shown_f64(value), " left")
+        (display.shown_f64(used), " left")
     } else {
-        (value, "")
+        (used, "")
     };
-    let filled = (shown / 10.0).round() as usize;
-    vec![
-        Span::styled("█".repeat(filled), Style::default().fg(color)),
-        Span::styled("░".repeat(10 - filled), Style::default().fg(DIM)),
-        Span::raw(if decimals {
-            format!(" {shown:.1}%{word}")
-        } else {
-            format!(" {shown:.0}%{word}")
-        }),
-    ]
+    let mut spans = rendered.bar_spans(Style::default(), color);
+    spans.push(Span::raw(if decimals {
+        format!(" {shown:.1}%{word}")
+    } else {
+        format!(" {shown:.0}%{word}")
+    }));
+    spans.extend(rendered.mark_spans(Style::default(), color));
+    spans
 }
 
 fn line_width(line: &Line<'_>) -> usize {
@@ -65,7 +71,7 @@ pub(super) fn claude_fit(
         crate::claude_accounts::roster::percent(w, l.observed_at, length, now) as f64
     });
     let mut spans = vec![Span::raw(format!("  {label:<5} "))];
-    spans.extend(bar(value, PURPLE, false, display));
+    spans.extend(bar(value, PURPLE, false, display, None));
     let reset = valid
         .and_then(|w| w.resets_at)
         .filter(|v| *v > now)
@@ -109,19 +115,24 @@ pub(super) fn codex_label(
     }
 }
 
-#[cfg(test)]
-pub(super) fn codex(
-    label: &str,
+pub(super) fn codex_pace(
     window: Option<&crate::monitor::CodexQuotaWindow>,
     now: SystemTime,
-) -> Line<'static> {
-    codex_in_zone(
-        label,
-        window,
-        now,
-        jiff::tz::TimeZone::system(),
-        display::UsageDisplay::Used,
-    )
+) -> Option<pace::PaceWindow> {
+    let window = window?;
+    let minutes = window
+        .window_minutes
+        .filter(|n| (1..=525_600_000).contains(n))?;
+    let length_secs = minutes.checked_mul(60)?;
+    let reset_at = window
+        .reset_at
+        .filter(|v| (1..=253_402_300_799).contains(v))?;
+    let now_secs = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    (reset_at > now_secs).then_some(pace::PaceWindow {
+        length_secs,
+        reset_at,
+        now: now_secs,
+    })
 }
 
 fn codex_line(
@@ -130,6 +141,7 @@ fn codex_line(
     now: SystemTime,
     zone: jiff::tz::TimeZone,
     display: display::UsageDisplay,
+    pace: Option<pace::PaceWindow>,
     reset_label: bool,
 ) -> Line<'static> {
     let label = codex_label(label, window);
@@ -139,6 +151,7 @@ fn codex_line(
         TEAL,
         true,
         display,
+        pace,
     ));
     let reset = window
         .and_then(|w| w.reset_at)
@@ -167,7 +180,15 @@ pub(super) fn codex_in_zone(
     zone: jiff::tz::TimeZone,
     display: display::UsageDisplay,
 ) -> Line<'static> {
-    codex_line(label, window, now, zone, display, true)
+    codex_line(
+        label,
+        window,
+        now,
+        zone,
+        display,
+        codex_pace(window, now),
+        true,
+    )
 }
 
 pub(super) fn codex_overview(
@@ -178,25 +199,11 @@ pub(super) fn codex_overview(
     display: display::UsageDisplay,
     max_width: usize,
 ) -> Line<'static> {
-    let full = codex_line(label, window, now, zone.clone(), display, true);
+    let full = codex_line(label, window, now, zone.clone(), display, None, true);
     if !display.is_left() || line_width(&full) <= max_width {
         return full;
     }
-    codex_line(label, window, now, zone, display, false)
-}
-
-pub(super) fn compact(label: &str, line: Line<'static>) -> Vec<Span<'static>> {
-    let mut spans = vec![Span::raw(format!(" {label} "))];
-    if line.spans.len() < 5 {
-        spans.push(Span::raw("Unknown"));
-        return spans;
-    }
-    let filled = line.spans[1].content.chars().count();
-    let count = (filled * 4 + 5) / 10;
-    spans.push(Span::styled("█".repeat(count), line.spans[1].style));
-    spans.push(Span::styled("░".repeat(4 - count), line.spans[2].style));
-    spans.push(line.spans[3].clone());
-    spans
+    codex_line(label, window, now, zone, display, None, false)
 }
 
 #[cfg(unix)]
@@ -233,8 +240,37 @@ pub(super) fn quota_layout(full_height: u16, available_height: u16) -> QuotaLayo
 
 pub(super) struct CompactWindow {
     pub label: String,
-    pub line: Line<'static>,
+    pub used_percent: Option<f64>,
+    pub lane: Color,
+    pub decimals: bool,
+    pub display: display::UsageDisplay,
+    pub pace: Option<pace::PaceWindow>,
     pub reset: Option<u64>,
+}
+
+struct CompactPart {
+    leading_space: bool,
+    label: String,
+    value: String,
+    marks: Vec<Span<'static>>,
+    reset: String,
+    bar: Vec<Span<'static>>,
+}
+
+impl CompactPart {
+    fn width(&self) -> usize {
+        usize::from(self.leading_space)
+            + cells::display_width(&self.label)
+            + 1
+            + cells::display_width(&self.value)
+            + self
+                .marks
+                .iter()
+                .map(|span| cells::display_width(&span.content))
+                .sum::<usize>()
+            + 1
+            + cells::display_width(&self.reset)
+    }
 }
 
 pub(super) fn compact_line(
@@ -244,74 +280,97 @@ pub(super) fn compact_line(
     width: usize,
     now: u64,
 ) -> Line<'static> {
-    let mut parts = Vec::new();
-    let mut bars = Vec::new();
-    for window in windows {
-        let spans = compact(&window.label, window.line);
-        let value = if spans.len() >= 4 {
-            spans[3].content.trim().to_owned()
-        } else {
-            "Unknown".into()
-        };
-        let reset = window
-            .reset
-            .filter(|v| (1..=253_402_300_799).contains(v))
-            .map(|v| {
-                if v <= now {
-                    "passed".into()
-                } else {
-                    relative_span(v - now)
+    let mut parts: Vec<CompactPart> = windows
+        .into_iter()
+        .map(|window| {
+            let (value, marks, bar) = match window
+                .used_percent
+                .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+            {
+                Some(raw) => {
+                    let used = pace::round_displayed(raw, window.decimals);
+                    let color = bar_color(used, window.lane);
+                    let rendered = pace::pace_bar(used, window.display, 4, window.pace);
+                    let (shown, word) = if window.display.is_left() {
+                        (window.display.shown_f64(used), " left")
+                    } else {
+                        (used, "")
+                    };
+                    let value = if window.decimals {
+                        format!("{shown:.1}%{word}")
+                    } else {
+                        format!("{shown:.0}%{word}")
+                    };
+                    (
+                        value,
+                        rendered.mark_spans(Style::default(), color),
+                        rendered.bar_spans(Style::default(), color),
+                    )
                 }
-            })
-            .unwrap_or_else(|| "-".into());
-        parts.push(format!(" {} {} {}", window.label, value, reset));
-        bars.push(if spans.len() >= 4 {
-            spans[1..3].to_vec()
-        } else {
-            Vec::new()
-        });
-    }
-    let mut required: usize = parts.iter().map(|part| cells::display_width(part)).sum();
+                None => ("Unknown".into(), Vec::new(), Vec::new()),
+            };
+            let reset = window
+                .reset
+                .filter(|v| (1..=253_402_300_799).contains(v))
+                .map(|v| {
+                    if v <= now {
+                        "passed".into()
+                    } else {
+                        relative_span(v - now)
+                    }
+                })
+                .unwrap_or_else(|| "-".into());
+            CompactPart {
+                leading_space: true,
+                label: window.label,
+                value,
+                marks,
+                reset,
+                bar,
+            }
+        })
+        .collect();
+    let mut required: usize = parts.iter().map(CompactPart::width).sum();
     let name_width = cells::display_width(name);
     if required > width || (name_width > 0 && width.saturating_sub(required) < name_width.min(2)) {
         for part in &mut parts {
-            if let Some(rest) = part.strip_prefix(" weekly ") {
-                *part = format!(" week {rest}");
+            if part.label == "weekly" {
+                part.label = "week".into();
             }
         }
-        required = parts.iter().map(|part| cells::display_width(part)).sum();
+        required = parts.iter().map(CompactPart::width).sum();
     }
     if name.is_empty() && parts.len() == 2 && required > width {
-        for (part, (long, short)) in parts
-            .iter_mut()
-            .zip([(" Primary ", " P "), (" Secondary ", " S ")])
-        {
-            if let Some(rest) = part.strip_prefix(long) {
-                *part = format!("{short}{rest}");
+        for (part, (long, short)) in parts.iter_mut().zip([("Primary", "P"), ("Secondary", "S")]) {
+            if part.label == long {
+                part.label = short.into();
             }
         }
-        required = parts.iter().map(|part| cells::display_width(part)).sum();
+        required = parts.iter().map(CompactPart::width).sum();
     }
     let available = width.saturating_sub(required).min(name_width);
     if available == 0
         && required > width
         && let Some(first) = parts.first_mut()
-        && let Some(rest) = first.strip_prefix(' ')
+        && first.leading_space
     {
-        *first = rest.to_owned();
-        required = parts.iter().map(|part| cells::display_width(part)).sum();
+        first.leading_space = false;
+        required = parts.iter().map(CompactPart::width).sum();
     }
     let mut result = vec![Span::styled(cells::ellipsize(name, available), style)];
-    let bars_width = bars.len().saturating_mul(5);
+    let bars_width = parts.len().saturating_mul(5);
     let add_bars = available == name_width
-        && !bars.is_empty()
+        && !parts.is_empty()
         && width.saturating_sub(required.saturating_add(available)) >= bars_width
-        && bars.iter().all(|bar| !bar.is_empty());
-    for (part, bar) in parts.into_iter().zip(bars) {
-        result.push(Span::raw(part));
+        && parts.iter().all(|part| !part.bar.is_empty());
+    for part in parts {
+        let lead = if part.leading_space { " " } else { "" };
+        result.push(Span::raw(format!("{lead}{} {}", part.label, part.value)));
+        result.extend(part.marks);
+        result.push(Span::raw(format!(" {}", part.reset)));
         if add_bars {
             result.push(Span::raw(" "));
-            result.extend(bar);
+            result.extend(part.bar);
         }
     }
     Line::from(result)
@@ -348,15 +407,15 @@ mod tests {
     fn compact_reset_distinguishes_past_and_future() {
         let window = |reset| CompactWindow {
             label: "5h".into(),
-            line: codex(
-                "Primary",
-                Some(&crate::monitor::CodexQuotaWindow {
-                    used_percent: Some(42.0),
-                    window_minutes: Some(300),
-                    reset_at: Some(reset),
-                }),
-                UNIX_EPOCH + Duration::from_secs(100),
-            ),
+            used_percent: Some(42.0),
+            lane: TEAL,
+            decimals: true,
+            display: display::UsageDisplay::Used,
+            pace: (reset > 100).then_some(pace::PaceWindow {
+                length_secs: pace::FIVE_HOUR_SECONDS,
+                reset_at: reset,
+                now: 100,
+            }),
             reset: Some(reset),
         };
         let line =
@@ -370,12 +429,12 @@ mod tests {
     fn bar_thresholds_and_invalid_values() {
         for (value, expected) in [(49.0, TEAL), (50.0, YELLOW), (79.0, YELLOW), (80.0, RED)] {
             assert_eq!(
-                bar(Some(value), TEAL, true, display::UsageDisplay::Used)[0]
+                bar(Some(value), TEAL, true, display::UsageDisplay::Used, None)[0]
                     .style
                     .fg,
                 Some(expected)
             );
-            let left = bar(Some(value), TEAL, true, display::UsageDisplay::Left);
+            let left = bar(Some(value), TEAL, true, display::UsageDisplay::Left, None);
             assert_eq!(left[0].style.fg, Some(expected));
             assert!(left[2].content.ends_with("% left"));
             assert_eq!(
@@ -384,7 +443,7 @@ mod tests {
             );
         }
         assert_eq!(
-            bar(Some(101.0), TEAL, true, display::UsageDisplay::Used)[0].content,
+            bar(Some(101.0), TEAL, true, display::UsageDisplay::Used, None)[0].content,
             "Unknown"
         );
     }
@@ -392,23 +451,22 @@ mod tests {
     #[test]
     fn compact_line_shrinks_name_and_weekly_label_to_fit_width() {
         let now = 1_800_000_000;
-        let now_time = UNIX_EPOCH + Duration::from_secs(now);
         let five_reset = now + 10 * 3600 + 59 * 60;
         let week_reset = now + 23 * 3600 + 59 * 60;
         let make = |label: &str, reset| CompactWindow {
             label: label.into(),
-            line: codex(
-                label,
-                Some(&crate::monitor::CodexQuotaWindow {
-                    used_percent: Some(100.0),
-                    window_minutes: Some(300),
-                    reset_at: Some(reset),
-                }),
-                now_time,
-            ),
+            used_percent: Some(100.0),
+            lane: TEAL,
+            decimals: true,
+            display: display::UsageDisplay::Used,
+            pace: Some(pace::PaceWindow {
+                length_secs: pace::FIVE_HOUR_SECONDS,
+                reset_at: reset,
+                now,
+            }),
             reset: Some(reset),
         };
-        for width in [50, 46, 38] {
+        for width in [54, 50, 42] {
             let line = compact_line(
                 "Claude and GPT models",
                 Style::default(),
@@ -425,8 +483,8 @@ mod tests {
                 line.contains("10h59m") && line.contains("23h59m"),
                 "width {width}: {line}"
             );
-            if width == 38 {
-                assert!(line.contains("week 100.0% 23h59m"), "{line}");
+            if width == 42 {
+                assert!(line.contains("week 100.0% ! 23h59m"), "{line}");
                 assert!(line.starts_with("C…"), "{line}");
             }
         }
@@ -434,12 +492,12 @@ mod tests {
             "",
             Style::default(),
             [make("5h", five_reset), make("weekly", week_reset)],
-            36,
+            40,
             now,
         )
         .to_string();
-        assert!(cells::display_width(&unnamed) <= 36, "{unnamed}");
-        assert!(unnamed.contains("week 100.0% 23h59m"), "{unnamed}");
+        assert!(cells::display_width(&unnamed) <= 40, "{unnamed}");
+        assert!(unnamed.contains("week 100.0% ! 23h59m"), "{unnamed}");
     }
 
     #[test]

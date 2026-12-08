@@ -156,7 +156,8 @@ fn account_details_show_email_plan_login_and_shared_accounts() {
         states[0].five_hour,
         Some(WindowView {
             percent: 50,
-            reset: Some("2h46m".into())
+            reset: Some("2h46m".into()),
+            reset_in: Some(10_000),
         })
     );
     assert_eq!(states[4].five_hour, None);

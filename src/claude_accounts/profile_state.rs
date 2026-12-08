@@ -15,10 +15,11 @@ pub(crate) enum Tone {
     Dim,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WindowView {
     pub(crate) percent: u64,
     pub(crate) reset: Option<String>,
+    pub(crate) reset_in: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -103,12 +104,14 @@ mod unix {
     ) -> Option<WindowView> {
         let limits = limits?;
         let window = pick(limits)?;
+        let reset_in = window
+            .resets_at
+            .filter(|reset| *reset > now)
+            .map(|reset| reset - now);
         Some(WindowView {
             percent: roster::percent(window, limits.observed_at, length, now),
-            reset: window
-                .resets_at
-                .filter(|reset| *reset > now)
-                .map(|reset| roster::span(reset - now)),
+            reset: reset_in.map(roster::span),
+            reset_in,
         })
     }
 

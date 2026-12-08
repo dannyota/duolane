@@ -538,3 +538,30 @@ fn switcher_restores_pointer_and_blocks_clicks_under_setup() {
     assert!(app.accounts.picker_open());
     assert_eq!(app.accounts.selected, "work");
 }
+
+#[test]
+fn chip_and_switcher_keep_plain_bars_without_tick_or_marks() {
+    let now = std::time::SystemTime::now();
+    let accounts = display_tests::accounts_with_live_usage(now, |_| (20, 85));
+    let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+
+    let header = crate::tui::tests::buffer_text(&crate::tui::tests::draw(140, 1, |frame| {
+        crate::tui::render_header(frame, frame.area(), &app, &state);
+    }));
+    assert!(header.contains("● default  week █████░  85%"), "{header}");
+    assert!(
+        !header.contains('┃') && !header.contains('!') && !header.contains('▲'),
+        "{header}"
+    );
+
+    app.accounts.open_picker();
+    let picker = crate::tui::tests::buffer_text(&crate::tui::tests::draw(100, 24, |frame| {
+        app.accounts.render_picker_at(frame, frame.area(), now);
+    }));
+    assert!(picker.contains("█████░  85%"), "{picker}");
+    assert!(
+        !picker.contains('┃') && !picker.contains('!') && !picker.contains('▲'),
+        "{picker}"
+    );
+}
