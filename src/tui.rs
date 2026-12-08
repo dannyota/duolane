@@ -52,7 +52,7 @@ use overlay::{
     render_help_overlay, render_setup_overlay, render_shutdown_confirmation,
     render_shutdown_overlay,
 };
-use requests::{render_active_at, render_recent};
+use requests::{RecentView, render_active_at, render_recent_rows};
 use std::{
     io::{self, Stdout},
     sync::mpsc,
@@ -562,7 +562,7 @@ fn render_at(
         area,
         body,
         state,
-        detail::height(app, state),
+        detail::height(app, state, terminal_state),
         app.active_resize.height,
         app.drawer_open,
     );
@@ -606,16 +606,19 @@ fn render_at(
     monitor_selection::register_detail(app, state, root[1], &mut targets);
     targets.active = Some((root[2], root[3].height));
     render_active_at(frame, root[2], &terminal_state.active, app.tick, now);
-    let recent = render_recent(
+    let recent = render_recent_rows(
         frame,
         root[3],
-        &terminal_state.recent,
-        app.recent_selected,
-        app.focus == FocusPane::Recent,
-        app.request_filter,
+        RecentView {
+            raw: &state.recent,
+            display: &terminal_state.recent,
+            selected: app.recent_selected,
+            focused: app.focus == FocusPane::Recent,
+            filter: app.request_filter,
+        },
         &mut targets.filter_chips,
     );
-    drawer::render(frame, root[4], app, terminal_state, &mut targets);
+    drawer::render(frame, root[4], app, state, terminal_state, &mut targets);
     chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
     app.accounts.render_picker(frame, area);
     if app.show_setup {

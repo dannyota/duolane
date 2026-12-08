@@ -9,15 +9,19 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-pub(super) fn height(app: &super::MonitorApp, state: &MonitorSnapshot) -> u16 {
+pub(super) fn height(
+    app: &super::MonitorApp,
+    raw_state: &MonitorSnapshot,
+    display_state: &MonitorSnapshot,
+) -> u16 {
     match &app.detail {
         Some(super::DetailView::Session(_)) => 15,
         Some(super::DetailView::Request(detail)) => {
             let index = detail.index(
-                app.selected_recent_snapshot_index(state),
-                state.recent.iter().map(|request| &request.request_id),
+                app.selected_recent_snapshot_index(raw_state),
+                raw_state.recent.iter().map(|request| &request.request_id),
             );
-            state.recent.get(index).map_or(3, |request| {
+            display_state.recent.get(index).map_or(3, |request| {
                 19 + u16::from(
                     request
                         .error

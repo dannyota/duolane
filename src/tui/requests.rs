@@ -178,6 +178,15 @@ pub(super) enum RecentColumn {
     Spacer,
 }
 
+pub(super) struct RecentView<'a> {
+    pub(super) raw: &'a [CompletedSnapshot],
+    pub(super) display: &'a [CompletedSnapshot],
+    pub(super) selected: usize,
+    pub(super) focused: bool,
+    pub(super) filter: RequestFilter,
+}
+
+#[cfg(test)]
 pub(super) fn render_recent(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -187,12 +196,35 @@ pub(super) fn render_recent(
     filter: RequestFilter,
     chips: &mut Vec<FilterChipTarget>,
 ) -> VisibleRows {
-    let errors = error_count(recent);
-    let retries = retry_count(recent);
-    let block = recent_block(area, focused, filter, errors, retries, chips);
-    let filtered = filtered_indices(recent, filter);
+    render_recent_rows(
+        frame,
+        area,
+        RecentView {
+            raw: recent,
+            display: recent,
+            selected,
+            focused,
+            filter,
+        },
+        chips,
+    )
+}
+
+pub(super) fn render_recent_rows(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    view: RecentView<'_>,
+    chips: &mut Vec<FilterChipTarget>,
+) -> VisibleRows {
+    let errors = error_count(view.raw);
+    let retries = retry_count(view.raw);
+    let block = recent_block(area, view.focused, view.filter, errors, retries, chips);
+    let filtered: Vec<usize> = filtered_indices(view.raw, view.filter)
+        .into_iter()
+        .filter(|&idx| idx < view.display.len())
+        .collect();
     if filtered.is_empty() {
-        let message = if recent.is_empty() {
+        let message = if view.raw.is_empty() {
             "No recent requests"
         } else {
             "No matching requests"
@@ -215,7 +247,7 @@ pub(super) fn render_recent(
         return VisibleRows::default();
     }
 
-    let selected = selected.min(filtered.len().saturating_sub(1));
+    let selected = view.selected.min(filtered.len().saturating_sub(1));
     let tier = LayoutTier::for_outer_width(area.width);
     let columns = recent_columns(tier);
     let minimum_width = tier.minimum_outer_width();
@@ -224,7 +256,9 @@ pub(super) fn render_recent(
         RecentColumn::Project,
         area,
         minimum_width,
-        filtered.iter().map(|&idx| recent[idx].project.as_deref()),
+        filtered
+            .iter()
+            .map(|&idx| view.display[idx].project.as_deref()),
     );
     if matches!(tier, LayoutTier::Expanded | LayoutTier::Wide) {
         content_constraint(
@@ -236,7 +270,7 @@ pub(super) fn render_recent(
             0,
             filtered
                 .iter()
-                .map(|&idx| Some(recent[idx].endpoint.label())),
+                .map(|&idx| Some(view.display[idx].endpoint.label())),
         );
         content_constraint(
             &columns,
@@ -245,11 +279,13 @@ pub(super) fn render_recent(
             area,
             MODEL_WIDE_WIDTH,
             0,
-            filtered.iter().map(|&idx| recent[idx].model.as_deref()),
+            filtered
+                .iter()
+                .map(|&idx| view.display[idx].model.as_deref()),
         );
     }
     let rows = filtered.iter().enumerate().map(|(row_index, &idx)| {
-        let request = &recent[idx];
+        let request = &view.display[idx];
         let cells = columns
             .iter()
             .enumerate()
@@ -298,7 +334,7 @@ pub(super) fn render_recent(
                 }
             })
             .collect::<Vec<_>>();
-        Row::new(cells).style(if focused && row_index == selected {
+        Row::new(cells).style(if view.focused && row_index == selected {
             Style::default().bg(SELECTED_BG)
         } else {
             Style::default().bg(PANEL_BG)

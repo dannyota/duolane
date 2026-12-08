@@ -1,3 +1,5 @@
+#[path = "chips_drawer_review_tests.rs"]
+mod chips_drawer_review_tests;
 #[path = "chips_drawer_tests.rs"]
 mod chips_drawer_tests;
 mod extra;

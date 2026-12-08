@@ -126,7 +126,7 @@ fn session_switch_shortcut_scope_and_non_clickable_hint() {
     let mut targets = MouseTargets::default();
     let screen = draw(160, 30, |frame| targets = render(frame, &mut app, &state));
     let text = buffer_text(&screen);
-    assert!(text.contains("s switch session"));
+    assert!(text.contains("s session"));
     assert!(
         !targets
             .keys
@@ -138,7 +138,7 @@ fn session_switch_shortcut_scope_and_non_clickable_hint() {
     let text = buffer_text(&draw(160, 30, |frame| {
         render(frame, &mut app, &state);
     }));
-    assert!(!text.contains("s switch session"));
+    assert!(!text.contains("s session"));
     app.handle_key(key(KeyCode::Char('s')), &state);
     assert!(app.accounts.overview_banner().is_none() && !app.usage_open);
 
@@ -150,7 +150,7 @@ fn session_switch_shortcut_scope_and_non_clickable_hint() {
     let text = buffer_text(&draw(160, 30, |frame| {
         render(frame, &mut app, &empty);
     }));
-    assert!(!text.contains("s switch session"));
+    assert!(!text.contains("s session"));
     app.handle_key(key(KeyCode::Char('s')), &empty);
     assert!(app.accounts.overview_banner().is_none());
 
@@ -158,7 +158,7 @@ fn session_switch_shortcut_scope_and_non_clickable_hint() {
     let text = buffer_text(&draw(160, 30, |frame| {
         render(frame, &mut app, &state);
     }));
-    assert!(!text.contains("s switch session"));
+    assert!(!text.contains("s session"));
     app.handle_key(key(KeyCode::Char('s')), &state);
     assert!(app.accounts.overview_banner().is_none());
     app.show_help = false;
@@ -167,14 +167,14 @@ fn session_switch_shortcut_scope_and_non_clickable_hint() {
     let text = buffer_text(&draw(160, 30, |frame| {
         render(frame, &mut app, &state);
     }));
-    assert!(!text.contains("s switch session"));
+    assert!(!text.contains("s session"));
     app.accounts.overridden = false;
 
     app.accounts.local = false;
     let text = buffer_text(&draw(160, 30, |frame| {
         render(frame, &mut app, &state);
     }));
-    assert!(!text.contains("s switch session"));
+    assert!(!text.contains("s session"));
     app.handle_key(key(KeyCode::Char('s')), &state);
     assert!(app.accounts.overview_banner().is_none() && !app.usage_open);
 }

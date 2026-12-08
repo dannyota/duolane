@@ -90,7 +90,8 @@ pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     app: &MonitorApp,
-    state: &MonitorSnapshot,
+    raw_state: &MonitorSnapshot,
+    display_state: &MonitorSnapshot,
     targets: &mut MouseTargets,
 ) {
     if area.height < 3 || area.width < 3 {
@@ -99,7 +100,7 @@ pub(super) fn render(
     let block = panel("Detail", false);
     let inner = block.inner(area);
     let lines = match app.focus {
-        FocusPane::Sessions => match state.sessions.get(app.selected) {
+        FocusPane::Sessions => match display_state.sessions.get(app.selected) {
             Some(session) => wrap_fields(
                 session_fields(session),
                 usize::from(inner.width),
@@ -110,7 +111,10 @@ pub(super) fn render(
                 Style::default().fg(DIM),
             ))],
         },
-        FocusPane::Recent => match app.selected_recent_request(state) {
+        FocusPane::Recent => match app
+            .selected_recent_raw_index(raw_state)
+            .and_then(|idx| display_state.recent.get(idx))
+        {
             Some(request) => wrap_fields(
                 request_fields(request),
                 usize::from(inner.width),

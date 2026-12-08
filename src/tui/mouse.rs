@@ -520,8 +520,7 @@ impl super::MonitorApp {
             Some(MouseTarget::Request(index)) => {
                 if let Some(request) = state.recent.get(index) {
                     self.focus = FocusPane::Recent;
-                    let filtered =
-                        super::request_filter::filtered_indices(&state.recent, self.request_filter);
+                    let filtered = self.filtered_recent_indices(state);
                     if let Some(pos) = filtered.iter().position(|&idx| idx == index) {
                         self.recent_selected = pos;
                     }

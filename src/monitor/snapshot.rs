@@ -2,7 +2,7 @@ use super::{
     ActiveRequest, CompletedRequest, EndpointKind, MonitorState, RequestStatus, SessionSummary,
     Throughput,
 };
-use crate::text::terminal_text;
+use crate::text::filter_terminal_text;
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -62,7 +62,7 @@ impl SnapshotUpdate {
                 };
                 Self::Disconnected {
                     snapshot,
-                    error: terminal_text(&error),
+                    error: filter_terminal_text(&error),
                 }
             }
         }
@@ -99,6 +99,7 @@ impl MonitorSnapshot {
     pub fn for_terminal(&self) -> Self {
         let mut snapshot = self.clone();
         for session in &mut snapshot.sessions {
+            session.last_status = filter_terminal_text(&session.last_status);
             terminal_fields([
                 &mut session.session_id,
                 &mut session.project,
@@ -108,7 +109,7 @@ impl MonitorSnapshot {
             ]);
         }
         for request in &mut snapshot.active {
-            request.request_id = terminal_text(&request.request_id);
+            request.request_id = filter_terminal_text(&request.request_id);
             terminal_fields([
                 &mut request.session_id,
                 &mut request.project,
@@ -118,9 +119,10 @@ impl MonitorSnapshot {
                 &mut request.effort,
                 &mut request.error,
             ]);
+            terminal_path(&mut request.traffic_capture_path);
         }
         for request in &mut snapshot.recent {
-            request.request_id = terminal_text(&request.request_id);
+            request.request_id = filter_terminal_text(&request.request_id);
             terminal_fields([
                 &mut request.session_id,
                 &mut request.project,
@@ -130,6 +132,7 @@ impl MonitorSnapshot {
                 &mut request.effort,
                 &mut request.error,
             ]);
+            terminal_path(&mut request.traffic_capture_path);
         }
         snapshot
     }
@@ -137,7 +140,13 @@ impl MonitorSnapshot {
 
 fn terminal_fields<const N: usize>(fields: [&mut Option<String>; N]) {
     for field in fields.into_iter().flatten() {
-        *field = terminal_text(field);
+        *field = filter_terminal_text(field);
+    }
+}
+
+fn terminal_path(path: &mut Option<PathBuf>) {
+    if let Some(value) = path.as_mut() {
+        *value = PathBuf::from(filter_terminal_text(&value.to_string_lossy()));
     }
 }
 

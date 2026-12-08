@@ -1,15 +1,23 @@
 use super::*;
 
 impl MonitorApp {
-    pub(super) fn filtered_recent_count(&self, state: &MonitorSnapshot) -> usize {
-        request_filter::filtered_indices(&state.recent, self.request_filter).len()
+    pub(super) fn filtered_recent_indices(&self, state: &MonitorSnapshot) -> Vec<usize> {
+        request_filter::filtered_indices(&state.recent, self.request_filter)
     }
 
-    pub(super) fn selected_recent_snapshot_index(&self, state: &MonitorSnapshot) -> usize {
-        let filtered = request_filter::filtered_indices(&state.recent, self.request_filter);
+    pub(super) fn filtered_recent_count(&self, state: &MonitorSnapshot) -> usize {
+        self.filtered_recent_indices(state).len()
+    }
+
+    pub(super) fn selected_recent_raw_index(&self, state: &MonitorSnapshot) -> Option<usize> {
+        let filtered = self.filtered_recent_indices(state);
         filtered
             .get(self.recent_selected.min(filtered.len().saturating_sub(1)))
             .copied()
+    }
+
+    pub(super) fn selected_recent_snapshot_index(&self, state: &MonitorSnapshot) -> usize {
+        self.selected_recent_raw_index(state)
             .unwrap_or(state.recent.len())
     }
 
@@ -17,9 +25,8 @@ impl MonitorApp {
         &self,
         state: &'a MonitorSnapshot,
     ) -> Option<&'a crate::monitor::snapshot::CompletedSnapshot> {
-        let filtered = request_filter::filtered_indices(&state.recent, self.request_filter);
-        let idx = *filtered.get(self.recent_selected.min(filtered.len().saturating_sub(1)))?;
-        state.recent.get(idx)
+        self.selected_recent_raw_index(state)
+            .and_then(|idx| state.recent.get(idx))
     }
 
     pub(super) fn set_request_filter(
@@ -31,17 +38,11 @@ impl MonitorApp {
         if filter == self.request_filter {
             return;
         }
-        let current_id = self
-            .selected_recent_request(state)
-            .map(|request| request.request_id.clone());
+        let current_idx = self.selected_recent_raw_index(state);
         self.request_filter = filter;
-        let next_filtered = request_filter::filtered_indices(&state.recent, filter);
-        self.recent_selected = current_id
-            .and_then(|id| {
-                next_filtered
-                    .iter()
-                    .position(|&idx| state.recent[idx].request_id == id)
-            })
+        let next_filtered = self.filtered_recent_indices(state);
+        self.recent_selected = current_idx
+            .and_then(|raw_idx| next_filtered.iter().position(|&idx| idx == raw_idx))
             .unwrap_or(0);
     }
 

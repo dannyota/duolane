@@ -127,7 +127,7 @@ fn mock_state_renders_representative_panes_at_wide_width() {
 #[test]
 fn render_removes_control_characters_before_layout() {
     let monitor = MonitorHandle::default();
-    let model = format!("gpt-{}5.6-terra", "\u{1b}".repeat(30));
+    let model = format!("gpt-{}5.6-terra", "\u{1b}[31m".repeat(10));
     monitor.request_started("req", Some("s\u{7}1".into()), None, EndpointKind::Messages);
     monitor.provider_selected("req", "codex", model, None);
     monitor.request_failed("req", Some(502), "upstream\u{1b}[2J\u{9b}31m closed");
@@ -163,7 +163,8 @@ fn render_removes_control_characters_before_layout() {
         "{text:?}"
     );
     assert!(text.contains("gpt-5.6-terra"), "{text}");
-    assert!(text.contains("upstream[2J31m closed"), "{text}");
+    assert!(text.contains("upstream closed"), "{text}");
+    assert!(!text.contains("[2J") && !text.contains("31m"), "{text}");
 }
 
 #[test]

@@ -173,8 +173,8 @@ pub(super) fn render_chrome_footer(
         usage.then_some(FooterItem::Key("Esc", " back", KeyCode::Esc)),
         app.accounts
             .local
-            .then_some(FooterItem::Key("n", " switch profile", KeyCode::Char('n'))),
-        switch_hint.then_some(FooterItem::Key("s", " switch session", KeyCode::Char('s'))),
+            .then_some(FooterItem::Key("n", " profile", KeyCode::Char('n'))),
+        switch_hint.then_some(FooterItem::Key("s", " session", KeyCode::Char('s'))),
     ]
     .into_iter()
     .flatten()

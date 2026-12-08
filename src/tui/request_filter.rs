@@ -95,15 +95,6 @@ pub(super) fn recent_block(
     let border_color = if focused { TEAL } else { SEPARATOR };
     let title_color = if focused { TEAL } else { DIM_WHITE };
     let inner_w = usize::from(area.width.saturating_sub(2));
-    let retry_text = (retries > 0).then(|| format!(" Retry requested: {retries} "));
-    let retry_w = retry_text.as_deref().map_or(0, display_width);
-    let draw_retry = retry_w > 0 && retry_w <= inner_w;
-    let left_budget = if draw_retry {
-        inner_w.saturating_sub(retry_w.saturating_add(1))
-    } else {
-        inner_w
-    };
-
     let chip_text = |chip: RequestFilter| -> String {
         let label = chip.label(errors);
         if chip == current {
@@ -122,6 +113,15 @@ pub(super) fn recent_block(
             .map(|&chip| 2 + display_width(&chip_text(chip)))
             .sum();
         prefix_w + chips_w + 1
+    };
+
+    let retry_text = (retries > 0).then(|| format!(" Retry requested: {retries} "));
+    let retry_w = retry_text.as_deref().map_or(0, display_width);
+    let draw_retry = retry_w > 0 && total_left(&[current]).saturating_add(retry_w) <= inner_w;
+    let left_budget = if draw_retry {
+        inner_w - retry_w
+    } else {
+        inner_w
     };
     while total_left(&shown) > left_budget {
         if let Some(pos) = shown.iter().rposition(|&chip| chip != current) {
