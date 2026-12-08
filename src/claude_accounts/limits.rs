@@ -291,20 +291,25 @@ pub(crate) fn select_profile(
     saved: Option<&str>,
     used: &BTreeMap<String, UseStamp>,
 ) -> Option<String> {
-    if let Some(best) = roster
-        .iter()
+    let has_default = roster.iter().any(|entry| entry == "default");
+    let candidates = (!has_default)
+        .then_some("default")
+        .into_iter()
+        .chain(roster.iter().map(String::as_str));
+    if let Some(best) = candidates
+        .clone()
         .enumerate()
         .filter_map(|(index, name)| {
             let stamp = used.get(name)?;
             Some(((stamp.at, stamp.seq, std::cmp::Reverse(index)), name))
         })
         .max_by_key(|(key, _)| *key)
-        .map(|(_, name)| name.clone())
+        .map(|(_, name)| name.to_owned())
     {
         return Some(best);
     }
     saved
-        .filter(|name| !name.is_empty() && roster.iter().any(|entry| entry == name))
+        .filter(|name| !name.is_empty() && candidates.clone().any(|entry| entry == *name))
         .map(str::to_owned)
 }
 

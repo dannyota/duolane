@@ -258,9 +258,26 @@ fn selection_falls_back_to_saved_profile_and_to_none_without_roster() {
         select_profile(&names(&["default", "work"]), None, &empty),
         None
     );
-    let used = BTreeMap::from([("default".into(), UseStamp { at: 100, seq: 1 })]);
-    assert_eq!(select_profile(&[], Some("default"), &used), None);
+    let used_default = BTreeMap::from([("default".into(), UseStamp { at: 100, seq: 1 })]);
+    assert_eq!(
+        select_profile(&[], None, &used_default).as_deref(),
+        Some("default")
+    );
+    assert_eq!(
+        select_profile(&[], Some("default"), &empty).as_deref(),
+        Some("default")
+    );
+    let tied_file = BTreeMap::from([
+        ("default".into(), UseStamp { at: 100, seq: 0 }),
+        ("work".into(), UseStamp { at: 100, seq: 0 }),
+    ]);
+    assert_eq!(
+        select_profile(&names(&["work"]), None, &tied_file).as_deref(),
+        Some("default")
+    );
+    assert_eq!(select_profile(&[], None, &empty), None);
     let unknown_only = BTreeMap::from([("removed".into(), UseStamp { at: 999, seq: 1 })]);
+    assert_eq!(select_profile(&[], Some("work"), &unknown_only), None);
     assert_eq!(
         select_profile(&names(&["default", "work"]), Some("work"), &unknown_only).as_deref(),
         Some("work")
