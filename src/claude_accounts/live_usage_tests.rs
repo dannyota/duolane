@@ -134,3 +134,31 @@ fn claude_accounts_live_usage_rejects_bad_reports() {
         "2026-02-01T01:00:00Z"
     );
 }
+
+#[test]
+fn claude_accounts_live_usage_accepts_no_limits_banner_and_rejects_invalid_empty_reports() {
+    let observed = "2026-12-08T12:00:00Z".parse().unwrap();
+    for text in [
+        "You are currently using your subscription to power your Claude Code usage\nExtra usage not enabled",
+        "   \n\t\nYou are currently using your subscription to power your Claude Code usage\nExtra usage not enabled",
+    ] {
+        let usage = parse_usage(&report(text), observed).unwrap();
+        assert_eq!(usage.observed, observed);
+        assert!(usage.no_limits());
+        assert!(usage.five_hour.is_none());
+        assert!(usage.seven_day.is_none());
+    }
+    for text in [
+        "",
+        "   \n\t\n",
+        " You are currently using your subscription to power your Claude Code usage",
+        "You are currently using your subscription to power your Claude Code usage ",
+        "Another first line\nExtra usage not enabled",
+        "You are currently using your subscription to power your Claude Code usage\nCurrent week (all models): soon",
+    ] {
+        assert_eq!(
+            parse_usage(&report(text), observed),
+            Err(LiveFailure::NotAvailable)
+        );
+    }
+}

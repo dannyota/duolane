@@ -1,5 +1,5 @@
 use super::Accounts;
-use crate::claude_accounts::profile_state::{ProfileState, Tone, WindowView};
+use crate::claude_accounts::profile_state::{NO_LIMITS_STATUS, ProfileState, Tone, WindowView};
 use crate::tui::{
     BG, DIM, DIM_WHITE, PURPLE, RED, SELECTED_BG, TEAL, WHITE, YELLOW, cells,
     usage_limits::display::UsageDisplay,
@@ -542,6 +542,9 @@ impl Accounts {
                         .map(|seen| format!("stale {}", seen.trim_end_matches(" ago")))
                         .unwrap_or_else(|| "stale".into());
                     spans.push(Span::styled(pad(&text, slot), Style::default().fg(YELLOW)));
+                } else if no_windows && state.is_some_and(|state| state.status == NO_LIMITS_STATUS)
+                {
+                    spans.push(Span::styled(pad(NO_LIMITS_STATUS, slot), dim));
                 } else {
                     let unread = label.is_none()
                         && state.is_some_and(|state| {
