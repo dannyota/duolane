@@ -25,8 +25,8 @@ mod wrapper;
 
 #[cfg(unix)]
 pub(crate) use launch::{
-    SwitchStatus, WaitOutcome, canonical_session, live_launches_for_session_in, publish_request_in,
-    wait_for_result_in,
+    SwitchStatus, WaitOutcome, canonical_session, live_launches_for_session_in, live_profile,
+    publish_request_in, wait_for_result_in,
 };
 pub(crate) use launch::{VARIABLE as LAUNCH_VARIABLE, request_here as request_switch};
 #[cfg(all(test, unix))]

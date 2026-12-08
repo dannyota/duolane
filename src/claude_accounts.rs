@@ -13,6 +13,8 @@ pub mod live_usage;
 mod picker;
 pub(crate) mod profile_state;
 #[cfg(unix)]
+mod quota_hook;
+#[cfg(unix)]
 mod remove_preflight;
 #[cfg(unix)]
 pub(crate) mod roster;
@@ -676,6 +678,8 @@ mod unix {
     }
 }
 
+#[cfg(unix)]
+pub use quota_hook::quota_hook;
 #[cfg(unix)]
 pub use switch::{check_in_place_target, next_in_place_target, switch, switch_here};
 #[cfg(unix)]

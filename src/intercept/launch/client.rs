@@ -153,6 +153,11 @@ fn read_live_profile_in(state_dir: &Path, launch_id: &str) -> Result<String> {
     read_profile(&dir)?.context("launch profile is unavailable")
 }
 
+pub(crate) fn live_profile() -> Option<String> {
+    let id = std::env::var(VARIABLE).ok().filter(|id| valid_id(id))?;
+    read_live_profile_in(&crate::paths::state_dir(), &id).ok()
+}
+
 pub(crate) fn live_launches_for_session_in(
     state_dir: &Path,
     session: &str,
