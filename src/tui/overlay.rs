@@ -107,17 +107,17 @@ pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, at
         ),
         ("?", "toggle help"),
         ("b", "toggle setup"),
-        ("1 / 2", "Overview / Usage"),
+        ("u", "open Usage"),
         ("n", "switch profile for the next launch"),
         ("s", "switch the selected session in place"),
-        ("r", "reload local accounts"),
+        ("r", "refresh usage / reload accounts"),
         ("%", "show % used or % left"),
         ("a l d s", "add / sign in / remove / switch"),
         ("arrows", "navigate rows and panes"),
         ("j / k", "previous / next row"),
         ("Tab", "switch pane"),
         ("Enter", "open detail (or click a row)"),
-        ("Esc", "close overlay / detail"),
+        ("Esc", "back / close overlay / detail"),
     ];
     let content = lines
         .into_iter()
@@ -191,6 +191,10 @@ mod tests {
         let buffer = crate::tui::tests::draw(80, 24, |frame| {
             super::render_help_overlay(frame, frame.area(), false);
         });
-        assert!(crate::tui::tests::buffer_text(&buffer).contains("Overview / Usage"));
+        let text = crate::tui::tests::buffer_text(&buffer);
+        assert!(
+            text.contains("open Usage") && !text.contains("1 / 2"),
+            "{text}"
+        );
     }
 }

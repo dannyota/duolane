@@ -9,6 +9,7 @@ pub(crate) mod agy_bridge;
 mod agy_text;
 #[cfg(unix)]
 mod agy_usage;
+mod cards;
 mod cells;
 mod chrome;
 mod clipboard;
@@ -38,7 +39,6 @@ mod selection_tests;
 mod session_config;
 mod sessions;
 mod subscription;
-mod summary;
 mod usage_limits;
 mod usage_stats;
 use cells::format_duration;
@@ -586,13 +586,22 @@ fn render_at(
         area.width,
         root[5].y.saturating_sub(root[1].y),
     );
-    let parts = summary::layout(
+    let (band_mode, parts) = cards::layout(
+        area,
         body,
         state,
         detail::height(app, state),
         app.active_resize.height,
     );
-    summary::render(frame, parts[0], terminal_state, &app.accounts, now, zone);
+    cards::render(
+        frame,
+        parts[0],
+        band_mode,
+        terminal_state,
+        &app.accounts,
+        now,
+        &mut targets,
+    );
     let root = [root[0], parts[1], parts[2], parts[3], parts[4], root[5]];
     let sessions = match &app.detail {
         Some(DetailView::Session(detail)) => {

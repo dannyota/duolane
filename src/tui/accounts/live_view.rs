@@ -290,6 +290,54 @@ impl Accounts {
 }
 
 impl Accounts {
+    pub(in crate::tui) fn refresh_claude_card(&mut self, expected_profile: &str) {
+        self.refresh_claude_card_at(expected_profile, SystemTime::now());
+    }
+
+    pub(in crate::tui) fn refresh_claude_card_at(
+        &mut self,
+        expected_profile: &str,
+        now: SystemTime,
+    ) {
+        if !self.local {
+            return;
+        }
+        self.refresh_used();
+        if self.summary_profile().as_deref() != Some(expected_profile) {
+            return;
+        }
+        self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
+        self.refresh_used();
+        #[cfg(unix)]
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.refresh_overview_claude(overview.as_deref(), &self.identities, now);
+            }
+            if let Some(name) = overview.as_deref() {
+                self.request_overview_profile_details(name, true);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = now;
+    }
+
+    pub(in crate::tui) fn refresh_codex_card(&mut self) {
+        self.refresh_codex_card_at(SystemTime::now());
+    }
+
+    pub(in crate::tui) fn refresh_codex_card_at(&mut self, now: SystemTime) {
+        if !self.local {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.refresh_overview_chat(now);
+        }
+        #[cfg(not(unix))]
+        let _ = now;
+    }
+
     pub(in crate::tui) fn load_display(&mut self) {
         self.display = crate::tui::usage_limits::display::UsageDisplay::load();
     }

@@ -250,9 +250,9 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
     assert!(err_text.contains("Reconnecting; showing last snapshot: proxy offline"));
     assert!(!err_text.contains("No other profile"));
 
-    app.handle_key(key(KeyCode::Char('2')), &missing);
+    app.handle_key(key(KeyCode::Char('u')), &missing);
     assert!(app.usage_open && app.accounts.overview_banner().is_none());
-    app.handle_key(key(KeyCode::Char('1')), &missing);
+    app.handle_key(key(KeyCode::Esc), &missing);
     assert!(!app.usage_open && app.accounts.overview_banner().is_none());
 
     assert_eq!(label(Some("/home/toy/duolane/"), "abc"), "duolane");
@@ -388,7 +388,7 @@ fn enter_rechecks_terminal_size_live_launch_roster_and_identity_before_publishin
             .contains("changed since it was confirmed")
     );
 
-    app.handle_key(key(KeyCode::Char('1')), &state);
+    app.handle_key(key(KeyCode::Esc), &state);
     app.handle_key(key(KeyCode::Char('s')), &state);
     wait_worker(&mut app);
     draw(80, 24, |frame| {
@@ -401,7 +401,7 @@ fn enter_rechecks_terminal_size_live_launch_roster_and_identity_before_publishin
     assert!(app.accounts.status.contains("multiple live launches"));
     drop(_live_b);
 
-    app.handle_key(key(KeyCode::Char('1')), &state);
+    app.handle_key(key(KeyCode::Esc), &state);
     app.handle_key(key(KeyCode::Char('s')), &state);
     wait_worker(&mut app);
     draw(80, 24, |frame| {

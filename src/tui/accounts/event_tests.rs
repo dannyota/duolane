@@ -331,7 +331,7 @@ fn confirmation_event_probe() {
     }
     assert!(text.contains("Select profile?"));
     assert!(!text.contains("CLAUDE_CONFIG_DIR"));
-    for label in ["1 Overview", "?"] {
+    for label in ["Esc back", "?"] {
         let (column, row) = tui::tests::placeholder_position(&screen, label).unwrap();
         app.handle_mouse(
             MouseEvent {
@@ -345,9 +345,11 @@ fn confirmation_event_probe() {
         );
     }
     assert!(app.usage_open && !app.show_help && app.accounts.confirming());
-    app.handle_key(key(KeyCode::Char('1')), &state);
+    app.handle_key(key(KeyCode::Esc), &state);
+    assert!(app.usage_open && !app.accounts.confirming());
+    app.handle_key(key(KeyCode::Esc), &state);
     assert!(!app.usage_open && !app.accounts.confirming());
-    app.handle_key(key(KeyCode::Char('2')), &state);
+    app.handle_key(key(KeyCode::Char('u')), &state);
     app.accounts.focus = 1;
     app.handle_key(key(KeyCode::Enter), &state);
     app.handle_key(key(KeyCode::Esc), &state);

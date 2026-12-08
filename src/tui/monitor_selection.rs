@@ -11,6 +11,22 @@ use super::{
     selection::{Effect, Phase, Region, Selection},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum MonitorLayer {
+    #[default]
+    Overview,
+    OverviewDetail,
+    Usage,
+    Blocked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkLocation {
+    TopBorder,
+    BottomBorder,
+    Slot,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RegionId {
     Profiles(Vec<(String, Option<String>)>),
@@ -19,18 +35,22 @@ pub(super) enum RegionId {
     Chat,
     Session(Option<String>),
     Request(String),
+    Card(super::mouse::CardKind),
+    OneLineBand,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Profile(String, String),
     Chat,
+    OpenUsage(super::mouse::CardKind),
 }
 
 #[derive(Clone)]
 pub(super) struct Target {
     pub region: Region<RegionId>,
     pub border: Rect,
+    pub mark: MarkLocation,
 }
 
 #[derive(Default)]
@@ -102,19 +122,65 @@ impl MonitorSelection {
             return;
         };
         self.selection.render(buffer, BG, TEAL);
-        let text = match self.selection.phase() {
-            Some(Phase::Held) => " SELECTED · frozen ",
-            Some(_) => " SELECTING · frozen ",
-            None => return,
+        let Some(phase) = self.selection.phase() else {
+            return;
         };
         let border = target.border;
-        if border.width > 2 && border.height > 0 {
-            buffer.set_span(
-                border.x + 1,
-                border.y,
-                &Span::styled(text, ratatui::style::Style::default().fg(TEAL)),
-                border.width - 2,
-            );
+        match target.mark {
+            MarkLocation::TopBorder => {
+                let text = if phase == Phase::Held {
+                    " SELECTED · frozen "
+                } else {
+                    " SELECTING · frozen "
+                };
+                if border.width > 2 && border.height > 0 {
+                    buffer.set_span(
+                        border.x + 1,
+                        border.y,
+                        &Span::styled(text, ratatui::style::Style::default().fg(TEAL)),
+                        border.width - 2,
+                    );
+                }
+            }
+            MarkLocation::BottomBorder => {
+                let text = if phase == Phase::Held {
+                    " SELECTED · frozen "
+                } else {
+                    " SELECTING · frozen "
+                };
+                if border.width > 2 && border.height >= 2 && border.bottom() <= buffer.area.bottom()
+                {
+                    buffer.set_span(
+                        border.x + 1,
+                        border.bottom() - 1,
+                        &Span::styled(text, ratatui::style::Style::default().fg(TEAL)),
+                        border.width - 2,
+                    );
+                }
+            }
+            MarkLocation::Slot => {
+                let text = if phase == Phase::Held {
+                    "SELECTED · frozen"
+                } else {
+                    "SELECTING · frozen"
+                };
+                let slot = border.intersection(buffer.area);
+                if slot.width > 0 && slot.height > 0 {
+                    for x in slot.left()..slot.right() {
+                        let cell = &mut buffer[(x, slot.y)];
+                        cell.set_symbol(" ");
+                        cell.set_style(ratatui::style::Style::default().fg(TEAL).bg(BG));
+                    }
+                    let text_w = super::cells::display_width(text) as u16;
+                    let x = slot.right().saturating_sub(text_w).max(slot.left());
+                    buffer.set_span(
+                        x,
+                        slot.y,
+                        &Span::styled(text, ratatui::style::Style::default().fg(TEAL).bg(BG)),
+                        slot.right().saturating_sub(x),
+                    );
+                }
+            }
         }
     }
 }
@@ -126,6 +192,35 @@ impl super::MonitorApp {
             crossterm::event::Event::FocusLost | crossterm::event::Event::Resize(_, _)
         ) {
             self.active_resize.selection.clear();
+            self.active_resize.armed.cancel();
+        }
+    }
+}
+
+pub(super) fn register_overview_cards(targets: &mut super::MouseTargets) {
+    if let Some((line, slot)) = targets.one_line_band {
+        if !line.is_empty() {
+            targets.selection.push(Target {
+                region: Region {
+                    id: RegionId::OneLineBand,
+                    area: line,
+                },
+                border: slot,
+                mark: MarkLocation::Slot,
+            });
+        }
+        return;
+    }
+    for card in &targets.card_bodies {
+        if !card.body.is_empty() {
+            targets.selection.push(Target {
+                region: Region {
+                    id: RegionId::Card(card.card),
+                    area: card.body,
+                },
+                border: card.border,
+                mark: MarkLocation::BottomBorder,
+            });
         }
     }
 }
@@ -138,6 +233,7 @@ pub(super) fn register_usage(app: &super::MonitorApp, targets: &mut super::Mouse
         .map(|(id, area, border)| Target {
             region: Region { id, area },
             border,
+            mark: MarkLocation::TopBorder,
         })
         .collect();
 }
@@ -171,6 +267,7 @@ pub(super) fn register_detail(
             targets.selection.push(Target {
                 region: Region { id, area: inner },
                 border: area,
+                mark: MarkLocation::TopBorder,
             });
         }
     }
@@ -181,16 +278,27 @@ pub(super) fn finish_frame(
     app: &mut super::MonitorApp,
     targets: &mut super::MouseTargets,
 ) {
-    let allowed = !app.show_help
-        && !app.show_setup
-        && !app.accounts.confirming()
-        && !app.accounts.picker_open()
-        && app.phase == super::MonitorPhase::Running;
+    let layer = app.mouse_layer();
+    targets.layer = layer;
+    app.active_resize.armed.retain(&layer, targets.size);
+    let allowed = layer != MonitorLayer::Blocked;
     app.active_resize
         .selection
         .render(frame.buffer_mut(), &targets.selection, allowed);
     if !allowed {
         targets.selection.clear();
+        targets.card_buttons.clear();
+        targets.card_bodies.clear();
+        targets.one_line_band = None;
+    } else if targets.one_line_band.is_some()
+        && app
+            .active_resize
+            .selection
+            .selection
+            .region()
+            .is_some_and(|region| region.id == RegionId::OneLineBand)
+    {
+        targets.card_buttons.clear();
     }
     targets.buffer = Some(frame.buffer_mut().clone());
 }
@@ -238,6 +346,7 @@ pub(super) fn handoff(
 ) -> std::io::Result<()> {
     if app.accounts.handoff_pending() {
         app.active_resize.selection.clear();
+        app.active_resize.armed.cancel();
     }
     app.accounts.run_handoff(terminal)
 }

@@ -90,12 +90,12 @@ fn detail_selection_freezes_until_escape_then_shows_latest_snapshot() {
 fn tabs_switch_views_and_ignore_overlay_clicks() {
     let state: MonitorSnapshot = mock_state().into();
     let mut app = app();
-    click(&mut app, &state, |screen| left_click(screen, "2 Usage"));
+    click(&mut app, &state, |screen| left_click(screen, "u usage"));
     assert!(app.usage_open);
-    click(&mut app, &state, |screen| left_click(screen, "1 Overview"));
+    click(&mut app, &state, |screen| left_click(screen, "Esc back"));
     assert!(!app.usage_open);
     app.show_help = true;
-    click(&mut app, &state, |screen| left_click(screen, "2 Usage"));
+    click(&mut app, &state, |screen| left_click(screen, "u usage"));
     assert!(!app.usage_open);
 }
 
@@ -364,7 +364,7 @@ fn click_requires_frame_size_to_match_current_size() {
     let mut app = app();
     let mut hits = MouseTargets::default();
     let screen = draw(120, 48, |frame| hits = render(frame, &mut app, &state));
-    let event = left_click(&screen, "2 Usage");
+    let event = left_click(&screen, "u usage");
     app.handle_mouse_sized(event, &state, &hits, (80, 24));
     assert!(!app.usage_open);
     app.handle_mouse_sized(event, &state, &hits, (120, 48));
@@ -596,7 +596,7 @@ fn mouse_size_query_failure_does_not_interrupt_monitor() {
     let mut app = app();
     let mut hits = MouseTargets::default();
     let screen = draw(120, 48, |frame| hits = render(frame, &mut app, &state));
-    let click = left_click(&screen, "2 Usage");
+    let click = left_click(&screen, "u usage");
     let movement = MouseEvent {
         kind: MouseEventKind::Moved,
         ..click

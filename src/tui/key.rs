@@ -47,6 +47,7 @@ impl MonitorApp {
             && self.accounts.confirmation_visible()
         {
             self.active_resize.selection.clear();
+            self.active_resize.armed.cancel();
             return Ok(match size() {
                 Ok(size) => self.handle_key_sized(key, state, size, frame_size),
                 Err(_) => None,
@@ -79,6 +80,7 @@ impl MonitorApp {
     ) -> Option<MonitorExit> {
         let had_selection = self.active_resize.selection.selection.region().is_some();
         self.active_resize.selection.clear();
+        self.active_resize.armed.cancel();
         if had_selection && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
             return None;
         }
@@ -151,16 +153,13 @@ impl MonitorApp {
             KeyCode::Char('q') => self.request_shutdown_confirmation(),
             KeyCode::Char('?') => self.show_help = !self.show_help,
             KeyCode::Char('b') => self.show_setup = !self.show_setup,
-            KeyCode::Char('1') => {
-                self.accounts.clear_overview_banner();
-                self.usage_open = false;
-                self.accounts.close();
-                self.accounts.cancel();
-            }
-            KeyCode::Char('2') => {
-                self.accounts.clear_overview_banner();
-                self.usage_open = true;
-                self.accounts.open();
+            KeyCode::Char('u')
+                if !self.usage_open
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.confirming() =>
+            {
+                self.open_usage();
             }
             KeyCode::Char('n' | 'N')
                 if self.usage_open
@@ -251,6 +250,11 @@ impl MonitorApp {
                     self.show_help = false;
                 } else if self.show_setup {
                     self.show_setup = false;
+                } else if self.usage_open {
+                    self.accounts.clear_overview_banner();
+                    self.usage_open = false;
+                    self.accounts.close();
+                    self.accounts.cancel();
                 } else {
                     self.detail = None;
                 }

@@ -1,3 +1,4 @@
+pub(super) mod cards;
 mod controls;
 #[cfg(unix)]
 mod live_usage;
@@ -31,6 +32,8 @@ pub(super) struct ChatContext {
 pub(super) struct Accounts {
     #[cfg(unix)]
     chat_monitor: Option<crate::monitor::MonitorHandle>,
+    #[cfg(unix)]
+    chat_configured: bool,
     controls: controls::Controls,
     #[cfg(unix)]
     live: Option<live_usage::LiveUsage>,
@@ -82,6 +85,8 @@ impl Accounts {
         Self {
             #[cfg(unix)]
             chat_monitor: None,
+            #[cfg(unix)]
+            chat_configured: false,
             local: local && cfg!(unix),
             #[cfg(unix)]
             live: local.then(|| {
@@ -148,6 +153,16 @@ impl Accounts {
         if let Some(chat) = chat {
             let monitor = chat.monitor.clone();
             self.chat_monitor = Some(monitor.clone());
+            self.chat_configured = {
+                #[cfg(test)]
+                {
+                    chat.endpoint.is_some() || chat.provider.live_usage_configured(&chat.sources)
+                }
+                #[cfg(not(test))]
+                {
+                    chat.provider.live_usage_configured(&chat.sources)
+                }
+            };
             let live = live_usage::LiveUsage::new_with_start(
                 crate::claude_accounts::live_usage::check_profile,
                 crate::claude_accounts::live_usage::refresh_profile_for_with_start,
@@ -674,3 +689,6 @@ mod lifecycle_tests;
 
 #[cfg(all(test, unix))]
 mod overview_details_tests;
+
+#[cfg(test)]
+mod cards_tests;

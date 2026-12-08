@@ -36,23 +36,16 @@ pub(super) fn render_chrome_header(
         Rect::new(x, area.y, w, area.height),
     );
     x += w;
-    for (label, key, active) in [
-        (" 1 Overview ", KeyCode::Char('1'), !app.usage_open),
-        (" 2 Usage ", KeyCode::Char('2'), app.usage_open),
-    ] {
+    if app.usage_open {
+        let label = " Usage ";
         let width = (label.len() as u16).min(right.saturating_sub(x));
-        let rect = Rect::new(x, area.y, width, area.height);
-        let style = if active {
-            Style::default()
-                .fg(BG)
-                .bg(TEAL)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(WHITE).bg(SELECTED_BG)
-        };
-        frame.render_widget(Paragraph::new(label).style(style), rect);
-        targets.keys.push((rect, key));
-        x += width;
+        if width > 0 {
+            frame.render_widget(
+                Paragraph::new(label).style(Style::default().fg(DIM_WHITE).bg(PANEL_BG)),
+                Rect::new(x, area.y, width, area.height),
+            );
+            x += width;
+        }
     }
     if let Some(chip) = app.accounts.chip() {
         let tone = match chip.tone {
@@ -116,12 +109,15 @@ pub(super) fn render_chrome_footer(
     state: &MonitorSnapshot,
     targets: &mut MouseTargets,
 ) {
-    frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
+    frame.render_widget(
+        Paragraph::new("").style(Style::default().bg(PANEL_BG)),
+        area,
+    );
     if !app.usage_open
         && let Some(banner) = app.accounts.overview_banner()
     {
         frame.render_widget(
-            Paragraph::new(banner).style(Style::default().fg(YELLOW).bg(BG)),
+            Paragraph::new(banner).style(Style::default().fg(YELLOW).bg(PANEL_BG)),
             area,
         );
         return;
@@ -135,7 +131,7 @@ pub(super) fn render_chrome_footer(
         && let Some(notice) = app.active_resize.selection.notice()
     {
         frame.render_widget(
-            Paragraph::new(notice).style(Style::default().fg(TEAL).bg(BG)),
+            Paragraph::new(notice).style(Style::default().fg(TEAL).bg(PANEL_BG)),
             area,
         );
         return;
@@ -160,13 +156,13 @@ pub(super) fn render_chrome_footer(
             if usage { " use  " } else { " open  " },
             KeyCode::Enter,
         )),
+        (!usage).then_some(("u", " usage  ", KeyCode::Char('u'))),
         usage.then_some(("r", " refresh  ", KeyCode::Char('r'))),
+        usage.then_some(("Esc", " back  ", KeyCode::Esc)),
         app.accounts
             .local
             .then_some(("n", " switch profile  ", KeyCode::Char('n'))),
         switch_hint.then_some(("s", " switch session  ", KeyCode::Char('s'))),
-        Some(("1", " overview  ", KeyCode::Char('1'))),
-        Some(("2", " usage  ", KeyCode::Char('2'))),
     ];
     let mut x = area.x.saturating_add(1);
     for (label, description, key) in hints.into_iter().flatten() {
@@ -177,7 +173,7 @@ pub(super) fn render_chrome_footer(
             Paragraph::new(label).style(if clickable {
                 Style::default().fg(TEAL).bg(SELECTED_BG)
             } else {
-                Style::default().fg(DIM)
+                Style::default().fg(DIM).bg(PANEL_BG)
             }),
             rect,
         );
@@ -187,7 +183,7 @@ pub(super) fn render_chrome_footer(
         x = x.saturating_add(width);
         let width = (description.len() as u16).min(area.right().saturating_sub(x));
         frame.render_widget(
-            Paragraph::new(description).style(Style::default().fg(DIM)),
+            Paragraph::new(description).style(Style::default().fg(DIM).bg(PANEL_BG)),
             Rect::new(x, area.y, width, area.height),
         );
         x = x.saturating_add(width);
@@ -199,7 +195,7 @@ pub(super) fn render_chrome_footer(
             };
             let width = (text.chars().count() as u16).min(area.right().saturating_sub(x));
             frame.render_widget(
-                Paragraph::new(text).style(Style::default().fg(DIM)),
+                Paragraph::new(text).style(Style::default().fg(DIM).bg(PANEL_BG)),
                 Rect::new(x, area.y, width, area.height),
             );
             x = x.saturating_add(width);

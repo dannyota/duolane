@@ -7,9 +7,10 @@
 
 Use Claude and Codex models in one Claude Code session. duolane runs locally,
 chooses the backend from the requested model, and shows each request in a
-terminal monitor. Claude Code and Codex CLI manage their own sign-ins. The local
-Usage view fetches Claude limits directly on supported macOS and Linux logins,
-with a bounded Claude Code fallback when needed.
+terminal monitor with live plan usage cards. Claude Code and Codex CLI manage
+their own sign-ins. The local monitor fetches Claude limits directly on
+supported macOS and Linux logins, with a bounded Claude Code fallback when
+needed.
 
 This is an unofficial project, not affiliated with Anthropic or OpenAI. Run it
 only on a machine you trust. Expect breaking changes before `1.0.0`.
@@ -83,10 +84,13 @@ task.
 | `! duolane accounts switch --here --next` | Inside a session that ran out, resume it under the next login |
 | `duolane --help`                          | Discover commands and options                                 |
 
-Drag visible text in monitor detail and Usage panes, or Antigravity task panes,
-to select it. Release requests a terminal clipboard copy; `Esc` clears the
-selection. See [monitor controls][cli] for supported panes and clipboard
-settings.
+Overview starts with Claude, Codex, and Connections cards that collapse to one
+line on smaller terminals. Click a plan card body or press `u` for Usage, `Esc`
+to return, `r` to refresh plan sources, or a card's refresh button to refresh
+that card. Drag visible text in monitor usage cards, detail, and Usage panes, or
+Antigravity task panes, to select it; release requests a terminal clipboard copy
+and `Esc` clears the selection. See [monitor controls][cli] for panes, controls,
+and clipboard settings.
 
 ## Documentation
 

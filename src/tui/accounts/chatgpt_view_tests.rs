@@ -104,17 +104,33 @@ fn live_chatgpt_states_and_account_control_the_pane() {
     assert!(refreshing.contains("refreshing"));
     check_notes(&refreshing);
     let overview_snapshot = monitor.snapshot().into();
-    let overview = crate::tui::tests::buffer_text(&crate::tui::tests::draw(180, 5, |frame| {
-        crate::tui::summary::render(
+    let mut targets = crate::tui::MouseTargets::default();
+    let overview = crate::tui::tests::buffer_text(&crate::tui::tests::draw(180, 6, |frame| {
+        crate::tui::cards::render(
             frame,
             frame.area(),
+            crate::tui::cards::BandMode::Full,
             &overview_snapshot,
             &accounts,
             SystemTime::now(),
-            jiff::tz::TimeZone::UTC,
+            &mut targets,
         )
     }));
-    assert!(overview.contains("83.0%"));
+    assert!(overview.contains("refreshing") && !overview.contains("83.0%"));
+    let remote = Accounts::new(false);
+    let remote_overview =
+        crate::tui::tests::buffer_text(&crate::tui::tests::draw(180, 6, |frame| {
+            crate::tui::cards::render(
+                frame,
+                frame.area(),
+                crate::tui::cards::BandMode::Full,
+                &overview_snapshot,
+                &remote,
+                SystemTime::now(),
+                &mut targets,
+            )
+        }));
+    assert!(remote_overview.contains("83.0%"));
     monitor.request_started("other", None, None, crate::monitor::EndpointKind::Messages);
     monitor.bind_codex_quota("other", &next_account).unwrap();
     let pending = render(&mut accounts, now);

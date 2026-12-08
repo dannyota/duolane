@@ -70,6 +70,10 @@ impl LiveUsage {
         let id = self.next_id();
         let (sender, receiver) = watch::channel(false);
         let cancel = receiver.clone();
+        self.chat_previous = match self.chat_state.take() {
+            Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
+            _ => None,
+        };
         self.chat_tag = None;
         self.chat_state = Some(ResultState::Refreshing);
         let (chat, tx) = (self.chat.clone(), self.tx.clone());
@@ -92,6 +96,15 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
+        self.poll(now);
+        self.start_chat();
+    }
+
+    pub(in crate::tui::accounts) fn refresh_overview_chat(&mut self, now: SystemTime) {
+        self.overview_started = true;
+        if self.paused {
+            return;
+        }
         self.poll(now);
         self.start_chat();
     }
@@ -167,6 +180,7 @@ impl LiveUsage {
             profile.version = profile.version.wrapping_add(1);
             if matches!(profile.state, Some(ResultState::Refreshing)) {
                 profile.state = None;
+                profile.previous = None;
             }
         }
         for task in to_join {
@@ -210,10 +224,12 @@ impl LiveUsage {
             if matches!(profile.state, Some(ResultState::Refreshing)) {
                 profile.version = profile.version.wrapping_add(1);
                 profile.state = None;
+                profile.previous = None;
             }
         }
         if matches!(self.chat_state, Some(ResultState::Refreshing)) {
             self.chat_state = None;
+            self.chat_previous = None;
         }
         for task in to_join {
             let _ = task.handle.join();
@@ -288,10 +304,12 @@ impl LiveUsage {
                 profile.version = profile.version.wrapping_add(1);
                 profile.state = None;
             }
+            profile.previous = None;
         }
         if matches!(self.chat_state, Some(ResultState::Refreshing)) {
             self.chat_state = None;
         }
+        self.chat_previous = None;
         let deadline = Instant::now() + Duration::from_secs(3);
         for worker in handles {
             while !worker.is_finished() && Instant::now() < deadline {
@@ -418,6 +436,104 @@ impl LiveUsage {
             None => Row::Unknown,
         }
     }
+    pub(in crate::tui::accounts) fn card_claude(
+        &self,
+        name: &str,
+        now: SystemTime,
+    ) -> CardRow<LiveClaudeUsage, LiveAccount, LiveFailure> {
+        if let Some(profile) = self.profiles.get(name)
+            && matches!(profile.state, Some(ResultState::Refreshing))
+        {
+            if let Some((value, account, observed, identity)) = &profile.previous
+                && claude_is_fresh(value, *observed, now)
+            {
+                return CardRow::Fresh {
+                    value: value.clone(),
+                    account: account.clone(),
+                    observed: *observed,
+                    identity: identity.clone(),
+                    refreshing: true,
+                };
+            }
+            return CardRow::Refreshing;
+        }
+        match self.fresh(name, now) {
+            Row::Fresh(value, account, observed) => CardRow::Fresh {
+                value,
+                account,
+                observed,
+                identity: self
+                    .profiles
+                    .get(name)
+                    .and_then(|profile| profile.identity.clone()),
+                refreshing: false,
+            },
+            Row::Refreshing => CardRow::Refreshing,
+            Row::Stale { age } => CardRow::Stale { age },
+            Row::Failed(error) => CardRow::Failed(error),
+            Row::Unknown => CardRow::Unknown,
+        }
+    }
+
+    pub(in crate::tui::accounts) fn card_chatgpt(
+        &self,
+        current_tag: Option<&str>,
+        now: SystemTime,
+    ) -> CardRow<LiveChatGptUsage, String, LiveChatGptFailure> {
+        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
+            if let Some((value, tag, observed)) = &self.chat_previous
+                && (current_tag.is_none() || current_tag == Some(tag.as_str()))
+                && chatgpt_is_fresh(value, *observed, now)
+            {
+                return CardRow::Fresh {
+                    value: value.clone(),
+                    account: tag.clone(),
+                    observed: *observed,
+                    identity: None,
+                    refreshing: true,
+                };
+            }
+            return CardRow::Refreshing;
+        }
+        match self.chatgpt_fresh(current_tag, now) {
+            Row::Fresh(value, tag, observed) => CardRow::Fresh {
+                value,
+                account: tag,
+                observed,
+                identity: None,
+                refreshing: false,
+            },
+            Row::Refreshing => CardRow::Refreshing,
+            Row::Stale { age } => CardRow::Stale { age },
+            Row::Failed(error) => CardRow::Failed(error),
+            Row::Unknown => CardRow::Unknown,
+        }
+    }
+}
+
+fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTime) -> bool {
+    let age = elapsed(now, observed);
+    let reset = [value.five_hour, value.seven_day]
+        .into_iter()
+        .flatten()
+        .any(|w| {
+            w.resets_at
+                .is_some_and(|reset| timestamp_time(reset).is_none_or(|t| t <= now))
+        });
+    age < FRESH && !reset
+}
+
+fn chatgpt_is_fresh(value: &LiveChatGptUsage, observed: SystemTime, now: SystemTime) -> bool {
+    let age = elapsed(now, observed);
+    let reset = [&value.primary, &value.secondary]
+        .into_iter()
+        .flatten()
+        .any(|window| {
+            SystemTime::UNIX_EPOCH
+                .checked_add(Duration::from_secs(window.reset_at))
+                .is_none_or(|time| time <= now)
+        });
+    age < FRESH && !reset
 }
 
 impl LiveUsage {
@@ -444,12 +560,14 @@ impl LiveUsage {
             {
                 profile.version = profile.version.wrapping_add(1);
                 profile.state = None;
+                profile.previous = None;
                 profile.source = None;
             }
         }
         if let Some(profile) = self.profiles.get_mut(name) {
             profile.version = profile.version.wrapping_add(1);
             profile.state = None;
+            profile.previous = None;
             profile.identity = None;
         }
     }

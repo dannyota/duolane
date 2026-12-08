@@ -67,18 +67,41 @@ model before you run Claude Code without duolane.
 
 ## Monitor usage
 
-Press `2` or click the `2 Usage` tab in the monitor to open Usage, and `1` or
-the `1 Overview` tab to return. The key hints in the footer can be clicked too.
-Drag text in Session detail, Request detail, or Usage account and provider panes
-to select it; release sends it to the terminal clipboard. This includes visible
-profile emails. A drag never changes the selected profile or refreshes a
-provider. A click without movement keeps its usual action.
+Overview starts with a row of usage cards: `Claude` (the most recently used
+profile, or the saved one, in the local Unix monitor), `Codex` (the ChatGPT
+subscription), and `Connections` (Codex WebSocket queue, handshakes, reuse,
+fallbacks, and 403 counts). Below 120 columns or 36 rows, or when an open detail
+needs the rows, the cards collapse to one line with an 18-cell right-end slot;
+below that with a detail open, the band hides.
 
-Selection stays within one pane and freezes that pane until cleared. Press
-`Esc`, scroll, or change views to clear it. Only displayed text is copied;
-wrapped rows become separate lines. `Copy sent to terminal` means an OSC 52
-request was sent, so terminal clipboard settings must permit it. Selections
-larger than 64 KiB are not sent.
+The monitor has no tabs. Press `u`, click the `u` footer hint, or click the body
+of the Claude or Codex card (or a plan segment in the one-line band) to open
+Usage. While Usage is open, the header shows `Usage`; press `Esc` or click the
+`Esc` footer hint to return to Overview. The clickable hints in the footer work
+as their keys.
+
+In the local Unix monitor, each refreshable plan card ends its title with a
+refresh button showing the value's age (or `[↻ …]` while refreshing). Releasing
+a left click on that button without movement refreshes only that card's source,
+under the 30-second cooldown. In the one-line band, the right-end slot holds one
+button that refreshes every plan card's sources. Press `r` in Overview to reload
+the roster and refresh both plan card sources. Attached, demo, and non-Unix
+monitors show no refresh buttons; their Codex card shows reported limits and age
+text.
+
+Drag text in usage cards, the one-line band (excluding its right-end slot),
+Session detail, Request detail, or Usage account and provider panes to select
+it; release sends it to the terminal clipboard. This includes visible profile
+emails. A drag never opens Usage, changes the selected profile, or refreshes a
+provider. A click without movement keeps its usual action; clicking the
+Connections card body or non-plan text in the one-line band does nothing.
+
+Selection stays within one pane and freezes that pane until cleared. Full cards
+show the frozen mark on their bottom border, and the one-line band shows it in
+the right-end slot in place of the button. Press `Esc`, scroll, or change views
+to clear it. Only displayed text is copied; wrapped rows become separate lines.
+`Copy sent to terminal` means an OSC 52 request was sent, so terminal clipboard
+settings must permit it. Selections larger than 64 KiB are not sent.
 
 Usage shows each account's five hour and weekly limits as bars with their reset
 times, the speed of each model over the recent requests, and the tokens each
@@ -88,13 +111,14 @@ is marked `Stale` after 15 minutes.
 In the local Unix monitor, the Claude profiles form a table with the columns of
 `duolane accounts list`: account email, plan, both limit windows, the time left
 on the login, status, and the age of the usage. The local monitor asks Anthropic
-and OpenAI for the current usage when Usage opens, on `r`, and every 5 minutes
-while it is open, without spending tokens; a row shows `refreshing` meanwhile. A
-value older than 15 minutes or past its reset reads `stale` and shows no number.
-A login under 3 days is yellow. `●` marks the profile saved for the next launch
-and `★` the available profile with the most room; duolane never switches on its
-own. The bottom border of the pane gives the total over the accounts with fresh
-usage.
+and OpenAI for the current usage when it starts, on `r`, on a card's refresh
+button, when Usage opens, and every 5 minutes, without spending tokens; a row
+shows `refreshing` meanwhile. Overview keeps the Claude card's profile and
+ChatGPT current; Usage checks every Claude profile too. A value older than 15
+minutes or past its reset reads `stale` and shows no number. A login under 3
+days is yellow. `●` marks the profile saved for the next launch and `★` the
+available profile with the most room; duolane never switches on its own. The
+bottom border of the pane gives the total over the accounts with fresh usage.
 
 On macOS and Linux, Claude usage normally comes from a direct HTTP request,
 limited to 10 seconds. Claude Code still verifies the profile identity. When the
@@ -105,10 +129,12 @@ left). If the usage service throttles the check without identifying an exhausted
 window, Usage shows `Unknown`. duolane never refreshes or writes Claude tokens.
 
 Select a Claude profile with the arrow keys or a click, then press Enter to
-review and confirm the next-launch choice. Press `r` to reload the profile list,
-the limits, and the account details. The details come from `claude auth status`,
-checked in the background when Usage opens and kept for 5 minutes. The pane
-shows when they were last checked.
+review and confirm the next-launch choice. Press `r` in Usage to reload the
+profile list, the limits, and all account details, or `r` in Overview (or the
+Claude card's refresh button) to reload the roster and check the card's profile.
+The details come from `claude auth status`, checked in the background for the
+card profile on startup and for all profiles when Usage opens, and kept for 5
+minutes. The pane shows when they were last checked.
 
 Press `n` in either view to pick another profile for the next launch without
 moving the focus yourself. It proposes the suggested profile first; press `n`

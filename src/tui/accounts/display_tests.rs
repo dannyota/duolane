@@ -366,6 +366,7 @@ fn proxy_usage_shows_only_claude_and_chatgpt_when_agy_is_available() {
     assert!(!dir.path().join("started").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
     use std::time::{Duration, UNIX_EPOCH};
@@ -387,52 +388,47 @@ fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
             reset_at: Some(week_reset),
         }),
     });
-    let mut accounts = Accounts::new(true);
-    accounts.set_test_roster(&["default"], "default");
+    let mut accounts = accounts_with_live_names(now, &["default"], |_| (0, 0));
     accounts.set_display(UsageDisplay::Left);
-    accounts.limits.insert(
-        "default".into(),
-        crate::claude_accounts::limits::Limits {
-            five_hour: Some(crate::claude_accounts::limits::Window {
-                used: 0.0,
-                resets_at: Some(five_reset),
-            }),
-            seven_day: Some(crate::claude_accounts::limits::Window {
-                used: 0.0,
-                resets_at: Some(week_reset),
-            }),
-            observed_at: now_secs,
-        },
-    );
-    let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 5, |frame| {
-        crate::tui::summary::render(
-            frame,
-            frame.area(),
-            &state,
-            &accounts,
-            now,
-            jiff::tz::TimeZone::UTC,
-        );
-    }));
-    #[cfg(unix)]
-    assert!(text.contains("100% left  4h59m"));
-    #[cfg(unix)]
-    assert!(text.contains("100% left  6d23h"));
-    assert!(text.contains("  5h        ██████████ 100.0% left  04"));
-
-    let wide = crate::tui::tests::buffer_text(&crate::tui::tests::draw(180, 5, |frame| {
-        crate::tui::summary::render(
-            frame,
-            frame.area(),
-            &state,
-            &accounts,
-            now,
-            jiff::tz::TimeZone::UTC,
-        );
-    }));
-    assert!(wide.contains("  5h        ██████████ 100.0% left  04:59:00 (in 4h59m)"));
+    let mut remote = Accounts::new(false);
+    remote.set_display(UsageDisplay::Left);
+    for (width, subject) in [(120u16, &accounts), (120u16, &remote), (180u16, &remote)] {
+        let mut targets = crate::tui::MouseTargets::default();
+        let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(width, 6, |frame| {
+            crate::tui::cards::render(
+                frame,
+                frame.area(),
+                crate::tui::cards::BandMode::Full,
+                &state,
+                subject,
+                now,
+                &mut targets,
+            );
+        }));
+        if subject.local {
+            assert!(
+                text.contains("100% left") && text.contains("2h0m"),
+                "{text}"
+            );
+            assert!(
+                text.contains("100% left") && text.contains("2d0h"),
+                "{text}"
+            );
+        } else {
+            assert!(
+                text.contains("100.0% left") && text.contains("4h59m"),
+                "{text}"
+            );
+            assert!(
+                text.contains("100.0% left") && text.contains("6d23h"),
+                "{text}"
+            );
+        }
+    }
+    accounts.shutdown();
 }
 
+#[cfg(unix)]
 #[test]
 fn overview_cells_in_used_mode_match_master_at_widths_120_and_160() {
     use std::time::{Duration, UNIX_EPOCH};
@@ -454,71 +450,58 @@ fn overview_cells_in_used_mode_match_master_at_widths_120_and_160() {
             reset_at: Some(week_reset),
         }),
     });
-    let mut accounts = Accounts::new(true);
-    accounts.set_test_roster(&["default"], "default");
-    accounts.limits.insert(
-        "default".into(),
-        crate::claude_accounts::limits::Limits {
-            five_hour: Some(crate::claude_accounts::limits::Window {
-                used: 0.2,
-                resets_at: Some(five_reset),
-            }),
-            seven_day: Some(crate::claude_accounts::limits::Window {
-                used: 0.4,
-                resets_at: Some(week_reset),
-            }),
-            observed_at: now_secs,
-        },
-    );
-    let card_lines = |width: u16, card: usize| -> (String, String) {
-        let buffer = crate::tui::tests::draw(width, 5, |frame| {
-            crate::tui::summary::render(
-                frame,
-                frame.area(),
-                &state,
-                &accounts,
-                now,
-                jiff::tz::TimeZone::UTC,
-            );
-        });
-        let rects =
-            ratatui::layout::Layout::horizontal([ratatui::layout::Constraint::Ratio(1, 3); 3])
-                .split(buffer.area);
-        let r = rects[card];
-        let row = |y: u16| -> String {
-            ((r.x + 1)..(r.right() - 1))
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
-        };
-        (row(2), row(3))
-    };
-
-    #[cfg(unix)]
+    let accounts = accounts_with_live_names(now, &["default"], |_| (20, 40));
+    let remote = Accounts::new(false);
     for width in [120u16, 160u16] {
-        assert_eq!(
-            card_lines(width, 0),
-            (
-                "  5h    ██░░░░░░░░ 20%  reset 4h59m".to_owned(),
-                "  week  ████░░░░░░ 40%  reset 6d23h".to_owned(),
-            )
+        let mut targets = crate::tui::MouseTargets::default();
+        let local_text =
+            crate::tui::tests::buffer_text(&crate::tui::tests::draw(width, 6, |frame| {
+                crate::tui::cards::render(
+                    frame,
+                    frame.area(),
+                    crate::tui::cards::BandMode::Full,
+                    &state,
+                    &accounts,
+                    now,
+                    &mut targets,
+                );
+            }));
+        assert!(
+            local_text.contains("5h   ")
+                && local_text.contains("20%")
+                && local_text.contains("2h0m"),
+            "{local_text}"
+        );
+        assert!(
+            local_text.contains("week ")
+                && local_text.contains("40%")
+                && local_text.contains("2d0h"),
+            "{local_text}"
+        );
+
+        let remote_text =
+            crate::tui::tests::buffer_text(&crate::tui::tests::draw(width, 6, |frame| {
+                crate::tui::cards::render(
+                    frame,
+                    frame.area(),
+                    crate::tui::cards::BandMode::Full,
+                    &state,
+                    &remote,
+                    now,
+                    &mut targets,
+                );
+            }));
+        assert!(
+            remote_text.contains("25.0%") && remote_text.contains("4h59m"),
+            "{remote_text}"
+        );
+        assert!(
+            remote_text.contains("40.0%") && remote_text.contains("6d23h"),
+            "{remote_text}"
         );
     }
-    assert_eq!(
-        card_lines(120, 1),
-        (
-            "  5h        ███░░░░░░░ 25.0%  reset 04".to_owned(),
-            "  week      ████░░░░░░ 40.0%  reset 23".to_owned(),
-        )
-    );
-    assert_eq!(
-        card_lines(160, 1),
-        (
-            "  5h        ███░░░░░░░ 25.0%  reset 04:59:00 (in 4h5".to_owned(),
-            "  week      ████░░░░░░ 40.0%  reset 23:00:00 (in 167".to_owned(),
-        )
-    );
+    let mut accounts = accounts;
+    accounts.shutdown();
 }
 
 #[cfg(unix)]
@@ -528,14 +511,16 @@ fn overview_claude_cell_uses_in_memory_use_times_and_hides_when_remote() {
     state.active.clear();
     state.recent.clear();
     let render_cell = |accounts: &Accounts| {
-        crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 5, |frame| {
-            crate::tui::summary::render(
+        let mut targets = crate::tui::MouseTargets::default();
+        crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 6, |frame| {
+            crate::tui::cards::render(
                 frame,
                 frame.area(),
+                crate::tui::cards::BandMode::Full,
                 &state,
                 accounts,
                 std::time::UNIX_EPOCH,
-                jiff::tz::TimeZone::UTC,
+                &mut targets,
             );
         }))
     };
@@ -552,14 +537,19 @@ fn overview_claude_cell_uses_in_memory_use_times_and_hides_when_remote() {
         "team".into(),
         crate::claude_accounts::limits::UseStamp { at: 500, seq: 1 },
     );
-    assert!(render_cell(&accounts).contains("team  0 active"));
+    assert!(render_cell(&accounts).contains("Claude · team"));
 
     accounts.used.clear();
-    assert!(render_cell(&accounts).contains("work  0 active"));
+    assert!(render_cell(&accounts).contains("Claude · work"));
 
     accounts.set_test_roster(&[], "");
     let no_roster = render_cell(&accounts);
-    assert!(!no_roster.contains("default  0 active") && !no_roster.contains("work  0 active"));
+    assert!(
+        no_roster.contains("Claude")
+            && !no_roster.contains("Claude ·")
+            && no_roster.contains("not checked")
+            && !no_roster.contains('↻')
+    );
 
     accounts.local = false;
     accounts.set_test_roster(&["default", "team"], "default");
@@ -567,5 +557,6 @@ fn overview_claude_cell_uses_in_memory_use_times_and_hides_when_remote() {
         "team".into(),
         crate::claude_accounts::limits::UseStamp { at: 500, seq: 1 },
     );
-    assert!(!render_cell(&accounts).contains("team  0 active"));
+    let remote = render_cell(&accounts);
+    assert!(!remote.contains("Claude · team") && remote.contains("Unknown"));
 }
