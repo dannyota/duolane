@@ -62,23 +62,15 @@ pub(super) fn render(
         let inner_width = usize::from(cells[index].width.saturating_sub(2));
         let display = accounts.display();
         if index == 0 {
-            if let Some((profile, limits)) = accounts
-                .local
-                .then(|| {
-                    accounts
-                        .limits
-                        .iter()
-                        .max_by_key(|(_, limits)| limits.observed_at)
-                })
-                .flatten()
-            {
-                let profile = crate::text::terminal_text(profile);
+            if let Some(profile) = accounts.summary_profile() {
+                let limits = accounts.limits.get(profile.as_str());
+                let profile = crate::text::terminal_text(&profile);
                 let width = inner_width.saturating_sub(stats.len() + 2).max(4);
                 lines[0] = Line::from(format!("{}  {stats}", cells::ellipsize(&profile, width)));
                 let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
                 lines.push(usage_limits::claude_fit(
                     "5h",
-                    Some(limits),
+                    limits,
                     18_000,
                     seconds,
                     display,
@@ -86,7 +78,7 @@ pub(super) fn render(
                 ));
                 lines.push(usage_limits::claude_fit(
                     "week",
-                    Some(limits),
+                    limits,
                     604_800,
                     seconds,
                     display,

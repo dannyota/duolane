@@ -450,6 +450,10 @@ fn compact_overview_shows_readable_lane_and_connection_values() {
     });
     let mut app = app();
     app.accounts.local = true;
+    app.accounts.set_test_roster(
+        &["a-very-long-profile-name-that-must-not-appear"],
+        "a-very-long-profile-name-that-must-not-appear",
+    );
     app.accounts.limits.insert(
         "a-very-long-profile-name-that-must-not-appear".into(),
         crate::claude_accounts::limits::Limits::default(),
@@ -476,10 +480,11 @@ fn expanded_claude_profile_ellipsizes_before_lane_stats() {
     state.recent.clear();
     let mut app = app();
     app.accounts.local = true;
-    app.accounts.limits.insert(
-        "x".repeat(40),
-        crate::claude_accounts::limits::Limits::default(),
-    );
+    let long = "x".repeat(40);
+    app.accounts.set_test_roster(&[long.as_str()], &long);
+    app.accounts
+        .limits
+        .insert(long, crate::claude_accounts::limits::Limits::default());
     let text = buffer_text(&draw(120, 40, |frame| {
         render_at(
             frame,

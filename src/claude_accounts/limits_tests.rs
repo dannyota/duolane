@@ -1,0 +1,298 @@
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+use tempfile::TempDir;
+
+fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in pairs {
+        headers.append(
+            http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            value.parse().unwrap(),
+        );
+    }
+    headers
+}
+
+fn names(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+#[test]
+fn claude_limits_read_unified_headers_and_reject_hostile_values() {
+    let mut observed = BTreeMap::new();
+    let good = headers(&[
+        ("anthropic-ratelimit-unified-5h-utilization", "0.42"),
+        ("anthropic-ratelimit-unified-5h-reset", "1790000000"),
+        ("anthropic-ratelimit-unified-7d-utilization", "0.07"),
+    ]);
+    assert!(observe(&mut observed, Some("backup"), &good, 100));
+    assert!(!observe(&mut observed, Some("backup"), &good, 110));
+    assert!(observe(
+        &mut observed,
+        Some("backup"),
+        &good,
+        100 + REFRESH_SECONDS
+    ));
+    let same_second = headers(&[("anthropic-ratelimit-unified-5h-utilization", "0.8")]);
+    assert!(observe(
+        &mut observed,
+        Some("backup"),
+        &same_second,
+        100 + REFRESH_SECONDS
+    ));
+    assert_eq!(observed["backup"].five_hour.unwrap().used, 0.8);
+    assert_eq!(observed["backup"].seven_day, None);
+    assert!(observe(
+        &mut observed,
+        Some("backup"),
+        &good,
+        100 + REFRESH_SECONDS
+    ));
+    let backup = observed["backup"];
+    assert_eq!(
+        backup.five_hour,
+        Some(Window {
+            used: 0.42,
+            resets_at: Some(1_790_000_000)
+        })
+    );
+    assert_eq!(backup.seven_day.unwrap().resets_at, None);
+    let partial = headers(&[("anthropic-ratelimit-unified-7d-utilization", "0.5")]);
+    assert!(observe(&mut observed, None, &partial, 200));
+    assert_eq!(observed["default"].five_hour, None);
+    assert!(observe(&mut observed, None, &same_second, 201));
+    assert!(observe(&mut observed, None, &partial, 202));
+    assert_eq!(observed["default"].five_hour, None);
+    assert!(observe(&mut observed, Some("backup"), &partial, 300));
+    assert_eq!(observed["backup"].five_hour, backup.five_hour);
+    assert_eq!(observed["backup"].seven_day.unwrap().used, 0.5);
+    for hostile in [
+        headers(&[("anthropic-ratelimit-unified-5h-utilization", "NaN")]),
+        headers(&[("anthropic-ratelimit-unified-5h-utilization", "-1")]),
+        headers(&[("anthropic-ratelimit-unified-5h-utilization", "1e9")]),
+        headers(&[
+            ("anthropic-ratelimit-unified-5h-utilization", "0.1"),
+            ("anthropic-ratelimit-unified-5h-utilization", "0.9"),
+        ]),
+        headers(&[("anthropic-ratelimit-unified-status", "allowed")]),
+    ] {
+        assert!(!observe(&mut observed, Some("other"), &hostile, 400));
+    }
+    assert!(!observe(&mut observed, Some("Bad/../name"), &good, 400));
+    assert_eq!(observed.len(), 2);
+}
+
+#[test]
+fn claude_limits_keep_newest_bounded_valid_entries() {
+    let entry = |at| Limits {
+        five_hour: Some(Window {
+            used: 0.5,
+            resets_at: None,
+        }),
+        seven_day: None,
+        observed_at: at,
+    };
+    let mut profiles = BTreeMap::from([("kept".to_string(), entry(1_000_000))]);
+    let incoming = (0..MAX_PROFILES as u64 + 5)
+        .map(|index| (format!("p{index}"), entry(index)))
+        .chain([
+            ("kept".to_string(), entry(5)),
+            ("Bad!".to_string(), entry(9)),
+        ])
+        .collect();
+    merge(&mut profiles, incoming);
+    assert_eq!(profiles.len(), MAX_PROFILES);
+    assert_eq!(profiles["kept"].observed_at, 1_000_000);
+    assert!(!profiles.contains_key("p0") && !profiles.contains_key("Bad!"));
+    let mut replacement = entry(1_000_000);
+    replacement.five_hour.as_mut().unwrap().used = 0.8;
+    merge(
+        &mut profiles,
+        BTreeMap::from([("kept".to_string(), replacement)]),
+    );
+    assert_eq!(profiles["kept"], replacement);
+    let stored = serde_json::to_vec(&DocumentWrite {
+        profiles: &profiles,
+        used: &BTreeMap::new(),
+    })
+    .unwrap();
+    assert_eq!(decode(&stored).len(), MAX_PROFILES);
+    assert!(
+        decode(br#"{"profiles":{"x":{"five_hour":{"used":1e300},"observed_at":1}}}"#).is_empty()
+    );
+    assert!(decode(b"not json").is_empty());
+}
+
+#[test]
+fn two_xx_without_limit_headers_records_use_only_and_non_2xx_sets_nothing() {
+    let mut state = State::default();
+    let with_limits = headers(&[("anthropic-ratelimit-unified-5h-utilization", "0.25")]);
+    let empty = HeaderMap::new();
+    assert!(state.observe_response(Some("backup"), http::StatusCode::OK, &with_limits, 100));
+    let before = state.profiles["backup"];
+
+    assert!(state.observe_response(
+        Some("backup"),
+        http::StatusCode::OK,
+        &empty,
+        100 + REFRESH_SECONDS
+    ));
+    assert_eq!(state.profiles["backup"], before);
+    assert_eq!(state.used["backup"].at, 100 + REFRESH_SECONDS);
+
+    assert!(state.observe_response(Some("team"), http::StatusCode::CREATED, &empty, 200));
+    assert!(!state.profiles.contains_key("team"));
+    assert_eq!(state.used["team"].at, 200);
+
+    for bad in [
+        http::StatusCode::BAD_REQUEST,
+        http::StatusCode::TOO_MANY_REQUESTS,
+        http::StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        assert!(!state.observe_response(Some("other"), bad, &empty, 300));
+    }
+    assert!(!state.used.contains_key("other"));
+    assert!(!state.profiles.contains_key("other"));
+}
+
+#[test]
+fn use_time_save_rule_skips_same_newest_within_60s_and_saves_on_change_or_advance() {
+    let mut state = State::default();
+    let empty = HeaderMap::new();
+    assert!(state.observe_response(Some("alpha"), http::StatusCode::OK, &empty, 1_000));
+    assert!(!state.observe_response(Some("alpha"), http::StatusCode::OK, &empty, 1_059));
+    assert_eq!(state.used["alpha"].at, 1_059);
+    assert!(state.observe_response(Some("alpha"), http::StatusCode::OK, &empty, 1_060));
+    assert!(!state.observe_response(Some("alpha"), http::StatusCode::OK, &empty, 1_061));
+    assert!(state.observe_response(Some("beta"), http::StatusCode::OK, &empty, 1_061));
+    assert!(!state.observe_response(Some("beta"), http::StatusCode::OK, &empty, 1_062));
+}
+
+#[test]
+fn use_time_read_enforces_profile_cap_valid_name_and_not_after_now() {
+    let now = 10_000;
+    let mut map = serde_json::Map::new();
+    for index in 0..=MAX_PROFILES as u64 {
+        map.insert(format!("p{index}"), serde_json::json!(100 + index));
+    }
+    map.insert("Bad/../name".into(), serde_json::json!(now));
+    map.insert("future".into(), serde_json::json!(now + 1));
+    let bytes = serde_json::to_vec(&serde_json::json!({ "used": map })).unwrap();
+
+    let (_, used) = decode_document(&bytes, now);
+    assert_eq!(used.len(), MAX_PROFILES);
+    assert!(!used.contains_key("p0"));
+    assert!(!used.contains_key("Bad/../name"));
+    assert!(!used.contains_key("future"));
+    assert_eq!(used.get("p64"), Some(&(100 + MAX_PROFILES as u64)));
+}
+
+#[test]
+fn use_time_ties_prefer_later_in_memory_and_roster_order_from_file() {
+    let mut in_memory = State::default();
+    let empty = HeaderMap::new();
+    in_memory.observe_response(Some("alpha"), http::StatusCode::OK, &empty, 500);
+    in_memory.observe_response(Some("beta"), http::StatusCode::OK, &empty, 500);
+    assert_eq!(
+        select_profile(
+            &names(&["default", "alpha", "beta"]),
+            Some("default"),
+            &in_memory.used
+        )
+        .as_deref(),
+        Some("beta")
+    );
+    in_memory.observe_response(Some("alpha"), http::StatusCode::OK, &empty, 500);
+    assert_eq!(
+        select_profile(
+            &names(&["default", "alpha", "beta"]),
+            Some("default"),
+            &in_memory.used
+        )
+        .as_deref(),
+        Some("alpha")
+    );
+
+    let mut from_file = State::default();
+    let bytes = br#"{"used":{"alpha":500,"beta":500}}"#;
+    from_file.load_used_from_bytes(bytes, 500);
+    assert_eq!(
+        select_profile(
+            &names(&["default", "alpha", "beta"]),
+            Some("default"),
+            &from_file.used
+        )
+        .as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(
+        select_profile(
+            &names(&["default", "beta", "alpha"]),
+            Some("default"),
+            &from_file.used
+        )
+        .as_deref(),
+        Some("beta")
+    );
+
+    from_file.observe_response(Some("beta"), http::StatusCode::OK, &empty, 500);
+    assert_eq!(
+        select_profile(
+            &names(&["default", "alpha", "beta"]),
+            Some("default"),
+            &from_file.used
+        )
+        .as_deref(),
+        Some("beta")
+    );
+}
+
+#[test]
+fn selection_falls_back_to_saved_profile_and_to_none_without_roster() {
+    let empty = BTreeMap::new();
+    assert_eq!(
+        select_profile(&names(&["default", "work"]), Some("work"), &empty).as_deref(),
+        Some("work")
+    );
+    assert_eq!(
+        select_profile(&names(&["default", "work"]), None, &empty),
+        None
+    );
+    let used = BTreeMap::from([("default".into(), UseStamp { at: 100, seq: 1 })]);
+    assert_eq!(select_profile(&[], Some("default"), &used), None);
+    let unknown_only = BTreeMap::from([("removed".into(), UseStamp { at: 999, seq: 1 })]);
+    assert_eq!(
+        select_profile(&names(&["default", "work"]), Some("work"), &unknown_only).as_deref(),
+        Some("work")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_and_current_claude_usage_files_remain_compatible() {
+    #[derive(Deserialize)]
+    struct LegacyDocument {
+        #[serde(default)]
+        profiles: BTreeMap<String, Limits>,
+    }
+
+    let dir = TempDir::new().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = dir.path().join(FILE);
+    let legacy_json = br#"{"profiles":{"backup":{"five_hour":{"used":0.4},"observed_at":120}}}"#;
+    std::fs::write(&file, legacy_json).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let loaded_profiles = load_from_disk(dir.path());
+    assert_eq!(loaded_profiles["backup"].five_hour.unwrap().used, 0.4);
+    assert!(read_used_from(dir.path(), 500).is_empty());
+
+    let new_used = BTreeMap::from([("team".into(), 450u64)]);
+    persist_in(dir.path(), BTreeMap::new(), new_used, 500).unwrap();
+
+    let raw = std::fs::read(&file).unwrap();
+    let legacy: LegacyDocument = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(legacy.profiles["backup"].five_hour.unwrap().used, 0.4);
+    assert_eq!(load_from_disk(dir.path()), loaded_profiles);
+    assert_eq!(read_used_from(dir.path(), 500).get("team"), Some(&450));
+}

@@ -388,6 +388,7 @@ fn overview_cells_at_width_120_in_left_mode_do_not_clip_reset_time() {
         }),
     });
     let mut accounts = Accounts::new(true);
+    accounts.set_test_roster(&["default"], "default");
     accounts.set_display(UsageDisplay::Left);
     accounts.limits.insert(
         "default".into(),
@@ -454,6 +455,7 @@ fn overview_cells_in_used_mode_match_master_at_widths_120_and_160() {
         }),
     });
     let mut accounts = Accounts::new(true);
+    accounts.set_test_roster(&["default"], "default");
     accounts.limits.insert(
         "default".into(),
         crate::claude_accounts::limits::Limits {
@@ -517,4 +519,53 @@ fn overview_cells_in_used_mode_match_master_at_widths_120_and_160() {
             "  week      ████░░░░░░ 40.0%  reset 23:00:00 (in 167".to_owned(),
         )
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn overview_claude_cell_uses_in_memory_use_times_and_hides_when_remote() {
+    let mut state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
+    state.active.clear();
+    state.recent.clear();
+    let render_cell = |accounts: &Accounts| {
+        crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 5, |frame| {
+            crate::tui::summary::render(
+                frame,
+                frame.area(),
+                &state,
+                accounts,
+                std::time::UNIX_EPOCH,
+                jiff::tz::TimeZone::UTC,
+            );
+        }))
+    };
+    let mut accounts = Accounts::new(true);
+    accounts.set_test_roster(&["default", "work", "team"], "work");
+    accounts.limits.insert(
+        "default".into(),
+        crate::claude_accounts::limits::Limits {
+            observed_at: 999,
+            ..Default::default()
+        },
+    );
+    accounts.used.insert(
+        "team".into(),
+        crate::claude_accounts::limits::UseStamp { at: 500, seq: 1 },
+    );
+    assert!(render_cell(&accounts).contains("team  0 active"));
+
+    accounts.used.clear();
+    assert!(render_cell(&accounts).contains("work  0 active"));
+
+    accounts.set_test_roster(&[], "");
+    let no_roster = render_cell(&accounts);
+    assert!(!no_roster.contains("default  0 active") && !no_roster.contains("work  0 active"));
+
+    accounts.local = false;
+    accounts.set_test_roster(&["default", "team"], "default");
+    accounts.used.insert(
+        "team".into(),
+        crate::claude_accounts::limits::UseStamp { at: 500, seq: 1 },
+    );
+    assert!(!render_cell(&accounts).contains("team  0 active"));
 }

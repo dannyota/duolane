@@ -124,6 +124,7 @@ pub fn run_monitor(
     handle: MonitorHandle,
     config: MonitorUiConfig<'_>,
 ) -> Result<MonitorExit, anyhow::Error> {
+    crate::claude_accounts::limits::load_used();
     run_monitor_loop(
         || SnapshotUpdate::Live(handle.snapshot().into()),
         UiSession::local(config, handle.clone()),
