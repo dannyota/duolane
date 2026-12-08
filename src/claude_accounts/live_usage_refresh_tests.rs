@@ -215,6 +215,33 @@ impl UsageBackend for FakeBackend {
         if self.mode == "401" {
             return Ok(super::super::usage_http::HttpUsage::Unauthorized);
         }
+        if self.mode == "fallback" {
+            return Ok(super::super::usage_http::HttpUsage::Fallback);
+        }
+        if self.mode == "no_limits" || self.mode == "no_limits_changed" {
+            return Ok(super::super::usage_http::HttpUsage::Usage(
+                LiveClaudeUsage {
+                    observed: Timestamp::now(),
+                    five_hour: None,
+                    seven_day: None,
+                },
+            ));
+        }
+        if self.mode == "expired" {
+            let past = Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_secs(1))
+                .unwrap();
+            return Ok(super::super::usage_http::HttpUsage::Usage(
+                LiveClaudeUsage {
+                    observed: Timestamp::now(),
+                    five_hour: Some(LiveWindow {
+                        used_percent: 42,
+                        resets_at: Some(past),
+                    }),
+                    seven_day: None,
+                },
+            ));
+        }
         Ok(super::super::usage_http::HttpUsage::Usage(
             LiveClaudeUsage {
                 observed: Timestamp::now(),
@@ -265,7 +292,7 @@ fn injected_refresh_probe() {
     assert_eq!(backend.calls.get(), 1);
     assert_eq!(
         result.is_ok(),
-        matches!(mode.as_str(), "success" | "missing" | "401")
+        matches!(mode.as_str(), "success" | "missing" | "401" | "fallback")
     );
 }
 
@@ -292,6 +319,7 @@ fi
         "success",
         "missing",
         "401",
+        "fallback",
         "denied",
         "error",
         "cancel",
@@ -319,7 +347,104 @@ fi
         );
         assert_eq!(
             std::fs::read(&marker).unwrap_or_default().len(),
-            usize::from(matches!(mode, "missing" | "401"))
+            usize::from(matches!(mode, "missing" | "401" | "fallback"))
         );
+    }
+}
+
+#[test]
+#[ignore]
+fn no_limits_refresh_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
+    unsafe {
+        std::env::set_var("HOME", std::env::var_os("TEST_HOME").unwrap());
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
+    }
+    let mode = std::env::var("MODE").unwrap();
+    let backend = FakeBackend {
+        mode: mode.clone(),
+        calls: std::cell::Cell::new(0),
+    };
+    let expected = LiveAccount {
+        email: "first@example.com".into(),
+        organization: "org".into(),
+    };
+    let result = refresh_profile_with_backend(
+        "backup",
+        &expected,
+        &AtomicBool::new(false),
+        &|| {},
+        &backend,
+    );
+    assert_eq!(backend.calls.get(), 1);
+    if mode == "no_limits" {
+        let (usage, identity) = result.unwrap();
+        assert!(usage.no_limits());
+        assert!(usage.five_hour.is_none());
+        assert!(usage.seven_day.is_none());
+        assert!(identity.is_some());
+    } else {
+        assert_eq!(result.err(), Some(LiveFailure::NotAvailable));
+    }
+}
+
+#[test]
+fn no_limits_refresh_binds_account_and_rejects_expired_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
+        .unwrap()
+        .unwrap();
+    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let fake = root.path().join("claude");
+    std::fs::write(
+        &fake,
+        r##"#!/bin/sh
+if [ "$1" = auth ]; then
+  printf x >> "$AUTH_MARKER"
+  if [ "$MODE" = no_limits_changed ] && [ "$(/usr/bin/wc -c < "$AUTH_MARKER" | /usr/bin/tr -d ' ')" -ge 2 ]; then
+    printf '{"loggedIn":true,"email":"second@example.com","orgId":"org","authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
+  else
+    printf '{"loggedIn":true,"email":"first@example.com","orgId":"org","authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
+  fi
+else
+  printf x >> "$MARKER"
+  exit 1
+fi
+"##,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = root.path().join("marker");
+    let auth_marker = root.path().join("auth");
+    for mode in ["no_limits", "no_limits_changed", "expired"] {
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(&auth_marker);
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("TEST_HOME", root.path())
+                .env("TEST_CONFIG", &config)
+                .env("PATH", root.path())
+                .env("TEST_FAKE_CLAUDE_DIR", root.path())
+                .env("MODE", mode)
+                .env("MARKER", &marker)
+                .env("AUTH_MARKER", &auth_marker)
+                .args([
+                    "--exact",
+                    "--ignored",
+                    "claude_accounts::live_usage::refresh_tests::no_limits_refresh_probe"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(std::fs::read(&auth_marker).unwrap_or_default().len(), 2);
+        assert!(!marker.exists());
     }
 }

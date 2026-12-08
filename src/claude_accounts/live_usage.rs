@@ -13,6 +13,15 @@ pub struct LiveClaudeUsage {
     pub seven_day: Option<LiveWindow>,
 }
 
+impl LiveClaudeUsage {
+    pub fn no_limits(&self) -> bool {
+        self.five_hour.is_none() && self.seven_day.is_none()
+    }
+}
+
+const NO_LIMITS_BANNER: &str =
+    "You are currently using your subscription to power your Claude Code usage";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveFailure {
     SignedOut,
@@ -139,10 +148,17 @@ pub fn parse_usage(json: &[u8], observed: Timestamp) -> Result<LiveClaudeUsage, 
             usage.seven_day = usage.seven_day.or_else(|| window(text, observed, true));
         }
     }
-    if usage.five_hour.is_none() && usage.seven_day.is_none() {
-        Err(LiveFailure::NotAvailable)
-    } else {
+    if !usage.no_limits() {
+        return Ok(usage);
+    }
+    let first_non_empty = text.lines().find(|line| !line.trim().is_empty());
+    let has_window_line = text
+        .lines()
+        .any(|line| line.contains("Current session") || line.contains("Current week"));
+    if first_non_empty == Some(NO_LIMITS_BANNER) && !has_window_line {
         Ok(usage)
+    } else {
+        Err(LiveFailure::NotAvailable)
     }
 }
 
@@ -521,7 +537,7 @@ fn refresh_profile_with_backend<B: UsageBackend>(
                     }
                     Some(usage)
                 }
-                HttpUsage::Unauthorized => None,
+                HttpUsage::Unauthorized | HttpUsage::Fallback => None,
             },
             Err(LookupError::Fallback) => None,
             Err(LookupError::Failure) => return Err(LiveFailure::NotAvailable),
@@ -549,6 +565,7 @@ fn refresh_profile_with_backend<B: UsageBackend>(
         return Err(LiveFailure::NotAvailable);
     }
     recheck()?;
+    let had_window = !usage.no_limits();
     let now = Timestamp::now();
     if usage
         .five_hour
@@ -562,7 +579,7 @@ fn refresh_profile_with_backend<B: UsageBackend>(
     {
         usage.seven_day = None;
     }
-    if usage.five_hour.is_none() && usage.seven_day.is_none() || cancel.load(Ordering::Relaxed) {
+    if (had_window && usage.no_limits()) || cancel.load(Ordering::Relaxed) {
         return Err(LiveFailure::NotAvailable);
     }
     Ok((usage, Some(checked_identity)))

@@ -25,17 +25,98 @@ impl reqwest::dns::Resolve for UsageDns {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum HttpUsage {
     Usage(LiveClaudeUsage),
     Unauthorized,
+    Fallback,
 }
 
 #[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum ResponseKey {
+    FiveHour,
+    SevenDay,
+    Error,
+    Type,
+    #[serde(other)]
+    Other,
+}
+
 struct Response<'a> {
-    #[serde(borrow)]
     five_hour: Option<&'a RawValue>,
-    #[serde(borrow)]
     seven_day: Option<&'a RawValue>,
+    has_error: bool,
+    is_type_error: bool,
+}
+
+impl<'de> Deserialize<'de> for Response<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ResponseVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ResponseVisitor {
+            type Value = Response<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut five_hour = None;
+                let mut seven_day = None;
+                let mut has_error = false;
+                let mut type_seen = false;
+                let mut is_type_error = false;
+                while let Some(key) = map.next_key::<ResponseKey>()? {
+                    match key {
+                        ResponseKey::FiveHour => {
+                            if five_hour.is_some() {
+                                return Err(serde::de::Error::duplicate_field("five_hour"));
+                            }
+                            five_hour = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        ResponseKey::SevenDay => {
+                            if seven_day.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seven_day"));
+                            }
+                            seven_day = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        ResponseKey::Error => {
+                            if has_error {
+                                return Err(serde::de::Error::duplicate_field("error"));
+                            }
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            has_error = true;
+                        }
+                        ResponseKey::Type => {
+                            if type_seen {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            let raw = map.next_value::<&'de RawValue>()?;
+                            type_seen = true;
+                            is_type_error =
+                                serde_json::from_str::<String>(raw.get()).ok().as_deref()
+                                    == Some("error");
+                        }
+                        ResponseKey::Other => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(Response {
+                    five_hour,
+                    seven_day,
+                    has_error,
+                    is_type_error,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ResponseVisitor)
+    }
 }
 
 #[derive(Deserialize)]
@@ -105,19 +186,38 @@ fn window(
     }))
 }
 
-fn parse_usage(bytes: &[u8], observed: Timestamp) -> Result<LiveClaudeUsage, LiveFailure> {
+fn is_null(raw: Option<&RawValue>) -> bool {
+    raw.is_some_and(|value| value.get() == "null")
+}
+
+fn parse_usage(bytes: &[u8], observed: Timestamp) -> Result<HttpUsage, LiveFailure> {
     let response: Response<'_> =
         serde_json::from_slice(bytes).map_err(|_| LiveFailure::NotAvailable)?;
     let five_hour = window(response.five_hour, observed, 5 * 3600)?;
     let seven_day = window(response.seven_day, observed, 7 * 24 * 3600)?;
-    if five_hour.is_none() && seven_day.is_none() {
+    if five_hour.is_some() || seven_day.is_some() {
+        return Ok(HttpUsage::Usage(LiveClaudeUsage {
+            observed,
+            five_hour,
+            seven_day,
+        }));
+    }
+    if response.has_error || response.is_type_error {
         return Err(LiveFailure::NotAvailable);
     }
-    Ok(LiveClaudeUsage {
-        observed,
-        five_hour,
-        seven_day,
-    })
+    let five_null = is_null(response.five_hour);
+    let seven_null = is_null(response.seven_day);
+    if five_null && seven_null {
+        return Ok(HttpUsage::Usage(LiveClaudeUsage {
+            observed,
+            five_hour: None,
+            seven_day: None,
+        }));
+    }
+    if (response.five_hour.is_none() || five_null) && (response.seven_day.is_none() || seven_null) {
+        return Ok(HttpUsage::Fallback);
+    }
+    Err(LiveFailure::NotAvailable)
 }
 
 fn rejected_usage(
@@ -346,7 +446,7 @@ async fn fetch_async_with_resolver(
                 Timestamp::now(),
             )?));
         }
-        if !response.status().is_success() {
+        if response.status() != reqwest::StatusCode::OK {
             return Err(LiveFailure::NotAvailable);
         }
         let mut bytes = Vec::new();
@@ -360,7 +460,7 @@ async fn fetch_async_with_resolver(
             }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(HttpUsage::Usage(parse_usage(&bytes, Timestamp::now())?))
+        parse_usage(&bytes, Timestamp::now())
     };
     let operation = tokio::time::timeout(timeout, operation);
     tokio::pin!(operation);

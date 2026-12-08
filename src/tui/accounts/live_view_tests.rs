@@ -96,6 +96,9 @@ fn render(accounts: &mut Accounts, now: SystemTime) -> String {
     }))
 }
 
+#[path = "live_view_no_limits_tests.rs"]
+mod no_limits_tests;
+
 #[path = "live_view_no_reset_tests.rs"]
 mod no_reset_tests;
 
