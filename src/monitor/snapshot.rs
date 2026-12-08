@@ -535,4 +535,21 @@ mod tests {
         let decoded: MonitorSnapshot = serde_json::from_value(newer).unwrap();
         assert_eq!(decoded.snapshot_at, snapshot.snapshot_at);
     }
+
+    #[test]
+    fn snapshot_json_excludes_claude_use_times() {
+        crate::claude_accounts::limits::record(
+            Some("snapshot_only_profile"),
+            http::StatusCode::OK,
+            &http::HeaderMap::new(),
+        );
+        let monitor = MonitorHandle::default();
+        monitor.request_started("req", None, None, EndpointKind::Messages);
+        monitor.provider_selected("req", "anthropic", "claude-sonnet-4-6", None);
+        monitor.request_completed("req", 200, Some(10), None);
+        let value = serde_json::to_value(MonitorSnapshot::from(monitor.snapshot())).unwrap();
+        assert!(value.get("used").is_none());
+        let encoded = serde_json::to_string(&value).unwrap();
+        assert!(!encoded.contains("snapshot_only_profile"));
+    }
 }

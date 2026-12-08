@@ -35,6 +35,7 @@ pub(super) struct Accounts {
     live: Option<live_usage::LiveUsage>,
     pub(super) local: bool,
     pub(super) limits: std::collections::BTreeMap<String, crate::claude_accounts::limits::Limits>,
+    pub(super) used: std::collections::BTreeMap<String, crate::claude_accounts::limits::UseStamp>,
     details: super::account_details::Details,
     refreshed: Option<std::time::Instant>,
     names: Vec<String>,
@@ -88,6 +89,7 @@ impl Accounts {
             }),
             controls: Default::default(),
             limits: Default::default(),
+            used: Default::default(),
             details: Default::default(),
             refreshed: None,
             names: Vec::new(),
@@ -160,6 +162,20 @@ impl Accounts {
         self.refresh_with(crate::claude_accounts::limits::load);
     }
 
+    pub(super) fn refresh_used(&mut self) {
+        if self.local {
+            self.used = crate::claude_accounts::limits::used_in_memory();
+        }
+    }
+
+    pub(super) fn summary_profile(&self) -> Option<String> {
+        if !self.local {
+            return None;
+        }
+        let saved = (!self.selected.is_empty()).then_some(self.selected.as_str());
+        crate::claude_accounts::limits::select_profile(&self.names, saved, &self.used)
+    }
+
     fn refresh_with(
         &mut self,
         load: impl FnOnce()
@@ -173,6 +189,7 @@ impl Accounts {
 
     pub(super) fn open(&mut self) {
         self.load_roster(false, quick::StatusPolicy::ConsumeUnread);
+        self.refresh_used();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.open(&self.names, &self.identities, std::time::SystemTime::now());
@@ -187,6 +204,7 @@ impl Accounts {
         self.controls.clear_message();
         self.load_roster(true, quick::StatusPolicy::Clear);
         self.refresh_limits();
+        self.refresh_used();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.refresh(&self.names, &self.identities, std::time::SystemTime::now());
@@ -216,6 +234,7 @@ impl Accounts {
         }
         self.poll_action();
         let open_usage = self.poll_in_place();
+        self.refresh_used();
         if self.local
             && self
                 .refreshed
@@ -243,6 +262,7 @@ impl Accounts {
 
     pub(super) fn enter(&mut self) {
         self.load_roster(true, quick::StatusPolicy::Clear);
+        self.refresh_used();
     }
 
     fn load_roster(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
@@ -375,6 +395,11 @@ impl Accounts {
     #[cfg(test)]
     pub(super) fn names(&self) -> &[String] {
         &self.names
+    }
+    #[cfg(test)]
+    pub(super) fn set_test_roster(&mut self, names: &[&str], selected: &str) {
+        self.names = names.iter().map(|name| (*name).to_owned()).collect();
+        self.selected = selected.to_owned();
     }
     pub(super) fn confirmation_visible(&self) -> bool {
         (self.pending.is_some() && self.confirmation_visible) || self.controls.visible()
