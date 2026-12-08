@@ -219,8 +219,17 @@ own plugins, so install the plugin once per profile. Without the plugin,
 register the server by hand with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
-In the `duolane agy serve` terminal, press `u` to see Antigravity plan usage by
-model group. Press `r` to refresh or `Esc` to return to tasks.
+In the `duolane agy serve` terminal, a band of usage cards sits above Projects
+from 120 by 36: one card per fresh Antigravity plan group (showing `5h` and
+`week` bars) or one `Antigravity plan` state card before a fresh value arrives,
+plus a `Bridge` card with task counts, process slots, and open projects. Below
+120 by 36 the band collapses to one line, and below 60 by 16 it hides. Plan
+usage refreshes when the screen starts, every 5 minutes while fewer than 40 of
+50 process slots are reserved, on `r` on the dashboard or in usage details, on a
+card's refresh button, and when usage details open. Press `u` or click a plan
+card body to open full Antigravity plan usage details, and `Esc` to return;
+closing details leaves any running refresh alive. The bridge reads the saved `%`
+display choice at startup and when usage details open.
 
 Each Claude Code session works with the Antigravity sessions of the directory it
 was launched in, and the server tells its agents which project that is. Sessions

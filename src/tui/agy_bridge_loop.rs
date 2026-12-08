@@ -140,6 +140,8 @@ where
     let mut confirming = QuitPrompt::default();
     let mut dashboard = dashboard::Dashboard::default();
     dashboard.usage.set_bridge(hub.usage_bridge());
+    dashboard.usage.load_display();
+    let mut usage_started = false;
     let mut shown = None;
     let mut dashboard_prompt_shown = None;
     let mut approval = ApprovalState::default();
@@ -158,10 +160,16 @@ where
             Some(id) => hub.screen(Some(id)),
             None => summary,
         };
-        mouse_state
-            .selection
-            .reconcile_generation(screen.pending_generation);
+        if usage_started {
+            dashboard
+                .usage
+                .tick_at(clock.now(), screen.processes_in_use);
+        } else {
+            dashboard.usage.poll();
+        }
+        mouse_state.reconcile_generation(screen.pending_generation);
         if screen.pending.is_some() {
+            mouse_state.armed.cancel();
             mouse_state.selection.clear();
         }
         let pending = if hub.review() {
@@ -300,6 +308,7 @@ where
             };
             frame_targets.generation = screen.pending_generation;
             if mouse_state.targets.size != drawn_size {
+                mouse_state.armed.cancel();
                 mouse_state.selection.clear();
             }
             mouse_state.selection.render(
@@ -307,10 +316,17 @@ where
                 &frame_targets.selection,
                 frame_targets.valid,
             );
+            if frame_targets.one_line_band.is_some() && mouse_state.selection.is_one_line_band() {
+                frame_targets.card_buttons.clear();
+            }
             frame_targets.buffer = Some(frame.buffer_mut().clone());
         })?;
         drop(output_guard);
         let flushed = clock.now();
+        if !usage_started {
+            usage_started = true;
+            dashboard.usage.refresh_at(flushed);
+        }
         mouse_state.mark_frame(frame_targets, flushed);
         match dashboard.visible_prompt_size() {
             Some(size) if !dashboard_prompt_shown.is_some_and(|(previous, _)| previous == size) => {
@@ -407,6 +423,7 @@ where
                 && event.kind == crossterm::event::MouseEventKind::Moved
             {
                 mouse_state.end_drag();
+                mouse_state.armed.cancel();
                 if mouse_state.selection.in_progress() {
                     mouse_state.selection.clear();
                 }
@@ -456,6 +473,7 @@ where
                     mouse_state,
                     event,
                     read_at,
+                    clock.now(),
                 ) == dashboard::Action::Quit
                 {
                     return Ok(());
@@ -505,6 +523,7 @@ where
                 && key.kind != KeyEventKind::Release
             {
                 let had_selection = mouse_state.selection.active();
+                mouse_state.armed.cancel();
                 mouse_state.selection.clear();
                 if had_selection && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE
                 {
@@ -566,7 +585,7 @@ where
                     {
                         break;
                     }
-                    match dashboard.key(key, &latest, false) {
+                    match dashboard.key_at(key, &latest, false, clock.now()) {
                         dashboard::Action::Quit => return Ok(()),
                         dashboard::Action::Cancel(id) => {
                             if hub.cancel_task(id) != crate::agy::CancelOutcome::Requested {

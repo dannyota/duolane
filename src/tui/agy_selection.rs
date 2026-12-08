@@ -3,6 +3,19 @@ use crate::tui::selection::{Effect, Phase, Region, Selection};
 use ratatui::{buffer::Buffer, layout::Position};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkLocation {
+    TopBorder,
+    BottomBorder,
+    Slot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClickAction {
+    OpenUsage,
+    RefreshUsage,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RegionId {
     Live(Uuid),
@@ -10,26 +23,41 @@ pub(super) enum RegionId {
     Outcome(Uuid),
     Events(Uuid),
     Usage,
+    PlanCard(usize, String),
+    BridgeCard,
+    OneLineBand,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
     pub region: Region<RegionId>,
     pub border: Rect,
+    pub mark: MarkLocation,
 }
 
 pub(super) fn register(targets: &mut Vec<Target>, id: RegionId, area: Rect, border: Rect) {
+    register_marked(targets, id, area, border, MarkLocation::TopBorder);
+}
+
+pub(super) fn register_marked(
+    targets: &mut Vec<Target>,
+    id: RegionId,
+    area: Rect,
+    border: Rect,
+    mark: MarkLocation,
+) {
     if !area.is_empty() {
         targets.push(Target {
             region: Region { id, area },
             border,
+            mark,
         });
     }
 }
 
 #[derive(Default)]
 pub(super) struct State {
-    selection: Selection<RegionId, ()>,
+    selection: Selection<RegionId, ClickAction>,
     pending: Option<Effect<()>>,
     generation: Option<u64>,
 }
@@ -61,6 +89,12 @@ impl State {
         self.selection.region().is_some()
     }
 
+    pub fn is_one_line_band(&self) -> bool {
+        self.selection
+            .region()
+            .is_some_and(|region| region.id == RegionId::OneLineBand)
+    }
+
     pub fn in_progress(&self) -> bool {
         matches!(self.selection.phase(), Some(Phase::Armed | Phase::Dragging))
     }
@@ -70,7 +104,10 @@ impl State {
             return true;
         };
         let id = match region.id {
-            RegionId::Usage => return true,
+            RegionId::Usage
+            | RegionId::PlanCard(_, _)
+            | RegionId::BridgeCard
+            | RegionId::OneLineBand => return true,
             RegionId::Live(id)
             | RegionId::Metadata(id)
             | RegionId::Outcome(id)
@@ -79,7 +116,13 @@ impl State {
         screen.tasks.iter().any(|task| task.id == id)
     }
 
-    pub fn press(&mut self, targets: &[Target], buffer: Option<&Buffer>, at: Position) -> bool {
+    pub fn press(
+        &mut self,
+        targets: &[Target],
+        plan_click_areas: &[Rect],
+        buffer: Option<&Buffer>,
+        at: Position,
+    ) -> bool {
         self.pending = None;
         self.generation = None;
         let Some((target, buffer)) = targets
@@ -90,23 +133,36 @@ impl State {
             self.clear();
             return false;
         };
+        let action = match target.region.id {
+            RegionId::Usage => Some(ClickAction::RefreshUsage),
+            RegionId::PlanCard(_, _) | RegionId::OneLineBand
+                if plan_click_areas.iter().any(|rect| rect.contains(at)) =>
+            {
+                Some(ClickAction::OpenUsage)
+            }
+            _ => None,
+        };
         self.selection
-            .press(target.region.clone(), buffer, at, None)
+            .press(target.region.clone(), buffer, at, action)
     }
 
     pub fn drag(&mut self, at: Position) {
         self.selection.drag(at);
     }
 
-    pub fn release(&mut self, at: Position) -> bool {
-        let usage = self
-            .selection
-            .region()
-            .is_some_and(|region| region.id == RegionId::Usage);
-        if let effect @ (Effect::Copy(_) | Effect::TooLarge) = self.selection.release(at) {
-            self.pending = Some(effect);
+    pub fn release(&mut self, at: Position) -> Option<ClickAction> {
+        match self.selection.release(at) {
+            Effect::Action(action) => Some(action),
+            Effect::Copy(text) => {
+                self.pending = Some(Effect::Copy(text));
+                None
+            }
+            Effect::TooLarge => {
+                self.pending = Some(Effect::TooLarge);
+                None
+            }
+            Effect::None => None,
         }
-        usage && self.selection.region().is_none()
     }
 
     pub fn take_copy_intent(&mut self) -> Option<Effect<()>> {
@@ -126,18 +182,63 @@ impl State {
             return;
         };
         self.selection.render(buffer, BG, TEAL);
-        let text = match self.selection.phase() {
-            Some(Phase::Held) => " SELECTED · frozen ",
-            Some(_) => " SELECTING · frozen ",
-            None => return,
+        let held = matches!(self.selection.phase(), Some(Phase::Held));
+        let Some(_) = self.selection.phase() else {
+            return;
         };
-        if target.border.width > 2 && target.border.height > 0 {
-            buffer.set_span(
-                target.border.x + 1,
-                target.border.y,
-                &Span::styled(text, Style::default().fg(TEAL)),
-                target.border.width - 2,
-            );
+        match target.mark {
+            MarkLocation::TopBorder => {
+                let text = if held {
+                    " SELECTED · frozen "
+                } else {
+                    " SELECTING · frozen "
+                };
+                if target.border.width > 2 && target.border.height > 0 {
+                    buffer.set_span(
+                        target.border.x + 1,
+                        target.border.y,
+                        &Span::styled(text, Style::default().fg(TEAL)),
+                        target.border.width - 2,
+                    );
+                }
+            }
+            MarkLocation::BottomBorder => {
+                let text = if held {
+                    " SELECTED · frozen "
+                } else {
+                    " SELECTING · frozen "
+                };
+                if target.border.width > 2 && target.border.height > 0 {
+                    buffer.set_span(
+                        target.border.x + 1,
+                        target.border.bottom() - 1,
+                        &Span::styled(text, Style::default().fg(TEAL)),
+                        target.border.width - 2,
+                    );
+                }
+            }
+            MarkLocation::Slot => {
+                let text = if held {
+                    "SELECTED · frozen"
+                } else {
+                    "SELECTING · frozen"
+                };
+                if target.border.width > 0 && target.border.height > 0 {
+                    let blank = " ".repeat(usize::from(target.border.width));
+                    buffer.set_span(
+                        target.border.x,
+                        target.border.y,
+                        &Span::styled(blank, Style::default().bg(BG)),
+                        target.border.width,
+                    );
+                    buffer.set_span(
+                        target.border.x,
+                        target.border.y,
+                        &Span::styled(text, Style::default().fg(TEAL).bg(BG)),
+                        target.border.width,
+                    );
+                }
+            }
         }
     }
 }

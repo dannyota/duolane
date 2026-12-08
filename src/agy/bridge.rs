@@ -340,6 +340,9 @@ impl Bridge {
     pub(crate) fn program(&self) -> &Path {
         &self.inner.program
     }
+    pub(crate) fn processes_in_use(&self) -> usize {
+        self.inner.processes.load(Ordering::Acquire)
+    }
     pub(crate) fn usage_permit(&self) -> Option<super::ProcessPermit> {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.stopping || self.inner.shutdown_begun.load(Ordering::Acquire) {

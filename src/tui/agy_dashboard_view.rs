@@ -82,8 +82,10 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
         state.usage_open,
     );
     let mut targets = mouse::MouseTargets::for_frame(layer, (area.width, area.height));
-    let dashboard_visible = state.details.is_none();
+    let dashboard_visible = state.details.is_none() && !state.usage_open;
+    state.usage.poll();
     let now = Instant::now();
+    let wall_now = std::time::SystemTime::now();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
     let header = Rect::new(area.x, area.y, area.width, 1);
     frame.render_widget(
@@ -91,19 +93,23 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
         header,
     );
     let badge = if review { " REVIEW " } else { " BYPASS " };
-    let mut spans = vec![
-        Span::styled(
-            " duolane agy ",
-            Style::default().fg(TEAL).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            badge,
-            Style::default()
-                .fg(BG)
-                .bg(if review { GREEN } else { YELLOW })
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
+    let mut spans = vec![Span::styled(
+        " duolane agy ",
+        Style::default().fg(TEAL).add_modifier(Modifier::BOLD),
+    )];
+    if state.usage_open {
+        spans.push(Span::styled(
+            "Usage ",
+            Style::default().fg(DIM_WHITE).bg(PANEL_BG),
+        ));
+    }
+    spans.push(Span::styled(
+        badge,
+        Style::default()
+            .fg(BG)
+            .bg(if review { GREEN } else { YELLOW })
+            .add_modifier(Modifier::BOLD),
+    ));
     if review && screen.pending_count > 0 {
         spans.push(Span::styled(
             format!(" {} pending ", screen.pending_count),
@@ -134,6 +140,20 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             .style(Style::default().fg(color)),
         header,
     );
+    let band_mode = cards::band_mode(area);
+    let band_height = cards::band_height(band_mode);
+    let band_area = Rect::new(area.x, area.y + 1, area.width, band_height);
+    if dashboard_visible {
+        cards::render(
+            frame,
+            band_area,
+            band_mode,
+            screen,
+            &state.usage,
+            wall_now,
+            &mut targets,
+        );
+    }
     let ps = projects(screen);
     let pi = ps
         .iter()
@@ -146,9 +166,9 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
     } else {
         (ps.len().min(5) as u16 + 3)
             .max(4)
-            .min(area.height.saturating_sub(5))
+            .min(area.height.saturating_sub(band_height + 6))
     };
-    let parea = Rect::new(area.x, area.y + 1, area.width, pheight);
+    let parea = Rect::new(area.x, band_area.bottom(), area.width, pheight);
     let title = if ps.len() > 5 {
         format!("Projects {}–{} of {}", start + 1, end, ps.len())
     } else {
@@ -233,7 +253,7 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
         );
     }
     let drawer = !compact && state.drawer.unwrap_or(area.height >= 30) && area.height >= 30;
-    let remaining = area.height.saturating_sub(pheight + 2);
+    let remaining = area.height.saturating_sub(band_height + pheight + 2);
     let dheight = if drawer && remaining >= 7 {
         state.drawer_height.clamp(3, remaining - 4)
     } else {
@@ -491,9 +511,8 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             .iter()
             .any(|task| Some(task.id) == state.selected && task.status == "running");
         let mut hints = vec![
-            mouse::FooterHint::label("↑↓"),
-            mouse::FooterHint::label("Enter open"),
             mouse::FooterHint::action("p proj", mouse::FooterAction::ProjectFilter),
+            mouse::FooterHint::action("u plan", mouse::FooterAction::Usage),
             mouse::FooterHint::action_dimmed("c cancel", mouse::FooterAction::Cancel, !running),
         ];
         if state.filter.is_some() {
@@ -521,15 +540,18 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
         } else {
             "Enter filter"
         };
-        let mut hints = vec![
-            mouse::FooterHint::label("↑↓ move"),
+        let mut hints = Vec::with_capacity(10);
+        if state.filter.is_none() {
+            hints.push(mouse::FooterHint::label("↑↓ move"));
+        }
+        hints.extend([
             mouse::FooterHint::action("Tab focus", mouse::FooterAction::Tab),
             mouse::FooterHint::label(enter_hint),
             mouse::FooterHint::action("p project", mouse::FooterAction::ProjectFilter),
             mouse::FooterHint::action("l live", mouse::FooterAction::ToggleDrawer),
             mouse::FooterHint::action("u usage", mouse::FooterAction::Usage),
             mouse::FooterHint::action_dimmed("c cancel", mouse::FooterAction::Cancel, !running),
-        ];
+        ]);
         if state.filter.is_some() {
             hints.push(mouse::FooterHint::action(
                 "Esc clear",
@@ -541,7 +563,7 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             mouse::FooterAction::Help,
         ));
         hints.push(mouse::FooterHint::action(
-            "q / Ctrl+C quit",
+            "q quit",
             mouse::FooterAction::Quit,
         ));
         mouse::render_footer_hints(frame, footer_area, &hints, &mut targets.footer);
@@ -564,12 +586,11 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             area.height.saturating_sub(2),
         );
         frame.render_widget(ratatui::widgets::Clear, pane);
-        state.usage.tick();
         crate::tui::agy_usage::render(
             frame,
             pane,
-            &state.usage.view(std::time::SystemTime::now()),
-            std::time::SystemTime::now(),
+            &state.usage.view(wall_now),
+            wall_now,
             state.usage.zone.clone(),
             state.usage.display,
             false,
@@ -614,7 +635,7 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
             "↑↓ scroll    f follow    w wrap\nc cancel task    Esc back\nq / Ctrl+C quit\n? or Esc close help".to_owned()
         } else {
             format!(
-                "↑↓ move    Tab focus\nEnter {enter_action}    p toggle project\nl live drawer    u usage    c cancel task\nEsc clear filter    q / Ctrl+C quit\n? or Esc close help"
+                "↑↓ move    Tab focus\nEnter {enter_action}    p toggle project\nl live drawer    u usage    r refresh plan\nc cancel task    Esc clear filter\nq / Ctrl+C quit    ? or Esc close help"
             )
         };
         frame.render_widget(

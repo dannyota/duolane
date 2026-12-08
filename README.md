@@ -63,8 +63,10 @@ with `/plugin marketplace add dannyota/duolane` and
 and an Antigravity review skill, and needs duolane 0.15.0 or later for the
 bridge too. Each Claude Code session then works with the Antigravity sessions of
 its own project directory, and either Claude Code model can delegate to the same
-session. Turns run without a deadline by default. Press `u` in the bridge TUI to
-see Antigravity plan usage. By default Antigravity acts without asking for
+session. Turns run without a deadline by default. The bridge TUI shows
+Antigravity plan usage cards (collapsing to one line below 120 by 36); press `u`
+or click a plan card body for full usage details, `Esc` to return, and `r` or a
+card's refresh button to refresh. By default Antigravity acts without asking for
 permission. See the [CLI guide][agy-cli] for session selection, permissions, and
 live output. Requested effort automatically lowers to a supported level when
 needed; status reports the applied level. Recognized quota notices fail the
@@ -90,10 +92,10 @@ requests with `All`, `Claude`, `Codex`, and `Errors` filter chips (`f`), and a
 `Detail` drawer (`l`) on 120 by 36 or larger terminals. Click a plan card body
 or press `u` for Usage, `Esc` to return, `r` to refresh plan sources, or a
 card's refresh button to refresh that card. Drag visible text in monitor usage
-cards, the `Detail` drawer, detail panels, and Usage panes, or Antigravity task
-panes, to select it; release requests a terminal clipboard copy and `Esc` clears
-the selection. See [monitor controls][cli] for panes, controls, and clipboard
-settings.
+cards, the `Detail` drawer, detail panels, and Usage panes, or Antigravity usage
+cards and task panes, to select it; release requests a terminal clipboard copy
+and `Esc` clears the selection. See [monitor controls][cli] for panes, controls,
+and clipboard settings.
 
 ## Documentation
 

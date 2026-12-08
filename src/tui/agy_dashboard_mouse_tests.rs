@@ -56,10 +56,11 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
         })
         .unwrap();
     let footer = row_text(&terminal, 15);
+    assert!(!footer.contains("↑↓"), "{footer:?}");
+    assert!(!footer.contains("Enter"), "{footer:?}");
     for expected in [
-        "↑↓",
-        "Enter open",
         "p proj",
+        "u plan",
         "c cancel",
         "Esc clear",
         "? help",
@@ -75,6 +76,7 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
         actions,
         vec![
             mouse::FooterAction::ProjectFilter,
+            mouse::FooterAction::Usage,
             mouse::FooterAction::Cancel,
             mouse::FooterAction::Escape,
             mouse::FooterAction::Help,
@@ -85,10 +87,7 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
         assert!(rect.right() <= 60);
         assert_eq!(rect.y, 15);
     }
-    let arrow_x = footer.find("↑↓").unwrap() as u16;
-    let enter_x = footer.find("Enter").unwrap() as u16;
-    assert_eq!(targets.footer_action(arrow_x, 15), None);
-    assert_eq!(targets.footer_action(enter_x, 15), None);
+    assert_eq!(targets.footer_action(0, 15), None);
 
     screen.processes_in_use = 50;
     terminal

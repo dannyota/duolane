@@ -1,12 +1,28 @@
-use super::*;
+use super::band::{
+    BandOtherCard, BandPlanCard, BandTargets, ONE_LINE_SLOT_WIDTH, button_spans, spans_width,
+};
+use crate::tui::accounts::cards::{CardContent, CardHeaderRight};
+use crate::tui::usage_limits::display::UsageDisplay;
+use crate::tui::usage_limits::pace::{self, PaceWindow};
+use crate::tui::usage_limits::relative_span;
+use crate::tui::{BG, DIM, DIM_WHITE, TEAL, WHITE, YELLOW, cells, usage_limits};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use std::time::Duration;
 
-fn plan_segment(card: &PlanCardData, display: UsageDisplay, now_secs: u64) -> Vec<Span<'static>> {
-    let name = cells::ellipsize(&card.title, 16);
+fn plan_segment<K, R>(
+    card: &BandPlanCard<'_, K, R>,
+    display: UsageDisplay,
+    now_secs: u64,
+) -> Vec<Span<'static>> {
+    let name = cells::ellipsize(card.title, 16);
     let mut spans = vec![Span::styled(
         name,
         Style::default().fg(TEAL).add_modifier(Modifier::BOLD),
     )];
-    match &card.content {
+    match card.content {
         CardContent::Windows {
             windows,
             reported_stale,
@@ -74,15 +90,17 @@ fn truncate_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'stat
     vec![Span::styled(cells::ellipsize(&flat, max_width), style)]
 }
 
-pub(super) fn render_one_line(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
-    state: &MonitorSnapshot,
-    plans: &[(CardKind, &PlanCardData)],
+    plans: &[BandPlanCard<'_, K, R>],
+    other: BandOtherCard<'_, K>,
     display: UsageDisplay,
     now_secs: u64,
-    targets: &mut MouseTargets,
-) {
+    refresh_all: R,
+) -> BandTargets<K, R> {
+    let mut targets = BandTargets::default();
     frame.render_widget(Paragraph::new("").style(Style::default().bg(BG)), area);
     let slot_width = ONE_LINE_SLOT_WIDTH.min(area.width);
     let slot_rect = Rect::new(
@@ -98,8 +116,8 @@ pub(super) fn render_one_line(
     let mut any_refreshing = false;
     let mut oldest_age: Option<Duration> = None;
     let mut any_stale = false;
-    for &(_, card) in plans {
-        if let CardHeaderRight::Button { refreshing, age } = card.header_right {
+    for card in plans {
+        if let CardHeaderRight::Button { refreshing, age } = *card.header_right {
             any_can_refresh = true;
             any_refreshing |= refreshing;
             if let Some((dur, stale)) = age {
@@ -120,27 +138,21 @@ pub(super) fn render_one_line(
                 Paragraph::new(Line::from(btn)).style(Style::default().bg(BG)),
                 btn_rect,
             );
-            targets.card_buttons.push(CardButtonTarget {
-                source: CardRefresh::All,
-                area: btn_rect,
-            });
+            targets.buttons.push((refresh_all, btn_rect));
         }
     }
 
     let start_x = area.x.saturating_add(1).min(slot_rect.x);
     let content_max = usize::from(slot_rect.x.saturating_sub(start_x).saturating_sub(1));
     if content_max == 0 {
-        return;
+        return targets;
     }
 
-    let plan_segments: Vec<(CardKind, Vec<Span<'static>>)> = plans
+    let plan_segments: Vec<(K, Vec<Span<'static>>)> = plans
         .iter()
-        .map(|&(kind, card)| (kind, plan_segment(card, display, now_secs)))
+        .map(|card| (card.id, plan_segment(card, display, now_secs)))
         .collect();
-    let other_spans = vec![Span::styled(
-        connections_short(state),
-        Style::default().fg(DIM_WHITE),
-    )];
+    let other_spans = other.short_spans;
     let other_w = spans_width(&other_spans);
 
     let mut shown_plans = plan_segments.len();
@@ -216,11 +228,7 @@ pub(super) fn render_one_line(
                 Paragraph::new(Line::from(spans)).style(Style::default().bg(BG)),
                 seg_rect,
             );
-            targets.card_bodies.push(CardBodyTarget {
-                card: kind,
-                body: seg_rect,
-                border: slot_rect,
-            });
+            targets.plan_bodies.push((kind, seg_rect, slot_rect));
             x = x.saturating_add(w);
             drew_any = true;
         }
@@ -244,11 +252,7 @@ pub(super) fn render_one_line(
                 Paragraph::new(Line::from(spans)).style(Style::default().bg(BG)),
                 seg_rect,
             );
-            targets.card_bodies.push(CardBodyTarget {
-                card: CardKind::Connections,
-                body: seg_rect,
-                border: slot_rect,
-            });
+            targets.other_body = Some((other.id, seg_rect, slot_rect));
         }
     } else if let Some(more) = more_text {
         let prefix = if drew_any {
@@ -265,4 +269,5 @@ pub(super) fn render_one_line(
             );
         }
     }
+    targets
 }

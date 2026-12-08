@@ -1,4 +1,6 @@
 use super::*;
+#[path = "agy_cards.rs"]
+mod cards;
 #[path = "agy_code.rs"]
 mod code;
 #[path = "agy_dashboard.rs"]

@@ -153,6 +153,9 @@ impl Dashboard {
         height: u16,
         screen: &Screen,
     ) -> Option<Uuid> {
+        if self.usage_open {
+            return None;
+        }
         if let Some(details) = &self.details {
             return details::events_visible(screen, details.id, width, height)
                 .then_some(details.id);
@@ -303,24 +306,36 @@ impl Dashboard {
         self.step_tasks(screen, down);
         self.sync(screen);
     }
-    pub(super) fn mouse_footer(&mut self, action: mouse::FooterAction, screen: &Screen) -> Action {
+    pub(super) fn open_usage(&mut self, now: Instant) {
+        if !self.usage_open && self.details.is_none() && self.prompt.is_none() && !self.help {
+            self.note = None;
+            self.usage_open = true;
+            self.usage.open_at(now);
+        }
+    }
+
+    pub(super) fn mouse_footer_at(
+        &mut self,
+        action: mouse::FooterAction,
+        screen: &Screen,
+        now: Instant,
+    ) -> Action {
         if self.prompt.is_some() || self.help {
             return Action::None;
         }
         self.note = None;
         match action {
             mouse::FooterAction::Quit => return self.request_quit(screen),
-            mouse::FooterAction::Refresh if self.usage_open => self.usage.refresh(),
+            mouse::FooterAction::Refresh if self.usage_open => self.usage.refresh_at(now),
             mouse::FooterAction::Usage if !self.usage_open && self.details.is_none() => {
                 self.usage_open = true;
-                self.usage.open();
+                self.usage.open_at(now);
             }
             mouse::FooterAction::Help => self.help = true,
             mouse::FooterAction::Cancel => self.request_cancel(screen),
             mouse::FooterAction::Escape => {
                 if self.usage_open {
                     self.usage_open = false;
-                    self.usage.close();
                 } else if self.details.is_some() {
                     self.details = None;
                 } else {
@@ -358,7 +373,17 @@ impl Dashboard {
     pub(super) fn note_finished(&mut self) {
         self.note = Some("Task already finished".into());
     }
+    #[cfg(test)]
     pub(super) fn key(&mut self, key: KeyEvent, screen: &Screen, pending: bool) -> Action {
+        self.key_at(key, screen, pending, Instant::now())
+    }
+    pub(super) fn key_at(
+        &mut self,
+        key: KeyEvent,
+        screen: &Screen,
+        pending: bool,
+        now: Instant,
+    ) -> Action {
         let ctrl_c =
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         if pending && !ctrl_c {
@@ -402,9 +427,8 @@ impl Dashboard {
             match key.code {
                 KeyCode::Esc => {
                     self.usage_open = false;
-                    self.usage.close();
                 }
-                KeyCode::Char('r') => self.usage.refresh(),
+                KeyCode::Char('r') => self.usage.refresh_at(now),
                 KeyCode::Char('?') => self.help = true,
                 _ => {}
             }
@@ -431,8 +455,9 @@ impl Dashboard {
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('u') => {
                 self.usage_open = true;
-                self.usage.open();
+                self.usage.open_at(now);
             }
+            KeyCode::Char('r') => self.usage.refresh_at(now),
             KeyCode::Char('l') => self.drawer = Some(!self.drawer.unwrap_or(true)),
             KeyCode::Tab if !self.compact => {
                 self.focus = if self.focus == Focus::Tasks {
