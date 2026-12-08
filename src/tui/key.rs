@@ -178,6 +178,14 @@ impl MonitorApp {
             KeyCode::Char('r' | 'R') if self.usage_open && !self.show_help && !self.show_setup => {
                 self.accounts.reload();
             }
+            KeyCode::Char('r' | 'R')
+                if !self.usage_open
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.confirming() =>
+            {
+                self.accounts.reload_overview();
+            }
             KeyCode::Esc
                 if self.usage_open
                     && self.accounts.confirming()

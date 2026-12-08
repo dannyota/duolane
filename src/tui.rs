@@ -145,36 +145,14 @@ pub fn run_attached_monitor(
     snapshot: impl FnMut() -> SnapshotUpdate,
     listen_url: String,
 ) -> Result<MonitorExit, anyhow::Error> {
-    let setup_text = format!(
-        "Attached to {listen_url}\nClosing this dashboard leaves the proxy running.\nConfigure providers and authentication in the proxy service."
-    );
-    run_monitor_loop(
-        snapshot,
-        UiSession {
-            chat: None,
-            local_accounts: false,
-            listen_url,
-            setup_text,
-            shutdown: None,
-            shutdown_complete: None,
-            shutdown_signal: Default::default(),
-        },
-    )
+    run_monitor_loop(snapshot, UiSession::attached(listen_url))
 }
 
 pub fn run_mock_monitor(port: u16, registry: &Registry) -> Result<(), anyhow::Error> {
     let mut monitor = MockMonitor::new();
     run_monitor_loop(
         move || SnapshotUpdate::Live(monitor.snapshot().into()),
-        UiSession {
-            chat: None,
-            local_accounts: false,
-            listen_url: "mock://tui-demo".to_string(),
-            setup_text: mock_setup_text(port, registry),
-            shutdown: None,
-            shutdown_complete: None,
-            shutdown_signal: Default::default(),
-        },
+        UiSession::mock(port, registry),
     )
     .map(|_| ())
 }
@@ -195,26 +173,8 @@ fn run_monitor_loop(
 ) -> Result<MonitorExit, anyhow::Error> {
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
     let (mut guard, mut terminal) = setup_terminal(pointer_supported)?;
-    let mut accounts = accounts::Accounts::new(config.local_accounts);
-    accounts.load_display();
-    accounts.configure_chat(config.chat);
-    let mut app = MonitorApp {
-        accounts,
-        usage_open: false,
-        listen_url: config.listen_url,
-        setup_text: config.setup_text,
-        show_setup: false,
-        show_help: false,
-        detail: None,
-        focus: FocusPane::Sessions,
-        selected: 0,
-        recent_selected: 0,
-        active_resize: Default::default(),
-        tick: 0,
-        phase: MonitorPhase::Running,
-        shutdown: config.shutdown,
-        shutdown_complete: config.shutdown_complete,
-    };
+    let shutdown_signal = config.shutdown_signal.clone();
+    let mut app = MonitorApp::from_session(config);
 
     app.accounts.enter();
     app.accounts.refresh_limits();
@@ -223,7 +183,7 @@ fn run_monitor_loop(
         &mut snapshot,
         &mut app,
         &mut guard.pointer,
-        &config.shutdown_signal,
+        &shutdown_signal,
     );
     app.accounts.shutdown();
     if run_result
@@ -277,6 +237,7 @@ fn run_monitor_events(
                 update.connection_error().map(|e| e.to_string()).as_deref(),
             );
         })?;
+        app.after_frame();
         app.refresh_pointer(pointer, terminal.backend_mut(), &targets);
         if app.shutdown_is_complete() {
             return Ok(MonitorExit::ShutdownComplete);
@@ -361,8 +322,41 @@ struct MonitorApp {
 }
 
 impl MonitorApp {
+    fn from_session(config: UiSession) -> Self {
+        let mut accounts = accounts::Accounts::new(config.local_accounts);
+        accounts.load_display();
+        accounts.configure_chat(config.chat);
+        Self {
+            accounts,
+            usage_open: false,
+            listen_url: config.listen_url,
+            setup_text: config.setup_text,
+            show_setup: false,
+            show_help: false,
+            detail: None,
+            focus: FocusPane::Sessions,
+            selected: 0,
+            recent_selected: 0,
+            active_resize: Default::default(),
+            tick: 0,
+            phase: MonitorPhase::Running,
+            shutdown: config.shutdown,
+            shutdown_complete: config.shutdown_complete,
+        }
+    }
+
     fn is_attached(&self) -> bool {
         self.shutdown.is_none() && self.shutdown_complete.is_none()
+    }
+
+    fn after_frame(&mut self) {
+        self.after_frame_at(std::time::SystemTime::now());
+    }
+
+    fn after_frame_at(&mut self, now: std::time::SystemTime) {
+        if self.phase == MonitorPhase::Running {
+            self.accounts.start_monitor_once_at(now);
+        }
     }
     fn handle_ctrl_c(&mut self) -> bool {
         if self.phase == MonitorPhase::ShuttingDown {

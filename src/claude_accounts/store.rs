@@ -643,6 +643,11 @@ pub(super) fn lock_profile(dir: &File, name: &str, shared: bool) -> Result<File>
     lock_mode(dir, &format!(".profile-{name}.lock"), false, shared)
 }
 
+#[cfg(test)]
+pub(crate) fn lock_profile_for_test(dir: &File, name: &str, shared: bool) -> Result<File> {
+    lock_profile(dir, name, shared)
+}
+
 pub(crate) fn open_private_lock(dir: &File, name: &str) -> Result<File> {
     check_name(name)?;
     let flags =

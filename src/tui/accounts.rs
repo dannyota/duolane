@@ -4,6 +4,7 @@ mod live_usage;
 mod live_view;
 mod picker;
 mod quick;
+mod render;
 mod selection;
 mod session_switch;
 
@@ -46,6 +47,12 @@ pub(super) struct Accounts {
     focus: usize,
     #[cfg(unix)]
     entered: bool,
+    #[cfg(unix)]
+    monitor_started: bool,
+    #[cfg(unix)]
+    overview_auto_at: Option<std::time::Instant>,
+    #[cfg(unix)]
+    overview_profile_checked_at: std::collections::HashMap<String, std::time::Instant>,
     overridden: bool,
     pending: Option<(String, String)>,
     picker: Option<picker::Picker>,
@@ -100,6 +107,12 @@ impl Accounts {
             focus: 0,
             #[cfg(unix)]
             entered: false,
+            #[cfg(unix)]
+            monitor_started: false,
+            #[cfg(unix)]
+            overview_auto_at: None,
+            #[cfg(unix)]
+            overview_profile_checked_at: Default::default(),
             overridden: false,
             pending: None,
             picker: None,
@@ -124,6 +137,9 @@ impl Accounts {
     }
 
     pub(super) fn configure_chat(&mut self, chat: Option<ChatContext>) {
+        if !self.local {
+            return;
+        }
         #[cfg(unix)]
         if let Some(chat) = chat {
             let monitor = chat.monitor.clone();
@@ -163,6 +179,10 @@ impl Accounts {
     }
 
     pub(super) fn refresh_used(&mut self) {
+        #[cfg(test)]
+        if matches!(self.test_roster, quick::TestRoster::InMemory) {
+            return;
+        }
         if self.local {
             self.used = crate::claude_accounts::limits::used_in_memory();
         }
@@ -191,8 +211,12 @@ impl Accounts {
         self.load_roster(false, quick::StatusPolicy::ConsumeUnread);
         self.refresh_used();
         #[cfg(unix)]
-        if let Some(live) = &mut self.live {
-            live.open(&self.names, &self.identities, std::time::SystemTime::now());
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.sync_overview_profile(overview.as_deref());
+                live.open(&self.names, &self.identities, std::time::SystemTime::now());
+            }
         }
         self.focus = self.focus.min(self.max_focus());
         if self.local {
@@ -206,19 +230,34 @@ impl Accounts {
         self.refresh_limits();
         self.refresh_used();
         #[cfg(unix)]
-        if let Some(live) = &mut self.live {
-            live.refresh(&self.names, &self.identities, std::time::SystemTime::now());
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                let now = std::time::SystemTime::now();
+                if live.is_open() {
+                    live.sync_overview_profile(overview.as_deref());
+                    live.refresh(&self.names, &self.identities, now);
+                } else if live.is_active() {
+                    live.refresh_overview(overview.as_deref(), &self.identities, now);
+                }
+            }
         }
         if self.local {
-            self.details.request(true);
+            self.request_open_view_details();
         }
     }
 
     pub(super) fn refresh_if_due(&mut self) -> bool {
+        self.refresh_if_due_at(std::time::SystemTime::now())
+    }
+
+    pub(super) fn refresh_if_due_at(&mut self, now: std::time::SystemTime) -> bool {
         self.details.poll();
+        self.refresh_used();
         #[cfg(unix)]
         {
-            self.poll_live();
+            let reloaded_for_unknown = self.maybe_reload_unknown_used();
+            self.poll_live_at(now);
             if let (Some(live), Some(details)) = (
                 &mut self.live,
                 self.details.live_accounts(&self.names, &self.identities),
@@ -231,10 +270,12 @@ impl Accounts {
                     );
                 }
             }
+            self.poll_overview_details_after_live(now, reloaded_for_unknown);
         }
+        #[cfg(not(unix))]
+        let _ = now;
         self.poll_action();
         let open_usage = self.poll_in_place();
-        self.refresh_used();
         if self.local
             && self
                 .refreshed
@@ -247,13 +288,18 @@ impl Accounts {
 
     pub(super) fn close(&mut self) {
         #[cfg(unix)]
-        if let Some(live) = &mut self.live {
-            live.close();
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.sync_overview_profile(overview.as_deref());
+                live.close();
+            }
         }
     }
 
     pub(super) fn shutdown(&mut self) {
         self.stop_session_switch();
+        self.details.cancel();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.shutdown();
@@ -263,6 +309,118 @@ impl Accounts {
     pub(super) fn enter(&mut self) {
         self.load_roster(true, quick::StatusPolicy::Clear);
         self.refresh_used();
+    }
+
+    pub(super) fn start_monitor_once_at(&mut self, now: std::time::SystemTime) {
+        #[cfg(unix)]
+        {
+            if !self.local || self.monitor_started {
+                return;
+            }
+            self.monitor_started = true;
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.start_overview(overview.as_deref(), &self.identities, now);
+            }
+            if let Some(name) = overview.as_deref() {
+                self.request_overview_profile_details(name, false);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = now;
+    }
+
+    pub(super) fn reload_overview(&mut self) {
+        self.reload_overview_at(std::time::SystemTime::now());
+    }
+
+    pub(super) fn reload_overview_at(&mut self, now: std::time::SystemTime) {
+        if !self.local {
+            return;
+        }
+        self.load_roster(false, quick::StatusPolicy::PreserveUnread);
+        self.refresh_used();
+        #[cfg(unix)]
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.refresh_overview(overview.as_deref(), &self.identities, now);
+            }
+            if let Some(name) = overview.as_deref() {
+                self.request_overview_profile_details(name, true);
+            }
+        }
+    }
+
+    pub(super) fn stop_live_usage_for_profile(&mut self, name: &str) {
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.stop_profile(name);
+        }
+        #[cfg(not(unix))]
+        let _ = name;
+    }
+
+    pub(super) fn set_live_blocked_profile(&mut self, name: Option<&str>) {
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.set_blocked_profile(name);
+        }
+        #[cfg(not(unix))]
+        let _ = name;
+    }
+
+    pub(super) fn pause_live_usage(&mut self) {
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.pause();
+        }
+    }
+
+    pub(super) fn resume_live_usage(&mut self) {
+        #[cfg(unix)]
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.set_blocked_profile(None);
+                live.resume(
+                    overview.as_deref(),
+                    &self.names,
+                    &self.identities,
+                    std::time::SystemTime::now(),
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_live_usage(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.live.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn live_active_workers(&self) -> usize {
+        self.live
+            .as_ref()
+            .map_or(0, live_usage::LiveUsage::active_workers)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn expire_overview_details_cooldown(&mut self) {
+        let by = std::time::Duration::from_secs(30);
+        if let Some(at) = &mut self.overview_auto_at {
+            *at -= by;
+        }
+        for at in self.overview_profile_checked_at.values_mut() {
+            *at -= by;
+        }
     }
 
     fn load_roster(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
@@ -476,191 +634,6 @@ impl Accounts {
     }
 }
 
-impl Accounts {
-    #[cfg(test)]
-    pub(super) fn render(
-        &mut self,
-        frame: &mut ratatui::Frame<'_>,
-        area: ratatui::layout::Rect,
-        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
-    ) {
-        self.render_at(
-            frame,
-            area,
-            snapshot,
-            std::time::SystemTime::now(),
-            jiff::tz::TimeZone::system(),
-        );
-    }
-
-    pub(super) fn render_at(
-        &mut self,
-        frame: &mut ratatui::Frame<'_>,
-        area: ratatui::layout::Rect,
-        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
-        now: std::time::SystemTime,
-        zone: jiff::tz::TimeZone,
-    ) {
-        use ratatui::{
-            layout::{Constraint, Direction, Layout},
-            style::Style,
-            text::Line,
-            widgets::{Block, Borders, Paragraph},
-        };
-        let horizontal = area.width >= if self.local { 180 } else { 90 };
-        let claude_height = if self.local {
-            let wanted = u16::try_from(self.names.len().saturating_add(5)).unwrap_or(u16::MAX);
-            let reserved = 5;
-            wanted.min(area.height.saturating_sub(
-                if area.height >= wanted.saturating_add(reserved) {
-                    reserved
-                } else {
-                    3
-                },
-            ))
-        } else {
-            let wanted = if self.display_notice.is_some() { 4 } else { 3 };
-            wanted.min(area.height.saturating_sub(5))
-        };
-        let panes = Layout::default()
-            .direction(if horizontal {
-                Direction::Horizontal
-            } else {
-                Direction::Vertical
-            })
-            .constraints(match (horizontal, self.local) {
-                (false, _) => [Constraint::Length(claude_height), Constraint::Min(0)],
-                (true, true) => [Constraint::Min(0), Constraint::Length(52)],
-                (true, false) => [Constraint::Percentage(50), Constraint::Percentage(50)],
-            })
-            .split(area);
-        let seconds = now
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let roster = self.details.roster(&self.names, &self.identities);
-        #[cfg(unix)]
-        let usage = self.usage_limits(now);
-        #[cfg(unix)]
-        let states = if self.local {
-            roster.verified_states(&usage, seconds)
-        } else {
-            roster.states(&self.limits, seconds)
-        };
-        #[cfg(not(unix))]
-        let states = roster.states(&self.limits, seconds);
-        #[cfg(unix)]
-        let totals = if self.local {
-            roster.verified_totals(&usage, seconds)
-        } else {
-            roster.totals(&self.limits, seconds)
-        };
-        #[cfg(not(unix))]
-        let totals = roster.totals(&self.limits, seconds);
-        let labels = self.usage_labels(now);
-        let mut block = Block::default()
-            .title(" Claude profiles ")
-            .borders(Borders::ALL)
-            .border_type(ratatui::widgets::BorderType::Rounded)
-            .style(Style::default().fg(super::SEPARATOR));
-        if self.local {
-            block = block.title_top(
-                Line::from(format!(
-                    " ● Saved: {}  ★ Suggested ",
-                    if self.selected.is_empty() {
-                        "Unknown"
-                    } else {
-                        &self.selected
-                    }
-                ))
-                .style(Style::default().fg(super::DIM_WHITE))
-                .right_aligned(),
-            );
-        }
-        if !self.names.is_empty() {
-            block = block.title_bottom(
-                Line::from(format!(" {} ", self.format_total(totals)))
-                    .style(Style::default().fg(super::DIM_WHITE)),
-            );
-        }
-        let inner = block.inner(panes[0]);
-        self.selection_border = panes[0];
-        self.selection_claude = if self.local {
-            Default::default()
-        } else {
-            inner
-        };
-        self.selection_message = Default::default();
-        frame.render_widget(block, panes[0]);
-        self.rows = inner;
-        self.row_height = 1;
-        if !self.local {
-            let mut lines = vec![Line::from("Claude profiles: Unknown")];
-            if let Some(notice) = &self.display_notice {
-                lines.push(
-                    Line::from(format!(" ! {notice}")).style(Style::default().fg(super::YELLOW)),
-                );
-            }
-            frame.render_widget(
-                Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
-                inner,
-            );
-        } else {
-            let rows: Vec<super::profile_table::Row<'_>> = self
-                .names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| super::profile_table::Row {
-                    name,
-                    saved: *name == self.selected,
-                    focused: index == self.focus,
-                    state: states.get(index),
-                    label: labels.get(name),
-                })
-                .collect();
-            let columns = super::profile_table::Columns::fit(&rows, usize::from(inner.width));
-            let height = usize::from(inner.height);
-            let line = |y: u16| ratatui::layout::Rect::new(inner.x, y, inner.width, 1);
-            let (buttons, message, header) = (
-                height >= 2,
-                height >= rows.len() + 2,
-                height >= rows.len() + 3,
-            );
-            if header {
-                frame.render_widget(Paragraph::new(columns.header(self.display)), line(inner.y));
-                self.rows.y += 1;
-            }
-            self.rows.height = inner
-                .height
-                .saturating_sub(u16::from(header) + u16::from(buttons) + u16::from(message));
-            let count = usize::from(self.rows.height);
-            self.first = self
-                .focus
-                .min(rows.len().saturating_sub(1))
-                .saturating_add(1)
-                .saturating_sub(count.max(1));
-            let lines: Vec<Line<'_>> = rows
-                .iter()
-                .skip(self.first)
-                .take(count)
-                .map(|row| columns.line(row, self.display))
-                .collect();
-            frame.render_widget(Paragraph::new(lines), self.rows);
-            let note = self.note_line(rows.get(self.focus));
-            if message {
-                self.keep_status = false;
-                self.selection_message = line(inner.bottom() - 1);
-                frame.render_widget(Paragraph::new(note), line(inner.bottom() - 1));
-            }
-            if buttons {
-                self.render_buttons(frame, line(inner.bottom() - 1 - u16::from(message)));
-            }
-        }
-        self.confirmation_visible = false;
-        self.render_provider_panes(frame, panes[1], snapshot, now, zone);
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -681,3 +654,9 @@ mod chatgpt_view_tests;
 
 #[cfg(all(test, unix))]
 mod provider_view_tests;
+
+#[cfg(all(test, unix))]
+mod lifecycle_tests;
+
+#[cfg(all(test, unix))]
+mod overview_details_tests;

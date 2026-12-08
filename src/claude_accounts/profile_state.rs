@@ -233,6 +233,54 @@ mod unix {
             })
         }
 
+        pub(crate) fn check_profile(
+            name: &str,
+            path: Option<&std::path::Path>,
+            cancelled: &std::sync::atomic::AtomicBool,
+        ) -> Option<Self> {
+            let read_id = || match path {
+                None => super::super::identity::default_identity(),
+                Some(path) => super::super::store::checked_dir(path, false)
+                    .ok()
+                    .flatten()
+                    .and_then(|dir| super::super::identity::identity(&dir).ok().flatten()),
+            };
+            let before = read_id();
+            let entry = roster::query_one(name, path, cancelled);
+            let after = read_id();
+            let mut identities = BTreeMap::new();
+            if let Some(id) = before.filter(|id| after.as_ref() == Some(id)) {
+                identities.insert(name.to_owned(), id);
+            }
+            (!cancelled.load(std::sync::atomic::Ordering::Relaxed)).then_some(Self {
+                entries: vec![entry],
+                identities,
+            })
+        }
+
+        pub(crate) fn merge_profile(&mut self, name: &str, update: Self) {
+            let entry = update
+                .entries
+                .into_iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or(Entry {
+                    name: name.to_owned(),
+                    account: None,
+                    same_as: None,
+                });
+            if let Some(existing) = self.entries.iter_mut().find(|entry| entry.name == name) {
+                *existing = entry;
+            } else {
+                self.entries.push(entry);
+            }
+            if let Some(id) = update.identities.get(name) {
+                self.identities.insert(name.to_owned(), id.clone());
+            } else {
+                self.identities.remove(name);
+            }
+            roster::mark_duplicates(&mut self.entries);
+        }
+
         pub(crate) fn retain_failed(&mut self, previous: &Self) {
             for entry in &mut self.entries {
                 if entry.account.as_ref().is_none_or(|account| {

@@ -3,9 +3,9 @@
 
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptFailure, LiveChatGptUsage};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
@@ -24,7 +24,6 @@ type ReadClaude = dyn Fn(
     + Sync;
 type ReadChat =
     dyn Fn(watch::Receiver<bool>) -> Result<LiveChatGptUsage, LiveChatGptError> + Send + Sync;
-type Work = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ResultState<T, A, E> {
@@ -47,6 +46,7 @@ struct Profile {
     identity: Option<String>,
     state: Option<ResultState<LiveClaudeUsage, LiveAccount, LiveFailure>>,
     signed_out_at: Option<Instant>,
+    due: Option<SystemTime>,
     version: u64,
     sequence: Arc<AtomicU64>,
     source: Option<(String, String)>,
@@ -59,6 +59,7 @@ impl Profile {
             identity: None,
             state: None,
             signed_out_at: None,
+            due: None,
             version: 0,
             sequence: Arc::new(AtomicU64::new(0)),
             source: None,
@@ -67,57 +68,87 @@ impl Profile {
 }
 
 struct Group {
-    epoch: u64,
+    id: u64,
+    open_epoch: u64,
     account: LiveAccount,
     profiles: Vec<(String, u64)>,
     running: bool,
     started_at: Option<Instant>,
+    started_wall: Option<SystemTime>,
 }
 
 struct Attempt {
-    epoch: u64,
+    open_epoch: u64,
     source: String,
     account: LiveAccount,
     at: Instant,
+    due: SystemTime,
     result: Option<Result<LiveClaudeUsage, LiveFailure>>,
     identity: Option<String>,
 }
 
+struct QueuedCheck {
+    name: String,
+    version: u64,
+    open_epoch: u64,
+    force: bool,
+    started_wall: SystemTime,
+    sequence: Arc<AtomicU64>,
+}
+
+struct RunningTask {
+    id: u64,
+    name: String,
+    cancel: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+    is_read: bool,
+}
+
+struct RunningChat {
+    id: u64,
+    cancel: watch::Sender<bool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
 enum Event {
     Checked {
-        epoch: u64,
+        id: u64,
+        open_epoch: u64,
         name: String,
         version: u64,
         started_at: Instant,
+        started_wall: SystemTime,
         cancelled: bool,
         force: bool,
         result: Result<LiveAccount, LiveFailure>,
     },
     Started {
-        epoch: u64,
-        account: LiveAccount,
+        id: u64,
         at: Instant,
     },
     Read {
-        epoch: u64,
+        id: u64,
         name: String,
         account: LiveAccount,
+        started_wall: SystemTime,
         cancelled: bool,
         result: Result<(LiveClaudeUsage, Option<String>), LiveFailure>,
     },
     Verified {
-        epoch: u64,
+        id: u64,
         name: String,
         version: u64,
         account: LiveAccount,
         started_at: Instant,
+        started_wall: SystemTime,
         cancelled: bool,
         result: Result<LiveAccount, LiveFailure>,
         usage: LiveClaudeUsage,
     },
     Chat {
-        epoch: u64,
+        id: u64,
         started_at: Instant,
+        started_wall: SystemTime,
         cancelled: bool,
         result: Result<LiveChatGptUsage, LiveChatGptError>,
     },
@@ -132,19 +163,26 @@ pub(super) struct LiveUsage {
     identities: BTreeMap<String, String>,
     attempts: Vec<Attempt>,
     groups: VecDeque<Group>,
-    running: usize,
-    open: bool,
-    epoch: u64,
-    next: SystemTime,
-    cancel: Arc<AtomicBool>,
-    chat_cancel: Option<watch::Sender<bool>>,
-    chat_running: bool,
+    check_queue: VecDeque<QueuedCheck>,
+    active_checks: Vec<RunningTask>,
+    active_reads: Vec<RunningTask>,
+    active_verifies: Vec<RunningTask>,
+    finishing: Vec<RunningTask>,
+    active_read_ids: HashSet<u64>,
+    max_checks: usize,
+    next_task_id: u64,
+    usage_open: bool,
+    overview_started: bool,
+    overview_profile: Option<String>,
+    blocked_profile: Option<String>,
+    paused: bool,
+    open_epoch: u64,
+    chat_running: Option<RunningChat>,
+    finishing_chats: Vec<std::thread::JoinHandle<()>>,
     chat_attempt: Option<Instant>,
+    chat_due: Option<SystemTime>,
     chat_tag: Option<String>,
     chat_state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
-    chat_workers: Vec<std::thread::JoinHandle<()>>,
-    work: Option<mpsc::Sender<Work>>,
-    workers: Vec<std::thread::JoinHandle<()>>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -224,24 +262,6 @@ impl LiveUsage {
         worker_count: usize,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (work, tasks) = mpsc::channel::<Work>();
-        let tasks = Arc::new(Mutex::new(tasks));
-        let mut workers = Vec::new();
-        for _ in 0..worker_count {
-            let tasks = tasks.clone();
-            workers.push(std::thread::spawn(move || {
-                loop {
-                    let task = match tasks.lock() {
-                        Ok(receiver) => receiver.recv(),
-                        Err(_) => return,
-                    };
-                    match task {
-                        Ok(task) => task(),
-                        Err(_) => return,
-                    }
-                }
-            }));
-        }
         Self {
             check: Arc::new(check),
             read: Arc::new(read),
@@ -251,22 +271,114 @@ impl LiveUsage {
             identities: BTreeMap::new(),
             attempts: Vec::new(),
             groups: VecDeque::new(),
-            running: 0,
-            open: false,
-            epoch: 0,
-            next: SystemTime::UNIX_EPOCH,
-            cancel: Arc::new(AtomicBool::new(false)),
-            chat_cancel: None,
-            chat_running: false,
+            check_queue: VecDeque::new(),
+            active_checks: Vec::new(),
+            active_reads: Vec::new(),
+            active_verifies: Vec::new(),
+            finishing: Vec::new(),
+            active_read_ids: HashSet::new(),
+            max_checks: worker_count.max(1),
+            next_task_id: 1,
+            usage_open: false,
+            overview_started: false,
+            overview_profile: None,
+            blocked_profile: None,
+            paused: false,
+            open_epoch: 0,
+            chat_running: None,
+            finishing_chats: Vec::new(),
             chat_attempt: None,
+            chat_due: None,
             chat_tag: None,
             chat_state: None,
-            chat_workers: Vec::new(),
-            work: Some(work),
-            workers,
             tx,
             rx,
         }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_task_id;
+        self.next_task_id = self.next_task_id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.usage_open
+    }
+
+    pub(in crate::tui::accounts) fn is_active(&self) -> bool {
+        self.usage_open || self.overview_started
+    }
+
+    pub(in crate::tui::accounts) fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub(in crate::tui::accounts) fn sync_overview_profile(&mut self, profile: Option<&str>) {
+        self.overview_profile = profile.map(str::to_owned);
+    }
+
+    pub(in crate::tui::accounts) fn set_blocked_profile(&mut self, profile: Option<&str>) {
+        self.blocked_profile = profile.map(str::to_owned);
+    }
+
+    pub(in crate::tui::accounts) fn start_overview(
+        &mut self,
+        profile: Option<&str>,
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        if self.overview_started {
+            return;
+        }
+        self.overview_started = true;
+        self.overview_profile = profile.map(str::to_owned);
+        if self.paused {
+            return;
+        }
+        self.poll(now);
+        self.set_identities(identities);
+        if let Some(name) = profile {
+            self.refresh_profiles(&[name.to_owned()], identities, now, false);
+        }
+        self.start_chat(now);
+    }
+
+    pub(in crate::tui::accounts) fn set_overview_profile(
+        &mut self,
+        profile: Option<&str>,
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        let changed = self.overview_profile.as_deref() != profile;
+        self.overview_profile = profile.map(str::to_owned);
+        if self.paused || !self.is_active() || !changed {
+            return;
+        }
+        self.poll(now);
+        self.set_identities(identities);
+        if let Some(name) = profile {
+            self.refresh_profiles(&[name.to_owned()], identities, now, false);
+        }
+    }
+
+    pub(in crate::tui::accounts) fn refresh_overview(
+        &mut self,
+        profile: Option<&str>,
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        self.overview_started = true;
+        self.overview_profile = profile.map(str::to_owned);
+        if self.paused {
+            return;
+        }
+        self.poll(now);
+        self.set_identities(identities);
+        if let Some(name) = profile {
+            self.refresh_profiles(&[name.to_owned()], identities, now, false);
+        }
+        self.start_chat(now);
     }
 
     pub(super) fn open(
@@ -275,14 +387,24 @@ impl LiveUsage {
         identities: &BTreeMap<String, String>,
         now: SystemTime,
     ) {
-        if self.open {
+        if self.usage_open {
             return;
         }
-        self.epoch = self.epoch.wrapping_add(1);
-        self.open = true;
-        self.cancel = Arc::new(AtomicBool::new(false));
-        self.refresh_claude(profiles, identities, now, true);
-        self.start_chat();
+        self.open_epoch = self.open_epoch.wrapping_add(1);
+        self.usage_open = true;
+        for group in &mut self.groups {
+            group.open_epoch = self.open_epoch;
+        }
+        for queued in &mut self.check_queue {
+            queued.open_epoch = self.open_epoch;
+        }
+        self.selected = profiles.to_vec();
+        if self.paused {
+            return;
+        }
+        self.poll(now);
+        self.refresh_profiles(profiles, identities, now, true);
+        self.start_chat(now);
     }
 
     pub(super) fn refresh(
@@ -291,25 +413,30 @@ impl LiveUsage {
         identities: &BTreeMap<String, String>,
         now: SystemTime,
     ) {
-        self.refresh_claude(profiles, identities, now, false);
-        self.start_chat();
+        self.poll(now);
+        if self.paused || !self.usage_open {
+            return;
+        }
+        self.selected = profiles.to_vec();
+        self.refresh_profiles(profiles, identities, now, false);
+        self.start_chat(now);
     }
 
-    fn refresh_claude(
+    pub(super) fn refresh_profiles(
         &mut self,
         profiles: &[String],
         identities: &BTreeMap<String, String>,
         now: SystemTime,
         force: bool,
     ) {
-        self.poll(now);
-        if !self.open {
+        if self.paused || !self.is_active() {
             return;
         }
-        self.next = now.checked_add(PERIOD).unwrap_or(now);
-        self.selected = profiles.to_vec();
         self.set_identities(identities);
         for name in profiles {
+            if Some(name.as_str()) == self.blocked_profile.as_deref() {
+                continue;
+            }
             let Some(identity) = identities.get(name) else {
                 continue;
             };
@@ -337,62 +464,129 @@ impl LiveUsage {
             let sequence = profile.sequence.clone();
             profile.identity = Some(identity.clone());
             profile.state = Some(ResultState::Refreshing);
-            let (name, version, epoch) = (name.clone(), profile.version, self.epoch);
-            let (check, cancel, tx) = (self.check.clone(), self.cancel.clone(), self.tx.clone());
-            if let Some(work) = &self.work {
-                let _ = work.send(Box::new(move || {
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let started_at = Instant::now();
-                    sequence.store(
-                        crate::tui::account_details::next_sequence(),
-                        Ordering::Relaxed,
-                    );
-                    let result = check(&name, &cancel);
-                    let cancelled = cancel.load(Ordering::Relaxed);
-                    let _ = tx.send(Event::Checked {
-                        epoch,
-                        name,
-                        version,
-                        started_at,
-                        cancelled,
-                        force,
-                        result,
-                    });
-                }));
-            }
+            self.check_queue.push_back(QueuedCheck {
+                name: name.clone(),
+                version: profile.version,
+                open_epoch: self.open_epoch,
+                force,
+                started_wall: now,
+                sequence,
+            });
         }
-    }
-
-    pub(super) fn is_open(&self) -> bool {
-        self.open
+        self.start_queued_checks();
     }
 
     pub(super) fn tick(&mut self, now: SystemTime) {
         self.poll(now);
-        if self.open && now >= self.next {
-            let names = self.selected.clone();
+        if self.paused || !self.is_active() {
+            return;
+        }
+        let mut candidates = if self.usage_open {
+            self.selected.clone()
+        } else {
+            Vec::new()
+        };
+        if let Some(overview) = &self.overview_profile
+            && !candidates.iter().any(|name| name == overview)
+        {
+            candidates.push(overview.clone());
+        }
+        let due: Vec<String> = candidates
+            .into_iter()
+            .filter(|name| self.is_profile_due(name, now))
+            .collect();
+        if !due.is_empty() {
             let identities = self.identities.clone();
-            self.refresh(&names, &identities, now);
+            self.refresh_profiles(&due, &identities, now, false);
+        }
+        if self.is_chat_due(now) {
+            self.start_chat(now);
         }
     }
 
     pub(super) fn close(&mut self) {
-        self.open = false;
+        self.usage_open = false;
         self.poll(SystemTime::now());
-        self.cancel.store(true, Ordering::Relaxed);
-        self.chat_cancel.take();
-        self.chat_running = false;
-        self.groups.retain(|group| group.running);
-        for profile in self.profiles.values_mut() {
-            if matches!(profile.state, Some(ResultState::Refreshing)) {
-                profile.state = None;
+        let keep_name = self.overview_profile.clone();
+        let keep_account = keep_name
+            .as_deref()
+            .and_then(|name| self.profiles.get(name))
+            .and_then(|profile| profile.account.clone());
+
+        let mut cancelled_profiles = Vec::new();
+        self.check_queue.retain(|queued| {
+            let keep = keep_name.as_deref() == Some(queued.name.as_str());
+            if !keep {
+                cancelled_profiles.push(queued.name.clone());
+            }
+            keep
+        });
+        let mut i = 0;
+        while i < self.active_checks.len() {
+            if keep_name.as_deref() != Some(self.active_checks[i].name.as_str()) {
+                let task = self.active_checks.swap_remove(i);
+                task.cancel.store(true, Ordering::Release);
+                cancelled_profiles.push(task.name.clone());
+                self.finishing.push(task);
+            } else {
+                i += 1;
             }
         }
-        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
-            self.chat_state = None;
+        let mut i = 0;
+        while i < self.active_verifies.len() {
+            if keep_name.as_deref() != Some(self.active_verifies[i].name.as_str()) {
+                let task = self.active_verifies.swap_remove(i);
+                task.cancel.store(true, Ordering::Release);
+                cancelled_profiles.push(task.name.clone());
+                self.finishing.push(task);
+            } else {
+                i += 1;
+            }
         }
+        let mut kept_groups = VecDeque::new();
+        while let Some(mut group) = self.groups.pop_front() {
+            let matches_overview = keep_name
+                .as_deref()
+                .is_some_and(|name| group.profiles.iter().any(|(p, _)| p == name))
+                || keep_account.as_ref().is_some_and(|a| *a == group.account);
+            if matches_overview {
+                if let Some(ref ov) = keep_name {
+                    let leader = group.profiles.first().map(|(p, _)| p.clone());
+                    group.profiles.retain(|(p, _)| {
+                        let keep = p == ov || leader.as_deref() == Some(p.as_str());
+                        if !keep {
+                            cancelled_profiles.push(p.clone());
+                        }
+                        keep
+                    });
+                }
+                kept_groups.push_back(group);
+            } else {
+                if group.running
+                    && let Some(pos) = self.active_reads.iter().position(|t| t.id == group.id)
+                {
+                    let task = self.active_reads.swap_remove(pos);
+                    task.cancel.store(true, Ordering::Release);
+                    self.finishing.push(task);
+                }
+                for (name, _) in group.profiles {
+                    cancelled_profiles.push(name);
+                }
+            }
+        }
+        self.groups = kept_groups;
+        for name in cancelled_profiles {
+            if keep_name.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            if let Some(profile) = self.profiles.get_mut(&name) {
+                profile.version = profile.version.wrapping_add(1);
+                if matches!(profile.state, Some(ResultState::Refreshing)) {
+                    profile.state = None;
+                }
+            }
+        }
+        self.reap_finishing();
     }
 }
 
