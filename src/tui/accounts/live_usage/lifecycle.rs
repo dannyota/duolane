@@ -58,7 +58,7 @@ impl LiveUsage {
         claude + chat
     }
 
-    pub(super) fn start_chat(&mut self, now: SystemTime) {
+    pub(super) fn start_chat(&mut self) {
         if self.paused
             || !self.is_active()
             || self.chat_running.is_some()
@@ -80,7 +80,6 @@ impl LiveUsage {
             let _ = tx.send(Event::Chat {
                 id,
                 started_at,
-                started_wall: now,
                 cancelled,
                 result,
             });
@@ -94,7 +93,7 @@ impl LiveUsage {
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
         self.poll(now);
-        self.start_chat(now);
+        self.start_chat();
     }
 
     pub(in crate::tui::accounts) fn stop_profile(&mut self, name: &str) {
@@ -144,7 +143,6 @@ impl LiveUsage {
                         profiles: group.profiles,
                         running: false,
                         started_at: None,
-                        started_wall: None,
                     });
                 }
             } else {
@@ -184,6 +182,9 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn pause(&mut self) {
+        if !self.paused {
+            self.paused_at = Some(Instant::now());
+        }
         self.paused = true;
         self.check_queue.clear();
         let mut to_join = Vec::new();
@@ -234,6 +235,20 @@ impl LiveUsage {
         identities: &BTreeMap<String, String>,
         now: SystemTime,
     ) {
+        if let Some(paused_at) = self.paused_at.take() {
+            let paused_for = paused_at.elapsed();
+            if let Some(due) = &mut self.chat_due {
+                *due += paused_for;
+            }
+            for attempt in &mut self.attempts {
+                attempt.due += paused_for;
+            }
+            for profile in self.profiles.values_mut() {
+                if let Some(due) = &mut profile.due {
+                    *due += paused_for;
+                }
+            }
+        }
         self.paused = false;
         self.overview_profile = overview.map(str::to_owned);
         if self.usage_open {
@@ -245,6 +260,7 @@ impl LiveUsage {
 
     pub(in crate::tui::accounts) fn shutdown(&mut self) {
         self.paused = true;
+        self.paused_at = None;
         self.usage_open = false;
         self.overview_started = false;
         self.check_queue.clear();
@@ -318,10 +334,25 @@ impl LiveUsage {
                     || profile
                         .account
                         .as_ref()
-                        .is_some_and(|verified| Some(verified) != account))
+                        .is_some_and(|verified| Some(verified) != account)
+                    || (account.is_some()
+                        && matches!(
+                            profile.state,
+                            Some(ResultState::Failed(LiveFailure::SignedOut))
+                        )))
         });
         if discard {
+            let existing_due = self.profile_due(name);
             self.discard(name);
+            if let Some(profile) = self.profiles.get_mut(name) {
+                if account.is_some() && profile.account.as_ref() != account {
+                    profile.account = None;
+                    profile.signed_out_at = None;
+                }
+                if profile.due.is_none() {
+                    profile.due = existing_due;
+                }
+            }
         }
     }
 }
@@ -390,6 +421,15 @@ impl LiveUsage {
 }
 
 impl LiveUsage {
+    pub(in crate::tui::accounts) fn discard_after_login(&mut self, name: &str) {
+        self.discard(name);
+        if let Some(profile) = self.profiles.get_mut(name) {
+            profile.account = None;
+            profile.signed_out_at = None;
+            profile.due = None;
+        }
+    }
+
     pub(in crate::tui::accounts) fn discard(&mut self, name: &str) {
         for attempt in &mut self.attempts {
             if attempt.source == name {
@@ -459,6 +499,13 @@ impl LiveUsage {
             if let Some(due) = &mut profile.due {
                 *due -= by;
             }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn shift_paused_at(&mut self, by: Duration) {
+        if let Some(at) = &mut self.paused_at {
+            *at -= by;
         }
     }
 }

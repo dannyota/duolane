@@ -166,16 +166,38 @@ impl Accounts {
     }
 
     #[cfg(unix)]
+    pub(super) fn record_seen_unknown_used(&mut self) {
+        self.seen_unknown_used.retain(|name, _| {
+            self.used.contains_key(name) && !self.names.iter().any(|known| known == name)
+        });
+        for (name, stamp) in &self.used {
+            if !self.names.iter().any(|known| known == name) {
+                self.seen_unknown_used
+                    .entry(name.clone())
+                    .and_modify(|prev| {
+                        if (stamp.at, stamp.seq) > (prev.at, prev.seq) {
+                            *prev = *stamp;
+                        }
+                    })
+                    .or_insert(*stamp);
+            }
+        }
+    }
+
+    #[cfg(unix)]
     pub(super) fn maybe_reload_unknown_used(&mut self) -> bool {
         const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
         if !self.local || !self.monitor_started || self.live_open_or_paused() {
             return false;
         }
-        let has_unknown = self
-            .used
-            .keys()
-            .any(|name| !self.names.iter().any(|known| known == name));
-        if !has_unknown
+        let has_new_unknown = self.used.iter().any(|(name, stamp)| {
+            !self.names.iter().any(|known| known == name)
+                && self
+                    .seen_unknown_used
+                    .get(name)
+                    .is_none_or(|prev| (stamp.at, stamp.seq) > (prev.at, prev.seq))
+        });
+        if !has_new_unknown
             || self
                 .overview_auto_at
                 .is_some_and(|at| at.elapsed() < COOLDOWN)
@@ -183,6 +205,7 @@ impl Accounts {
             return false;
         }
         self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
+        self.record_seen_unknown_used();
         self.overview_auto_at = Some(std::time::Instant::now());
         true
     }
@@ -201,7 +224,9 @@ impl Accounts {
             return;
         };
         if reloaded_for_unknown {
-            self.request_overview_profile_details(&name, false);
+            if self.overview_details_need_check(&name, now) {
+                self.request_overview_profile_details(&name, false);
+            }
             return;
         }
         if self
@@ -214,12 +239,22 @@ impl Accounts {
         {
             return;
         }
-        if self.overview_details_need_check(&name, now)
-            && self.details.request_profile(&name, false)
-        {
+        if self.overview_details_need_check(&name, now) {
             let now_mono = std::time::Instant::now();
             self.overview_auto_at = Some(now_mono);
-            self.overview_profile_checked_at.insert(name, now_mono);
+            self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
+            self.record_seen_unknown_used();
+            let Some(next) = self.summary_profile() else {
+                return;
+            };
+            if let Some(live) = &mut self.live {
+                live.set_overview_profile(Some(&next), &self.identities, now);
+            }
+            if self.overview_details_need_check(&next, now)
+                && self.details.request_profile(&next, false)
+            {
+                self.overview_profile_checked_at.insert(next, now_mono);
+            }
         }
     }
 

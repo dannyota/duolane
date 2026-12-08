@@ -53,6 +53,8 @@ pub(super) struct Accounts {
     overview_auto_at: Option<std::time::Instant>,
     #[cfg(unix)]
     overview_profile_checked_at: std::collections::HashMap<String, std::time::Instant>,
+    #[cfg(unix)]
+    seen_unknown_used: std::collections::BTreeMap<String, crate::claude_accounts::limits::UseStamp>,
     overridden: bool,
     pending: Option<(String, String)>,
     picker: Option<picker::Picker>,
@@ -113,6 +115,8 @@ impl Accounts {
             overview_auto_at: None,
             #[cfg(unix)]
             overview_profile_checked_at: Default::default(),
+            #[cfg(unix)]
+            seen_unknown_used: Default::default(),
             overridden: false,
             pending: None,
             picker: None,
@@ -318,6 +322,7 @@ impl Accounts {
                 return;
             }
             self.monitor_started = true;
+            self.record_seen_unknown_used();
             let overview = self.summary_profile();
             if let Some(live) = &mut self.live {
                 live.start_overview(overview.as_deref(), &self.identities, now);
@@ -365,6 +370,15 @@ impl Accounts {
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
             live.set_blocked_profile(name);
+        }
+        #[cfg(not(unix))]
+        let _ = name;
+    }
+
+    pub(super) fn discard_live_usage_after_login(&mut self, name: &str) {
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.discard_after_login(name);
         }
         #[cfg(not(unix))]
         let _ = name;

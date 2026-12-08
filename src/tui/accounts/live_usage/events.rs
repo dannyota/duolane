@@ -7,27 +7,21 @@ impl LiveUsage {
             match event {
                 Event::Checked {
                     id,
-                    open_epoch,
+                    mut open_epoch,
                     name,
                     version,
                     started_at,
-                    started_wall,
                     cancelled,
-                    force,
+                    mut force,
                     result,
                 } => {
                     let active = self.take_active_check(id);
                     if active && !cancelled && !self.paused {
-                        self.checked_at(
-                            open_epoch,
-                            name,
-                            version,
-                            started_at,
-                            started_wall,
-                            force,
-                            result,
-                            now,
-                        );
+                        if self.usage_open && open_epoch != self.open_epoch {
+                            open_epoch = self.open_epoch;
+                            force = true;
+                        }
+                        self.checked_at(open_epoch, name, version, started_at, force, result, now);
                     }
                 }
                 Event::Started { id, at } => {
@@ -37,14 +31,13 @@ impl LiveUsage {
                         .find(|group| group.running && group.id == id)
                     {
                         group.started_at = Some(at);
-                        group.started_wall = Some(now);
                     }
                 }
                 Event::Read {
                     id,
                     name,
                     account,
-                    started_wall,
+                    started_at,
                     cancelled,
                     result,
                 } => {
@@ -77,8 +70,7 @@ impl LiveUsage {
                             .and_then(|p| p.identity.clone().map(|id| (source.clone(), id)))
                     });
                     if let Some(at) = group.started_at {
-                        let base = group.started_wall.unwrap_or(started_wall);
-                        let due = base.checked_add(PERIOD).unwrap_or(base);
+                        let due = at + PERIOD;
                         self.attempts.retain(|a| a.account != group.account);
                         self.attempts.push(Attempt {
                             open_epoch: group.open_epoch,
@@ -90,7 +82,7 @@ impl LiveUsage {
                             identity: self.profiles.get(&name).and_then(|p| p.identity.clone()),
                         });
                     } else {
-                        let due = started_wall.checked_add(PERIOD).unwrap_or(started_wall);
+                        let due = started_at + PERIOD;
                         for (profile_name, version) in &group.profiles {
                             if let Some(profile) = self
                                 .profiles
@@ -114,7 +106,6 @@ impl LiveUsage {
                     version,
                     account,
                     started_at,
-                    started_wall,
                     cancelled,
                     result,
                     usage,
@@ -128,7 +119,7 @@ impl LiveUsage {
                             .get_mut(&name)
                             .filter(|p| p.version == version)
                     {
-                        let due = started_wall.checked_add(PERIOD).unwrap_or(started_wall);
+                        let due = started_at + PERIOD;
                         profile.state = Some(match result {
                             Ok(found) if found == account => ResultState::Value(
                                 usage.clone(),
@@ -156,7 +147,6 @@ impl LiveUsage {
                 Event::Chat {
                     id,
                     started_at,
-                    started_wall,
                     cancelled,
                     result,
                 } => {
@@ -166,8 +156,7 @@ impl LiveUsage {
                             self.chat_attempt
                                 .map_or(started_at, |prev| prev.max(started_at)),
                         );
-                        self.chat_due =
-                            Some(started_wall.checked_add(PERIOD).unwrap_or(started_wall));
+                        self.chat_due = Some(started_at + PERIOD);
                         match result {
                             Ok(usage) => {
                                 self.chat_tag = Some(usage.account_tag.clone());
@@ -187,7 +176,7 @@ impl LiveUsage {
             }
         }
         self.start_queued_checks();
-        self.start_queued_reads(now);
+        self.start_queued_reads();
         self.reap_finishing();
     }
 
@@ -205,7 +194,6 @@ impl LiveUsage {
             name,
             version,
             started_at,
-            now,
             force,
             result,
             now,
@@ -219,7 +207,6 @@ impl LiveUsage {
         name: String,
         version: u64,
         started_at: Instant,
-        started_wall: SystemTime,
         force: bool,
         result: Result<LiveAccount, LiveFailure>,
         now: SystemTime,
@@ -238,7 +225,7 @@ impl LiveUsage {
                     profile.account = None;
                 }
                 profile.signed_out_at = Some(started_at);
-                profile.due = Some(started_wall.checked_add(PERIOD).unwrap_or(started_wall));
+                profile.due = Some(started_at + PERIOD);
                 profile.state = Some(ResultState::Failed(error));
                 return;
             }
@@ -264,7 +251,6 @@ impl LiveUsage {
                         profiles: vec![(name, version)],
                         running: false,
                         started_at: None,
-                        started_wall: None,
                     },
                     result.clone(),
                     now,
@@ -284,7 +270,6 @@ impl LiveUsage {
                 profiles: vec![(name, version)],
                 running: false,
                 started_at: None,
-                started_wall: None,
             });
         }
     }
@@ -336,7 +321,6 @@ impl LiveUsage {
                     name,
                     version: queued.version,
                     started_at,
-                    started_wall: queued.started_wall,
                     cancelled,
                     force: queued.force,
                     result,
@@ -352,7 +336,7 @@ impl LiveUsage {
         }
     }
 
-    fn start_queued_reads(&mut self, now: SystemTime) {
+    fn start_queued_reads(&mut self) {
         if self.paused || !self.is_active() {
             return;
         }
@@ -378,13 +362,13 @@ impl LiveUsage {
             group.id = id;
             group.running = true;
             group.started_at = None;
-            group.started_wall = Some(now);
             self.active_read_ids.insert(id);
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = cancel.clone();
             let read = self.read.clone();
             let tx = self.tx.clone();
             let task_name = name.clone();
+            let started_at = Instant::now();
             let handle = std::thread::spawn(move || {
                 let (result, cancelled) = if worker_cancel.load(Ordering::Acquire) {
                     (Err(LiveFailure::NotAvailable), true)
@@ -401,7 +385,7 @@ impl LiveUsage {
                     id,
                     name,
                     account,
-                    started_wall: now,
+                    started_at,
                     cancelled,
                     result,
                 });
@@ -482,7 +466,6 @@ impl LiveUsage {
                     version,
                     account,
                     started_at,
-                    started_wall: now,
                     cancelled,
                     result,
                     usage,
@@ -498,7 +481,21 @@ impl LiveUsage {
         }
     }
 
-    pub(super) fn is_profile_due(&self, name: &str, now: SystemTime) -> bool {
+    pub(super) fn profile_due(&self, name: &str) -> Option<Instant> {
+        let profile = self.profiles.get(name)?;
+        let account_due = profile.account.as_ref().and_then(|account| {
+            self.attempts
+                .iter()
+                .find(|attempt| attempt.account == *account)
+                .map(|attempt| attempt.due)
+        });
+        match (profile.due, account_due) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub(super) fn is_profile_due(&self, name: &str, now: Instant) -> bool {
         if Some(name) == self.blocked_profile.as_deref() {
             return false;
         }
@@ -509,20 +506,10 @@ impl LiveUsage {
         {
             return false;
         }
-        let account_due = profile.account.as_ref().and_then(|account| {
-            self.attempts
-                .iter()
-                .find(|attempt| attempt.account == *account)
-                .map(|attempt| attempt.due)
-        });
-        let due = match (profile.due, account_due) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        due.is_some_and(|at| now >= at)
+        self.profile_due(name).is_some_and(|at| now >= at)
     }
 
-    pub(super) fn is_chat_due(&self, now: SystemTime) -> bool {
+    pub(super) fn is_chat_due(&self, now: Instant) -> bool {
         self.chat_running.is_none() && self.chat_due.is_some_and(|due| now >= due)
     }
 

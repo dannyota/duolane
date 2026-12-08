@@ -280,15 +280,15 @@ fn switcher_rows_show_table_usage_labels() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
-            if name == "failed" {
-                return Err(LiveFailure::SignedOut);
-            }
             Ok(LiveAccount {
                 email: format!("{name}@example.com"),
                 organization: "org".into(),
             })
         },
         move |name, _, _| {
+            if name == "failed" {
+                return Err(LiveFailure::NotAvailable);
+            }
             let at = if name == "stale" {
                 stale_observed
             } else {

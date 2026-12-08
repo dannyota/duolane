@@ -13,6 +13,9 @@ use std::time::{Duration, Instant, SystemTime};
 #[path = "lifecycle_lock_tests.rs"]
 mod lock_tests;
 
+#[path = "lifecycle_review_tests.rs"]
+mod review_tests;
+
 const WATCHDOG: Duration = Duration::from_secs(30);
 
 fn account(email: &str) -> LiveAccount {
@@ -155,76 +158,79 @@ fn per_source_due_times_are_independent_and_fire_after_five_minutes() {
     });
 
     live.expire_cooldowns();
-    let t120 = t0 + Duration::from_secs(120);
-    live.refresh_chat(t120);
+    live.shift_next(Duration::from_secs(120));
+    live.refresh_chat(t0);
     wait_until(|| {
-        live.tick(t120);
+        live.tick(t0);
         chat_reads.load(Ordering::SeqCst) == 2
-            && matches!(live.chatgpt_fresh(None, t120), live_usage::Row::Fresh(..))
+            && matches!(live.chatgpt_fresh(None, t0), live_usage::Row::Fresh(..))
     });
     assert_eq!(count_for(&claude_reads, "one"), 1);
     assert_eq!(count_for(&claude_reads, "two"), 1);
 
     live.expire_cooldowns();
-    settle_live(&mut live, t0 + Duration::from_secs(299));
+    live.shift_next(Duration::from_secs(178));
+    settle_live(&mut live, t0);
     assert_eq!(count_for(&claude_reads, "one"), 1);
     assert_eq!(count_for(&claude_reads, "two"), 1);
     assert_eq!(chat_reads.load(Ordering::SeqCst), 2);
 
-    let t300 = t0 + Duration::from_secs(300);
+    live.shift_next(Duration::from_secs(3));
     wait_until(|| {
-        live.tick(t300);
+        live.tick(t0);
         count_for(&claude_reads, "one") == 2
             && count_for(&claude_reads, "two") == 2
-            && matches!(live.fresh("one", t300), live_usage::Row::Fresh(..))
-            && matches!(live.fresh("two", t300), live_usage::Row::Fresh(..))
+            && matches!(live.fresh("one", t0), live_usage::Row::Fresh(..))
+            && matches!(live.fresh("two", t0), live_usage::Row::Fresh(..))
     });
-    settle_live(&mut live, t300);
+    settle_live(&mut live, t0);
     assert_eq!(chat_reads.load(Ordering::SeqCst), 2);
 
     live.expire_cooldowns();
-    settle_live(&mut live, t0 + Duration::from_secs(419));
+    live.shift_next(Duration::from_secs(117));
+    settle_live(&mut live, t0);
     assert_eq!(chat_reads.load(Ordering::SeqCst), 2);
 
-    let t420 = t0 + Duration::from_secs(420);
+    live.shift_next(Duration::from_secs(3));
     wait_until(|| {
-        live.tick(t420);
+        live.tick(t0);
         chat_reads.load(Ordering::SeqCst) == 3
-            && matches!(live.chatgpt_fresh(None, t420), live_usage::Row::Fresh(..))
+            && matches!(live.chatgpt_fresh(None, t0), live_usage::Row::Fresh(..))
     });
     assert_eq!(count_for(&claude_reads, "one"), 2);
     assert_eq!(count_for(&claude_reads, "two"), 2);
 
     live.expire_cooldowns();
-    let t450 = t0 + Duration::from_secs(450);
-    live.set_overview_profile(Some("one"), &ids, t450);
+    live.shift_next(Duration::from_secs(30));
+    live.set_overview_profile(Some("one"), &ids, t0);
     wait_until(|| {
-        live.tick(t450);
+        live.tick(t0);
         count_for(&claude_reads, "one") == 3
-            && matches!(live.fresh("one", t450), live_usage::Row::Fresh(..))
+            && matches!(live.fresh("one", t0), live_usage::Row::Fresh(..))
     });
     assert_eq!(count_for(&claude_reads, "two"), 2);
 
     live.expire_cooldowns();
-    settle_live(&mut live, t0 + Duration::from_secs(599));
+    live.shift_next(Duration::from_secs(147));
+    settle_live(&mut live, t0);
     assert_eq!(count_for(&claude_reads, "one"), 3);
     assert_eq!(count_for(&claude_reads, "two"), 2);
 
-    let t600 = t0 + Duration::from_secs(600);
+    live.shift_next(Duration::from_secs(4));
     wait_until(|| {
-        live.tick(t600);
+        live.tick(t0);
         count_for(&claude_reads, "two") == 3
-            && matches!(live.fresh("two", t600), live_usage::Row::Fresh(..))
+            && matches!(live.fresh("two", t0), live_usage::Row::Fresh(..))
     });
-    settle_live(&mut live, t600);
+    settle_live(&mut live, t0);
     assert_eq!(count_for(&claude_reads, "one"), 3);
 
     live.expire_cooldowns();
-    let t750 = t0 + Duration::from_secs(750);
+    live.shift_next(Duration::from_secs(152));
     wait_until(|| {
-        live.tick(t750);
+        live.tick(t0);
         count_for(&claude_reads, "one") == 4
-            && matches!(live.fresh("one", t750), live_usage::Row::Fresh(..))
+            && matches!(live.fresh("one", t0), live_usage::Row::Fresh(..))
     });
     assert_eq!(count_for(&claude_reads, "two"), 3);
     live.shutdown();
@@ -283,41 +289,56 @@ fn monitor_start_and_ticks_refresh_only_active_view_sources() {
     assert_eq!(chat_reads.load(Ordering::SeqCst), 1);
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
-    settle_accounts(&mut app.accounts, t0 + Duration::from_secs(299));
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .shift_next(Duration::from_secs(298));
+    settle_accounts(&mut app.accounts, t0);
     assert_eq!(count_for(&claude_reads, "default"), 1);
     assert_eq!(count_for(&claude_reads, "backup"), 0);
     assert_eq!(chat_reads.load(Ordering::SeqCst), 1);
 
-    let t300 = t0 + Duration::from_secs(300);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .shift_next(Duration::from_secs(3));
     wait_until(|| {
-        app.accounts.refresh_if_due_at(t300);
+        app.accounts.refresh_if_due_at(t0);
         count_for(&claude_reads, "default") == 2
             && chat_reads.load(Ordering::SeqCst) == 2
             && matches!(
-                app.accounts.live.as_ref().unwrap().fresh("default", t300),
+                app.accounts.live.as_ref().unwrap().fresh("default", t0),
                 live_usage::Row::Fresh(..)
             )
             && matches!(
-                app.accounts
-                    .live
-                    .as_ref()
-                    .unwrap()
-                    .chatgpt_fresh(None, t300),
+                app.accounts.live.as_ref().unwrap().chatgpt_fresh(None, t0),
                 live_usage::Row::Fresh(..)
             )
     });
     assert_eq!(count_for(&claude_reads, "backup"), 0);
 
     press_key(&mut app, 'r');
-    settle_accounts(&mut app.accounts, t300);
+    settle_accounts(&mut app.accounts, t0);
     assert_eq!(count_for(&claude_reads, "default"), 2);
     assert_eq!(chat_reads.load(Ordering::SeqCst), 2);
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
     press_key(&mut app, 'r');
     wait_until(|| {
-        app.accounts.refresh_if_due_at(SystemTime::now());
-        count_for(&claude_reads, "default") == 3 && chat_reads.load(Ordering::SeqCst) == 3
+        let now = SystemTime::now();
+        app.accounts.refresh_if_due_at(now);
+        count_for(&claude_reads, "default") == 3
+            && chat_reads.load(Ordering::SeqCst) == 3
+            && matches!(
+                app.accounts.live.as_ref().unwrap().fresh("default", now),
+                live_usage::Row::Fresh(..)
+            )
+            && matches!(
+                app.accounts.live.as_ref().unwrap().chatgpt_fresh(None, now),
+                live_usage::Row::Fresh(..)
+            )
     });
     assert_eq!(count_for(&claude_reads, "backup"), 0);
 
@@ -335,33 +356,75 @@ fn monitor_start_and_ticks_refresh_only_active_view_sources() {
             && count_for(&claude_reads, "backup") == 1
             && chat_reads.load(Ordering::SeqCst) == 4
             && matches!(
+                app.accounts.live.as_ref().unwrap().fresh("default", t_open),
+                live_usage::Row::Fresh(..)
+            )
+            && matches!(
                 app.accounts.live.as_ref().unwrap().fresh("backup", t_open),
+                live_usage::Row::Fresh(..)
+            )
+            && matches!(
+                app.accounts
+                    .live
+                    .as_ref()
+                    .unwrap()
+                    .chatgpt_fresh(None, t_open),
                 live_usage::Row::Fresh(..)
             )
     });
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
-    let t_mid = t_open + Duration::from_secs(100);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .shift_next(Duration::from_secs(100));
     app.accounts.live.as_mut().unwrap().refresh_overview(
         Some("default"),
         &app.accounts.identities,
-        t_mid,
+        t_open,
     );
     wait_until(|| {
-        app.accounts.refresh_if_due_at(t_mid);
-        count_for(&claude_reads, "default") == 5 && chat_reads.load(Ordering::SeqCst) == 5
+        app.accounts.refresh_if_due_at(t_open);
+        count_for(&claude_reads, "default") == 5
+            && chat_reads.load(Ordering::SeqCst) == 5
+            && matches!(
+                app.accounts.live.as_ref().unwrap().fresh("default", t_open),
+                live_usage::Row::Fresh(..)
+            )
+            && matches!(
+                app.accounts
+                    .live
+                    .as_ref()
+                    .unwrap()
+                    .chatgpt_fresh(None, t_open),
+                live_usage::Row::Fresh(..)
+            )
     });
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
-    settle_accounts(&mut app.accounts, t_open + Duration::from_secs(299));
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .shift_next(Duration::from_secs(198));
+    settle_accounts(&mut app.accounts, t_open);
     assert_eq!(count_for(&claude_reads, "backup"), 1);
 
-    let t_due = t_open + Duration::from_secs(300);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .shift_next(Duration::from_secs(3));
     wait_until(|| {
-        app.accounts.refresh_if_due_at(t_due);
+        app.accounts.refresh_if_due_at(t_open);
         count_for(&claude_reads, "backup") == 2
+            && matches!(
+                app.accounts.live.as_ref().unwrap().fresh("backup", t_open),
+                live_usage::Row::Fresh(..)
+            )
     });
-    settle_accounts(&mut app.accounts, t_due);
+    settle_accounts(&mut app.accounts, t_open);
     assert_eq!(count_for(&claude_reads, "default"), 5);
     assert_eq!(chat_reads.load(Ordering::SeqCst), 5);
     app.accounts.shutdown();

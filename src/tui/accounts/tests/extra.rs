@@ -352,8 +352,11 @@ fn live_monitor(
         live.chatgpt_fresh(None, now),
         live_usage::Row::Refreshing
     ));
-    if SystemTime::now().duration_since(now).unwrap_or_default() >= Duration::from_secs(30) {
-        live.expire_cooldowns();
+    if let Ok(age) = SystemTime::now().duration_since(now) {
+        if age >= Duration::from_secs(30) {
+            live.expire_cooldowns();
+        }
+        live.shift_next(age);
     }
     accounts.live = Some(live);
     let app = crate::tui::MonitorApp {

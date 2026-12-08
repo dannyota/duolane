@@ -353,16 +353,20 @@ impl Accounts {
             let args = action.args();
             self.pause_live_usage();
             let finished = run(&label, &args)?;
-            self.finish_after_handoff(&label, &finished);
+            self.finish_after_handoff(&action, &finished);
         }
         Ok(())
     }
 
-    fn finish_after_handoff(&mut self, label: &str, finished: &Finished) {
+    fn finish_after_handoff(&mut self, action: &Action, finished: &Finished) {
+        let label = action.label();
         self.controls.clear_message();
         self.load_roster(true, super::quick::StatusPolicy::Clear);
         self.refresh_limits();
         self.refresh_used();
+        if matches!(action.kind, Kind::Login | Kind::Add) {
+            self.discard_live_usage_after_login(&action.name);
+        }
         self.resume_live_usage();
         if self.local {
             self.request_open_view_details();

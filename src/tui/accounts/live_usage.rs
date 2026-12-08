@@ -46,7 +46,7 @@ struct Profile {
     identity: Option<String>,
     state: Option<ResultState<LiveClaudeUsage, LiveAccount, LiveFailure>>,
     signed_out_at: Option<Instant>,
-    due: Option<SystemTime>,
+    due: Option<Instant>,
     version: u64,
     sequence: Arc<AtomicU64>,
     source: Option<(String, String)>,
@@ -74,7 +74,6 @@ struct Group {
     profiles: Vec<(String, u64)>,
     running: bool,
     started_at: Option<Instant>,
-    started_wall: Option<SystemTime>,
 }
 
 struct Attempt {
@@ -82,7 +81,7 @@ struct Attempt {
     source: String,
     account: LiveAccount,
     at: Instant,
-    due: SystemTime,
+    due: Instant,
     result: Option<Result<LiveClaudeUsage, LiveFailure>>,
     identity: Option<String>,
 }
@@ -92,7 +91,6 @@ struct QueuedCheck {
     version: u64,
     open_epoch: u64,
     force: bool,
-    started_wall: SystemTime,
     sequence: Arc<AtomicU64>,
 }
 
@@ -117,7 +115,6 @@ enum Event {
         name: String,
         version: u64,
         started_at: Instant,
-        started_wall: SystemTime,
         cancelled: bool,
         force: bool,
         result: Result<LiveAccount, LiveFailure>,
@@ -130,7 +127,7 @@ enum Event {
         id: u64,
         name: String,
         account: LiveAccount,
-        started_wall: SystemTime,
+        started_at: Instant,
         cancelled: bool,
         result: Result<(LiveClaudeUsage, Option<String>), LiveFailure>,
     },
@@ -140,7 +137,6 @@ enum Event {
         version: u64,
         account: LiveAccount,
         started_at: Instant,
-        started_wall: SystemTime,
         cancelled: bool,
         result: Result<LiveAccount, LiveFailure>,
         usage: LiveClaudeUsage,
@@ -148,7 +144,6 @@ enum Event {
     Chat {
         id: u64,
         started_at: Instant,
-        started_wall: SystemTime,
         cancelled: bool,
         result: Result<LiveChatGptUsage, LiveChatGptError>,
     },
@@ -176,11 +171,12 @@ pub(super) struct LiveUsage {
     overview_profile: Option<String>,
     blocked_profile: Option<String>,
     paused: bool,
+    paused_at: Option<Instant>,
     open_epoch: u64,
     chat_running: Option<RunningChat>,
     finishing_chats: Vec<std::thread::JoinHandle<()>>,
     chat_attempt: Option<Instant>,
-    chat_due: Option<SystemTime>,
+    chat_due: Option<Instant>,
     chat_tag: Option<String>,
     chat_state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
     tx: mpsc::Sender<Event>,
@@ -284,6 +280,7 @@ impl LiveUsage {
             overview_profile: None,
             blocked_profile: None,
             paused: false,
+            paused_at: None,
             open_epoch: 0,
             chat_running: None,
             finishing_chats: Vec::new(),
@@ -339,9 +336,9 @@ impl LiveUsage {
         self.poll(now);
         self.set_identities(identities);
         if let Some(name) = profile {
-            self.refresh_profiles(&[name.to_owned()], identities, now, false);
+            self.refresh_profiles(&[name.to_owned()], identities, false);
         }
-        self.start_chat(now);
+        self.start_chat();
     }
 
     pub(in crate::tui::accounts) fn set_overview_profile(
@@ -358,7 +355,7 @@ impl LiveUsage {
         self.poll(now);
         self.set_identities(identities);
         if let Some(name) = profile {
-            self.refresh_profiles(&[name.to_owned()], identities, now, false);
+            self.refresh_profiles(&[name.to_owned()], identities, false);
         }
     }
 
@@ -376,9 +373,9 @@ impl LiveUsage {
         self.poll(now);
         self.set_identities(identities);
         if let Some(name) = profile {
-            self.refresh_profiles(&[name.to_owned()], identities, now, false);
+            self.refresh_profiles(&[name.to_owned()], identities, false);
         }
-        self.start_chat(now);
+        self.start_chat();
     }
 
     pub(super) fn open(
@@ -397,14 +394,15 @@ impl LiveUsage {
         }
         for queued in &mut self.check_queue {
             queued.open_epoch = self.open_epoch;
+            queued.force = true;
         }
         self.selected = profiles.to_vec();
         if self.paused {
             return;
         }
         self.poll(now);
-        self.refresh_profiles(profiles, identities, now, true);
-        self.start_chat(now);
+        self.refresh_profiles(profiles, identities, true);
+        self.start_chat();
     }
 
     pub(super) fn refresh(
@@ -418,15 +416,14 @@ impl LiveUsage {
             return;
         }
         self.selected = profiles.to_vec();
-        self.refresh_profiles(profiles, identities, now, false);
-        self.start_chat(now);
+        self.refresh_profiles(profiles, identities, false);
+        self.start_chat();
     }
 
     pub(super) fn refresh_profiles(
         &mut self,
         profiles: &[String],
         identities: &BTreeMap<String, String>,
-        now: SystemTime,
         force: bool,
     ) {
         if self.paused || !self.is_active() {
@@ -469,7 +466,6 @@ impl LiveUsage {
                 version: profile.version,
                 open_epoch: self.open_epoch,
                 force,
-                started_wall: now,
                 sequence,
             });
         }
@@ -491,16 +487,17 @@ impl LiveUsage {
         {
             candidates.push(overview.clone());
         }
+        let now_mono = Instant::now();
         let due: Vec<String> = candidates
             .into_iter()
-            .filter(|name| self.is_profile_due(name, now))
+            .filter(|name| self.is_profile_due(name, now_mono))
             .collect();
         if !due.is_empty() {
             let identities = self.identities.clone();
-            self.refresh_profiles(&due, &identities, now, false);
+            self.refresh_profiles(&due, &identities, false);
         }
-        if self.is_chat_due(now) {
-            self.start_chat(now);
+        if self.is_chat_due(now_mono) {
+            self.start_chat();
         }
     }
 

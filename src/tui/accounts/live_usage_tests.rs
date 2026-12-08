@@ -94,6 +94,7 @@ fn refresh_triggers_and_success_cooldown() {
         matches!(s.fresh("one", now), Row::Fresh(..)) && reads.load(Ordering::SeqCst) == 2
     });
     state.attempts[0].at -= Duration::from_secs(30);
+    state.shift_next(Duration::from_secs(300));
     state.tick(now + Duration::from_secs(330));
     pump(&mut state, now + Duration::from_secs(330), |_| {
         reads.load(Ordering::SeqCst) == 3
