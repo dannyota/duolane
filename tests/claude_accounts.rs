@@ -36,7 +36,7 @@ case "$*" in
     */zzz) printf '{"loggedIn":true,"email":"third@example.com"}' ;;
     */backup) printf '{"loggedIn":true,"email":"second@example.com","orgId":"org-2","subscriptionType":"max","loginExpiresAt":"2999-01-01T00:00:00Z"}' ;;
     */copy | "") printf '{"loggedIn":true,"email":"First@example.com","orgId":"org-1","subscriptionType":"team"}' ;;
-    */evil) printf '{"loggedIn":true,"email":"evil\\u001b[31m@example.com","subscriptionType":"pro","planTier":"max_20x\\u001b[31m\\u202e"}' ;;
+    */evil) printf '{"loggedIn":true,"email":"evil\\u001b[31m@example.com","subscriptionType":"max","planTier":"max_20x\\u001b[31m\\u202e"}' ;;
     */big) /usr/bin/yes | /usr/bin/head -c 70000 ;;
     */badexit) printf '{"loggedIn":true,"email":"bad@example.com"}'; exit 2 ;;
     *)
