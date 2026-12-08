@@ -273,7 +273,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
     client.stop().await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn unlimited_turn_waits_until_cancelled() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -305,6 +305,7 @@ for line in sys.stdin:
             .iter()
             .any(|event| event["kind"] == "agent_message_chunk")
     );
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(1801)).await;
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(
