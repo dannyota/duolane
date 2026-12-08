@@ -75,10 +75,28 @@ impl Accounts {
             .collect()
     }
 
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     pub(super) fn poll_live(&mut self) {
+        self.poll_live_at(SystemTime::now());
+    }
+
+    #[cfg(unix)]
+    pub(super) fn poll_live_at(&mut self, now: SystemTime) {
+        let overview = self.summary_profile();
+        let skip_disk = {
+            #[cfg(test)]
+            {
+                matches!(self.test_roster, super::quick::TestRoster::InMemory)
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        };
         let Some(live) = &mut self.live else { return };
-        if live.is_open()
+        if live.is_active()
+            && !live.is_paused()
+            && !skip_disk
             && self
                 .identity_checked
                 .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
@@ -97,11 +115,165 @@ impl Accounts {
             }
             self.identities = identities;
             live.set_identities(&self.identities);
-            if changed {
+            if changed && live.is_open() {
                 self.details.request(true);
             }
         }
-        live.tick(SystemTime::now());
+        if live.is_active() {
+            live.set_overview_profile(overview.as_deref(), &self.identities, now);
+        }
+        live.tick(now);
+    }
+
+    pub(super) fn request_open_view_details(&mut self) {
+        #[cfg(unix)]
+        {
+            if self
+                .live
+                .as_ref()
+                .is_some_and(super::live_usage::LiveUsage::is_open)
+            {
+                self.details.request(true);
+            } else if self
+                .live
+                .as_ref()
+                .is_some_and(super::live_usage::LiveUsage::is_active)
+            {
+                if let Some(name) = self.summary_profile() {
+                    self.request_overview_profile_details(&name, true);
+                }
+            } else {
+                self.details.request(true);
+            }
+        }
+        #[cfg(not(unix))]
+        self.details.request(true);
+    }
+
+    #[cfg(unix)]
+    pub(super) fn request_overview_profile_details(&mut self, name: &str, force: bool) {
+        if self.details.request_profile(name, force) {
+            self.overview_profile_checked_at
+                .insert(name.to_owned(), std::time::Instant::now());
+        }
+    }
+
+    #[cfg(unix)]
+    fn live_open_or_paused(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.is_open() || live.is_paused())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn record_seen_unknown_used(&mut self) {
+        self.seen_unknown_used.retain(|name, _| {
+            self.used.contains_key(name) && !self.names.iter().any(|known| known == name)
+        });
+        for (name, stamp) in &self.used {
+            if !self.names.iter().any(|known| known == name) {
+                self.seen_unknown_used
+                    .entry(name.clone())
+                    .and_modify(|prev| {
+                        if (stamp.at, stamp.seq) > (prev.at, prev.seq) {
+                            *prev = *stamp;
+                        }
+                    })
+                    .or_insert(*stamp);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn maybe_reload_unknown_used(&mut self) -> bool {
+        const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+        if !self.local || !self.monitor_started || self.live_open_or_paused() {
+            return false;
+        }
+        let has_new_unknown = self.used.iter().any(|(name, stamp)| {
+            !self.names.iter().any(|known| known == name)
+                && self
+                    .seen_unknown_used
+                    .get(name)
+                    .is_none_or(|prev| (stamp.at, stamp.seq) > (prev.at, prev.seq))
+        });
+        if !has_new_unknown
+            || self
+                .overview_auto_at
+                .is_some_and(|at| at.elapsed() < COOLDOWN)
+        {
+            return false;
+        }
+        self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
+        self.record_seen_unknown_used();
+        self.overview_auto_at = Some(std::time::Instant::now());
+        true
+    }
+
+    #[cfg(unix)]
+    pub(super) fn poll_overview_details_after_live(
+        &mut self,
+        now: SystemTime,
+        reloaded_for_unknown: bool,
+    ) {
+        const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+        if !self.local || !self.monitor_started || self.live_open_or_paused() {
+            return;
+        }
+        let Some(name) = self.summary_profile() else {
+            return;
+        };
+        if reloaded_for_unknown {
+            if self.overview_details_need_check(&name, now) {
+                self.request_overview_profile_details(&name, false);
+            }
+            return;
+        }
+        if self
+            .overview_auto_at
+            .is_some_and(|at| at.elapsed() < COOLDOWN)
+            || self
+                .overview_profile_checked_at
+                .get(&name)
+                .is_some_and(|at| at.elapsed() < COOLDOWN)
+        {
+            return;
+        }
+        if self.overview_details_need_check(&name, now) {
+            let now_mono = std::time::Instant::now();
+            self.overview_auto_at = Some(now_mono);
+            self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
+            self.record_seen_unknown_used();
+            let Some(next) = self.summary_profile() else {
+                return;
+            };
+            if let Some(live) = &mut self.live {
+                live.set_overview_profile(Some(&next), &self.identities, now);
+            }
+            if self.overview_details_need_check(&next, now)
+                && self.details.request_profile(&next, false)
+            {
+                self.overview_profile_checked_at.insert(next, now_mono);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn overview_details_need_check(&self, name: &str, now: SystemTime) -> bool {
+        let detail = self
+            .details
+            .live_accounts(std::slice::from_ref(&name.to_owned()), &self.identities)
+            .and_then(|mut map| map.remove(name));
+        let Some(Some(detail_account)) = detail else {
+            return true;
+        };
+        let Some(live) = &self.live else {
+            return false;
+        };
+        matches!(
+            live.fresh(name, now),
+            super::live_usage::Row::Fresh(_, live_account, _) if live_account != detail_account
+        )
     }
     #[cfg(not(unix))]
     pub(super) fn usage_limits(&self, _: SystemTime) -> BTreeMap<String, Limits> {

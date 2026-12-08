@@ -10,6 +10,8 @@ pub(crate) mod limits;
 #[cfg(unix)]
 pub mod live_usage;
 #[cfg(unix)]
+mod monitor;
+#[cfg(unix)]
 mod picker;
 pub(crate) mod profile_state;
 #[cfg(unix)]
@@ -136,7 +138,7 @@ mod unix {
     fn config_root(create: bool) -> Result<Option<PathBuf>> {
         store::checked_canonical_dir(&paths::config_dir(), create)
     }
-    fn profile_dir(name: &str, create: bool) -> Result<Option<(PathBuf, File)>> {
+    pub(super) fn profile_dir(name: &str, create: bool) -> Result<Option<(PathBuf, File)>> {
         ensure!(valid_name(name), "invalid profile name");
         let Some(root) = config_root(create)? else {
             return Ok(None);
@@ -256,7 +258,7 @@ mod unix {
         registered_with_warnings(true)
     }
 
-    fn registered_with_warnings(warn: bool) -> Result<Vec<(String, PathBuf)>> {
+    pub(super) fn registered_with_warnings(warn: bool) -> Result<Vec<(String, PathBuf)>> {
         let mut profiles = Vec::new();
         let Some(root) = config_root(false)? else {
             return Ok(profiles);
@@ -273,13 +275,7 @@ mod unix {
             if !valid_name(&name) {
                 continue;
             }
-            let ready = (|| -> Result<Option<PathBuf>> {
-                let Some((path, profile_dir)) = profile_dir(&name, false)? else {
-                    return Ok(None);
-                };
-                Ok(store::private_read(&profile_dir, ".duolane-ready", 64)?.map(|_| path))
-            })();
-            match ready {
+            match super::monitor::ready_profile(&name) {
                 Ok(Some(path)) => profiles.push((name, path)),
                 Ok(None) => {}
                 Err(_) if warn => eprintln!("warning: skipping unsafe profile {name}"),
@@ -289,45 +285,7 @@ mod unix {
         profiles.sort();
         Ok(profiles)
     }
-    pub(crate) struct MonitorRoster {
-        pub names: Vec<String>,
-        pub identities: std::collections::BTreeMap<String, String>,
-        pub selected: String,
-        pub overridden: bool,
-    }
-    pub(crate) fn monitor_roster() -> Result<MonitorRoster> {
-        let mut names = vec!["default".to_owned()];
-        names.extend(
-            registered_with_warnings(false)?
-                .into_iter()
-                .map(|(name, _)| name),
-        );
-        let identities = names
-            .iter()
-            .filter_map(|name| {
-                if name == "default" {
-                    return super::identity::default_identity().map(|id| (name.clone(), id));
-                }
-                profile_dir(name, false)
-                    .ok()
-                    .flatten()
-                    .and_then(|(_, dir)| identity(&dir).ok().flatten())
-                    .map(|id| (name.clone(), id))
-            })
-            .collect();
-        Ok(MonitorRoster {
-            names,
-            identities,
-            selected: current_selection()?,
-            overridden: std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()),
-        })
-    }
-    pub(crate) fn monitor_details(
-        cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Option<super::profile_state::Roster> {
-        let profiles = registered_with_warnings(false).ok()?;
-        super::profile_state::Roster::check(&profiles, cancelled)
-    }
+    pub(super) use super::monitor::monitor_roster;
     fn color() -> bool {
         std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
     }
@@ -677,13 +635,15 @@ mod unix {
 }
 
 #[cfg(unix)]
+pub(crate) use monitor::{monitor_details, monitor_profile_details, monitor_roster};
+#[cfg(unix)]
 pub use switch::{check_in_place_target, next_in_place_target, switch, switch_here};
 #[cfg(unix)]
 pub(crate) use switch_target::PreparedTarget;
 #[cfg(unix)]
 use unix::claude_command;
 #[cfg(unix)]
-pub(crate) use unix::{Profile, monitor_details, monitor_roster, prepare_launch, save_selection};
+pub(crate) use unix::{Profile, prepare_launch, save_selection};
 #[cfg(unix)]
 pub use unix::{announce, list, login, remove, select};
 

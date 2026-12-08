@@ -207,6 +207,9 @@ pub(super) fn identity(account: &Account) -> Option<(String, Option<&str>)> {
 }
 
 pub(super) fn mark_duplicates(entries: &mut [Entry]) {
+    for entry in entries.iter_mut() {
+        entry.same_as = None;
+    }
     for index in 1..entries.len() {
         let (earlier, rest) = entries.split_at_mut(index);
         let Some(key) = rest[0].account.as_ref().and_then(identity) else {
@@ -228,6 +231,14 @@ pub(super) fn entries(profiles: &[(String, PathBuf)]) -> anyhow::Result<Vec<Entr
         "account status interrupted"
     );
     Ok(entries)
+}
+
+pub(super) fn query_one(name: &str, config: Option<&Path>, cancelled: &AtomicBool) -> Entry {
+    Entry {
+        name: name.to_owned(),
+        account: query(config, cancelled),
+        same_as: None,
+    }
 }
 
 pub(super) fn collect(profiles: &[(String, PathBuf)], cancelled: &AtomicBool) -> Vec<Entry> {

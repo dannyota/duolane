@@ -16,32 +16,79 @@ pub(super) fn timestamp_time(value: jiff::Timestamp) -> Option<SystemTime> {
 }
 
 impl LiveUsage {
+    pub(super) fn reap_finishing(&mut self) {
+        let mut i = 0;
+        while i < self.finishing.len() {
+            if self.finishing[i].handle.is_finished() {
+                let task = self.finishing.swap_remove(i);
+                let _ = task.handle.join();
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < self.finishing_chats.len() {
+            if self.finishing_chats[i].is_finished() {
+                let handle = self.finishing_chats.swap_remove(i);
+                let _ = handle.join();
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    pub(in crate::tui::accounts) fn active_workers(&self) -> usize {
+        let claude = self
+            .active_checks
+            .iter()
+            .chain(self.active_reads.iter())
+            .chain(self.active_verifies.iter())
+            .chain(self.finishing.iter())
+            .filter(|task| !task.handle.is_finished())
+            .count();
+        let chat = usize::from(
+            self.chat_running
+                .as_ref()
+                .is_some_and(|task| !task.handle.is_finished()),
+        ) + self
+            .finishing_chats
+            .iter()
+            .filter(|handle| !handle.is_finished())
+            .count();
+        claude + chat
+    }
+
     pub(super) fn start_chat(&mut self) {
-        if !self.open
-            || self.chat_running
+        if self.paused
+            || !self.is_active()
+            || self.chat_running.is_some()
             || self.chat_attempt.is_some_and(|at| at.elapsed() < COOLDOWN)
         {
             return;
         }
-        self.chat_workers.retain(|worker| !worker.is_finished());
+        self.reap_finishing();
+        let id = self.next_id();
         let (sender, receiver) = watch::channel(false);
         let cancel = receiver.clone();
-        self.chat_cancel = Some(sender);
-        self.chat_running = true;
         self.chat_tag = None;
         self.chat_state = Some(ResultState::Refreshing);
-        let (chat, tx, epoch) = (self.chat.clone(), self.tx.clone(), self.epoch);
+        let (chat, tx) = (self.chat.clone(), self.tx.clone());
         let started_at = Instant::now();
-        self.chat_workers.push(std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             let result = chat(receiver);
             let cancelled = *cancel.borrow() || cancel.has_changed().is_err();
             let _ = tx.send(Event::Chat {
-                epoch,
+                id,
                 started_at,
                 cancelled,
                 result,
             });
-        }));
+        });
+        self.chat_running = Some(RunningChat {
+            id,
+            cancel: sender,
+            handle,
+        });
     }
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
@@ -49,13 +96,203 @@ impl LiveUsage {
         self.start_chat();
     }
 
+    pub(in crate::tui::accounts) fn stop_profile(&mut self, name: &str) {
+        self.poll(SystemTime::now());
+        self.check_queue.retain(|queued| queued.name != name);
+        let mut to_join = Vec::new();
+        let mut i = 0;
+        while i < self.active_checks.len() {
+            if self.active_checks[i].name == name {
+                let task = self.active_checks.swap_remove(i);
+                task.cancel.store(true, Ordering::Release);
+                to_join.push(task);
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < self.active_verifies.len() {
+            if self.active_verifies[i].name == name {
+                let task = self.active_verifies.swap_remove(i);
+                task.cancel.store(true, Ordering::Release);
+                to_join.push(task);
+            } else {
+                i += 1;
+            }
+        }
+        let mut requeue = Vec::new();
+        let mut remaining_groups = VecDeque::new();
+        while let Some(mut group) = self.groups.pop_front() {
+            let is_leader = group
+                .profiles
+                .first()
+                .is_some_and(|(profile, _)| profile == name);
+            if group.running && is_leader {
+                let read_id = group.id;
+                if let Some(pos) = self.active_reads.iter().position(|t| t.id == read_id) {
+                    let task = self.active_reads.swap_remove(pos);
+                    task.cancel.store(true, Ordering::Release);
+                    to_join.push(task);
+                }
+                group.profiles.retain(|(profile, _)| profile != name);
+                if !group.profiles.is_empty() {
+                    requeue.push(Group {
+                        id: 0,
+                        open_epoch: group.open_epoch,
+                        account: group.account,
+                        profiles: group.profiles,
+                        running: false,
+                        started_at: None,
+                    });
+                }
+            } else {
+                group.profiles.retain(|(profile, _)| profile != name);
+                if !group.profiles.is_empty() {
+                    remaining_groups.push_back(group);
+                }
+            }
+        }
+        self.groups = remaining_groups;
+        let mut i = 0;
+        while i < self.finishing.len() {
+            if self.finishing[i].name == name {
+                let task = self.finishing.swap_remove(i);
+                task.cancel.store(true, Ordering::Release);
+                to_join.push(task);
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(profile) = self.profiles.get_mut(name) {
+            profile.version = profile.version.wrapping_add(1);
+            if matches!(profile.state, Some(ResultState::Refreshing)) {
+                profile.state = None;
+            }
+        }
+        for task in to_join {
+            let _ = task.handle.join();
+            if task.is_read {
+                self.active_read_ids.remove(&task.id);
+            }
+        }
+        for group in requeue {
+            self.groups.push_back(group);
+        }
+        self.poll(SystemTime::now());
+    }
+
+    pub(in crate::tui::accounts) fn pause(&mut self) {
+        if !self.paused {
+            self.paused_at = Some(Instant::now());
+        }
+        self.paused = true;
+        self.check_queue.clear();
+        let mut to_join = Vec::new();
+        for task in self
+            .active_checks
+            .drain(..)
+            .chain(self.active_reads.drain(..))
+            .chain(self.active_verifies.drain(..))
+            .chain(self.finishing.drain(..))
+        {
+            task.cancel.store(true, Ordering::Release);
+            to_join.push(task);
+        }
+        self.groups.clear();
+        let mut chat_handles = Vec::new();
+        if let Some(chat) = self.chat_running.take() {
+            let _ = chat.cancel.send(true);
+            drop(chat.cancel);
+            chat_handles.push(chat.handle);
+        }
+        chat_handles.append(&mut self.finishing_chats);
+        for profile in self.profiles.values_mut() {
+            if matches!(profile.state, Some(ResultState::Refreshing)) {
+                profile.version = profile.version.wrapping_add(1);
+                profile.state = None;
+            }
+        }
+        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
+            self.chat_state = None;
+        }
+        for task in to_join {
+            let _ = task.handle.join();
+            if task.is_read {
+                self.active_read_ids.remove(&task.id);
+            }
+        }
+        self.active_read_ids.clear();
+        for handle in chat_handles {
+            let _ = handle.join();
+        }
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    pub(in crate::tui::accounts) fn resume(
+        &mut self,
+        overview: Option<&str>,
+        profiles: &[String],
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        if let Some(paused_at) = self.paused_at.take() {
+            let paused_for = paused_at.elapsed();
+            if let Some(due) = &mut self.chat_due {
+                *due += paused_for;
+            }
+            for attempt in &mut self.attempts {
+                attempt.due += paused_for;
+            }
+            for profile in self.profiles.values_mut() {
+                if let Some(due) = &mut profile.due {
+                    *due += paused_for;
+                }
+            }
+        }
+        self.paused = false;
+        self.overview_profile = overview.map(str::to_owned);
+        if self.usage_open {
+            self.refresh(profiles, identities, now);
+        } else if self.overview_started {
+            self.refresh_overview(overview, identities, now);
+        }
+    }
+
     pub(in crate::tui::accounts) fn shutdown(&mut self) {
-        self.close();
-        self.work.take();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        self.paused = true;
+        self.paused_at = None;
+        self.usage_open = false;
+        self.overview_started = false;
+        self.check_queue.clear();
+        self.groups.clear();
         let mut handles = Vec::new();
-        handles.append(&mut self.workers);
-        handles.append(&mut self.chat_workers);
+        for task in self
+            .active_checks
+            .drain(..)
+            .chain(self.active_reads.drain(..))
+            .chain(self.active_verifies.drain(..))
+            .chain(self.finishing.drain(..))
+        {
+            task.cancel.store(true, Ordering::Release);
+            handles.push(task.handle);
+        }
+        if let Some(chat) = self.chat_running.take() {
+            let _ = chat.cancel.send(true);
+            drop(chat.cancel);
+            handles.push(chat.handle);
+        }
+        handles.append(&mut self.finishing_chats);
+        self.active_read_ids.clear();
+        for profile in self.profiles.values_mut() {
+            if matches!(profile.state, Some(ResultState::Refreshing)) {
+                profile.version = profile.version.wrapping_add(1);
+                profile.state = None;
+            }
+        }
+        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
+            self.chat_state = None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
         for worker in handles {
             while !worker.is_finished() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -64,6 +301,7 @@ impl LiveUsage {
                 let _ = worker.join();
             }
         }
+        while self.rx.try_recv().is_ok() {}
     }
 
     #[cfg(test)]
@@ -96,10 +334,25 @@ impl LiveUsage {
                     || profile
                         .account
                         .as_ref()
-                        .is_some_and(|verified| Some(verified) != account))
+                        .is_some_and(|verified| Some(verified) != account)
+                    || (account.is_some()
+                        && matches!(
+                            profile.state,
+                            Some(ResultState::Failed(LiveFailure::SignedOut))
+                        )))
         });
         if discard {
+            let existing_due = self.profile_due(name);
             self.discard(name);
+            if let Some(profile) = self.profiles.get_mut(name) {
+                if account.is_some() && profile.account.as_ref() != account {
+                    profile.account = None;
+                    profile.signed_out_at = None;
+                }
+                if profile.due.is_none() {
+                    profile.due = existing_due;
+                }
+            }
         }
     }
 }
@@ -168,6 +421,15 @@ impl LiveUsage {
 }
 
 impl LiveUsage {
+    pub(in crate::tui::accounts) fn discard_after_login(&mut self, name: &str) {
+        self.discard(name);
+        if let Some(profile) = self.profiles.get_mut(name) {
+            profile.account = None;
+            profile.signed_out_at = None;
+            profile.due = None;
+        }
+    }
+
     pub(in crate::tui::accounts) fn discard(&mut self, name: &str) {
         for attempt in &mut self.attempts {
             if attempt.source == name {
@@ -227,6 +489,23 @@ impl LiveUsage {
 
     #[cfg(test)]
     pub(in crate::tui::accounts) fn shift_next(&mut self, by: Duration) {
-        self.next -= by;
+        if let Some(due) = &mut self.chat_due {
+            *due -= by;
+        }
+        for attempt in &mut self.attempts {
+            attempt.due -= by;
+        }
+        for profile in self.profiles.values_mut() {
+            if let Some(due) = &mut profile.due {
+                *due -= by;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn shift_paused_at(&mut self, by: Duration) {
+        if let Some(at) = &mut self.paused_at {
+            *at -= by;
+        }
     }
 }

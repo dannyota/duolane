@@ -145,32 +145,43 @@ fn rows_and_confirmation_use_only_fresh_live_values() {
 
 #[test]
 fn open_reload_and_close_drive_the_scheduler() {
-    std::fs::create_dir_all(
-        std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude"),
-    )
-    .unwrap();
     use std::sync::atomic::AtomicUsize;
     let calls = Arc::new(AtomicUsize::new(0));
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let backup_cancelled = Arc::new(AtomicBool::new(false));
+    let default_cancelled = Arc::new(AtomicBool::new(false));
     let counter = calls.clone();
-    let stopped = cancelled.clone();
+    let stopped_backup = backup_cancelled.clone();
+    let stopped_default = default_cancelled.clone();
     let mut accounts = Accounts::new(true);
+    accounts.test_roster = quick::TestRoster::InMemory;
+    accounts.names = vec!["default".into(), "backup".into()];
+    accounts.selected = "default".into();
+    accounts.identities = [
+        ("default".into(), "id-default".into()),
+        ("backup".into(), "id-backup".into()),
+    ]
+    .into();
     accounts.live = Some(live_usage::LiveUsage::new(
-        move |_, cancel| {
-            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+        move |name, cancel| {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            if n < 2 {
                 return Err(LiveFailure::NotAvailable);
             }
             while !cancel.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            stopped.store(true, Ordering::SeqCst);
+            if name == "backup" {
+                stopped_backup.store(true, Ordering::SeqCst);
+            } else {
+                stopped_default.store(true, Ordering::SeqCst);
+            }
             Err(LiveFailure::NotAvailable)
         },
         |_, _, _| Err(LiveFailure::NotAvailable),
         |_| Err(crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured.into()),
     ));
     accounts.open();
-    assert_eq!(accounts.names, ["default"]);
+    assert_eq!(accounts.names, ["default", "backup"]);
     assert!(wait_until(|| {
         accounts.refresh_if_due();
         matches!(
@@ -180,9 +191,16 @@ fn open_reload_and_close_drive_the_scheduler() {
                 .unwrap()
                 .fresh("default", SystemTime::now()),
             live_usage::Row::Failed(_)
+        ) && matches!(
+            accounts
+                .live
+                .as_ref()
+                .unwrap()
+                .fresh("backup", SystemTime::now()),
+            live_usage::Row::Failed(_)
         )
     }));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     accounts.reload();
     accounts.live.as_mut().unwrap().expire_cooldowns();
     accounts.live.as_mut().unwrap().refresh(
@@ -190,11 +208,14 @@ fn open_reload_and_close_drive_the_scheduler() {
         &accounts.identities,
         SystemTime::now() + Duration::from_secs(31),
     );
-    assert!(wait_until(|| calls.load(Ordering::SeqCst) == 2));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(wait_until(|| calls.load(Ordering::SeqCst) == 4));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     accounts.close();
-    assert!(wait_until(|| cancelled.load(Ordering::SeqCst)));
-    assert!(cancelled.load(Ordering::SeqCst));
+    assert!(wait_until(|| backup_cancelled.load(Ordering::SeqCst)));
+    assert!(backup_cancelled.load(Ordering::SeqCst));
+    assert!(!default_cancelled.load(Ordering::SeqCst));
+    accounts.shutdown();
+    assert!(default_cancelled.load(Ordering::SeqCst));
 }
 
 #[test]
