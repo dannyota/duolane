@@ -324,10 +324,11 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
     .await
     .unwrap();
     let router = app(Arc::new(registry));
-    tokio::time::pause();
     for after in [false, true] {
         if after {
+            tokio::time::pause();
             tokio::time::advance(std::time::Duration::from_secs(3601)).await;
+            tokio::time::resume();
         }
         let request = Request::builder()
             .method(Method::POST)
@@ -339,10 +340,13 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
             ))
             .unwrap();
         let _ = router.clone().oneshot(request).await.unwrap();
-        for _ in 0..100 {
-            tokio::task::yield_now().await;
+        let expected = if after { 2 } else { 1 };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while calls.load(Ordering::SeqCst) < expected && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        assert_eq!(calls.load(Ordering::SeqCst), if after { 2 } else { 1 });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
     }
     server.abort();
 }
