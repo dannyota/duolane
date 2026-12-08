@@ -79,15 +79,18 @@ exists). Login, launch preparation, removal, and every use of the `default` lock
 take it exclusively. Selection of a managed profile and the
 [live usage](live-usage.md) checks only read the profile and take it shared, so
 a profile can be selected while its usage is being read, and none of them runs
-beside a login, a launch preparation, or a removal. Login and logout inherit the
-lock. If duolane is killed, the lock lasts until the child and any descendants
-still holding it exit. On normal completion duolane releases it once the
-operation is complete. Removal and `use` serialize changes to the selector, so
-removing one profile does not undo a choice of another profile made during
-logout. Preparation for a launch using the saved selection rechecks that name
-after taking its profile lock. A changed selection stops that launch instead of
-opening a different login. Explicit target preparation for a supervised switch
-follows the separate [switch order](switch-in-place.md#switch-order).
+beside a login, a launch preparation, or a removal. The monitor ends its own
+live usage attempt on a profile before it starts an action that takes that
+profile's lock exclusively, as [when it runs](live-usage.md#when-it-runs)
+defines. Login and logout inherit the lock. If duolane is killed, the lock lasts
+until the child and any descendants still holding it exit. On normal completion
+duolane releases it once the operation is complete. Removal and `use` serialize
+changes to the selector, so removing one profile does not undo a choice of
+another profile made during logout. Preparation for a launch using the saved
+selection rechecks that name after taking its profile lock. A changed selection
+stops that launch instead of opening a different login. Explicit target
+preparation for a supervised switch follows the separate
+[switch order](switch-in-place.md#switch-order).
 
 With no selection, or with `default`, startup creates no profile or session-data
 links. Removing the duolane config directory removes the profiles and the
@@ -139,8 +142,15 @@ Claude Code reads its own login and prints no credential. The
 [CLI reference](https://code.claude.com/docs/en/cli-reference) documents the
 JSON output, the exit code, and the `loginExpiresAt` field. The `email`,
 `orgId`, and `subscriptionType` fields were observed on Claude Code 2.1.330 and
-are not documented, so every field is optional and a profile without them shows
-as signed in or unknown.
+`planTier`, such as `max_20x`, by the owner on 2026-12-08. None is documented,
+so every field is optional and a profile without them shows as signed in or
+unknown.
+
+The plan is `planTier` when it is a non-empty string, and `subscriptionType`
+otherwise (owner, 2026-12-08). One reader serves every command and view that
+shows a profile's plan, including the `PLAN` column of `list` and of the
+monitor, so they all show the same plan, through the display filter and bound
+below.
 
 - The status and logout children run without the authentication override
   variables, so they describe the stored login, not the shell's override. They
@@ -192,9 +202,9 @@ The launcher never reads transcripts. Resuming sends conversation history and
 project auto memory under whichever account resumes the session. Close the
 previous process before resuming the same session: Claude Code does not
 guarantee concurrent writes to one session. The
-[live usage fallback probe](live-usage.md#claude-profiles) removes the empty
-project folder it creates so shared `projects/` does not accumulate empty probe
-directories.
+[usage command fallback](claude-usage-command.md#project-folder-cleanup) removes
+the empty project folder it creates so shared `projects/` does not accumulate
+empty probe directories.
 
 ## Switch and resume
 
@@ -278,6 +288,22 @@ credential to do so.
   one wins. `accounts list` ignores the file when it is not a regular owner-only
   file, and ignores an entry whose name is not a valid profile name or whose
   value is out of range.
+- The same file keeps a separate `used` map from a profile name to the Unix
+  second of the newest successful (2xx) response on the Claude route for that
+  profile, with or without limit headers (owner, 2026-12-08). It holds no usage
+  number: a response without a window changes no window and no observation time,
+  so nothing is inferred from it. The map follows the name check, the 64-profile
+  bound, the lock, and the merge of the values, keeping the later time. The
+  proxy loads the map from the file when it starts, updates it in memory on
+  every such response, and saves it when the profile with the newest use changes
+  or that time advances by 60 seconds. A time later than now is ignored. When
+  two profiles share the newest second, the response the proxy saw later in
+  memory wins; among times loaded from the file, the earlier profile in roster
+  order wins. `accounts list` and the `use` menu ignore the map, and an older
+  duolane skips the unknown field and drops it when it rewrites the file. The
+  in-process monitor reads the proxy's in-memory map on each tick, never the
+  file, only to choose the profile its [Claude card](monitor.md#usage-cards)
+  names.
 - A value changes only when that account sends a request through the proxy.
   `SEEN` shows its age. Percentages round down, so 100% means full. A window
   shows 0% once its reset has passed, or, when it has no reset, once its full

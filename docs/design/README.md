@@ -3,29 +3,31 @@
 These documents describe the intended product. Where the code differs, the
 [plans](../plans/) track the gap.
 
-| Design                                            | Owns                                                           |
-| ------------------------------------------------- | -------------------------------------------------------------- |
-| [Architecture](architecture.md)                   | Routing, request flow, and invariants                          |
-| [Codex route](codex.md)                           | Translation, lanes, retries, and Codex errors                  |
-| [Codex access program](codex-access-program.md)   | Explicit standard or Daybreak Blue selection for Messages      |
-| [Codex alias version pin](codex-pin-version.md)   | One setting that pins the version the family aliases select    |
-| [Codex service tiers](codex-service-tiers.md)     | Tier suffixes, per-model and global tier settings, precedence  |
-| [Continuation](continuation.md)                   | When a Codex request may send only its new items               |
-| [Security](security.md)                           | Trust boundaries, inbound rules, credentials, limits           |
-| [Intercept mode](intercept.md)                    | TLS interception for the Claude Code API host                  |
-| [Claude accounts](claude-accounts.md)             | Named Claude Code login selection and profile lifecycle        |
-| [Shared configuration](shared-claude-config.md)   | Shared Claude Code user configuration and MCP servers          |
-| [Shared session data](shared-session-data.md)     | Automatic Claude Code session-data links and migration         |
-| [Switch in place](switch-in-place.md)             | Supervised session restart under another Claude profile        |
-| [OpenAI API key](openai-api-key.md)               | Codex credential sources, their order, and key storage         |
-| [Monitor controls](monitor.md)                    | Dashboard input and terminal ownership                         |
-| [TUI text selection](tui-selection.md)            | Pane selection and OSC 52 clipboard requests on both screens   |
-| [Monitor accounts](monitor-accounts.md)           | Claude profiles, account details, and actions in Usage         |
-| [Live usage](live-usage.md)                       | Asking the providers for current plan usage                    |
-| [Release publishing](release.md)                  | GitHub Release and crates.io publishing gates                  |
-| [Antigravity collaboration](antigravity.md)       | The Antigravity bridge, its MCP tools, and approvals           |
-| [Antigravity compatibility](agy-compatibility.md) | Quota notice classification and observed ACP behavior          |
-| [Antigravity bridge screen](agy-screen.md)        | What `duolane agy serve` shows and which keys act              |
-| [Review worktree reads](agy-review-reads.md)      | Which reads of the repository's worktrees a review turn allows |
-| [Waiting for an Antigravity task](agy-wait.md)    | `duolane agy wait` and the bridge version error                |
-| [Claude Code plugin](claude-code-plugin.md)       | The `duolane` plugin, its install, and version checks          |
+| Design                                            | Owns                                                            |
+| ------------------------------------------------- | --------------------------------------------------------------- |
+| [Architecture](architecture.md)                   | Routing, request flow, and invariants                           |
+| [Codex route](codex.md)                           | Translation, lanes, retries, and Codex errors                   |
+| [Codex access program](codex-access-program.md)   | Explicit standard or Daybreak Blue selection for Messages       |
+| [Codex alias version pin](codex-pin-version.md)   | One setting that pins the version the family aliases select     |
+| [Codex service tiers](codex-service-tiers.md)     | Tier suffixes, per-model and global tier settings, precedence   |
+| [Continuation](continuation.md)                   | When a Codex request may send only its new items                |
+| [Security](security.md)                           | Trust boundaries, inbound rules, credentials, limits            |
+| [Intercept mode](intercept.md)                    | TLS interception for the Claude Code API host                   |
+| [Claude accounts](claude-accounts.md)             | Named Claude Code login selection and profile lifecycle         |
+| [Shared configuration](shared-claude-config.md)   | Shared Claude Code user configuration and MCP servers           |
+| [Shared session data](shared-session-data.md)     | Automatic Claude Code session-data links and migration          |
+| [Switch in place](switch-in-place.md)             | Supervised session restart under another Claude profile         |
+| [OpenAI API key](openai-api-key.md)               | Codex credential sources, their order, and key storage          |
+| [Monitor controls](monitor.md)                    | Dashboard input and terminal ownership                          |
+| [TUI layout](tui-layout.md)                       | Bands, usage cards, chips, drawer, and collapse on both screens |
+| [TUI text selection](tui-selection.md)            | Pane selection and OSC 52 clipboard requests on both screens    |
+| [Monitor accounts](monitor-accounts.md)           | Claude profiles, account details, and actions in Usage          |
+| [Live usage](live-usage.md)                       | Asking the providers for current plan usage                     |
+| [Claude usage command](claude-usage-command.md)   | The `/usage` fallback command, its cleanup, and its output      |
+| [Release publishing](release.md)                  | GitHub Release and crates.io publishing gates                   |
+| [Antigravity collaboration](antigravity.md)       | The Antigravity bridge, its MCP tools, and approvals            |
+| [Antigravity compatibility](agy-compatibility.md) | Quota notice classification and observed ACP behavior           |
+| [Antigravity bridge screen](agy-screen.md)        | What `duolane agy serve` shows and which keys act               |
+| [Review worktree reads](agy-review-reads.md)      | Which reads of the repository's worktrees a review turn allows  |
+| [Waiting for an Antigravity task](agy-wait.md)    | `duolane agy wait` and the bridge version error                 |
+| [Claude Code plugin](claude-code-plugin.md)       | The `duolane` plugin, its install, and version checks           |

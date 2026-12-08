@@ -151,14 +151,19 @@ accepted under the single-user threat model in
 
 ### Claude usage access
 
-Only the in-process [Usage refresh](live-usage.md#claude-profiles) may extract
-`claudeAiOauth.accessToken` and non-secret `expiresAt` (Unix milliseconds) and
-`scopes` from native storage. Transient raw JSON bytes contain unused secrets;
-selective deserialization skips them without retaining a JSON tree. Never
-extract, use, rotate, log, or persist refresh tokens. Use `zeroize` for
-compiler-resistant overwrites of owned input and temporary credential buffers;
-drop tokens and headers after completion, fallback, or cancellation. No
-credential enters captures, snapshots, or proxy request authentication.
+Only the [live usage refresh](live-usage.md#claude-profiles) of the interactive
+in-process proxy monitor on Unix, whichever trigger in
+[when it runs](live-usage.md#when-it-runs) starts it, including the start of the
+monitor and the 5 minute card timer, may extract `claudeAiOauth.accessToken` and
+non-secret `expiresAt` (Unix milliseconds) and `scopes` from native storage.
+`duolane serve` without its monitor (`--no-monitor`, or output that is not a
+terminal), `duolane monitor`, `duolane demo`, and `duolane agy serve` never run
+it. Transient raw JSON bytes contain unused secrets; selective deserialization
+skips them without retaining a JSON tree. Never extract, use, rotate, log, or
+persist refresh tokens. Use `zeroize` for compiler-resistant overwrites of owned
+input and temporary credential buffers; drop tokens and headers after
+completion, fallback, or cancellation. No credential enters captures, snapshots,
+or proxy request authentication.
 
 - Resolve the same checked directory used by the profile's status command:
   `default` means `<HOME>/.claude` with `CLAUDE_CONFIG_DIR` removed; a named

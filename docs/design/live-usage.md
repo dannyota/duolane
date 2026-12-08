@@ -1,9 +1,9 @@
 # Live plan usage
 
-The in-process monitor's Usage view asks each provider for the current plan
-usage and never shows a number that is no longer current (owner, 2026-12-01).
-Before this, Usage only re-read what the proxy had seen on past requests, so an
-idle account kept showing old numbers.
+The in-process monitor's usage cards and Usage view ask each provider for the
+current plan usage and never show a number that is no longer current (owner,
+2026-12-01). Re-reading only what the proxy had seen on past requests would keep
+showing old numbers for an idle account.
 
 ## Approaches
 
@@ -15,12 +15,15 @@ idle account kept showing old numbers.
 - Probe with a minimal message, rejected: always fresh, but every refresh spends
   quota on every account.
 
-In the proxy Usage view, the Claude profile rows and the ChatGPT pane show only
-live results. They no longer merge the proxy's record, so a value has one
-source, one observation time, and one account. The proxy keeps recording
-`claude-usage.json` and the [reported limits](monitor.md#reported-limits);
-`accounts list`, the `use` menu, the Overview lane cells, and the attached and
-demo monitors keep reading those as before.
+In the in-process monitor on Unix, the Claude and Codex
+[usage cards](monitor.md#usage-cards), the Claude profile rows, and the ChatGPT
+pane show only live results and never merge the proxy's record, so a value has
+one source, one observation time, and one account. The proxy keeps recording
+`claude-usage.json` and the [reported limits](monitor.md#reported-limits).
+`accounts list`, the `use` menu, and the other monitors read those. The
+in-process monitor reads only the proxy's in-memory
+[use times](claude-accounts.md#plan-usage), to choose which profile its Claude
+card names.
 
 ## Claude profiles
 
@@ -35,17 +38,28 @@ inbound or inherited authentication headers. The access token must have
 - Use a dedicated `tls::client_builder` client with redirects, retries, cookies,
   decompression, and environment proxies disabled; ignore provider URL settings.
   Mark authorization sensitive. Connect within 5 seconds, finish within 10;
-  cancel the HTTP future when Usage closes or shutdown starts. Inject a
-  `hickory-resolver` resolver only into this client: its asynchronous DNS avoids
-  an uninterruptible `getaddrinfo` task holding the per-attempt runtime open.
-  Keep other clients' resolver behavior unchanged. Cancelling or timing out DNS
-  must also finish runtime teardown; never detach a blocking lookup.
-- Parse only a successful response ending within 64 KiB. `five_hour` and
-  `seven_day` have finite `utilization` from 0 to 100, floored without scaling,
-  and RFC 3339 `resets_at` or null. Allow null for zero use or an exhausted
-  window; other resets must be after observation within five hours or seven
-  days. Invalid or missing fields leave a window unknown. Fail when neither
-  window is valid; ignore unknown fields and reject duplicate recognized keys.
+  cancel the HTTP future when its attempt is cancelled, as
+  [when it runs](#when-it-runs) defines. Inject a `hickory-resolver` resolver
+  only into this client: its asynchronous DNS avoids an uninterruptible
+  `getaddrinfo` task holding the per-attempt runtime open. Keep other clients'
+  resolver behavior unchanged. Cancelling or timing out DNS must also finish
+  runtime teardown; never detach a blocking lookup.
+- Parse only HTTP 200 with a body that ends within 64 KiB and is a JSON object;
+  another 2xx status or a body that is not an object fails as `not available`.
+  `five_hour` and `seven_day` have finite `utilization` from 0 to 100, floored
+  without scaling, and RFC 3339 `resets_at` or null. Allow null for zero use or
+  an exhausted window; other resets must be after observation within five hours
+  or seven days. Invalid or missing fields leave a window unknown. Ignore
+  unknown fields and reject duplicate recognized keys. The answer is:
+  - usage, when at least one window is valid;
+  - [no limits reported](#no-limits-reported), when the object has no `error`
+    key, its `type` is not `error`, and `five_hour` and `seven_day` are both
+    present and `null`;
+  - the [usage command](claude-usage-command.md), once in the same attempt, when
+    no window is valid and each of `five_hour` and `seven_day` is absent or
+    `null`, with at least one absent;
+  - a failure, `not available`, otherwise, so a recognized key that is present
+    but invalid never reads as no limits.
 - On HTTP 429, a rejected `anthropic-ratelimit-unified-5h-status` or
   `anthropic-ratelimit-unified-7d-status` identifies an exhausted window. The
   unified status `rejected` with a `five_hour` or `seven_day` representative
@@ -54,100 +68,34 @@ inbound or inherited authentication headers. The access token must have
   `limited` and excludes it from the switch suggestion even if Claude supplies
   no reset time.
 - An absent, unsupported, inaccessible, expired, or expiry-unknown credential,
-  missing scope, or HTTP 401 runs the command below once for the same profile.
+  missing scope, HTTP 401, or an answer whose window keys are missing as above
+  runs the [usage command](claude-usage-command.md) once for the same profile.
   Claude Code may refresh its own login. Never retry HTTP in that attempt.
   Cancellation, unsafe paths, changed identity, redirects, other HTTP errors,
   malformed output, and oversized bodies fail without fallback. Errors and
   bodies never reach logs, captures, or terminal output.
 
-The fallback runs Claude Code's own `/usage` command in print mode:
-
-```bash
-TZ=UTC LC_ALL=en_US.UTF-8 CLAUDE_CONFIG_DIR=<profile> claude -p /usage \
-  --output-format json --no-session-persistence --strict-mcp-config \
-  --settings '{"disableAllHooks":true}'
-```
-
-The command answers from Anthropic's usage endpoint and sends no model request,
-so it spends no tokens. On Claude Code 2.1.333 it returned `num_turns` 0 and a
-cost of 0. The flags keep it out of the session history and stop the user's MCP
-servers and hooks from starting. `--bare` is not used, because it never reads
-the OAuth login.
-
-- The child uses the runner of the
-  [account details](claude-accounts.md#account-details) check: the environment
-  without the authentication override variables, without
-  `DUOLANE_OPENAI_API_KEY`, and without `CLAUDE_CODE_PROJECT_DIR_NAME`, its own
-  process group, and a cancel flag instead of a signal handler. For `default`
-  the runner removes an inherited `CLAUDE_CONFIG_DIR`, so it reads `~/.claude`.
-  The child runs from a fresh, canonicalized empty private directory
-  (`duolane-usage-<uuid>`) and has 60 seconds for its whole life. Its standard
-  output must reach end of file within 64 KiB; byte 65,537 fails the refresh and
-  discards everything read. Its output is never logged.
-- Even with `--no-session-persistence`, Claude Code leaves an empty
-  `<config>/projects/<temp-dir-name>/memory/` directory on every run. After the
-  child exits or is killed and reaped (on success, failure, timeout, or
-  cancellation), the probe removes the exact project folder it created when it
-  holds nothing but an empty `memory/` directory:
-  - Derive `<temp-dir-name>` from the canonical temporary working directory
-    using
-    [Claude Code's project folder rule](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored)
-    (replace non-alphanumeric ASCII characters with `-`). Skip cleanup when the
-    canonical path is non-ASCII or longer than 200 bytes.
-  - Locate the `projects/` directory without following arbitrary symlinks: for
-    `default`, open checked `<canonical-home>/.claude/projects` (using the path
-    terms in [shared session data](shared-session-data.md#shared-items)) with
-    `O_NOFOLLOW`; for a named profile, inspect `<profile>/projects` with
-    `O_NOFOLLOW` and use it if it is a real checked directory, or if it is an
-    owner-owned symlink whose literal target equals
-    `<canonical-home>/.claude/projects`, open
-    `<canonical-home>/.claude/projects` independently through checked traversal
-    with `O_NOFOLLOW`. Any other symlink target, missing directory, or unsafe
-    path skips cleanup.
-  - Under that checked `projects/` handle, open `<temp-dir-name>` with
-    `O_NOFOLLOW | O_DIRECTORY`, check owner,
-    [safe mode](security.md#local-paths), and ACLs, and confirm it holds nothing
-    except one entry named `memory`. Open `memory` with
-    `O_NOFOLLOW | O_DIRECTORY`, run the same checks, confirm it has zero
-    entries, and remove `memory` then `<temp-dir-name>` with
-    `unlinkat(..., REMOVEDIR)`. Never follow links inside `projects/` and never
-    delete any file or non-empty directory.
-  - Cleanup is best effort: failure never masks a usage result and never logs
-    paths or output. One-time cleanup of historical `*-duolane-usage-<uuid>`
-    folders from earlier versions is out of scope, so duolane never scans or
-    deletes pre-existing directories under `~/.claude/projects/` that the
-    current probe did not create.
-  - Required hermetic tests (temp dirs, fake `claude`, never touching real
-    `~/.claude`): strip `CLAUDE_CODE_PROJECT_DIR_NAME` from the probe child
-    environment; remove the exact `<config>/projects/<temp-dir-name>/` when it
-    holds only an empty `memory/` for both `default` and a named profile linked
-    to `<canonical-home>/.claude/projects`; leave it untouched when `memory/` is
-    non-empty, another entry exists beside `memory/`, either directory is a
-    symlink, or `<profile>/projects` points elsewhere.
-- The result counts only when the child exits 0 and its JSON has `is_error`
-  false, `num_turns` 0, and a string `result`, so text from a model turn is
-  never read as a usage report. In that text duolane reads whole lines of the
-  forms below; nothing else is parsed.
-  - `Current session: N% used · resets <time> (UTC)` or
-    `Current session: N% used · resets <date> at <time> (UTC)` for the five hour
-    window, or `Current session: N% used` when no window is open, which has no
-    reset.
-  - `Current week (all models): N% used · resets <date> at <time> (UTC)` for the
-    seven day window, or `Current week (all models): 100% used` when the
-    exhausted window has no reset time.
-
-  `N` is a whole number from 0 to 100. `<time>` is `H` or `H:MM` followed by
-  `am` or `pm`; `<date>` is an English month abbreviation and a day. The reset
-  is the first matching instant after the observation and within one window
-  length of it. A line with any other form leaves its window unknown. These
-  lines were observed on Claude Code 2.1.333; an idle five hour window printed
-  `Current session: 0% used` with no reset. On 2026-12-02 the same version
-  printed the five hour reset with a date, as `resets Dec 2 at 10:19am (UTC)`.
-  They are not documented.
+The [usage command](claude-usage-command.md) owns the fallback: the command, its
+child process, the cleanup of the project folder it leaves, and how its output
+is read.
 
 - A failed refresh has one fixed reason: `signed out` when the account details
   check for the same refresh reports the profile signed out, `timed out`, or
-  `not available` for every other failure.
+  `not available` for every other failure, including malformed output, a
+  recognized field that is present but invalid, and HTTP errors.
+
+### No limits reported
+
+Some plans report no limit window (owner, 2026-12-08). Only the HTTP answer
+above and the command answer the
+[usage command](claude-usage-command.md#reading-the-result) defines read as
+`no limits reported`. Every other answer without a valid window fails, apart
+from the HTTP answer with missing window keys, which runs the command. A no
+limits answer is a result, not a failure. It is bound to its account like any
+value, its observation time is when HTTP or the command returned, and it goes
+stale by the 15 minute rule. The views show it as
+[what the view shows](#what-the-view-shows) defines. An HTTP answer of no limits
+ends the attempt without the command.
 
 ### Account binding
 
@@ -166,7 +114,9 @@ A live value belongs to the account, not the profile name.
   tokens.
 - The value is kept only if both checks report the same email and organization.
   Its observation time is when HTTP or the command returned; check resets again
-  after the last step. A login changed outside duolane, such as `/login` inside
+  after the last step. A window whose reset has passed by then is dropped, and
+  an answer left with no window fails as `not available`, never
+  `no limits reported`. A login changed outside duolane, such as `/login` inside
   Claude Code, and changed back between the two checks is not detected.
 - When the first check reports the profile signed out, the refresh ends at once
   as `signed out`. Its cooldown is kept per profile, because no account is
@@ -197,12 +147,12 @@ holds, the way the Codex CLI does.
 - It calls only when the `chatgpt` Codex source is enabled and the Codex base
   URL is on `https://chatgpt.com/backend-api` (port 443); both are checked
   before any credential is read, and a custom base URL has no live usage. It
-  then reads the Codex login once through the auth manager, so the first Usage
-  refresh works before any Codex request. The live call never changes the
-  proxy's account binding, its generation, or its reported limits. The request
-  is `GET https://chatgpt.com/backend-api/wham/usage`, a fixed URL, with the
-  same `Authorization`, `ChatGPT-Account-Id`, and `User-Agent` headers as a
-  Codex request, through the proxy's HTTP client with redirects off. It has 10
+  then reads the Codex login once through the auth manager, so the first refresh
+  works before any Codex request. The live call never changes the proxy's
+  account binding, its generation, or its reported limits. The request is
+  `GET https://chatgpt.com/backend-api/wham/usage`, a fixed URL, with the same
+  `Authorization`, `ChatGPT-Account-Id`, and `User-Agent` headers as a Codex
+  request, through the proxy's HTTP client with redirects off. It has 10
   seconds. Only a successful status is parsed, and the body must end within 64
   KiB; a larger body fails the refresh. An OpenAI API key is never used.
 - `rate_limit.primary_window` and `rate_limit.secondary_window` each give
@@ -211,10 +161,10 @@ holds, the way the Codex CLI does.
   [reported limit](monitor.md#reported-limits).
 - The value keeps the account of the login used for the call. The pane shows it
   only while the proxy's current Codex account, read without changing it, is the
-  same account or not yet known; otherwise the pane shows no value until the
-  next refresh. A response that returns after Usage closed is discarded, even if
-  Usage opened again. The value lives in the in-process monitor only and never
-  enters the monitor snapshot.
+  same account or not yet known; otherwise the pane and the Codex card show no
+  value until the next refresh. A response that returns after shutdown started
+  is discarded. The value lives in the in-process monitor only and never enters
+  the monitor snapshot.
 
 The field names and the Unix-seconds conversion come from the open-source Codex
 CLI: `codex-rs/codex-backend-openapi-models` (`rate_limit_window_snapshot.rs`,
@@ -224,11 +174,11 @@ CLI: `codex-rs/codex-backend-openapi-models` (`rate_limit_window_snapshot.rs`,
 
 ## Antigravity plan
 
-The interactive `duolane agy serve` dashboard shows Antigravity plan usage.
-Press `u` to open Usage, `r` to refresh, and `Esc` to return to the dashboard.
-The bridge runs `agy usage --json`, which reports quota without starting a model
-turn or spending tokens. Headless bridges and proxy monitors never run this
-check.
+The interactive `duolane agy serve` screen shows Antigravity plan usage on its
+usage cards and in its usage details, as the
+[bridge screen](agy-screen.md#plan-usage) defines. The bridge runs
+`agy usage --json`, which reports quota without starting a model turn or
+spending tokens. Headless bridges and proxy monitors never run this check.
 
 - The child runs from an empty private directory, with standard input and error
   closed, its own process group, and the environment the bridge gives its `agy`
@@ -237,9 +187,8 @@ check.
   holds a bridge process slot until its group is reaped. It has 10 seconds for
   its whole life. Its standard output must reach end of file within 64 KiB; byte
   65,537 fails the refresh and discards everything read. The process group is
-  killed and reaped at the deadline, on that byte, when Usage closes, and when
-  the bridge exits. Its output is never logged and never enters the monitor
-  snapshot.
+  killed and reaped at the deadline, on that byte, and when the bridge exits.
+  Its output is never logged and never enters the monitor snapshot.
 - The result counts only when the child exits 0 and its JSON has `status`
   `SUCCESS` and `num_turns` 0. `command.data.groups` must be an array; the first
   8 entries are read. A group needs a string `name` that is not empty after the
@@ -277,34 +226,75 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
 
 ## When it runs
 
-- Opening Usage, `r`, and every 5 minutes while Usage stays open start a refresh
-  of the sources shown in that TUI on background threads. A refresh already
-  running is not started again.
-- A left click on the proxy monitor's ChatGPT pane focuses it and refreshes only
-  that source. Clicks are ignored while a confirmation or other overlay is open.
-  `Up` and `Down` move the focus through the Claude rows, then the ChatGPT pane.
-  Profile actions (`Enter`, `l`, `d`, `s`) do nothing and their buttons are dim
-  while a pane has the focus.
+Each screen keeps its [usage cards](tui-layout.md#usage-cards) current while it
+is up, and asks for more only while its usage details are open.
+
+- A refresh starts when the screen starts, on `r`, on a card's
+  [refresh button](tui-layout.md#refresh-button), and when the usage details
+  open. It runs on background threads, and a source already being refreshed is
+  not started again.
+- Each source keeps its own next-due time, 5 minutes after the start of its own
+  last attempt, and is refreshed when that time comes while it is a source. A
+  refresh of one source never moves another's due time.
+- On the proxy monitor the card sources are the Claude profile the Claude card
+  names and the ChatGPT subscription. While the details are open every Claude
+  profile is a source too: opening them and `r` in them ask every profile and
+  the ChatGPT subscription. `r` on Overview asks both card sources; the Claude
+  card's button asks its profile and the Codex card's button the ChatGPT
+  subscription. When the profile the Claude card names changes, a refresh of the
+  new profile starts at once.
+- On the bridge the one source is the Antigravity plan. Its timed refresh is
+  skipped while 40 or more of the 50 process slots are reserved, and it is due
+  again 5 minutes later. The other triggers still run, and fail as
+  `process limit reached` when no slot is free.
+- A left click on the proxy monitor's ChatGPT pane in Usage focuses it and
+  refreshes only that source. Clicks are ignored while a confirmation or other
+  overlay is open. `Up` and `Down` move the focus through the Claude rows, then
+  the ChatGPT pane. Profile actions (`Enter`, `l`, `d`, `s`) do nothing and
+  their buttons are dim while a pane has the focus.
 - A source (a Claude account, the ChatGPT subscription, or the Antigravity plan)
   is not asked again within 30 seconds of the start of its last attempt,
-  measured on the monotonic clock, failed or not; an attempt cancelled when
-  Usage closed does not count. `r` or a click within that time leaves the source
-  as it is. Opening Usage is the exception for Claude: it asks every Claude
-  profile again, also within that time, and also a profile last found signed out
-  (owner, 2026-12-04). A result that arrives after Usage closed is discarded.
+  measured on the monotonic clock, failed or not; an attempt cancelled when the
+  details closed does not count. `r` or a click within that time leaves the
+  source as it is. Opening the details is the exception for Claude: it asks
+  every Claude profile again, also within that time, and also a profile last
+  found signed out (owner, 2026-12-04).
 - At most two Claude attempts cover lookup, HTTP, and fallback, separate from
-  account checks. Closing Usage cancels queued work and HTTP, kills and reaps
-  child groups; shutdown joins workers. Poll cancellation within 50 ms, with no
-  detached blocking HTTP or Keychain work.
+  account checks. Poll cancellation within 50 ms, with no detached blocking HTTP
+  or Keychain work.
+- Closing the proxy monitor's details cancels the queued and running attempts
+  for Claude accounts other than the one the Claude card shows, cancels their
+  HTTP, kills and reaps their child groups, and discards their results. Attempts
+  for the card's profile and account and for the ChatGPT subscription go on, and
+  their results reach the cards. Closing the bridge's details cancels nothing.
+- Before an [account action](monitor-accounts.md#account-actions) (`login`,
+  `remove`, or `switch`) or a
+  [session switch](monitor-accounts.md#switch-a-session-in-place) takes a
+  profile's lock, the monitor cancels any live usage attempt on that profile,
+  kills and reaps its child group, and joins it, so a shared lock held for usage
+  never delays the exclusive one.
+- During a terminal handoff every live usage worker is cancelled and every due
+  time pauses. When the monitor owns the terminal again, the due times resume
+  and a refresh of the open view's sources starts: the card sources on Overview,
+  and every source Usage shows while it is open.
+- Shutdown cancels every attempt, kills and reaps every child group, and joins
+  the workers. A result that arrives after shutdown started is discarded.
 
 ## What the view shows
 
-- A row being refreshed shows `refreshing` in place of its numbers. It does not
-  keep its previous numbers, dimmed or otherwise, because they may no longer be
-  current.
+- A row or pane in the usage details being refreshed shows `refreshing` in place
+  of its numbers. It does not keep its previous numbers, dimmed or otherwise,
+  because they may no longer be current.
+- A usage card is the exception, as its own rule: while its source refreshes, a
+  card whose value is still fresh keeps its numbers and shows `[↻ …]` on its
+  button. A card without a fresh value shows `refreshing`. Every other state
+  shows on a card as below.
 - A value shows its numbers and bars while it is fresh: observed less than 15
   minutes ago and with no reset passed. A value checked each frame that is no
   longer fresh shows `stale` with its age in yellow, and no percent or bar.
+- A fresh [no limits reported](#no-limits-reported) result shows
+  `no limits reported` in dim text, with no percent or bar, and its age where
+  the age of a value shows.
 - A failed refresh shows `unknown` and the reason in dim text, and no older
   number.
 - The status, `limited`, the `★` suggestion, the pane's total, and the
@@ -323,14 +313,9 @@ Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
 - Owner measurements put `/usage` at 20–42 seconds and auth status below one
   second. Direct HTTP latency and live cross-platform lookup remain unmeasured;
   this design promises no subsecond refresh.
-- `claude -p /usage --output-format json` with `TZ=UTC` on Claude Code 2.1.333
-  returned `Current week (all models): 94% used · resets Dec 1 at 1:59pm (UTC)`,
-  `is_error` false, and `num_turns` 0. The program pairs `Current session` with
-  `five_hour` and `Current week (all models)` with `seven_day`.
-- With `--bare`, `/usage` showed only the session cost, because bare mode never
-  reads the OAuth login.
-- Local observation: running `claude -p /usage --no-session-persistence` from a
-  temporary directory leaves an empty
-  `<config>/projects/<temp-dir-name>/memory/` folder on each run; 227 such
-  folders accumulated under `~/.claude/projects/` from the default login before
-  cleanup was designed.
+- The [usage command](claude-usage-command.md#evidence) records what the command
+  printed, including the `team` and `max` observations of 2026-12-08.
+- The direct HTTP response for a `team` account is unverified. The HTTP
+  [no limits](#no-limits-reported) rule therefore needs both window keys present
+  and `null`; a response that dropped or renamed them reaches the command
+  instead of reading as no limits.
