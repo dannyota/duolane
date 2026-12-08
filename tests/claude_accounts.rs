@@ -36,7 +36,7 @@ case "$*" in
     */zzz) printf '{"loggedIn":true,"email":"third@example.com"}' ;;
     */backup) printf '{"loggedIn":true,"email":"second@example.com","orgId":"org-2","subscriptionType":"max","loginExpiresAt":"2999-01-01T00:00:00Z"}' ;;
     */copy | "") printf '{"loggedIn":true,"email":"First@example.com","orgId":"org-1","subscriptionType":"team"}' ;;
-    */evil) printf '{"loggedIn":true,"email":"evil\\u001b[31m@example.com","subscriptionType":"pro"}' ;;
+    */evil) printf '{"loggedIn":true,"email":"evil\\u001b[31m@example.com","subscriptionType":"pro","planTier":"max_20x\\u001b[31m\\u202e"}' ;;
     */big) /usr/bin/yes | /usr/bin/head -c 70000 ;;
     */badexit) printf '{"loggedIn":true,"email":"bad@example.com"}'; exit 2 ;;
     *)
@@ -190,7 +190,8 @@ fn claude_accounts_list_shows_accounts_selection_and_duplicates() {
     assert!(row(&table, "signedout").contains("not signed in"));
     assert!(row(&table, "big").contains("unknown"));
     assert!(row(&table, "evil").contains("evil[31m@example.com"));
-    assert!(!table.contains('\u{1b}'));
+    assert!(row(&table, "evil").contains("max_20x[31m"));
+    assert!(!table.contains('\u{1b}') && !table.contains('\u{202e}'));
     assert!(table.contains("all accounts: 5H - used, 7D - used (0 of"));
 
     let state = sandbox.root.path().join("state");

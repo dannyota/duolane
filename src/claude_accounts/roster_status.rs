@@ -23,7 +23,7 @@ pub(in super::super) fn parse(bytes: &[u8]) -> Option<Account> {
         signed_in: value.get("loggedIn")?.as_bool()?,
         email: field("email"),
         org: field("orgId"),
-        plan: field("subscriptionType"),
+        plan: field("planTier").or_else(|| field("subscriptionType")),
         auth_method: value
             .get("authMethod")
             .and_then(|v| v.as_str())
