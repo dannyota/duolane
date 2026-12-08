@@ -25,7 +25,9 @@ The screen follows the proxy monitor: its dark palette, a header and a footer
 row on the panel color, rounded panel borders, teal for titles, keys, and the
 focused panel, blue for running, green for done, red for failed, grey for
 cancelled, yellow for warnings, and purple for model names. Every status also
-has a symbol and a word, so no state depends on color alone.
+has a symbol and a word, so no state depends on color alone. Both screens share
+the bands, cards, chips, drawer, and collapse rule of
+[TUI layout](tui-layout.md).
 
 ## Dashboard
 
@@ -35,6 +37,16 @@ has a symbol and a word, so no state depends on color alone.
   management operations. N is yellow from 40 and red at 50. In review mode a
   pending count badge appears beside the mode while requests wait; bypass mode
   shows no pending count.
+- Usage cards: one [plan card](tui-layout.md#usage-cards) per group of the fresh
+  [Antigravity plan](live-usage.md#antigravity-plan) value, in the order
+  `agy usage` returned them, titled with the group's name and showing its `5h`
+  and `week` windows. While the value is not fresh, one plan card titled
+  `Antigravity plan` shows its state instead. Then the Bridge card:
+  `running R  done D  failed !F` and `slots N/50  projects P`, counting the
+  retained tasks by the Projects rules, the reserved process slots, and the open
+  projects. Its short form in the one-line band is `running R`, then `failed !F`
+  when F is not zero. Only Antigravity usage appears on this screen: the bridge
+  never asks Claude or ChatGPT (owner, 2026-12-08).
 - Projects: one row per open project with the path, the running, done, failed,
   and cancelled counts of the tasks the bridge retains for it, and the time
   since its last activity, the latest start or end of one of its tasks. Paths
@@ -55,13 +67,19 @@ has a symbol and a word, so no state depends on color alone.
   text; a finished task shows its outcome instead, with a failure's
   client-facing message in red. The selected row has a teal marker and the
   selection background, and its secondary text is brightened to keep contrast.
-- Live drawer: the newest events of the selected task, 7 lines with borders at
-  start. It follows new events except while a
-  [text selection](tui-selection.md#selection-lifetime) in the drawer is active
-  or held, when the drawer stops updating visually. Scrolling happens only in
-  task details. `l` toggles it, and it is on by default from 100 columns by 30
-  rows. A resolved permission shows its outcome and reason in words, such as
-  `permission · rejected · too large to review`, in red when rejected.
+  The title carries the [filter chips](tui-layout.md#filter-chips) `All`,
+  `Running`, and `Failed`, after the name of any project filter. `Running` shows
+  the running tasks and `Failed` the outcomes Projects counts as failed, each
+  within the project filter, and each chip counts its rows. The chips act only
+  on the dashboard.
+- Live drawer: the screen's [drawer](tui-layout.md#drawer), showing the newest
+  events of the selected task, 7 lines with borders at start. It follows new
+  events except while a [text selection](tui-selection.md#selection-lifetime) in
+  the drawer is active or held, when the drawer stops updating visually.
+  Scrolling happens only in task details. `l` toggles it, and it is on by
+  default from 100 columns by 30 rows. A resolved permission shows its outcome
+  and reason in words, such as `permission · rejected · too large to review`, in
+  red when rejected.
 - Footer: the keys for the current view.
 
 The selection, the details view, and any prompt are bound to a task ID, not to a
@@ -87,30 +105,42 @@ goes back.
 
 ## Plan usage
 
-Press `u` on the dashboard to open
-[Antigravity plan usage](live-usage.md#antigravity-plan). Press `r` or click the
-pane to refresh. Drag to copy visible quota text. `Esc` clears the selection or
-returns to the dashboard. Incoming permission requests take priority.
+The dashboard's usage cards always show the
+[Antigravity plan](live-usage.md#antigravity-plan). `r` or a card's refresh
+button refreshes it. `u`, its footer hint, or a click on the body of a plan card
+opens the Antigravity plan pane as the usage details, in place of the dashboard.
+In the pane, press `r` or click the pane to refresh, and drag to copy visible
+quota text. `Esc` clears the selection or returns to the dashboard. Incoming
+permission requests take priority.
+
+The cards and the pane show percent used or left as the saved
+[`%` choice](monitor-accounts.md#profile-table) says. The bridge reads that
+choice when it starts and again each time the usage details open. `%` does
+nothing on the bridge, so the choice changes only from the proxy monitor.
 
 ## Keys
 
-| Key      | Dashboard                                      | Task details          |
-| -------- | ---------------------------------------------- | --------------------- |
-| `↑` `↓`  | Select a row in the focused table              | Scroll events         |
-| `Tab`    | Move focus between the visible tables          |                       |
-| `Enter`  | Tasks: open details; Projects: filter by it    |                       |
-| `p`      | Filter by the selected row's project, or clear |                       |
-| `l`      | Toggle the live drawer                         |                       |
-| `f`      |                                                | Follow newest events  |
-| `w`      |                                                | Toggle wrapping       |
-| `c`      | Cancel the selected running task               | Cancel this task      |
-| `?`      | Show all keys                                  | Show all keys         |
-| `Esc`    | Clear a filter                                 | Back to the dashboard |
-| `q` `^C` | Stop the bridge                                | Stop the bridge       |
+| Key      | Dashboard                                      | Task details          | Usage details         |
+| -------- | ---------------------------------------------- | --------------------- | --------------------- |
+| `↑` `↓`  | Select a row in the focused table              | Scroll events         |                       |
+| `Tab`    | Move focus between the visible tables          |                       |                       |
+| `Enter`  | Tasks: open details; Projects: filter by it    |                       |                       |
+| `p`      | Filter by the selected row's project, or clear |                       |                       |
+| `l`      | Toggle the live drawer                         |                       |                       |
+| `u`      | Open the usage details                         |                       |                       |
+| `r`      | Refresh plan usage                             |                       | Refresh plan usage    |
+| `f`      | Next Tasks chip                                | Follow newest events  |                       |
+| `w`      |                                                | Toggle wrapping       |                       |
+| `c`      | Cancel the selected running task               | Cancel this task      |                       |
+| `?`      | Show all keys                                  | Show all keys         | Show all keys         |
+| `Esc`    | Clear the chip, then the project filter        | Back to the dashboard | Back to the dashboard |
+| `q` `^C` | Stop the bridge                                | Stop the bridge       | Stop the bridge       |
 
 `Enter` on a project applies its filter and moves focus to Tasks; the Tasks
 title then names the filter. When Projects collapses on a small terminal, focus
-moves to Tasks. `c` is dimmed for a finished task.
+moves to Tasks. `c` is dimmed for a finished task. On the dashboard, `Esc` first
+sets the Tasks chip back to `All`, and clears the project filter only when the
+chip is already `All`.
 
 `c` and `q` ask first when they would stop work. The footer shows
 `Cancel <session> · <project> · <task ID prefix>? y/N` or
@@ -131,18 +161,28 @@ The screen takes the mouse the way the [proxy monitor](monitor.md) does (owner,
 
 - A left click on a Tasks row selects that task, moves focus to Tasks, and opens
   its details. A left click on a Projects row selects that project, applies its
-  filter, and moves focus to Tasks, as `Enter` does. Clicks on the one-line
-  Projects summary, a header, a border, or empty space, and non-left clicks, do
-  nothing.
+  filter, and moves focus to Tasks, as `Enter` does. Usage cards, refresh
+  buttons, and chips follow [TUI layout](tui-layout.md#mouse-and-safety);
+  buttons and chips act as [armed presses](tui-selection.md#armed-presses),
+  bound to the permission generation of the frame that drew them. Clicks on the
+  one-line Projects summary, a header, any other border cell, or empty space,
+  and non-left clicks, do nothing.
 - Each visible footer hint, its key and its label, clipped to the frame width,
-  for `Tab`, `p`, `l`, `c`, `f`, `w`, `?`, `Esc`, and `q` is a left-click target
-  that acts as that unmodified key (`q / Ctrl+C quit` acts as `q`): `Tab`, `p`,
-  `l`, `c`, `?`, and `q` on the full dashboard, `p`, `c`, `?`, and `q` when it
-  is collapsed, and `f`, `w`, `c`, `?`, `Esc`, and `q` in task details. While a
-  project filter is set, the dashboard footer also shows an `Esc` hint that
-  clears it. Navigation and `Enter` hints are not targets, because they act on a
-  selection. A footer note has no targets, and a `y/N` prompt is answered only
-  from the keyboard.
+  for `Tab`, `p`, `l`, `u`, `r`, `c`, `f`, `w`, `?`, `Esc`, and `q` is a
+  left-click target that acts as that unmodified key: `Tab`, `p`, `l`, `u`, `f`,
+  `c`, `?`, and `q` on the full dashboard, `p`, `u`, `f`, `c`, `?`, and `q` when
+  it is collapsed, `f`, `w`, `c`, `?`, `Esc`, and `q` in task details, and `r`,
+  `Esc`, `?`, and `q` in the usage details. While a project filter or a Tasks
+  chip other than `All` is set, the dashboard footer also shows an `Esc` hint
+  that clears it. Hints start after a one-cell margin and sit two cells apart.
+  On the full dashboard the quit hint reads `q quit`, the chip hint reads
+  `f filter`, and the whole `↑↓ move` hint is left out while the `Esc` hint
+  shows, so every hint fits 100 columns. The collapsed dashboard footer shows
+  only targets: `p proj`, `u plan`, `f filt`, `c cancel`, `Esc clear` while a
+  filter is set, `? help`, and `q quit`, 60 columns with the margin and gaps.
+  Navigation and `Enter` hints are not targets, because they act on a selection.
+  A footer note has no targets, and a `y/N` prompt is answered only from the
+  keyboard.
 - Anywhere in task details, each vertical wheel notch scrolls the events by
   three lines, with the same following and paused states as `↑` and `↓`. On the
   dashboard, each vertical wheel notch over the Projects or Tasks panel moves
@@ -165,12 +205,12 @@ The screen takes the mouse the way the [proxy monitor](monitor.md) does (owner,
   waiting for review, the layer and view the frame was drawn for are still on
   top, and the event was read at or after the frame that first showed them on
   top at that size. Below 60 columns or 16 rows, and while a permission dialog,
-  a prompt, or help is open or pending, a mouse event only ends an active drag.
-  Changing layer or view, or hiding the drawer, drops the earlier hit targets
-  and ends a drag. A footer click never enters permission or prompt key
-  handling, and `c` and `q` check the fresh running tasks, so a click aimed at
-  `Esc` or `q` cannot reach a permission request that arrived after the frame
-  was drawn.
+  a prompt, or help is open or pending, a mouse event only ends an active drag,
+  so no card, refresh button, chip, or footer target acts. Changing layer or
+  view, or hiding the drawer, drops the earlier hit targets and ends a drag. A
+  footer click never enters permission or prompt key handling, and `c` and `q`
+  check the fresh running tasks, so a click aimed at `Esc` or `q` cannot reach a
+  permission request that arrived after the frame was drawn.
 - In the permission dialog an event the terminal reports as a mouse event, with
   any modifiers, neither allows nor rejects, and it does not change the code,
   what was typed, or the stop prompt. Across the whole screen, input the
@@ -222,17 +262,19 @@ confirmation that the request, its content, and the terminal size are unchanged.
 
 ## Small terminals
 
-Below 100 columns or 30 rows the dashboard collapses: Projects becomes one
-summary line (`Projects 3 · 2 running · !1 failed`), the model column and the
-live drawer are hidden, the header drops the uptime, and the dashboard and
-task-details footers shorten their labels so every hint fits 60 columns. Below
-60 columns or 16 rows the screen shows only the terminal size and the size it
-needs; in review mode it also shows the number of waiting requests and the time
-left on the oldest, so a request does not expire unseen; with one row, the size
-and the request count share it when the columns allow. `Ctrl+C` follows the stop
-flow at every size: its prompt shortens to `Stop? y/N`, and where that does not
-fit a second `Ctrl+C` confirms. A request that does not fit can only be
-rejected.
+Below 120 columns or 36 rows the usage cards are one line, as
+[collapse](tui-layout.md#collapse) defines, and the rest of the dashboard stays
+whole down to 100 by 30. Below 100 columns or 30 rows the dashboard collapses:
+Projects becomes one summary line (`Projects 3 · 2 running · !1 failed`), the
+model column and the live drawer are hidden, the header drops the uptime, and
+the dashboard and task-details footers shorten their labels so every hint fits
+60 columns. Below 60 columns or 16 rows the screen shows only the terminal size
+and the size it needs; in review mode it also shows the number of waiting
+requests and the time left on the oldest, so a request does not expire unseen;
+with one row, the size and the request count share it when the columns allow.
+`Ctrl+C` follows the stop flow at every size: its prompt shortens to
+`Stop? y/N`, and where that does not fit a second `Ctrl+C` confirms. A request
+that does not fit can only be rejected.
 
 ## Other states
 
@@ -251,8 +293,10 @@ model when known, status, and outcome; and for each event the time it was
 received. It keeps the last verified title of each session in memory, bounded
 per project like its tasks. The screen reads the retained events only of the
 task it shows in details or the drawer. The permission queue entry carries the
-request's session ID and expiry deadline. Opening or refreshing Usage runs
-`agy usage --json` in a bridge process slot. The screen never reads credentials.
+request's session ID and expiry deadline. Each plan usage refresh runs
+`agy usage --json` in a bridge process slot, as
+[when it runs](live-usage.md#when-it-runs) defines. The screen never reads
+credentials.
 
 All text from Antigravity and from clients, including titles, tool titles, agent
 text, paths, IDs, and model names, is untrusted. Outside the permission dialog,

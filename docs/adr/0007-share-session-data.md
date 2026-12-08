@@ -83,9 +83,9 @@ data into `~/.claude/<item>` automatically under the exclusive profile lock,
 backing up collisions inside the profile without losing data.
 
 [Shared session data](../design/shared-session-data.md) owns the item rules,
-checked paths, migration, bounds, and verification.
-[Live usage](../design/live-usage.md#claude-profiles) owns cleanup of the empty
-project folder created by the fallback usage probe.
+checked paths, migration, bounds, and verification. The
+[usage command](../design/claude-usage-command.md#project-folder-cleanup) owns
+cleanup of the empty project folder created by the fallback usage probe.
 
 ## Consequences
 
