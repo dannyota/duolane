@@ -128,8 +128,18 @@ mod unix {
             }
             Status::Available => (roster::status_cell(status, now), Tone::Good),
             Status::Limited(_) => (roster::status_cell(status, now), Tone::Bad),
-            Status::Unknown if fresh.is_some_and(no_limits) => (NO_LIMITS_STATUS.into(), Tone::Dim),
             Status::Unknown => (roster::status_cell(status, now), Tone::Dim),
+        }
+    }
+
+    fn verified_status_view(status: Status, limits: &Limits, now: u64) -> (String, Tone) {
+        if status == Status::Unknown
+            && now.saturating_sub(limits.observed_at) < STALE_SECONDS
+            && no_limits(limits)
+        {
+            (NO_LIMITS_STATUS.into(), Tone::Dim)
+        } else {
+            status_view(status, Some(limits), now)
         }
     }
 
@@ -416,7 +426,7 @@ mod unix {
                 let status = roster::status(Some(limits), now);
                 state.five_hour = window_view(Some(limits), |l| l.five_hour.as_ref(), 18_000, now);
                 state.seven_day = window_view(Some(limits), |l| l.seven_day.as_ref(), 604_800, now);
-                (state.status, state.status_tone) = status_view(status, Some(limits), now);
+                (state.status, state.status_tone) = verified_status_view(status, limits, now);
                 state.seen = Some(roster::seen_cell(limits, now));
                 state.stale = now.saturating_sub(limits.observed_at) >= STALE_SECONDS;
                 state.limits = Some(*limits);

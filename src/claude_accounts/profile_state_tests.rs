@@ -285,10 +285,10 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
         ("near".into(), limits(0.85, 0.2, now)),
         ("nolim".into(), empty_limits(now)),
     ]);
-    assert_eq!(
-        marks(&roster.states(&raw_without_avail, now)),
-        [false, true, false]
-    );
+    let raw_states = roster.states(&raw_without_avail, now);
+    assert_eq!(raw_states[1].status, "unknown");
+    assert_eq!(raw_states[1].status_tone, Tone::Dim);
+    assert_eq!(marks(&raw_states), [true, false, false]);
 }
 
 #[test]
