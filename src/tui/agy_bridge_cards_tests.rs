@@ -396,3 +396,6 @@ fn display_choice_loads_at_start_and_usage_open_and_ignores_percent_key() {
 
 #[path = "agy_bridge_cards_input_tests.rs"]
 mod input_tests;
+
+#[path = "agy_bridge_chips_tests.rs"]
+mod chips_tests;

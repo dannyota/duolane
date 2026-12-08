@@ -22,11 +22,77 @@ enum Prompt {
     Quit(Vec<Uuid>),
     Cancel(Uuid, String, String),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TaskFilter {
+    #[default]
+    All,
+    Running,
+    Failed,
+}
+
+impl TaskFilter {
+    pub(super) const ALL: [Self; 3] = [Self::All, Self::Running, Self::Failed];
+
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::All => Self::Running,
+            Self::Running => Self::Failed,
+            Self::Failed => Self::All,
+        }
+    }
+
+    pub(super) fn matches(self, task: &ScreenTask) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => task.status == "running",
+            Self::Failed => !matches!(task.status.as_str(), "running" | "completed" | "cancelled"),
+        }
+    }
+
+    pub(super) fn label(self, counts: TaskChipCounts) -> String {
+        let (name, count) = match self {
+            Self::All => ("All", counts.all),
+            Self::Running => ("Running", counts.running),
+            Self::Failed => ("Failed", counts.failed),
+        };
+        if count > 0 {
+            format!("{name} {count}")
+        } else {
+            name.into()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TaskChipCounts {
+    pub(super) all: usize,
+    pub(super) running: usize,
+    pub(super) failed: usize,
+}
+
+fn chip_counts(screen: &Screen, filter: Option<&Path>) -> TaskChipCounts {
+    let mut counts = TaskChipCounts::default();
+    for task in screen
+        .tasks
+        .iter()
+        .filter(|task| filter.is_none_or(|path| task.project == path))
+    {
+        counts.all += 1;
+        if TaskFilter::Running.matches(task) {
+            counts.running += 1;
+        } else if TaskFilter::Failed.matches(task) {
+            counts.failed += 1;
+        }
+    }
+    counts
+}
+
 pub(super) struct Dashboard {
     home: Option<PathBuf>,
     pub selected: Option<Uuid>,
     project: Option<PathBuf>,
     filter: Option<PathBuf>,
+    pub(super) task_filter: TaskFilter,
     focus: Focus,
     compact: bool,
     pub help: bool,
@@ -47,6 +113,7 @@ impl Default for Dashboard {
             selected: None,
             project: None,
             filter: None,
+            task_filter: TaskFilter::All,
             focus: Focus::Tasks,
             compact: false,
             help: false,
@@ -81,11 +148,15 @@ fn projects(screen: &Screen) -> Vec<&ScreenProject> {
     });
     rows
 }
-fn tasks<'a>(screen: &'a Screen, filter: Option<&Path>) -> Vec<&'a ScreenTask> {
+fn tasks<'a>(
+    screen: &'a Screen,
+    filter: Option<&Path>,
+    task_filter: TaskFilter,
+) -> Vec<&'a ScreenTask> {
     let mut rows: Vec<_> = screen
         .tasks
         .iter()
-        .filter(|t| filter.is_none_or(|p| t.project == p))
+        .filter(|t| filter.is_none_or(|p| t.project == p) && task_filter.matches(t))
         .collect();
     rows.sort_by(|a, b| {
         (
@@ -142,9 +213,30 @@ impl Dashboard {
         if !ps.iter().any(|p| Some(&p.path) == self.project.as_ref()) {
             self.project = ps.first().map(|p| p.path.clone());
         }
-        let ts = tasks(screen, self.filter.as_deref());
+        let ts = tasks(screen, self.filter.as_deref(), self.task_filter);
         if !ts.iter().any(|t| Some(t.id) == self.selected) {
             self.selected = ts.first().map(|t| t.id);
+        }
+    }
+    pub(super) fn has_filter(&self) -> bool {
+        self.filter.is_some() || self.task_filter != TaskFilter::All
+    }
+    pub(super) fn set_task_filter(&mut self, filter: TaskFilter, screen: &Screen) {
+        if self.prompt.is_some() || self.help || self.details.is_some() || self.usage_open {
+            return;
+        }
+        self.note = None;
+        self.task_filter = filter;
+        self.sync(screen);
+    }
+    fn cycle_task_filter(&mut self, screen: &Screen) {
+        self.set_task_filter(self.task_filter.next(), screen);
+    }
+    fn clear_filter(&mut self) {
+        if self.task_filter != TaskFilter::All {
+            self.task_filter = TaskFilter::All;
+        } else {
+            self.filter = None;
         }
     }
     pub(super) fn events_selection(
@@ -247,7 +339,7 @@ impl Dashboard {
         self.project = rows.get(n).map(|p| p.path.clone());
     }
     fn step_tasks(&mut self, screen: &Screen, down: bool) {
-        let rows = tasks(screen, self.filter.as_deref());
+        let rows = tasks(screen, self.filter.as_deref(), self.task_filter);
         let i = rows
             .iter()
             .position(|t| Some(t.id) == self.selected)
@@ -339,8 +431,11 @@ impl Dashboard {
                 } else if self.details.is_some() {
                     self.details = None;
                 } else {
-                    self.filter = None;
+                    self.clear_filter();
                 }
+            }
+            mouse::FooterAction::Filter if !self.usage_open && self.details.is_none() => {
+                self.cycle_task_filter(screen);
             }
             mouse::FooterAction::Follow => {
                 if let Some(details) = &mut self.details {
@@ -466,7 +561,8 @@ impl Dashboard {
                     Focus::Tasks
                 }
             }
-            KeyCode::Esc => self.filter = None,
+            KeyCode::Char('f') => self.cycle_task_filter(screen),
+            KeyCode::Esc => self.clear_filter(),
             KeyCode::Enter if self.focus == Focus::Projects => {
                 self.filter = self.project.clone();
                 self.focus = Focus::Tasks;
@@ -566,6 +662,8 @@ pub(super) fn event_color(event: &crate::agy::ScreenEvent) -> ratatui::style::Co
         DIM_WHITE
     }
 }
+#[path = "agy_dashboard_footer.rs"]
+mod footer;
 #[path = "agy_dashboard_view.rs"]
 mod view;
 #[cfg(test)]

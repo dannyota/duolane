@@ -229,7 +229,12 @@ usage refreshes when the screen starts, every 5 minutes while fewer than 40 of
 card's refresh button, and when usage details open. Press `u` or click a plan
 card body to open full Antigravity plan usage details, and `Esc` to return;
 closing details leaves any running refresh alive. The bridge reads the saved `%`
-display choice at startup and when usage details open.
+display choice at startup and when usage details open. The Tasks title carries
+`All`, `Running`, and `Failed` filter chips with row counts within any project
+filter (`Failed` includes timed out and unconfirmed cancellation); press `f`,
+click the `f` footer hint, or click a chip (releasing without movement) to
+filter tasks, while `f` in task details keeps following newest events. On the
+dashboard, `Esc` resets the chip to `All` before clearing the project filter.
 
 Each Claude Code session works with the Antigravity sessions of the directory it
 was launched in, and the server tells its agents which project that is. Sessions
@@ -347,10 +352,11 @@ requests are denied, and a bridge without a terminal denies every request. The
 bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
 stop the bridge. If tasks are running it asks for `y` first, then cancels them.
 The screen also takes the mouse: click a task to open its details, click a
-project to filter by it, click an action hint in the footer to use its key, and
-drag the top border of the live drawer to resize it. Drag text inside Live or
-the metadata, Outcome, and Events sections of Task details to select and copy
-it, using the same clipboard controls as the monitor. Permission dialogs do not
+project to filter by it, click a Tasks filter chip (releasing without movement)
+to filter by status, click an action hint in the footer to use its key, and drag
+the top border of the live drawer to resize it. Drag text inside Live or the
+metadata, Outcome, and Events sections of Task details to select and copy it,
+using the same clipboard controls as the monitor. Permission dialogs do not
 allow selection; a permission request is answered only from the keyboard.
 Antigravity applies its own permission rules, sandbox availability, and
 [plan limits](https://antigravity.google/docs/plans/).
