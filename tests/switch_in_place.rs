@@ -1422,3 +1422,56 @@ async fn switch_in_place_refuses_bad_kept_profile_settings_before_stopping_child
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quota_hook_warns_a_session_near_its_limit_once_and_names_a_roomier_profile() {
+    let sandbox = sandbox().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    private_file(
+        &sandbox.state.join("claude-usage.json"),
+        &format!(
+            r#"{{"profiles":{{"default":{{"five_hour":{{"used":0.91,"resets_at":{reset}}},"observed_at":{now}}},"backup":{{"five_hour":{{"used":0.1,"resets_at":{reset}}},"seven_day":{{"used":0.2}},"observed_at":{now}}}}}}}"#,
+            reset = now + 3_600
+        ),
+    );
+    let mut claude = sandbox.command();
+    claude.arg("claude").stderr(Stdio::piped());
+    let (mut claude, _master) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let hook = |launch: Option<&str>| {
+        let mut command = sandbox.command();
+        if let Some(launch) = launch {
+            command.env("DUOLANE_LAUNCH", launch);
+        }
+        let mut child = command
+            .args(["accounts", "quota-hook"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"hook_event_name":"Stop"}"#)
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(hook(None), "");
+    let warned: serde_json::Value = serde_json::from_str(&hook(Some(&launch))).unwrap();
+    assert_eq!(
+        warned["systemMessage"],
+        "Profile default is near its limit (5H 91%). Switch with: ! duolane accounts switch --here backup   (5H 10%, 7D 20%)"
+    );
+    assert_eq!(hook(Some(&launch)), "");
+    claude.kill().unwrap();
+    claude.wait().unwrap();
+}

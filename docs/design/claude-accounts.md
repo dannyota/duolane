@@ -294,6 +294,34 @@ credential to do so.
   the mean over the accounts the proxy has seen, counting each account once, so
   it assumes equal plans.
 
+### Quota hook
+
+`duolane accounts quota-hook` lets a Claude Code session see that its profile is
+about to run out before the rejected request that starts the
+[switch popup](switch-in-place.md). The owner adds it as a `Stop` or
+`UserPromptSubmit` command hook in Claude Code settings; duolane does not
+install it.
+
+- It reads the hook input from stdin, at most 1 MiB, only for `hook_event_name`.
+  It finds the session's profile from `DUOLANE_LAUNCH` and the live launch
+  directory, as `switch --here` does. Outside a live `duolane claude` session it
+  prints nothing.
+- It warns when the profile's recorded usage is fresh and a window is at or
+  above the near-limit mark of 80%, the same rule as `near limit` in `STATUS`.
+- It suggests the profile `switch --here` should take: signed in, not the same
+  account as the session's, not a duplicate of an earlier profile, `available`,
+  and with both windows below 80%. The one with the emptiest fuller window wins;
+  a tie goes to the emptier seven day window, then the name. Only this step runs
+  `claude auth status`, so a quiet turn costs a file read. When that check
+  fails, the warning points to `duolane accounts list` instead.
+- It repeats a warning for a profile only after 20 minutes, or when the fuller
+  window rises 5 points. The last warning time and value live in
+  `quota-notices/<profile>` in the state directory, an owner-only file under a
+  file lock.
+- It prints `{"systemMessage": ...}`. For `UserPromptSubmit` it also returns the
+  text as `additionalContext`, so the model mentions it in its reply. It always
+  exits 0, so a failure never blocks Claude Code.
+
 ## Alternatives and evidence
 
 A one-shot `duolane claude --account <name>` would leave the exhausted login

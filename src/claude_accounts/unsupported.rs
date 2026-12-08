@@ -48,3 +48,6 @@ pub fn remove(_: String, _: bool, _: Option<String>) -> anyhow::Result<()> {
 pub fn select(_: Option<String>) -> anyhow::Result<()> {
     anyhow::bail!("Claude accounts are unavailable on this platform")
 }
+pub fn quota_hook() -> anyhow::Result<()> {
+    Ok(())
+}
