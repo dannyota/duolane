@@ -309,6 +309,8 @@ fn confirmation_event_probe() {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,

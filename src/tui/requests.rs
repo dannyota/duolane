@@ -5,20 +5,19 @@ use super::cells::{
     rate_cell, render_empty_table_state, spinner, status_style, table_column_width, target_cell,
     text_cell, token_value,
 };
-use super::layout::{
-    CODE_WIDTH, ColumnSpec, ENDPOINT_WIDTH, ID_WIDTH, LayoutTier, MODEL_MEDIUM_WIDTH,
-    MODEL_NARROW_WIDTH, MODEL_WIDE_WIDTH, PROJECT_MEDIUM_WIDTH, PROJECT_WIDE_WIDTH, PROVIDER_WIDTH,
-    TIME_WIDTH,
-};
+use super::layout::{ENDPOINT_WIDTH, LayoutTier, MODEL_WIDE_WIDTH};
 use super::mouse::{VisibleRows, render_clickable_table};
+use super::request_filter::{
+    FilterChipTarget, RequestFilter, error_count, filtered_indices, recent_block, retry_count,
+};
 pub(super) use super::request_phases::{active_columns, recent_columns};
 use super::request_phases::{active_phase, active_timeline, recent_time, recent_timeline};
-use super::{PANEL_BG, SELECTED_BG};
+use super::{DIM, PANEL_BG, SELECTED_BG};
 use crate::monitor::snapshot::{ActiveSnapshot, CompletedSnapshot};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::Span;
-use ratatui::widgets::{Cell, Row, Table, TableState};
+use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActiveColumn {
@@ -185,18 +184,38 @@ pub(super) fn render_recent(
     recent: &[CompletedSnapshot],
     selected: usize,
     focused: bool,
+    filter: RequestFilter,
+    chips: &mut Vec<FilterChipTarget>,
 ) -> VisibleRows {
-    if recent.is_empty() {
-        render_empty_table_state(
-            frame,
-            area,
-            "Recent requests",
-            focused,
-            "No recent requests",
-        );
+    let errors = error_count(recent);
+    let retries = retry_count(recent);
+    let block = recent_block(area, focused, filter, errors, retries, chips);
+    let filtered = filtered_indices(recent, filter);
+    if filtered.is_empty() {
+        let message = if recent.is_empty() {
+            "No recent requests"
+        } else {
+            "No matching requests"
+        };
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width > 0 && inner.height > 0 {
+            let line = Rect {
+                y: inner.y + inner.height.saturating_sub(1) / 2,
+                height: 1,
+                ..inner
+            };
+            frame.render_widget(
+                Paragraph::new(ellipsize(message, line.width.into()))
+                    .alignment(Alignment::Center)
+                    .style(Style::default().fg(DIM).bg(PANEL_BG)),
+                line,
+            );
+        }
         return VisibleRows::default();
     }
 
+    let selected = selected.min(filtered.len().saturating_sub(1));
     let tier = LayoutTier::for_outer_width(area.width);
     let columns = recent_columns(tier);
     let minimum_width = tier.minimum_outer_width();
@@ -205,7 +224,7 @@ pub(super) fn render_recent(
         RecentColumn::Project,
         area,
         minimum_width,
-        recent.iter().map(|request| request.project.as_deref()),
+        filtered.iter().map(|&idx| recent[idx].project.as_deref()),
     );
     if matches!(tier, LayoutTier::Expanded | LayoutTier::Wide) {
         content_constraint(
@@ -215,7 +234,9 @@ pub(super) fn render_recent(
             area,
             ENDPOINT_WIDTH,
             0,
-            recent.iter().map(|request| Some(request.endpoint.label())),
+            filtered
+                .iter()
+                .map(|&idx| Some(recent[idx].endpoint.label())),
         );
         content_constraint(
             &columns,
@@ -224,10 +245,11 @@ pub(super) fn render_recent(
             area,
             MODEL_WIDE_WIDTH,
             0,
-            recent.iter().map(|request| request.model.as_deref()),
+            filtered.iter().map(|&idx| recent[idx].model.as_deref()),
         );
     }
-    let rows = recent.iter().enumerate().map(|(index, request)| {
+    let rows = filtered.iter().enumerate().map(|(row_index, &idx)| {
+        let request = &recent[idx];
         let cells = columns
             .iter()
             .enumerate()
@@ -276,7 +298,7 @@ pub(super) fn render_recent(
                 }
             })
             .collect::<Vec<_>>();
-        Row::new(cells).style(if focused && index == selected {
+        Row::new(cells).style(if focused && row_index == selected {
             Style::default().bg(SELECTED_BG)
         } else {
             Style::default().bg(PANEL_BG)
@@ -287,167 +309,10 @@ pub(super) fn render_recent(
         frame,
         area,
         Table::new(rows, widths.clone()),
-        panel("Recent requests", focused),
+        block,
         column_header(&columns),
         &mut table_state,
-        0..recent.len(),
-    )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EventColumn {
-    Time,
-    Code,
-    Project,
-    Session,
-    Provider,
-    Model,
-    Message,
-}
-
-pub(super) fn event_columns(tier: LayoutTier) -> Vec<ColumnSpec<EventColumn>> {
-    use EventColumn as C;
-    match tier {
-        LayoutTier::Wide => vec![
-            ColumnSpec::fixed(C::Time, "Time", Alignment::Left, TIME_WIDTH),
-            ColumnSpec::fixed(C::Code, "Code", Alignment::Right, CODE_WIDTH),
-            ColumnSpec::fixed(C::Project, "Project", Alignment::Left, PROJECT_WIDE_WIDTH),
-            ColumnSpec::fixed(C::Session, "Session", Alignment::Left, ID_WIDTH),
-            ColumnSpec::fixed(C::Provider, "Provider", Alignment::Left, PROVIDER_WIDTH),
-            ColumnSpec::fixed(C::Model, "Model", Alignment::Left, MODEL_WIDE_WIDTH),
-            ColumnSpec::flex(C::Message, "Message", Alignment::Left, 1),
-        ],
-        LayoutTier::Expanded => vec![
-            ColumnSpec::fixed(C::Time, "Time", Alignment::Left, TIME_WIDTH),
-            ColumnSpec::fixed(C::Code, "Code", Alignment::Right, CODE_WIDTH),
-            ColumnSpec::fixed(C::Project, "Project", Alignment::Left, PROJECT_MEDIUM_WIDTH),
-            ColumnSpec::fixed(C::Provider, "Provider", Alignment::Left, PROVIDER_WIDTH),
-            ColumnSpec::fixed(C::Model, "Model", Alignment::Left, MODEL_MEDIUM_WIDTH),
-            ColumnSpec::flex(C::Message, "Message", Alignment::Left, 1),
-        ],
-        LayoutTier::Medium => vec![
-            ColumnSpec::fixed(C::Time, "Time", Alignment::Left, TIME_WIDTH),
-            ColumnSpec::fixed(C::Code, "Code", Alignment::Right, CODE_WIDTH),
-            ColumnSpec::fixed(C::Provider, "Provider", Alignment::Left, PROVIDER_WIDTH),
-            ColumnSpec::fixed(C::Model, "Model", Alignment::Left, MODEL_MEDIUM_WIDTH),
-            ColumnSpec::flex(C::Message, "Message", Alignment::Left, 1),
-        ],
-        LayoutTier::Narrow => vec![
-            ColumnSpec::fixed(C::Time, "Time", Alignment::Left, TIME_WIDTH),
-            ColumnSpec::fixed(C::Code, "Code", Alignment::Right, CODE_WIDTH),
-            ColumnSpec::fixed(C::Provider, "Provider", Alignment::Left, PROVIDER_WIDTH),
-            ColumnSpec::fixed(C::Model, "Model", Alignment::Left, MODEL_NARROW_WIDTH),
-            ColumnSpec::flex(C::Message, "Message", Alignment::Left, 1),
-        ],
-        LayoutTier::Emergency => vec![
-            ColumnSpec::fixed(C::Time, "Time", Alignment::Left, TIME_WIDTH),
-            ColumnSpec::fixed(C::Code, "Code", Alignment::Right, CODE_WIDTH),
-            ColumnSpec::flex(C::Message, "Message", Alignment::Left, 1),
-        ],
-    }
-}
-
-pub(super) fn event_count(recent: &[CompletedSnapshot]) -> usize {
-    recent
-        .iter()
-        .filter(|r| {
-            !r.retry_requested
-                && (r.status == crate::monitor::RequestStatus::Failed
-                    || r.http_status.is_some_and(|s| s >= 400)
-                    || r.error.is_some())
-        })
-        .take(12)
-        .count()
-}
-
-pub(super) fn render_events(
-    frame: &mut ratatui::Frame<'_>,
-    area: Rect,
-    recent: &[CompletedSnapshot],
-) -> VisibleRows {
-    if area.height == 0 || area.width == 0 {
-        return VisibleRows::default();
-    }
-    let retry_count = recent
-        .iter()
-        .filter(|request| request.retry_requested)
-        .count();
-    let title = if retry_count > 0 {
-        format!("Events | Retry requested: {retry_count}")
-    } else {
-        "Events".to_string()
-    };
-    let events = recent
-        .iter()
-        .enumerate()
-        .filter(|(_, request)| !request.retry_requested)
-        .filter(|(_, request)| {
-            request.status == crate::monitor::RequestStatus::Failed
-                || request.http_status.is_some_and(|status| status >= 400)
-                || request.error.is_some()
-        })
-        .take(12)
-        .collect::<Vec<_>>();
-    if events.is_empty() && area.height == 1 {
-        let line = if retry_count > 0 {
-            format!("Events 0  none  Retry requested: {retry_count}")
-        } else {
-            "Events 0  none".to_owned()
-        };
-        frame.render_widget(ratatui::widgets::Paragraph::new(line), area);
-        return VisibleRows::default();
-    }
-    if events.is_empty() {
-        render_empty_table_state(frame, area, &title, false, "No events");
-        return VisibleRows::default();
-    }
-
-    let tier = LayoutTier::for_outer_width(area.width);
-    let columns = event_columns(tier);
-    let minimum_width = tier.minimum_outer_width();
-    let widths = project_constraints(
-        &columns,
-        EventColumn::Project,
-        area,
-        minimum_width,
-        events.iter().map(|(_, request)| request.project.as_deref()),
-    );
-    let rows = events.iter().map(|(_, request)| {
-        let message = request
-            .error
-            .as_deref()
-            .filter(|error| !error.is_empty())
-            .unwrap_or("-");
-        let cells = columns
-            .iter()
-            .enumerate()
-            .map(|(column_index, column)| {
-                let width = table_column_width(area, &widths, column_index);
-                match column.key {
-                    EventColumn::Time => muted_cell(format_system_time(request.finished_at)),
-                    EventColumn::Code => http_code_cell(request.http_status),
-                    EventColumn::Project => {
-                        text_cell(ellipsize(request.project.as_deref().unwrap_or("-"), width))
-                    }
-                    EventColumn::Session => {
-                        text_cell(display_session_id(request.session_id.as_deref()))
-                    }
-                    EventColumn::Provider => provider_cell(request.provider.as_deref()),
-                    EventColumn::Model => model_cell(request.model.as_deref(), width),
-                    EventColumn::Message => detail_cell(message),
-                }
-            })
-            .collect::<Vec<_>>();
-        Row::new(cells).style(Style::default().bg(PANEL_BG))
-    });
-    render_clickable_table(
-        frame,
-        area,
-        Table::new(rows, widths.clone()),
-        panel(&title, false),
-        column_header(&columns),
-        &mut TableState::default(),
-        events.iter().map(|(index, _)| *index),
+        filtered.into_iter(),
     )
 }
 
@@ -483,7 +348,15 @@ mod tests {
         monitor.request_failed("request-1", Some(502), "d".repeat(35));
         let recent: MonitorSnapshot = monitor.snapshot().into();
         let text = buffer_text(&draw(180, 8, |frame| {
-            render_recent(frame, frame.area(), &recent.recent, 0, false);
+            render_recent(
+                frame,
+                frame.area(),
+                &recent.recent,
+                0,
+                false,
+                RequestFilter::All,
+                &mut Vec::new(),
+            );
         }));
         let header = text.lines().find(|line| line.contains("Endpoint")).unwrap();
         assert_eq!(
@@ -533,7 +406,15 @@ mod tests {
         rows[7].model = Some("a-long-model-name-123456".into());
         let header = |selected| {
             let text = buffer_text(&draw(180, 6, |frame| {
-                render_recent(frame, frame.area(), &rows, selected, false);
+                render_recent(
+                    frame,
+                    frame.area(),
+                    &rows,
+                    selected,
+                    false,
+                    RequestFilter::All,
+                    &mut Vec::new(),
+                );
             }));
             text.lines()
                 .find(|line| line.contains("Endpoint"))
@@ -642,7 +523,15 @@ mod tests {
         let state: MonitorSnapshot = monitor.snapshot().into();
 
         let recent = draw(110, 8, |frame| {
-            render_recent(frame, frame.area(), &state.recent, 0, true)
+            render_recent(
+                frame,
+                frame.area(),
+                &state.recent,
+                0,
+                true,
+                RequestFilter::All,
+                &mut Vec::new(),
+            )
         });
         let recent_text = buffer_text(&recent);
 
@@ -663,7 +552,15 @@ mod tests {
         let state: MonitorSnapshot = monitor.snapshot().into();
 
         let recent = draw(180, 8, |frame| {
-            render_recent(frame, frame.area(), &state.recent, 0, false)
+            render_recent(
+                frame,
+                frame.area(),
+                &state.recent,
+                0,
+                false,
+                RequestFilter::All,
+                &mut Vec::new(),
+            )
         });
         let recent_text = buffer_text(&recent);
 
@@ -672,22 +569,5 @@ mod tests {
             recent_text.contains("upstream unavailable"),
             "{recent_text}"
         );
-    }
-
-    #[test]
-    fn events_render_matching_request_rows_without_a_placeholder() {
-        let monitor = MonitorHandle::new(10);
-        monitor.request_started("request-1", None, None, EndpointKind::Messages);
-        monitor.request_failed("request-1", Some(502), "upstream unavailable");
-        let state: MonitorSnapshot = monitor.snapshot().into();
-
-        let events = draw(100, 8, |frame| {
-            render_events(frame, frame.area(), &state.recent)
-        });
-        let events_text = buffer_text(&events);
-        assert!(events_text.contains("Time"));
-        assert!(events_text.contains("502"));
-        assert!(events_text.contains("upstream unavailable"));
-        assert!(!events_text.contains("No events"));
     }
 }

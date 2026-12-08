@@ -24,16 +24,17 @@ fn heights_keep_four_recent_rows_and_detail_thresholds_control_card_band() {
     state.recent[0].traffic_capture_path = Some("/tmp/cap.json".into());
 
     let mut app = app();
-    let small = draw(80, 24, |frame| {
+    let small = draw(80, 20, |frame| {
         render_at(frame, &mut app, &state, now, jiff::tz::TimeZone::UTC)
     });
     let (_, active_y) = placeholder_position(&small, "Active requests").unwrap();
     let (_, recent_y) = placeholder_position(&small, "Recent requests").unwrap();
-    let (_, events_y) = placeholder_position(&small, "Events").unwrap();
+    assert!(placeholder_position(&small, "Events").is_none());
+    assert!(placeholder_position(&small, "Detail").is_none());
     assert!(
-        events_y - recent_y >= 4,
+        (20 - 1) - recent_y >= 4,
         "recent height {}",
-        events_y - recent_y
+        (20 - 1) - recent_y
     );
     assert!(recent_y - active_y < 10 && recent_y - active_y >= 3);
 
@@ -107,7 +108,9 @@ fn keys_and_footers_drop_tabs_use_u_and_esc_and_show_exact_hints() {
             && footer.contains("b setup")
             && footer.contains("Tab pane")
             && footer.contains("Enter open")
-            && footer.contains("u usage"),
+            && footer.contains("u usage")
+            && footer.contains("f filter")
+            && footer.contains("l detail"),
         "{footer}"
     );
     assert!(
@@ -115,9 +118,7 @@ fn keys_and_footers_drop_tabs_use_u_and_esc_and_show_exact_hints() {
             && !footer.contains("2 usage")
             && !footer.contains("r refresh")
             && !footer.contains("Esc")
-            && !footer.contains("n switch profile")
-            && !footer.contains("f ")
-            && !footer.contains("l "),
+            && !footer.contains("n switch profile"),
         "{footer}"
     );
 

@@ -16,6 +16,7 @@ mod clipboard;
 #[cfg(test)]
 mod clipboard_tests;
 mod detail;
+mod drawer;
 mod key;
 mod layout;
 mod monitor_selection;
@@ -31,6 +32,7 @@ mod pointer;
 #[cfg(test)]
 mod pointer_tests;
 mod profile_table;
+mod request_filter;
 mod request_phases;
 mod requests;
 mod selection;
@@ -50,7 +52,7 @@ use overlay::{
     render_help_overlay, render_setup_overlay, render_shutdown_confirmation,
     render_shutdown_overlay,
 };
-use requests::{render_active_at, render_events, render_recent};
+use requests::{render_active_at, render_recent};
 use std::{
     io::{self, Stdout},
     sync::mpsc,
@@ -226,7 +228,8 @@ fn run_monitor_events(
         monitor_selection::handoff(app, terminal)?;
         let update = snapshot();
         let state = update.snapshot();
-        app.clamp_selection(state.sessions.len(), state.recent.len());
+        let recent_len = app.filtered_recent_count(state);
+        app.clamp_selection(state.sessions.len(), recent_len);
         app.tick = app.tick.wrapping_add(1);
         let mut targets = MouseTargets::default();
         terminal.draw(|frame| {
@@ -274,6 +277,7 @@ enum DetailView {
 }
 
 enum DetailSelection<T> {
+    #[cfg(test)]
     Keyboard,
     Pinned(T),
 }
@@ -284,7 +288,10 @@ impl<T: PartialEq> DetailSelection<T> {
         keyboard_index: usize,
         mut identities: impl ExactSizeIterator<Item = &'a T>,
     ) -> usize {
+        #[cfg(not(test))]
+        let _ = keyboard_index;
         match self {
+            #[cfg(test)]
             Self::Keyboard => keyboard_index,
             Self::Pinned(identity) => {
                 let unavailable = identities.len();
@@ -314,6 +321,8 @@ struct MonitorApp {
     focus: FocusPane,
     selected: usize,
     recent_selected: usize,
+    request_filter: request_filter::RequestFilter,
+    drawer_open: bool,
     active_resize: mouse::ActiveResize,
     tick: usize,
     phase: MonitorPhase,
@@ -337,6 +346,8 @@ impl MonitorApp {
             focus: FocusPane::Sessions,
             selected: 0,
             recent_selected: 0,
+            request_filter: request_filter::RequestFilter::All,
+            drawer_open: true,
             active_resize: Default::default(),
             tick: 0,
             phase: MonitorPhase::Running,
@@ -412,45 +423,6 @@ impl MonitorApp {
     fn clamp_selection(&mut self, sessions: usize, recent: usize) {
         self.selected = self.selected.min(sessions.saturating_sub(1));
         self.recent_selected = self.recent_selected.min(recent.saturating_sub(1));
-    }
-
-    fn move_down(&mut self, sessions: usize, recent: usize, switch_panes: bool) {
-        match self.focus {
-            FocusPane::Sessions => {
-                if switch_panes && self.selected >= sessions.saturating_sub(1) && recent > 0 {
-                    self.focus = FocusPane::Recent;
-                    self.recent_selected = 0;
-                } else {
-                    self.selected = self
-                        .selected
-                        .saturating_add(1)
-                        .min(sessions.saturating_sub(1));
-                }
-            }
-            FocusPane::Recent => {
-                self.recent_selected = self
-                    .recent_selected
-                    .saturating_add(1)
-                    .min(recent.saturating_sub(1));
-            }
-        }
-    }
-
-    fn move_up(&mut self, sessions: usize, recent: usize, switch_panes: bool) {
-        match self.focus {
-            FocusPane::Sessions => self.selected = self.selected.saturating_sub(1),
-            FocusPane::Recent => {
-                if switch_panes && self.recent_selected == 0 && sessions > 0 {
-                    self.focus = FocusPane::Sessions;
-                    self.selected = sessions.saturating_sub(1);
-                } else {
-                    self.recent_selected = self
-                        .recent_selected
-                        .saturating_sub(1)
-                        .min(recent.saturating_sub(1));
-                }
-            }
-        }
     }
 }
 
@@ -592,6 +564,7 @@ fn render_at(
         state,
         detail::height(app, state),
         app.active_resize.height,
+        app.drawer_open,
     );
     cards::render(
         frame,
@@ -614,7 +587,7 @@ fn render_at(
         }
         Some(DetailView::Request(detail)) => {
             let index = detail.index(
-                app.recent_selected,
+                app.selected_recent_snapshot_index(state),
                 state.recent.iter().map(|request| &request.request_id),
             );
             render_request_detail(frame, root[1], terminal_state, index);
@@ -639,8 +612,10 @@ fn render_at(
         &terminal_state.recent,
         app.recent_selected,
         app.focus == FocusPane::Recent,
+        app.request_filter,
+        &mut targets.filter_chips,
     );
-    let events = render_events(frame, root[4], &terminal_state.recent);
+    drawer::render(frame, root[4], app, terminal_state, &mut targets);
     chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
     app.accounts.render_picker(frame, area);
     if app.show_setup {
@@ -656,7 +631,6 @@ fn render_at(
     }
     targets.sessions = sessions;
     targets.recent = recent;
-    targets.events = events;
     monitor_selection::finish_frame(frame, app, &mut targets);
     targets
 }

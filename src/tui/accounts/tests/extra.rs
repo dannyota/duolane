@@ -220,6 +220,8 @@ fn confirmation_overlay_fits_short_terminal() {
     let state = crate::monitor::mock_state().into();
     let mut app = crate::tui::MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: true,
         listen_url: String::new(),
@@ -361,6 +363,8 @@ fn live_monitor(
     accounts.live = Some(live);
     let app = crate::tui::MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: true,
         listen_url: String::new(),

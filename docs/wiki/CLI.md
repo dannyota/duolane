@@ -74,6 +74,17 @@ fallbacks, and 403 counts). Below 120 columns or 36 rows, or when an open detail
 needs the rows, the cards collapse to one line with an 18-cell right-end slot;
 below that with a detail open, the band hides.
 
+Below the cards sit Sessions, Active requests, Recent requests, and a 5-row
+`Detail` drawer above the footer. The Recent requests title carries filter chips
+`All`, `Claude`, `Codex` (including API key requests), and `Errors` (failed
+requests, HTTP 400 or above, or error messages, excluding expected thread
+retries, which show as `Retry requested: N` under every chip). Press `f`, click
+the `f` footer hint, or click a chip (releasing without movement) to filter
+Recent requests; open session or request details stay bound to their item across
+chip changes. The `Detail` drawer previews the keyboard-selected session or
+request and hides below 120 by 36, while a full detail is open, or after `l` (or
+its footer hint; in Usage `l` still starts a sign in).
+
 The monitor has no tabs. Press `u`, click the `u` footer hint, or click the body
 of the Claude or Codex card (or a plan segment in the one-line band) to open
 Usage. While Usage is open, the header shows `Usage`; press `Esc` or click the
@@ -89,12 +100,13 @@ the roster and refresh both plan card sources. Attached, demo, and non-Unix
 monitors show no refresh buttons; their Codex card shows reported limits and age
 text.
 
-Drag text in usage cards, the one-line band (excluding its right-end slot),
-Session detail, Request detail, or Usage account and provider panes to select
-it; release sends it to the terminal clipboard. This includes visible profile
-emails. A drag never opens Usage, changes the selected profile, or refreshes a
-provider. A click without movement keeps its usual action; clicking the
-Connections card body or non-plan text in the one-line band does nothing.
+Drag text in usage cards, the one-line band (excluding its right-end slot), the
+`Detail` drawer, Session detail, Request detail, or Usage account and provider
+panes to select it; release sends it to the terminal clipboard. This includes
+visible profile emails. A drag never opens Usage, changes the selected profile,
+changes a filter chip, or refreshes a provider. A click without movement keeps
+its usual action; clicking the Connections card body, the `Detail` drawer, or
+non-plan text in the one-line band does nothing.
 
 Selection stays within one pane and freezes that pane until cleared. Full cards
 show the frozen mark on their bottom border, and the one-line band shows it in

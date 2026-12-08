@@ -72,13 +72,13 @@ fn active_border_drag_resizes_and_clamps_sections() {
         || Ok((160, 50)),
     );
     let (hits, _, recent) = resize_frame(&mut app, &state, 50);
-    let events = placeholder_position(
+    let drawer = placeholder_position(
         &draw(160, 50, |frame| render(frame, &mut app, &state)),
-        "Events",
+        "Detail",
     )
     .unwrap()
     .1;
-    assert_eq!(events - recent, 4);
+    assert_eq!(drawer - recent, 4);
     app.handle_mouse_query(
         mouse_event(MouseEventKind::Up(MouseButton::Left), 49),
         &state,
@@ -253,7 +253,7 @@ fn dragging_active_border_keeps_summary_visible_with_session_detail() {
         assert!(placeholder_position(&screen, "Connections").is_some());
         assert_eq!(
             placeholder_position(&screen, "Recent requests").unwrap().1 - 1,
-            row.min(29)
+            row.min(30)
         );
     }
 }
@@ -354,7 +354,7 @@ fn overview_connections_show_unknown_values() {
 }
 
 #[test]
-fn overview_collapses_events_and_compacts_summary() {
+fn overview_compacts_summary_and_hides_drawer_below_wide() {
     let mut state: MonitorSnapshot = mock_state().into();
     state.recent.clear();
     let mut app = app();
@@ -371,7 +371,9 @@ fn overview_collapses_events_and_compacts_summary() {
     let (x, y) = placeholder_position(&screen, "Claude").unwrap();
     assert!(x < 34);
     assert_eq!(y, 1);
-    assert!(text.contains("Events 0  none"));
+    assert!(!text.contains("Events 0  none"));
+    assert!(text.contains("Recent requests  [All]"));
+    assert!(!text.contains("╭ Detail"));
     assert!(!text.contains("HTTP fallbacks"));
 }
 
@@ -398,7 +400,7 @@ fn overview_queue_counts_requests_without_session() {
 }
 
 #[test]
-fn overview_sizes_sessions_and_expands_events() {
+fn overview_sizes_sessions_and_shows_drawer_with_error_chip() {
     let mut state: MonitorSnapshot = mock_state().into();
     state.sessions.truncate(1);
     state.recent.truncate(1);
@@ -417,8 +419,10 @@ fn overview_sizes_sessions_and_expands_events() {
     let (_, sessions_y) = placeholder_position(&screen, "Sessions").unwrap();
     let (_, active_y) = placeholder_position(&screen, "Active requests").unwrap();
     assert_eq!(active_y - sessions_y, 4);
-    let (_, events_y) = placeholder_position(&screen, "Events").unwrap();
-    assert!(events_y < 38);
+    let (_, drawer_y) = placeholder_position(&screen, "Detail").unwrap();
+    assert_eq!(drawer_y, 34);
+    assert!(buffer_text(&screen).contains("Errors 1"));
+    assert!(placeholder_position(&screen, "Events").is_none());
     state.sessions = vec![state.sessions[0].clone(); 30];
     let screen = draw(160, 40, |frame| {
         render_at(
@@ -537,7 +541,7 @@ fn failed_request_detail_fits_single_session() {
 }
 
 #[test]
-fn retry_only_events_keep_count_when_collapsed() {
+fn retry_only_requests_show_retry_count_in_recent_title() {
     let mut state: MonitorSnapshot = mock_state().into();
     state.recent.truncate(1);
     state.recent[0].retry_requested = true;
@@ -553,8 +557,10 @@ fn retry_only_events_keep_count_when_collapsed() {
     }));
     assert!(
         text.lines()
-            .any(|line| line.contains("Events 0") && line.contains("Retry requested: 1"))
+            .any(|line| line.contains("Recent requests") && line.contains("Retry requested: 1")),
+        "{text}"
     );
+    assert!(!text.contains("Events"));
 }
 
 #[test]
@@ -643,7 +649,15 @@ fn old_snapshot_wait_is_unmeasured() {
     assert_eq!(usage_stats::lane_stats(&state.recent, "codex").0, None);
     assert!(text.lines().any(|line| line.contains("Wait")));
     let recent = buffer_text(&draw(200, 5, |frame| {
-        super::requests::render_recent(frame, frame.area(), &state.recent, 0, false);
+        super::requests::render_recent(
+            frame,
+            frame.area(),
+            &state.recent,
+            0,
+            false,
+            super::request_filter::RequestFilter::All,
+            &mut Vec::new(),
+        );
     }));
     let row = recent.lines().find(|line| line.contains("10s")).unwrap();
     assert!(!row.contains('█'));

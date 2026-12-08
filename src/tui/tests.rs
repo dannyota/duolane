@@ -1,3 +1,5 @@
+#[path = "chips_drawer_tests.rs"]
+mod chips_drawer_tests;
 mod extra;
 
 use super::*;
@@ -13,9 +15,9 @@ fn accounts_read_only_modes_never_expose_local_names() {
 use crate::monitor::snapshot::MonitorSnapshot;
 use crate::monitor::{EndpointKind, MonitorHandle, mock_state};
 use crate::tui::layout::{ColumnSpec, LayoutTier, MODEL_WIDE_WIDTH, PROVIDER_WIDTH};
+use crate::tui::request_filter::RequestFilter;
 use crate::tui::requests::{
-    ActiveColumn, EventColumn, RecentColumn, active_columns, event_columns, recent_columns,
-    render_active, render_events, render_recent,
+    ActiveColumn, RecentColumn, active_columns, recent_columns, render_active, render_recent,
 };
 use crate::tui::sessions::{SessionColumn, render_sessions, session_columns};
 use ratatui::Terminal;
@@ -131,10 +133,6 @@ fn request_tables_share_time_status_provider_model_rhythm() {
         headers(&recent_columns(LayoutTier::Medium))[..4],
         ["Finished", "Code", "Provider", "Model"]
     );
-    assert_eq!(
-        headers(&event_columns(LayoutTier::Medium))[..4],
-        ["Time", "Code", "Provider", "Model"]
-    );
 }
 
 #[test]
@@ -142,7 +140,6 @@ fn wide_tables_use_model_caps_and_shared_provider_widths() {
     let sessions = session_columns(LayoutTier::Wide, true);
     let active = active_columns(LayoutTier::Wide);
     let recent = recent_columns(LayoutTier::Wide);
-    let events = event_columns(LayoutTier::Wide);
 
     assert_eq!(
         fixed_width(&sessions, SessionColumn::Model),
@@ -150,10 +147,6 @@ fn wide_tables_use_model_caps_and_shared_provider_widths() {
     );
     assert_eq!(fixed_width(&active, ActiveColumn::Model), Some(5));
     assert_eq!(fixed_width(&recent, RecentColumn::Model), Some(5));
-    assert_eq!(
-        fixed_width(&events, EventColumn::Model),
-        Some(MODEL_WIDE_WIDTH)
-    );
     assert_eq!(
         fixed_width(&active, ActiveColumn::Provider),
         Some(PROVIDER_WIDTH)
@@ -183,12 +176,6 @@ fn responsive_schemas_fit_their_minimum_terminal_widths() {
     assert!(fixed_budget(&recent_columns(LayoutTier::Medium)) <= 88);
     assert!(fixed_budget(&recent_columns(LayoutTier::Expanded)) <= 118);
     assert!(fixed_budget(&recent_columns(LayoutTier::Wide)) <= 152);
-
-    assert!(fixed_budget(&event_columns(LayoutTier::Emergency)) <= 75);
-    assert!(fixed_budget(&event_columns(LayoutTier::Narrow)) <= 76);
-    assert!(fixed_budget(&event_columns(LayoutTier::Medium)) <= 88);
-    assert!(fixed_budget(&event_columns(LayoutTier::Expanded)) <= 118);
-    assert!(fixed_budget(&event_columns(LayoutTier::Wide)) <= 152);
 }
 
 #[test]
@@ -203,12 +190,10 @@ fn each_schema_has_one_meaningful_flexible_column() {
         let sessions = session_columns(tier, tier == LayoutTier::Wide);
         let active = active_columns(tier);
         let recent = recent_columns(tier);
-        let events = event_columns(tier);
 
         assert_eq!(flex_count(&sessions), 1);
         assert_eq!(flex_count(&active), 1);
         assert_eq!(flex_count(&recent), 1);
-        assert_eq!(flex_count(&events), 1);
         assert_eq!(
             sessions
                 .iter()
@@ -230,7 +215,6 @@ fn each_schema_has_one_meaningful_flexible_column() {
                 .count(),
             usize::from(tier == LayoutTier::Expanded)
         );
-        assert!(events.iter().all(|column| !column.header.is_empty()));
     }
 }
 
@@ -317,9 +301,6 @@ fn narrow_schemas_use_available_space_for_context() {
             .iter()
             .any(|column| column.key == RecentColumn::Output)
     );
-
-    let events = event_columns(LayoutTier::Emergency);
-    assert_eq!(headers(&events), ["Time", "Code", "Message"]);
 }
 
 #[test]
@@ -339,18 +320,20 @@ fn empty_tables_hide_columns_and_center_placeholders() {
     assert!(active_text.contains("No active requests"));
 
     let recent = draw(40, 9, |frame| {
-        render_recent(frame, frame.area(), &[], 0, false)
+        render_recent(
+            frame,
+            frame.area(),
+            &[],
+            0,
+            false,
+            RequestFilter::All,
+            &mut Vec::new(),
+        )
     });
     let recent_text = buffer_text(&recent);
     assert_centered(&recent, "No recent requests", 4);
     assert!(!recent_text.contains("finished"));
     assert!(recent_text.contains("No recent requests"));
-
-    let events = draw(40, 9, |frame| render_events(frame, frame.area(), &[]));
-    let events_text = buffer_text(&events);
-    assert_centered(&events, "No events", 4);
-    assert!(!events_text.contains("time"));
-    assert!(events_text.contains("No events"));
 }
 
 #[test]
@@ -399,15 +382,18 @@ fn populated_tables_render_rows_without_placeholders() {
     monitor.request_completed("request-1", 200, Some(100), Some(25));
     let completed_state: MonitorSnapshot = monitor.snapshot().into();
     let recent = draw(140, 8, |frame| {
-        render_recent(frame, frame.area(), &completed_state.recent, 0, false)
+        render_recent(
+            frame,
+            frame.area(),
+            &completed_state.recent,
+            0,
+            false,
+            RequestFilter::All,
+            &mut Vec::new(),
+        )
     });
     let recent_text = buffer_text(&recent);
     assert!(recent_text.contains("Finished"));
     assert!(recent_text.contains("200"));
     assert!(!recent_text.contains("No recent requests"));
-
-    let events = draw(100, 8, |frame| {
-        render_events(frame, frame.area(), &completed_state.recent)
-    });
-    assert!(buffer_text(&events).contains("No events"));
 }

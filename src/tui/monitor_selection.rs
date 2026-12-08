@@ -37,6 +37,7 @@ pub(super) enum RegionId {
     Request(String),
     Card(super::mouse::CardKind),
     OneLineBand,
+    Drawer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,7 +256,7 @@ pub(super) fn register_detail(
         Some(super::DetailView::Request(detail)) => state
             .recent
             .get(detail.index(
-                app.recent_selected,
+                app.selected_recent_snapshot_index(state),
                 state.recent.iter().map(|item| &item.request_id),
             ))
             .map(|item| RegionId::Request(item.request_id.clone())),
@@ -289,6 +290,7 @@ pub(super) fn finish_frame(
         targets.selection.clear();
         targets.card_buttons.clear();
         targets.card_bodies.clear();
+        targets.filter_chips.clear();
         targets.one_line_band = None;
     } else if targets.one_line_band.is_some()
         && app

@@ -339,6 +339,8 @@ fn deleted_profile_overview_probe() {
     ));
     let mut app = MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: false,
         listen_url: String::new(),

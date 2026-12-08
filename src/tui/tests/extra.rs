@@ -25,7 +25,15 @@ fn selected_rows_scroll_into_table_viewports() {
         })
         .collect::<Vec<_>>();
     let recent_buffer = draw(120, 6, |frame| {
-        render_recent(frame, frame.area(), &recent, 11, true)
+        render_recent(
+            frame,
+            frame.area(),
+            &recent,
+            11,
+            true,
+            RequestFilter::All,
+            &mut Vec::new(),
+        )
     });
     let recent_text = buffer_text(&recent_buffer);
     assert!(recent_text.contains("row-0011"), "{recent_text}");
@@ -54,6 +62,8 @@ fn dashboard_shows_codex_sources_at_24_rows() {
         focus: FocusPane::Recent,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -89,6 +99,8 @@ fn mock_state_renders_representative_panes_at_wide_width() {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -103,7 +115,13 @@ fn mock_state_renders_representative_panes_at_wide_width() {
     assert!(text.contains("duolane"), "{text}");
     assert!(text.contains("streaming"), "{text}");
     assert!(text.contains("gpt-5.6-terra"), "{text}");
-    assert!(text.contains("upstream connection closed"), "{text}");
+    assert!(text.contains("Errors 5"), "{text}");
+    assert!(text.contains("╭ Detail"), "{text}");
+
+    app.focus = FocusPane::Recent;
+    app.request_filter = RequestFilter::Errors;
+    let errors = buffer_text(&draw(180, 48, |frame| render(frame, &mut app, &state)));
+    assert!(errors.contains("upstream connection closed"), "{errors}");
 }
 
 #[test]
@@ -125,6 +143,8 @@ fn render_removes_control_characters_before_layout() {
         focus: FocusPane::Recent,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -160,6 +180,8 @@ fn shutdown_confirmation_can_be_cancelled_before_signalling_server() {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -209,6 +231,8 @@ fn ctrl_c_starts_shutdown_then_requests_force_quit() {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -242,6 +266,8 @@ fn shutdown_completion_accepts_notification_and_sender_drop() {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -273,6 +299,8 @@ fn header_renders_configured_listen_url() {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -302,6 +330,8 @@ fn clamp_selection_caps_to_available_sessions() {
         focus: FocusPane::Sessions,
         selected: 10,
         recent_selected: 10,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -331,6 +361,8 @@ fn arrow_navigation_moves_between_focus_panes_at_edges() {
         focus: FocusPane::Sessions,
         selected: 1,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -360,6 +392,8 @@ fn vim_navigation_stays_within_focused_pane() {
         focus: FocusPane::Sessions,
         selected: 1,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
