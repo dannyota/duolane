@@ -142,15 +142,18 @@ Claude Code reads its own login and prints no credential. The
 [CLI reference](https://code.claude.com/docs/en/cli-reference) documents the
 JSON output, the exit code, and the `loginExpiresAt` field. The `email`,
 `orgId`, and `subscriptionType` fields were observed on Claude Code 2.1.330 and
-`planTier`, such as `max_20x`, by the owner on 2026-12-08. None is documented,
-so every field is optional and a profile without them shows as signed in or
-unknown.
+`planTier` on Claude Code 2.1.339 on 2026-12-09: `max_20x` for a `max` account
+and `other` for a `team` account. None is documented, so every field is optional
+and a profile without them shows as signed in or unknown.
 
-The plan is `planTier` when it is a non-empty string, and `subscriptionType`
-otherwise (owner, 2026-12-08). One reader serves every command and view that
-shows a profile's plan, including the `PLAN` column of `list` and of the
-monitor, so they all show the same plan, through the display filter and bound
-below.
+When `subscriptionType` is a non-empty string, the plan is `planTier` if
+`planTier` is a string that starts with `subscriptionType` followed by `_`, such
+as `max_20x` for `max`, and `subscriptionType` otherwise, so a `team` account
+with `planTier` `other` shows `team` (owner, 2026-12-08). Without a non-empty
+string `subscriptionType` the plan is unknown, whatever `planTier` holds. One
+reader serves every command and view that shows a profile's plan, including the
+`PLAN` column of `list` and of the monitor, so they all show the same plan,
+through the display filter and bound below.
 
 - The status and logout children run without the authentication override
   variables, so they describe the stored login, not the shell's override. They

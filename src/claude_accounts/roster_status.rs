@@ -19,11 +19,19 @@ pub(in super::super) fn parse(bytes: &[u8]) -> Option<Account> {
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
     };
+    let plan = field("subscriptionType").map(|subscription| {
+        field("planTier")
+            .filter(|tier| {
+                tier.strip_prefix(&subscription)
+                    .is_some_and(|rest| rest.starts_with('_'))
+            })
+            .unwrap_or(subscription)
+    });
     Some(Account {
         signed_in: value.get("loggedIn")?.as_bool()?,
         email: field("email"),
         org: field("orgId"),
-        plan: field("planTier").or_else(|| field("subscriptionType")),
+        plan,
         auth_method: value
             .get("authMethod")
             .and_then(|v| v.as_str())

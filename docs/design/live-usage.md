@@ -315,7 +315,14 @@ is up, and asks for more only while its usage details are open.
   this design promises no subsecond refresh.
 - The [usage command](claude-usage-command.md#evidence) records what the command
   printed, including the `team` and `max` observations of 2026-12-08.
-- The direct HTTP response for a `team` account is unverified. The HTTP
+- On 2026-12-09 the in-process monitor showed both windows for two `team`
+  accounts and for a `max` account whose five hour window was not open, and
+  `unknown · not available` for three other `team` accounts. For those three,
+  Claude Code 2.1.339 `/usage` printed the subscription line with no window
+  line. The HTTP status behind `not available` was not read, because duolane
+  never logs it; the organization of one of them had rejected Claude Code
+  subscription requests with HTTP 403 the day before.
+- The HTTP body of a `team` account without windows is unverified. The HTTP
   [no limits](#no-limits-reported) rule therefore needs both window keys present
   and `null`; a response that dropped or renamed them reaches the command
   instead of reading as no limits.
