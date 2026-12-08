@@ -85,12 +85,15 @@ task.
 | `duolane --help`                          | Discover commands and options                                 |
 
 Overview starts with Claude, Codex, and Connections cards that collapse to one
-line on smaller terminals. Click a plan card body or press `u` for Usage, `Esc`
-to return, `r` to refresh plan sources, or a card's refresh button to refresh
-that card. Drag visible text in monitor usage cards, detail, and Usage panes, or
-Antigravity task panes, to select it; release requests a terminal clipboard copy
-and `Esc` clears the selection. See [monitor controls][cli] for panes, controls,
-and clipboard settings.
+line on smaller terminals, followed by Sessions, Active requests, Recent
+requests with `All`, `Claude`, `Codex`, and `Errors` filter chips (`f`), and a
+`Detail` drawer (`l`) on 120 by 36 or larger terminals. Click a plan card body
+or press `u` for Usage, `Esc` to return, `r` to refresh plan sources, or a
+card's refresh button to refresh that card. Drag visible text in monitor usage
+cards, the `Detail` drawer, detail panels, and Usage panes, or Antigravity task
+panes, to select it; release requests a terminal clipboard copy and `Esc` clears
+the selection. See [monitor controls][cli] for panes, controls, and clipboard
+settings.
 
 ## Documentation
 

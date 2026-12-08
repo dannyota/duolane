@@ -49,6 +49,8 @@ fn monitor_app(names: &[&str], live: live_usage::LiveUsage) -> crate::tui::Monit
     accounts.live = Some(live);
     crate::tui::MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: false,
         listen_url: String::new(),

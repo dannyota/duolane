@@ -40,7 +40,15 @@ fn overview_renders_request_phases_and_recent_times() {
     );
     state.recent[0].first_output_at = Some(now - Duration::from_secs(5));
     let text = buffer_text(&draw(180, 5, |frame| {
-        super::requests::render_recent(frame, frame.area(), &state.recent, 0, false);
+        super::requests::render_recent(
+            frame,
+            frame.area(),
+            &state.recent,
+            0,
+            false,
+            super::request_filter::RequestFilter::All,
+            &mut Vec::new(),
+        );
     }));
     let row = text
         .lines()
@@ -135,7 +143,15 @@ fn expanded_tables_keep_tokens_and_active_timeline() {
         super::requests::render_active_at(frame, frame.area(), &state.active, 0, UNIX_EPOCH)
     }));
     let recent = buffer_text(&draw(120, 5, |frame| {
-        super::requests::render_recent(frame, frame.area(), &state.recent, 0, false);
+        super::requests::render_recent(
+            frame,
+            frame.area(),
+            &state.recent,
+            0,
+            false,
+            super::request_filter::RequestFilter::All,
+            &mut Vec::new(),
+        );
     }));
     assert!(active.contains("Timeline"), "{active}");
     let header = recent
@@ -147,7 +163,15 @@ fn expanded_tables_keep_tokens_and_active_timeline() {
     assert!(words.contains(&"Out"), "{recent}");
     assert!(!recent.contains("Timeline"), "{recent}");
     let wide = buffer_text(&draw(180, 5, |frame| {
-        super::requests::render_recent(frame, frame.area(), &state.recent, 0, false);
+        super::requests::render_recent(
+            frame,
+            frame.area(),
+            &state.recent,
+            0,
+            false,
+            super::request_filter::RequestFilter::All,
+            &mut Vec::new(),
+        );
     }));
     assert!(wide.contains("Timeline"), "{wide}");
 }
@@ -159,7 +183,15 @@ fn compact_request_tables_omit_phase_metrics() {
         super::requests::render_active_at(frame, frame.area(), &state.active, 0, UNIX_EPOCH)
     }));
     let recent = buffer_text(&draw(119, 5, |frame| {
-        super::requests::render_recent(frame, frame.area(), &state.recent, 0, false);
+        super::requests::render_recent(
+            frame,
+            frame.area(),
+            &state.recent,
+            0,
+            false,
+            super::request_filter::RequestFilter::All,
+            &mut Vec::new(),
+        );
     }));
     assert!(!active.contains("Timeline"));
     assert!(!recent.contains("Timeline"));

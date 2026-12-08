@@ -95,6 +95,8 @@ fn in_memory_app(names: &[&str], selected: &str, live: live_usage::LiveUsage) ->
     accounts.live = Some(live);
     MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: false,
         listen_url: String::new(),

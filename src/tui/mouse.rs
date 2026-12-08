@@ -30,7 +30,7 @@ pub(super) struct ActiveResize {
     position: Option<(u16, u16)>,
     pub(super) selection: super::monitor_selection::MonitorSelection,
     pub(super) armed:
-        super::selection::ArmedPress<super::monitor_selection::MonitorLayer, CardRefresh>,
+        super::selection::ArmedPress<super::monitor_selection::MonitorLayer, ArmedTarget>,
 }
 
 impl Default for ActiveResize {
@@ -43,6 +43,12 @@ impl Default for ActiveResize {
             armed: Default::default(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ArmedTarget {
+    CardRefresh(CardRefresh),
+    RequestFilter(super::request_filter::RequestFilter),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,9 +85,9 @@ pub(super) struct MouseTargets {
     pub(super) active: Option<(Rect, u16)>,
     pub(super) sessions: VisibleRows,
     pub(super) recent: VisibleRows,
-    pub(super) events: VisibleRows,
     pub(super) card_bodies: Vec<CardBodyTarget>,
     pub(super) card_buttons: Vec<CardButtonTarget>,
+    pub(super) filter_chips: Vec<super::request_filter::FilterChipTarget>,
     pub(super) one_line_band: Option<(Rect, Rect)>,
     pub(super) keys: Vec<(Rect, crossterm::event::KeyCode)>,
     pub(super) selection: Vec<super::monitor_selection::Target>,
@@ -103,6 +109,26 @@ impl MouseTargets {
         self.card_buttons
             .iter()
             .find(|button| button.area.contains(pos))
+    }
+
+    pub(super) fn filter_chip(
+        &self,
+        column: u16,
+        row: u16,
+    ) -> Option<&super::request_filter::FilterChipTarget> {
+        let pos = Position::new(column, row);
+        self.filter_chips
+            .iter()
+            .find(|chip| chip.area.contains(pos))
+    }
+
+    pub(super) fn armed_target(&self, column: u16, row: u16) -> Option<ArmedTarget> {
+        self.card_button(column, row)
+            .map(|button| ArmedTarget::CardRefresh(button.source.clone()))
+            .or_else(|| {
+                self.filter_chip(column, row)
+                    .map(|chip| ArmedTarget::RequestFilter(chip.filter))
+            })
     }
 
     pub(super) fn card_body_action(
@@ -128,12 +154,7 @@ impl MouseTargets {
         self.sessions
             .hit(column, row)
             .map(MouseTarget::Session)
-            .or_else(|| {
-                self.recent
-                    .hit(column, row)
-                    .or_else(|| self.events.hit(column, row))
-                    .map(MouseTarget::Request)
-            })
+            .or_else(|| self.recent.hit(column, row).map(MouseTarget::Request))
     }
 }
 
@@ -193,11 +214,14 @@ impl super::MonitorApp {
         self.accounts.open();
     }
 
-    fn refresh_card_source(&mut self, source: CardRefresh) {
-        match source {
-            CardRefresh::Claude(profile) => self.accounts.refresh_claude_card(&profile),
-            CardRefresh::Codex => self.accounts.refresh_codex_card(),
-            CardRefresh::All => self.accounts.reload_overview(),
+    fn apply_armed_target(&mut self, target: ArmedTarget, state: &MonitorSnapshot) {
+        match target {
+            ArmedTarget::CardRefresh(CardRefresh::Claude(profile)) => {
+                self.accounts.refresh_claude_card(&profile)
+            }
+            ArmedTarget::CardRefresh(CardRefresh::Codex) => self.accounts.refresh_codex_card(),
+            ArmedTarget::CardRefresh(CardRefresh::All) => self.accounts.reload_overview(),
+            ArmedTarget::RequestFilter(filter) => self.set_request_filter(filter, state),
         }
     }
 
@@ -293,16 +317,14 @@ impl super::MonitorApp {
             if self.active_resize.armed.is_armed() {
                 match mouse.kind {
                     MouseEventKind::Up(MouseButton::Left) => {
-                        let current_target = targets
-                            .card_button(mouse.column, mouse.row)
-                            .map(|button| &button.source);
-                        if let Some(source) = self.active_resize.armed.release(
+                        let current_target = targets.armed_target(mouse.column, mouse.row);
+                        if let Some(target) = self.active_resize.armed.release(
                             at,
                             &current_layer,
                             targets.size,
-                            current_target,
+                            current_target.as_ref(),
                         ) {
-                            self.refresh_card_source(source);
+                            self.apply_armed_target(target, state);
                         }
                         self.active_resize.dragging = false;
                         return None;
@@ -326,16 +348,13 @@ impl super::MonitorApp {
                     self.active_resize.selection.pending = None;
                     if !self.usage_open
                         && !targets.active_border(mouse.column, mouse.row)
-                        && let Some(button) = targets.card_button(mouse.column, mouse.row)
+                        && let Some(target) = targets.armed_target(mouse.column, mouse.row)
                     {
                         self.active_resize.selection.clear();
                         self.active_resize.dragging = false;
-                        self.active_resize.armed.arm(
-                            button.source.clone(),
-                            at,
-                            current_layer,
-                            targets.size,
-                        );
+                        self.active_resize
+                            .armed
+                            .arm(target, at, current_layer, targets.size);
                         return None;
                     }
                     if !(!self.usage_open && targets.active_border(mouse.column, mouse.row))
@@ -501,7 +520,10 @@ impl super::MonitorApp {
             Some(MouseTarget::Request(index)) => {
                 if let Some(request) = state.recent.get(index) {
                     self.focus = FocusPane::Recent;
-                    self.recent_selected = index;
+                    let filtered = self.filtered_recent_indices(state);
+                    if let Some(pos) = filtered.iter().position(|&idx| idx == index) {
+                        self.recent_selected = pos;
+                    }
                     self.detail = Some(DetailView::Request(DetailSelection::Pinned(
                         request.request_id.clone(),
                     )));

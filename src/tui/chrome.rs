@@ -136,69 +136,99 @@ pub(super) fn render_chrome_footer(
         );
         return;
     }
+    enum FooterItem<'a> {
+        Key(&'a str, &'a str, KeyCode),
+        Text(&'a str),
+    }
+
     let usage = app.usage_open;
     let switch_hint = app.can_switch_session(state) && !app.accounts.overridden();
-    let hints = [
-        Some((
+    let items: Vec<FooterItem<'_>> = [
+        Some(FooterItem::Key(
             "q",
             if app.is_attached() {
-                " detach  "
+                " detach"
             } else {
-                " quit  "
+                " quit"
             },
             KeyCode::Char('q'),
         )),
-        Some(("?", " help  ", KeyCode::Char('?'))),
-        Some(("b", " setup  ", KeyCode::Char('b'))),
-        (!usage).then_some(("Tab", " pane  ", KeyCode::Tab)),
-        Some((
+        Some(FooterItem::Key("?", " help", KeyCode::Char('?'))),
+        Some(FooterItem::Key("b", " setup", KeyCode::Char('b'))),
+        Some(FooterItem::Text(if usage {
+            "↑↓ move"
+        } else {
+            "↑↓/j/k move"
+        })),
+        (!usage).then_some(FooterItem::Key("Tab", " pane", KeyCode::Tab)),
+        Some(FooterItem::Key(
             "Enter",
-            if usage { " use  " } else { " open  " },
+            if usage { " use" } else { " open" },
             KeyCode::Enter,
         )),
-        (!usage).then_some(("u", " usage  ", KeyCode::Char('u'))),
-        usage.then_some(("r", " refresh  ", KeyCode::Char('r'))),
-        usage.then_some(("Esc", " back  ", KeyCode::Esc)),
+        (!usage).then_some(FooterItem::Key("u", " usage", KeyCode::Char('u'))),
+        (!usage).then_some(FooterItem::Key("f", " filter", KeyCode::Char('f'))),
+        (!usage).then_some(FooterItem::Key("l", " detail", KeyCode::Char('l'))),
+        usage.then_some(FooterItem::Key("r", " refresh", KeyCode::Char('r'))),
+        usage.then_some(FooterItem::Key("Esc", " back", KeyCode::Esc)),
         app.accounts
             .local
-            .then_some(("n", " switch profile  ", KeyCode::Char('n'))),
-        switch_hint.then_some(("s", " switch session  ", KeyCode::Char('s'))),
-    ];
+            .then_some(FooterItem::Key("n", " profile", KeyCode::Char('n'))),
+        switch_hint.then_some(FooterItem::Key("s", " session", KeyCode::Char('s'))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let content_width: usize = items
+        .iter()
+        .map(|item| match item {
+            FooterItem::Key(label, desc, _) => label.len() + desc.len(),
+            FooterItem::Text(text) => text.chars().count(),
+        })
+        .sum();
+    let gaps = items.len().saturating_sub(1);
+    let gap: u16 = if 1 + content_width + gaps * 2 <= usize::from(area.width) {
+        2
+    } else {
+        1
+    };
     let mut x = area.x.saturating_add(1);
-    for (label, description, key) in hints.into_iter().flatten() {
-        let width = (label.len() as u16).min(area.right().saturating_sub(x));
-        let rect = Rect::new(x, area.y, width, area.height);
-        let clickable = !matches!(key, KeyCode::Enter | KeyCode::Char('s'));
-        frame.render_widget(
-            Paragraph::new(label).style(if clickable {
-                Style::default().fg(TEAL).bg(SELECTED_BG)
-            } else {
-                Style::default().fg(DIM).bg(PANEL_BG)
-            }),
-            rect,
-        );
-        if clickable {
-            targets.keys.push((rect, key));
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            x = x.saturating_add(gap.min(area.right().saturating_sub(x)));
         }
-        x = x.saturating_add(width);
-        let width = (description.len() as u16).min(area.right().saturating_sub(x));
-        frame.render_widget(
-            Paragraph::new(description).style(Style::default().fg(DIM).bg(PANEL_BG)),
-            Rect::new(x, area.y, width, area.height),
-        );
-        x = x.saturating_add(width);
-        if key == KeyCode::Char('b') {
-            let text = if usage {
-                "↑↓ move  "
-            } else {
-                "↑↓/j/k move  "
-            };
-            let width = (text.chars().count() as u16).min(area.right().saturating_sub(x));
-            frame.render_widget(
-                Paragraph::new(text).style(Style::default().fg(DIM).bg(PANEL_BG)),
-                Rect::new(x, area.y, width, area.height),
-            );
-            x = x.saturating_add(width);
+        match item {
+            FooterItem::Key(label, description, key) => {
+                let width = (label.len() as u16).min(area.right().saturating_sub(x));
+                let rect = Rect::new(x, area.y, width, area.height);
+                let clickable = !matches!(key, KeyCode::Enter | KeyCode::Char('s'));
+                frame.render_widget(
+                    Paragraph::new(label).style(if clickable {
+                        Style::default().fg(TEAL).bg(SELECTED_BG)
+                    } else {
+                        Style::default().fg(DIM).bg(PANEL_BG)
+                    }),
+                    rect,
+                );
+                if clickable && width > 0 {
+                    targets.keys.push((rect, key));
+                }
+                x = x.saturating_add(width);
+                let width = (description.len() as u16).min(area.right().saturating_sub(x));
+                frame.render_widget(
+                    Paragraph::new(description).style(Style::default().fg(DIM).bg(PANEL_BG)),
+                    Rect::new(x, area.y, width, area.height),
+                );
+                x = x.saturating_add(width);
+            }
+            FooterItem::Text(text) => {
+                let width = (text.chars().count() as u16).min(area.right().saturating_sub(x));
+                frame.render_widget(
+                    Paragraph::new(text).style(Style::default().fg(DIM).bg(PANEL_BG)),
+                    Rect::new(x, area.y, width, area.height),
+                );
+                x = x.saturating_add(width);
+            }
         }
     }
 }

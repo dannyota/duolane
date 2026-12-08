@@ -65,6 +65,8 @@ fn make_app(live: live_usage::LiveUsage) -> MonitorApp {
     accounts.live = Some(live);
     MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: false,
         listen_url: String::new(),

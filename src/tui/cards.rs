@@ -53,6 +53,7 @@ pub(super) fn layout(
     state: &MonitorSnapshot,
     detail_height: u16,
     chosen_active_height: u16,
+    drawer_open: bool,
 ) -> (BandMode, std::rc::Rc<[Rect]>) {
     let mode = band_mode(terminal, detail_height);
     let requested_cards = match mode {
@@ -74,15 +75,17 @@ pub(super) fn layout(
             .min(body.height * 30 / 100)
             .min(remaining)
     };
-    let events_count = requests::event_count(&state.recent);
-    let events_wanted = if events_count == 0 {
-        1
+    let wants_drawer = drawer_open
+        && detail_height == 0
+        && terminal.width >= FULL_MIN_WIDTH
+        && terminal.height >= FULL_MIN_HEIGHT;
+    let space_after_sessions = remaining.saturating_sub(sessions_height);
+    let drawer_height = if wants_drawer && space_after_sessions >= min_tables + drawer::HEIGHT {
+        drawer::HEIGHT
     } else {
-        (events_count.saturating_add(3).min(u16::MAX as usize) as u16).min(body.height * 25 / 100)
+        0
     };
-    let events_height =
-        events_wanted.min(remaining.saturating_sub(sessions_height.saturating_add(min_tables)));
-    let available = remaining.saturating_sub(sessions_height.saturating_add(events_height));
+    let available = space_after_sessions.saturating_sub(drawer_height);
     let active_height = chosen_active_height
         .min(available.saturating_sub(RECENT_MIN))
         .max(ACTIVE_MIN.min(available));
@@ -91,7 +94,7 @@ pub(super) fn layout(
         Constraint::Length(sessions_height),
         Constraint::Length(active_height),
         Constraint::Length(available.saturating_sub(active_height)),
-        Constraint::Length(events_height),
+        Constraint::Length(drawer_height),
     ])
     .split(body);
     (mode, rects)
