@@ -448,3 +448,147 @@ fi
         assert!(!marker.exists());
     }
 }
+
+struct HttpBackend {
+    url: String,
+    calls: std::cell::Cell<usize>,
+}
+
+impl UsageBackend for HttpBackend {
+    type Credential = ();
+    fn lookup(
+        &self,
+        _: &std::path::Path,
+        _: bool,
+        _: &AtomicBool,
+    ) -> Result<(), super::super::usage_credentials::LookupError> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(())
+    }
+    fn fetch(
+        &self,
+        _: &(),
+        cancel: &AtomicBool,
+    ) -> Result<super::super::usage_http::HttpUsage, LiveFailure> {
+        super::super::usage_http::fetch_at(
+            "toy-token",
+            cancel,
+            &self.url,
+            std::time::Duration::from_secs(5),
+        )
+    }
+    fn unchanged(&self, _: &(), _: &AtomicBool) -> bool {
+        true
+    }
+}
+
+#[test]
+#[ignore]
+fn http_status_refresh_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
+    unsafe {
+        std::env::set_var("HOME", std::env::var_os("TEST_HOME").unwrap());
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
+    }
+    let backend = HttpBackend {
+        url: std::env::var("TEST_URL").unwrap(),
+        calls: std::cell::Cell::new(0),
+    };
+    let expected = LiveAccount {
+        email: "first@example.com".into(),
+        organization: "org".into(),
+    };
+    let result = refresh_profile_with_backend(
+        "backup",
+        &expected,
+        &AtomicBool::new(false),
+        &|| {},
+        &backend,
+    );
+    assert_eq!(backend.calls.get(), 1);
+    let want = match std::env::var("MODE").unwrap().as_str() {
+        "403" => LiveFailure::AccessDisabled,
+        "404" => LiveFailure::NotAvailable,
+        other => panic!("unexpected mode {other}"),
+    };
+    assert_eq!(result.err(), Some(want));
+}
+
+#[test]
+fn http_403_returns_access_disabled_without_fallback_and_404_stays_not_available() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
+        .unwrap()
+        .unwrap();
+    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let fake = root.path().join("claude");
+    std::fs::write(&fake, r##"#!/bin/sh
+if [ "$1" = auth ]; then
+  printf '{"loggedIn":true,"email":"first@example.com","orgId":"org","authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
+else
+  printf x >> "$MARKER"
+  printf '%s' '{"is_error":false,"num_turns":0,"result":"Current session: 42% used"}'
+fi
+"##).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = root.path().join("marker");
+    for (mode, status, reason) in [("403", 403, "Forbidden"), ("404", 404, "Not Found")] {
+        let _ = std::fs::remove_file(&marker);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/api/oauth/usage");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"error":"denied"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let ok = Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("TEST_HOME", root.path())
+            .env("TEST_CONFIG", &config)
+            .env("PATH", root.path())
+            .env("TEST_FAKE_CLAUDE_DIR", root.path())
+            .env("TEST_URL", &url)
+            .env("MODE", mode)
+            .env("MARKER", &marker)
+            .args([
+                "--exact",
+                "--ignored",
+                "claude_accounts::live_usage::refresh_tests::http_status_refresh_probe",
+            ])
+            .status()
+            .unwrap()
+            .success();
+        if !ok {
+            let _ = std::net::TcpStream::connect(addr);
+        }
+        server.join().unwrap();
+        assert!(ok, "probe failed for status {status}");
+        assert!(!marker.exists());
+    }
+}

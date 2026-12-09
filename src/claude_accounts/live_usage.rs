@@ -26,6 +26,7 @@ const NO_LIMITS_BANNER: &str =
 pub enum LiveFailure {
     SignedOut,
     TimedOut,
+    AccessDisabled,
     NotAvailable,
 }
 
@@ -34,6 +35,7 @@ impl std::fmt::Display for LiveFailure {
         formatter.write_str(match self {
             Self::SignedOut => "signed out",
             Self::TimedOut => "timed out",
+            Self::AccessDisabled => "access disabled",
             Self::NotAvailable => "not available",
         })
     }

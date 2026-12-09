@@ -308,7 +308,7 @@ pub(super) fn fetch_usage(token: &str, cancel: &AtomicBool) -> Result<HttpUsage,
     fetch_at(token, cancel, URL, Duration::from_secs(10))
 }
 
-fn fetch_at(
+pub(super) fn fetch_at(
     token: &str,
     cancel: &AtomicBool,
     url: &str,
@@ -445,6 +445,9 @@ async fn fetch_async_with_resolver(
                 response.headers(),
                 Timestamp::now(),
             )?));
+        }
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(LiveFailure::AccessDisabled);
         }
         if response.status() != reqwest::StatusCode::OK {
             return Err(LiveFailure::NotAvailable);

@@ -70,19 +70,23 @@ inbound or inherited authentication headers. The access token must have
 - An absent, unsupported, inaccessible, expired, or expiry-unknown credential,
   missing scope, HTTP 401, or an answer whose window keys are missing as above
   runs the [usage command](claude-usage-command.md) once for the same profile.
-  Claude Code may refresh its own login. Never retry HTTP in that attempt.
-  Cancellation, unsafe paths, changed identity, redirects, other HTTP errors,
-  malformed output, and oversized bodies fail without fallback. Errors and
-  bodies never reach logs, captures, or terminal output.
+  Claude Code may refresh its own login. Never retry HTTP in that attempt. HTTP
+  403 fails as `access disabled` without fallback, whatever its body says: the
+  account's organization refuses the request, as one did for Claude Code
+  subscription requests on 2026-12-08 (owner, 2026-12-09). Cancellation, unsafe
+  paths, changed identity, redirects, other HTTP errors, malformed output, and
+  oversized bodies fail without fallback. Errors and bodies never reach logs,
+  captures, or terminal output.
 
 The [usage command](claude-usage-command.md) owns the fallback: the command, its
 child process, the cleanup of the project folder it leaves, and how its output
 is read.
 
 - A failed refresh has one fixed reason: `signed out` when the account details
-  check for the same refresh reports the profile signed out, `timed out`, or
-  `not available` for every other failure, including malformed output, a
-  recognized field that is present but invalid, and HTTP errors.
+  check for the same refresh reports the profile signed out, `timed out`,
+  `access disabled` for HTTP 403, or `not available` for every other failure,
+  including malformed output, a recognized field that is present but invalid,
+  and other HTTP errors.
 
 ### No limits reported
 

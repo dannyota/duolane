@@ -387,7 +387,22 @@ impl Accounts {
             .unwrap_or(7)
             .min(ACCOUNT_MAX);
         let room = usize::from(area.width.saturating_sub(4));
-        let base = 4 + name_width + 2 + WINDOW + 2 + WINDOW;
+        let min_slot = WINDOW + 2 + WINDOW;
+        let max_slot = room.saturating_sub(4 + name_width + 2).max(min_slot);
+        let slot = order
+            .iter()
+            .filter_map(|&index| {
+                let state = states.get(index);
+                let no_windows = state
+                    .is_none_or(|state| state.five_hour.is_none() && state.seven_day.is_none());
+                (!signed_out(state) && !expired(state) && no_windows)
+                    .then(|| labels.get(&self.names[index]))
+                    .flatten()
+                    .map(|label| cells::display_width(&label.text))
+            })
+            .fold(min_slot, usize::max)
+            .min(max_slot);
+        let base = 4 + name_width + 2 + slot;
         let account = base + 2 + account_width <= room;
         let content = if alone {
             ALONE_TEXT.len() + 1
@@ -465,7 +480,6 @@ impl Accounts {
             }
             let mut entries: Vec<(Option<String>, Line<'static>)> = Vec::new();
             let mut focused_entry = None;
-            let slot = WINDOW + 2 + WINDOW;
             for (position, index) in order.iter().enumerate() {
                 let state = states.get(*index);
                 if signed_out(state)
