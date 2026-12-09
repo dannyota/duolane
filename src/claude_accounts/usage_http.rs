@@ -446,6 +446,9 @@ async fn fetch_async_with_resolver(
                 Timestamp::now(),
             )?));
         }
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(LiveFailure::AccessDisabled);
+        }
         if response.status() != reqwest::StatusCode::OK {
             return Err(LiveFailure::NotAvailable);
         }

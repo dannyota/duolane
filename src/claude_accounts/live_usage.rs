@@ -26,6 +26,7 @@ const NO_LIMITS_BANNER: &str =
 pub enum LiveFailure {
     SignedOut,
     TimedOut,
+    AccessDisabled,
     NotAvailable,
 }
 
@@ -34,6 +35,7 @@ impl std::fmt::Display for LiveFailure {
         formatter.write_str(match self {
             Self::SignedOut => "signed out",
             Self::TimedOut => "timed out",
+            Self::AccessDisabled => "access disabled",
             Self::NotAvailable => "not available",
         })
     }
@@ -527,17 +529,35 @@ fn refresh_profile_with_backend<B: UsageBackend>(
         return Err(LiveFailure::NotAvailable);
     }
     let direct = eligibility(&status, &path)?;
+    let confirm_account = || -> Result<(), LiveFailure> {
+        let (current, status) = status_details(config, cancel).map_err(|error| match error {
+            LiveFailure::SignedOut => LiveFailure::NotAvailable,
+            other => other,
+        })?;
+        if current != *expected || eligibility(&status, &path)? != direct {
+            return Err(LiveFailure::NotAvailable);
+        }
+        recheck()
+    };
     started();
     let usage = if direct {
         match backend.lookup(&path, profile.is_none(), cancel) {
-            Ok(credential) => match backend.fetch(&credential, cancel)? {
-                HttpUsage::Usage(usage) => {
+            Ok(credential) => match backend.fetch(&credential, cancel) {
+                Ok(HttpUsage::Usage(usage)) => {
                     if !backend.unchanged(&credential, cancel) {
                         return Err(LiveFailure::NotAvailable);
                     }
                     Some(usage)
                 }
-                HttpUsage::Unauthorized | HttpUsage::Fallback => None,
+                Ok(HttpUsage::Unauthorized | HttpUsage::Fallback) => None,
+                Err(LiveFailure::AccessDisabled) => {
+                    if !backend.unchanged(&credential, cancel) {
+                        return Err(LiveFailure::NotAvailable);
+                    }
+                    confirm_account()?;
+                    return Err(LiveFailure::AccessDisabled);
+                }
+                Err(error) => return Err(error),
             },
             Err(LookupError::Fallback) => None,
             Err(LookupError::Failure) => return Err(LiveFailure::NotAvailable),
@@ -557,14 +577,7 @@ fn refresh_profile_with_backend<B: UsageBackend>(
             run_usage_with_start(config, cancel, &|| {})?
         }
     };
-    let (current, status) = status_details(config, cancel).map_err(|error| match error {
-        LiveFailure::SignedOut => LiveFailure::NotAvailable,
-        other => other,
-    })?;
-    if current != *expected || eligibility(&status, &path)? != direct {
-        return Err(LiveFailure::NotAvailable);
-    }
-    recheck()?;
+    confirm_account()?;
     let had_window = !usage.no_limits();
     let now = Timestamp::now();
     if usage

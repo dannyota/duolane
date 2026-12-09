@@ -91,11 +91,13 @@ the next launch; it never starts a launch or changes a running session.
   and show `not signed in`; a profile whose login expired keeps its account and
   stays in the main list with the table's `expired` label.
 - When the switcher is narrow, the account column drops. The mark, the name, and
-  both windows always show. When the rows do not fit, they scroll to keep the
-  focused row in view. A terminal narrower than the footer or the single-profile
-  notice with its border, or too short for the border, the header, one row, and
-  the footer, closes the switcher, so every footer button and both windows are
-  always whole.
+  both windows always show. A usage label wider than the two windows, such as
+  `unknown · access disabled`, widens their slot only into room left after the
+  account column, and is cut with `…` otherwise, so a long label never drops the
+  account column. When the rows do not fit, they scroll to keep the focused row
+  in view. A terminal narrower than the footer or the single-profile notice with
+  its border, or too short for the border, the header, one row, and the footer,
+  closes the switcher, so every footer button and both windows are always whole.
 - The focus starts on the suggested profile, or on the profile after the saved
   one in table order, skipping the saved profile, profiles with the same
   account, and signed-out or expired ones. Arrows, `j`, and `k` move through the

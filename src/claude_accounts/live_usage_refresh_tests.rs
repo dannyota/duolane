@@ -212,6 +212,9 @@ impl UsageBackend for FakeBackend {
             std::fs::create_dir(&path).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        if self.mode.starts_with("403") {
+            return Err(LiveFailure::AccessDisabled);
+        }
         if self.mode == "401" {
             return Ok(super::super::usage_http::HttpUsage::Unauthorized);
         }
@@ -254,7 +257,7 @@ impl UsageBackend for FakeBackend {
         ))
     }
     fn unchanged(&self, _: &(), _: &AtomicBool) -> bool {
-        self.mode != "changed"
+        self.mode != "changed" && self.mode != "403_changed"
     }
 }
 
@@ -445,6 +448,104 @@ fi
                 .success()
         );
         assert_eq!(std::fs::read(&auth_marker).unwrap_or_default().len(), 2);
+        assert!(!marker.exists());
+    }
+}
+
+#[test]
+#[ignore]
+fn access_disabled_refresh_probe() {
+    if !fake_claude_fixture() {
+        return;
+    }
+    unsafe {
+        std::env::set_var("HOME", std::env::var_os("TEST_HOME").unwrap());
+        std::env::set_var(
+            "DUOLANE_CONFIG_DIR",
+            std::env::var_os("TEST_CONFIG").unwrap(),
+        );
+    }
+    let mode = std::env::var("MODE").unwrap();
+    let backend = FakeBackend {
+        mode: mode.clone(),
+        calls: std::cell::Cell::new(0),
+    };
+    let expected = LiveAccount {
+        email: "first@example.com".into(),
+        organization: "org".into(),
+    };
+    let result = refresh_profile_with_backend(
+        "backup",
+        &expected,
+        &AtomicBool::new(false),
+        &|| {},
+        &backend,
+    );
+    assert_eq!(backend.calls.get(), 1);
+    let want = if mode == "403" {
+        LiveFailure::AccessDisabled
+    } else {
+        LiveFailure::NotAvailable
+    };
+    assert_eq!(result.err(), Some(want));
+}
+
+#[test]
+fn access_disabled_binds_credential_and_account_without_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
+        .unwrap()
+        .unwrap();
+    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let fake = root.path().join("claude");
+    std::fs::write(
+        &fake,
+        r##"#!/bin/sh
+if [ "$1" = auth ]; then
+  printf x >> "$AUTH_MARKER"
+  if [ "$MODE" = 403_account_changed ] && [ "$(/usr/bin/wc -c < "$AUTH_MARKER" | /usr/bin/tr -d ' ')" -ge 2 ]; then
+    printf '{"loggedIn":true,"email":"second@example.com","orgId":"org","authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
+  else
+    printf '{"loggedIn":true,"email":"first@example.com","orgId":"org","authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
+  fi
+else
+  printf x >> "$MARKER"
+  exit 1
+fi
+"##,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = root.path().join("marker");
+    let auth_marker = root.path().join("auth");
+    for (mode, auth_calls) in [("403", 2), ("403_changed", 1), ("403_account_changed", 2)] {
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(&auth_marker);
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("TEST_HOME", root.path())
+                .env("TEST_CONFIG", &config)
+                .env("PATH", root.path())
+                .env("TEST_FAKE_CLAUDE_DIR", root.path())
+                .env("MODE", mode)
+                .env("MARKER", &marker)
+                .env("AUTH_MARKER", &auth_marker)
+                .args([
+                    "--exact",
+                    "--ignored",
+                    "claude_accounts::live_usage::refresh_tests::access_disabled_refresh_probe"
+                ])
+                .status()
+                .unwrap()
+                .success(),
+            "probe failed for {mode}"
+        );
+        assert_eq!(
+            std::fs::read(&auth_marker).unwrap_or_default().len(),
+            auth_calls
+        );
         assert!(!marker.exists());
     }
 }

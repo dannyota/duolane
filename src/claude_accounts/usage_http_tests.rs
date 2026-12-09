@@ -515,6 +515,55 @@ fn resolves_hostname_and_fetches_loopback_response() {
     no_more_requests(&server.join().unwrap());
 }
 
+#[test]
+fn forbidden_returns_access_disabled_without_reading_body_and_404_stays_not_available() {
+    let forbidden = listener();
+    let url = endpoint(&forbidden);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&forbidden);
+        write!(
+            stream,
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 131072\r\n\r\n"
+        )
+        .unwrap();
+        let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(stream);
+        forbidden
+    });
+    let result = fetch_at(
+        "toy-token",
+        &AtomicBool::new(false),
+        &url,
+        Duration::from_secs(5),
+    );
+    let _ = done_tx.send(());
+    assert_eq!(result.err(), Some(LiveFailure::AccessDisabled));
+    no_more_requests(&server.join().unwrap());
+
+    let not_found = listener();
+    let url = endpoint(&not_found);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&not_found);
+        let body = r#"{"error":"not_found"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        not_found
+    });
+    let result = fetch_at(
+        "toy-token",
+        &AtomicBool::new(false),
+        &url,
+        Duration::from_secs(5),
+    );
+    assert_eq!(result.err(), Some(LiveFailure::NotAvailable));
+    no_more_requests(&server.join().unwrap());
+}
+
 pub(super) async fn hold_clock(
     advance: tokio::sync::oneshot::Receiver<Duration>,
 ) -> std::sync::mpsc::Sender<()> {
