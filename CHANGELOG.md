@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.24.0
+
+### Added
+
+- The monitor's Overview shows Claude, Codex, and Connections cards with each
+  plan's five hour and weekly windows, a tick for how much of each window has
+  passed, `!` from 80% used, and `▲` when a weekly window is used faster than it
+  passes. `[↻ age]` on a card refreshes it, `r` refreshes both, and a click on a
+  card or `u` opens Usage. Below 120 by 36 the cards fit on one line.
+- The monitor keeps the Claude profile in use and the ChatGPT subscription
+  current every 5 minutes, without opening Usage.
+- Recent requests has `All`, `Claude`, `Codex`, and `Errors` filters, cycled
+  with `f`, and a `Detail` drawer, toggled with `l`, previews the selected
+  session or request. `Errors` replaces the Events table.
+- The `duolane agy serve` screen shows one card per Antigravity plan group and a
+  Bridge card, refreshed at start, on `r`, and every 5 minutes unless 40 of the
+  50 process slots are in use. Its Tasks table has `All`, `Running`, and
+  `Failed` filters on `f`.
+- The plan column shows the plan tier when Claude Code reports one, such as
+  `max_20x`.
+
+### Changed
+
+- The monitor has no tabs: `u` opens Usage and `Esc` returns. The footer reads
+  `n profile` and `s session`.
+- The Claude card names the profile used most recently, so the proxy remembers
+  when each profile last got a response in `claude-usage.json`.
+
+### Fixed
+
+- A Claude plan that reports no usage window reads `no limits reported` instead
+  of `unknown · not available`, and the `★` suggestion prefers a profile with
+  room, then one with no limits reported, then one near its limit.
+- A usage check the account's organization refuses reads `access disabled`.
+- Monitor text from requests and sessions has escape sequences and bidirectional
+  and invisible characters removed in every pane.
+- The bridge restores the terminal before it waits for a running usage check,
+  and stops that check on every exit path.
+
 ## 0.23.1
 
 ### Fixed
