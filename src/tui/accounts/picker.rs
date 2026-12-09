@@ -388,7 +388,12 @@ impl Accounts {
             .min(ACCOUNT_MAX);
         let room = usize::from(area.width.saturating_sub(4));
         let min_slot = WINDOW + 2 + WINDOW;
-        let max_slot = room.saturating_sub(4 + name_width + 2).max(min_slot);
+        let account = 4 + name_width + 2 + min_slot + 2 + account_width <= room;
+        let max_slot = if account {
+            room - (4 + name_width + 2 + 2 + account_width)
+        } else {
+            min_slot
+        };
         let slot = order
             .iter()
             .filter_map(|&index| {
@@ -403,7 +408,6 @@ impl Accounts {
             .fold(min_slot, usize::max)
             .min(max_slot);
         let base = 4 + name_width + 2 + slot;
-        let account = base + 2 + account_width <= room;
         let content = if alone {
             ALONE_TEXT.len() + 1
         } else {

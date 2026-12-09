@@ -308,7 +308,7 @@ pub(super) fn fetch_usage(token: &str, cancel: &AtomicBool) -> Result<HttpUsage,
     fetch_at(token, cancel, URL, Duration::from_secs(10))
 }
 
-pub(super) fn fetch_at(
+fn fetch_at(
     token: &str,
     cancel: &AtomicBool,
     url: &str,
