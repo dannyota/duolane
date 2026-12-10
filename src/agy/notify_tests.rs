@@ -643,5 +643,5 @@ async fn closed_standard_error_still_exits_two() {
     assert_eq!(code, 2);
 }
 
-#[path = "notify_runtime_tests.rs"]
-mod runtime;
+#[path = "notify_os_tests.rs"]
+mod os;
