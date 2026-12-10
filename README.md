@@ -59,19 +59,20 @@ Code proxy settings. For gateway mode or background agents, see
 With Antigravity CLI installed and signed in, run `duolane agy serve` once. It
 needs no proxy and serves every project. Install the Claude Code plugin once
 with `/plugin marketplace add dannyota/duolane` and
-`/plugin install duolane@duolane`, choosing user scope; it adds the `agy` tools
-and an Antigravity review skill, and needs duolane 0.15.0 or later for the
-bridge too. Each Claude Code session then works with the Antigravity sessions of
-its own project directory, and either Claude Code model can delegate to the same
-session. Turns run without a deadline by default. The bridge TUI shows
-Antigravity plan usage cards (collapsing to one line below 120 by 36); press `u`
-or click a plan card body for full usage details, `r` or a card's refresh button
-to refresh, `f` or a Tasks `All` / `Running` / `Failed` chip to filter tasks,
-and `Esc` to clear the chip, clear a project filter, or return from details. By
-default Antigravity acts without asking for permission. See the [CLI
-guide][agy-cli] for session selection, permissions, and live output. Requested
-effort automatically lowers to a supported level when needed; status reports the
-applied level. Recognized quota notices fail the task.
+`/plugin install duolane@duolane`, choosing user scope; it adds the `agy` tools,
+an Antigravity review skill, and a hook that wakes the session when a task it
+started ends. It needs duolane 0.15.0 or later for the bridge too, and 0.25.0 or
+later for the hook. Each Claude Code session then works with the Antigravity
+sessions of its own project directory, and either Claude Code model can delegate
+to the same session. Turns run without a deadline by default. The bridge TUI
+shows Antigravity plan usage cards (collapsing to one line below 120 by 36);
+press `u` or click a plan card body for full usage details, `r` or a card's
+refresh button to refresh, `f` or a Tasks `All` / `Running` / `Failed` chip to
+filter tasks, and `Esc` to clear the chip, clear a project filter, or return
+from details. By default Antigravity acts without asking for permission. See the
+[CLI guide][agy-cli] for session selection, permissions, and live output.
+Requested effort automatically lowers to a supported level when needed; status
+reports the applied level. Recognized quota notices fail the task.
 
 ## Everyday commands
 

@@ -30,4 +30,5 @@ These documents describe the intended product. Where the code differs, the
 | [Antigravity bridge screen](agy-screen.md)        | What `duolane agy serve` shows and which keys act               |
 | [Review worktree reads](agy-review-reads.md)      | Which reads of the repository's worktrees a review turn allows  |
 | [Waiting for an Antigravity task](agy-wait.md)    | `duolane agy wait` and the bridge version error                 |
+| [Reporting the end of a task](agy-notify.md)      | `duolane agy notify`, its plugin hook, and the hook text        |
 | [Claude Code plugin](claude-code-plugin.md)       | The `duolane` plugin, its install, and version checks           |
