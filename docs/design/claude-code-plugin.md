@@ -1,11 +1,12 @@
 # Claude Code plugin
 
 The `duolane` Claude Code plugin gives every Claude Code session on a machine
-the Antigravity tools and the know-how to use them, from one install. It
-replaces the manual `claude mcp add` step and the usage notes that otherwise
-travel by hand. The [Antigravity design](antigravity.md) owns the bridge and its
-tools; this document owns what the plugin ships and how it stays in step with
-the `duolane` binary.
+the Antigravity tools, a hook that reports when a task ends, and the know-how to
+use them, from one install. It replaces the manual `claude mcp add` step and the
+usage notes that otherwise travel by hand. The
+[Antigravity design](antigravity.md) owns the bridge and its tools; this
+document owns what the plugin ships and how it stays in step with the `duolane`
+binary.
 
 ## Approaches
 
@@ -27,9 +28,16 @@ the plugin are named `duolane`. The plugin holds:
 
 - `.claude-plugin/plugin.json`: name, description, author, and a `version` equal
   to the crate version in `Cargo.toml`.
-- `.mcp.json`: one stdio server, `agy`, that runs `duolane agy mcp`. It takes
-  the project from `CLAUDE_PROJECT_DIR` as the adapter already does. Its tools
+- `.mcp.json`: one stdio server, `agy`, that runs `duolane agy mcp` with `env`
+  `{"DUOLANE_AGY_TASK_HOOK": "1"}`, which tells the adapter that the task-end
+  hook is installed ([instructions](agy-notify.md#instructions)). It takes the
+  project from `CLAUDE_PROJECT_DIR` as the adapter already does. Its tools
   appear as `mcp__plugin_duolane_agy__<tool>`.
+- `hooks/hooks.json`: one `PostToolUse` hook that runs `duolane agy notify`
+  after `agy_send_message` and `agy_send_review` and wakes the session when the
+  task ends. The [reporting design](agy-notify.md#task-end-hook) owns why each
+  value is set and what happens when Claude Code settings disable hooks. The
+  file is exactly the object shown after this list.
 - `skills/agy-review/SKILL.md`: how to get an independent review or a second
   opinion from Antigravity. Claude loads it when a request asks for one, and
   `/duolane:agy-review` runs it on demand. The skill hands the review to the
@@ -58,12 +66,38 @@ the plugin are named `duolane`. The plugin holds:
   review as incomplete when `result_truncated` is true or the task did not
   complete. It defaults to `model: sonnet` instead of the session model, because
   it relays the brief, spot-checks findings, and summarizes; the review itself
-  is done by the Antigravity model. `make plugin` checks the field.
+  is done by the Antigravity model. `make plugin` checks the field. The hook
+  skips the reviewer's sends, so its waits stay its own.
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__plugin_duolane_agy__agy_send_(message|review)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "duolane agy notify --timeout-secs 86340",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
 The plugin needs a `duolane` adapter and a running bridge of 0.15.0 or later, on
 macOS or Linux; an older bridge rejects the fields the reviewer sends, and the
-skill then says to upgrade `duolane` and restart `duolane agy serve`. Updating
-the plugin does not update the binary. Nothing in the plugin starts the bridge.
+skill then says to upgrade `duolane` and restart `duolane agy serve`. The hook
+needs a `duolane` binary of 0.25.0 or later on Claude Code's `PATH`; with an
+older one, every send wakes the session with the usage error for the unknown
+`notify` subcommand ([version skew](agy-notify.md#version-skew)). The hook also
+needs a Claude Code with `asyncRewake`; 2.1.341 is the version observed.
+Updating the plugin does not update the binary. Nothing in the plugin starts the
+bridge.
 
 ## Install and update
 
@@ -89,20 +123,28 @@ An offline check runs in `make check` and in the CI `gates` job. It fails unless
 the marketplace is named `duolane`, has `owner.name`, and lists one plugin named
 `duolane` with `source` `./plugin`; the plugin manifest is named `duolane` and
 has `description`, `author.name`, and a `version` present and equal to the crate
-version; `.mcp.json` declares exactly the `agy` server with `command` `duolane`
-and `args` `agy`, `mcp`; the skill and the subagent exist at their default paths
-with valid front matter; and the subagent's `tools` are exactly the set above,
-each MCP name one of the adapter's tools. The release checklist bumps the plugin
-version with the crate version.
+version; `.mcp.json` declares exactly the `agy` server with `command` `duolane`,
+`args` `agy`, `mcp`, and `env` exactly `{"DUOLANE_AGY_TASK_HOOK": "1"}`;
+`hooks/hooks.json` parses, with no duplicate key, to exactly the object above,
+and `agy_send_message` and `agy_send_review` are adapter tools; the skill and
+the subagent exist at their default paths with valid front matter; and the
+subagent's `tools` are exactly the set above, each MCP name one of the adapter's
+tools. The release checklist bumps the plugin version with the crate version.
 
 ## Unverified
 
 Claude Code's documentation does not say whether a plugin's MCP `command` is
 resolved on `PATH` or which directory the server starts in; the adapter takes
-its project from `CLAUDE_PROJECT_DIR`, not from its working directory. A live
-install before the release that first ships the plugin checks that `/mcp` shows
-the server connected; that the reviewer, run in a known project, creates a
-session there and asks Antigravity to return the content of a marker file only
-that project has, and the result matches the file, so the adapter serves the
-right project; and that a review turn whose request to change a file is refused
-leaves the files unchanged.
+its project from `CLAUDE_PROJECT_DIR`, not from its working directory. The hook
+command has no such gap: the
+[hooks reference](https://code.claude.com/docs/en/hooks) runs a command without
+`args` through `sh -c` with Claude Code's environment. A live install before the
+release that first ships the plugin checks that `/mcp` shows the server
+connected; that the reviewer, run in a known project, creates a session there
+and asks Antigravity to return the content of a marker file only that project
+has, and the result matches the file, so the adapter serves the right project;
+and that a review turn whose request to change a file is refused leaves the
+files unchanged. A live install before the release that first ships the hook
+checks that an idle session that started a task with `agy_send_message` wakes
+with the report line when the task ends, and that a review through the
+`agy-review` skill wakes nothing.

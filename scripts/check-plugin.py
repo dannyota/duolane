@@ -7,6 +7,25 @@ import tomllib
 ROOT = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
 PREFIX = 'mcp__plugin_duolane_agy__'
 TOOLS = {'Read', 'Grep', 'Glob'} | {PREFIX + 'agy_' + name for name in ('create_session', 'get_session', 'send_review', 'get_status', 'cancel')}
+HOOKS = {
+    'hooks': {
+        'PostToolUse': [
+            {
+                'matcher': '^' + PREFIX + 'agy_send_(message|review)$',
+                'hooks': [
+                    {
+                        'type': 'command',
+                        'command': 'duolane agy notify --timeout-secs 86340',
+                        'asyncRewake': True,
+                        'timeout': 86400,
+                    }
+                ],
+            }
+        ]
+    }
+}
+SERVER_ENV = {'DUOLANE_AGY_TASK_HOOK': '1'}
+SEND_TOOLS = {'agy_send_message', 'agy_send_review'}
 errors = []
 
 
@@ -120,8 +139,12 @@ except (KeyError, TypeError, ValueError) as error:
 if not present(manifest.get('version')) or manifest.get('version') != version:
     fail('plugin: version must equal Cargo.toml package version')
 servers = json_file('plugin/.mcp.json').get('mcpServers')
-if not isinstance(servers, dict) or set(servers) != {'agy'} or not isinstance(servers.get('agy'), dict) or not set(servers['agy']) <= {'command', 'args', 'type'} or servers['agy'].get('type', 'stdio') != 'stdio' or servers['agy'].get('command') != 'duolane' or servers['agy'].get('args') != ['agy', 'mcp']:
+if not isinstance(servers, dict) or set(servers) != {'agy'} or not isinstance(servers.get('agy'), dict) or not set(servers['agy']) <= {'command', 'args', 'type', 'env'} or servers['agy'].get('type', 'stdio') != 'stdio' or servers['agy'].get('command') != 'duolane' or servers['agy'].get('args') != ['agy', 'mcp']:
     fail('plugin: expected only agy server running duolane agy mcp')
+elif servers['agy'].get('env') != SERVER_ENV:
+    fail('plugin: agy server env must be exactly DUOLANE_AGY_TASK_HOOK=1')
+if json.dumps(json_file('plugin/hooks/hooks.json'), sort_keys=True) != json.dumps(HOOKS, sort_keys=True):
+    fail('plugin: hooks/hooks.json must be exactly the shipped hook')
 frontmatter('plugin/skills/agy-review/SKILL.md')
 agent = frontmatter('plugin/agents/agy-reviewer.md')
 if agent.get('model') != 'sonnet':
@@ -135,6 +158,8 @@ adapter = read('src/agy/mcp.rs')
 if adapter is not None:
     registry = re.search(r'const TOOLS:\s*&\[Tool\]\s*=\s*&\[(.*?)\];', adapter, re.S)
     names = set(re.findall(r'Tool\s*\{\s*name:\s*"(agy_[^"]+)"\s*,\s*op:\s*"[^"]+"\s*,[^}]*\bschema:\s*\w+', registry.group(1))) if registry else set()
+    for name in sorted(SEND_TOOLS - names):
+        fail(f'adapter: {name} is not an adapter tool')
     for tool in sorted(tool for tool in tools if isinstance(tool, str) and tool.startswith(PREFIX)):
         if tool[len(PREFIX):] not in names:
             fail(f'agent: {tool} is absent from adapter tools')

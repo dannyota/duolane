@@ -7,13 +7,16 @@ mod limits;
 pub(crate) mod live_usage;
 mod local;
 mod mcp;
+mod notify;
 pub(crate) mod permissions;
+mod printable;
 mod registry;
 mod review_roots;
 mod screen;
 mod session;
 mod task;
 mod turn;
+mod wait;
 mod wire;
 
 pub(crate) use acp::apply_child_env;

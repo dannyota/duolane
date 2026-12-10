@@ -210,13 +210,19 @@ install for you (user scope) so every project has it:
 ```
 
 The plugin adds the `agy` MCP tools, the `agy-review` skill
-(`/duolane:agy-review`), and the `agy-reviewer` subagent, which runs a review in
-Antigravity and returns a short summary. If you registered `agy` by hand before,
-find its scope with `claude mcp get agy` in the same profile, remove it from
-that scope, for example `claude mcp remove agy --scope user`, and start a new
-session; `/mcp` then lists `plugin:duolane:agy`. A named Claude profile has its
-own plugins, so install the plugin once per profile. Without the plugin,
-register the server by hand with
+(`/duolane:agy-review`), the `agy-reviewer` subagent, which runs a review in
+Antigravity and returns a short summary, and a task-end hook. After each send,
+the hook runs `duolane agy notify`, which wakes the main conversation with the
+task ID, status, and result size, never the result text, when the task ends;
+Claude reads the result with `agy_get_status`. Sends from `agy-reviewer` are
+skipped. The hook needs duolane 0.25.0 or later on Claude Code's `PATH`. If
+settings disable hooks (`disableAllHooks` or `allowManagedHooksOnly`), run
+`duolane agy wait` instead. If you registered `agy` by hand before, find its
+scope with `claude mcp get agy` in the same profile, remove it from that scope,
+for example `claude mcp remove agy --scope user`, and start a new session;
+`/mcp` then lists `plugin:duolane:agy`. A named Claude profile has its own
+plugins, so install the plugin once per profile. Without the plugin, register
+the server by hand with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
 In the `duolane agy serve` terminal, a band of usage cards sits above Projects
@@ -264,24 +270,31 @@ task ends, it prints the final reply once as JSON without `events`,
 `next_cursor`, and `truncated`, keeping `status`, `stop_reason`, `result`, and
 `result_truncated`; run `duolane agy status TASK_ID` without `--cursor` to read
 the events. `--timeout-secs` accepts 1 to 86400; without it, `wait` runs until
-the task finishes. An interrupt exits without cancelling the task. Turns also
-run without a deadline by default. Use `duolane agy serve --turn-timeout-secs N`
-for a default, `--max-turn-timeout-secs N` for a ceiling, or
-`duolane agy send --timeout N` for one turn. A ceiling alone also sets the
-default timeout. The two `serve` flags accept 0 to 86400 seconds, and 0 means no
-limit. Without the flags, `DUOLANE_AGY_TURN_TIMEOUT_SECS` and
-`DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS` set them, and a flag wins over its variable.
-`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
-to select a model that `create` or `resume` shows in `model_options`. Pass the
-option on each turn where you want that model. Without it, Antigravity chooses
-which model to use when it opens the session. Use `send --effort LEVEL` with a
-requested reasoning level. `effort_options` describes the session's current
-model. After selecting the turn's model, the bridge uses the exact level if
-available or the highest available level no greater than it in
-`low < medium < high < xhigh < max`. For example, `xhigh` becomes `high` on
-Carbon. Unknown unoffered levels and requests below every available level fail.
-Status reports actual `effort` and adds `requested_effort` when lowered. Without
-`--effort`, the session keeps its current level.
+the task finishes. An interrupt exits without cancelling the task.
+`duolane agy notify [--timeout-secs N] [--workspace PATH]` is the plugin hook's
+command: it reads one Claude Code `PostToolUse` hook input from standard input,
+waits like `wait`, and writes one line to standard error. It exits 2 with that
+line when the task ends, when the deadline passes, when the task cannot be
+watched, or when the input names no task, and 0 with no output for a hook input
+it does not handle. Its workspace is `--workspace`, else `CLAUDE_PROJECT_DIR`,
+else the current directory. Turns also run without a deadline by default. Use
+`duolane agy serve --turn-timeout-secs N` for a default,
+`--max-turn-timeout-secs N` for a ceiling, or `duolane agy send --timeout N` for
+one turn. A ceiling alone also sets the default timeout. The two `serve` flags
+accept 0 to 86400 seconds, and 0 means no limit. Without the flags,
+`DUOLANE_AGY_TURN_TIMEOUT_SECS` and `DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS` set
+them, and a flag wins over its variable. `duolane agy cancel TASK_ID` requests
+cancellation. Use `send --model MODEL_ID` to select a model that `create` or
+`resume` shows in `model_options`. Pass the option on each turn where you want
+that model. Without it, Antigravity chooses which model to use when it opens the
+session. Use `send --effort LEVEL` with a requested reasoning level.
+`effort_options` describes the session's current model. After selecting the
+turn's model, the bridge uses the exact level if available or the highest
+available level no greater than it in `low < medium < high < xhigh < max`. For
+example, `xhigh` becomes `high` on Carbon. Unknown unoffered levels and requests
+below every available level fail. Status reports actual `effort` and adds
+`requested_effort` when lowered. Without `--effort`, the session keeps its
+current level.
 
 A recognized standalone Antigravity quota notice ends as `failed` with
 `stop_reason: quota_exhausted`; `wait` exits 1. The result retains the notice.

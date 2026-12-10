@@ -530,6 +530,10 @@ done
         include!("agy/title_tests.rs");
     }
 
+    mod notify_tests {
+        include!("agy/notify_tests.rs");
+    }
+
     mod wait_tests {
         include!("agy/wait_tests.rs");
     }

@@ -1,22 +1,25 @@
 # Waiting for an Antigravity task
 
-`duolane agy send` returns a task ID at once, and nothing tells the caller when
-the task ends. A Claude Code session that starts a task and goes on with other
-work has to keep asking `status`. This document owns `duolane agy wait` and the
-bridge version error; the [Antigravity design](antigravity.md) owns tasks and
-`status`.
+`duolane agy send` and the MCP send tools return a task ID at once, and nothing
+tells the caller when the task ends. This document owns `duolane agy wait`, the
+wait sentence of the MCP instructions, and the bridge version error. The
+[Antigravity design](antigravity.md) owns tasks and `status`; the
+[reporting design](agy-notify.md) owns `duolane agy notify` and the plugin hook
+that reports the end of a task.
 
 ## Approaches
 
 - A `wait` command that exits when the task ends, chosen. A caller runs it in
   the background, and Claude Code reports a finished background command on its
   own, so the session learns about the end without asking again.
+- A plugin hook that reports the end, chosen for sessions that use the plugin;
+  the [reporting design](agy-notify.md) owns it.
 - A notification from the bridge, rejected: the MCP adapter has no channel that
   reaches the session between turns, and a push needs a listener per client.
 - Keep the caller's own `status` loop, rejected: every caller writes the same
   cursor loop, and a loop that drops `next_cursor` stops at once.
 
-## Command
+## Wait command
 
 `duolane agy wait TASK_ID [--timeout-secs N] [--workspace PATH]`
 
@@ -94,11 +97,20 @@ a suffix or another shape is not ordered.
 
 ## Plugin and instructions
 
-- The MCP adapter's startup instructions say that a caller with a shell can run
-  `duolane agy wait --workspace PATH TASK_ID` in the background after
-  `agy_send_message` or `agy_send_review`, with the project path filled in, and
-  read the printed JSON when it exits. The path is single-quoted, with each `'`
-  written as `'\''`.
+When `DUOLANE_AGY_TASK_HOOK` is not exactly `1`, including when it is unset or
+empty, the MCP adapter's startup instructions end with the wait sentence below.
+When it is `1`, they end with the hook text that the
+[reporting design](agy-notify.md#instructions) owns. `PATH` is the project path
+with every control character, line breaks included, and every invisible or
+bidirectional formatting character that `safe_text` in `src/agy/printable.rs`
+removes taken out, then single-quoted with each `'` written as `'\''`. The
+opening sentence of the instructions names the project path through the same
+filter, unquoted.
+
+```text
+If you have a shell, you can run `duolane agy wait --workspace PATH TASK_ID` in the background after agy_send_message or agy_send_review and read the printed JSON when it exits.
+```
+
 - The CLI page documents the command, its exit codes, and the version messages.
 - The `agy-review` skill keeps its review subagent, which has no shell and keeps
   using `agy_get_status` with `wait_secs`; its limits name the restart message.
@@ -113,6 +125,9 @@ a suffix or another shape is not ordered.
   a missing `--workspace` directory exits 2; `wait_secs` lowered near the
   deadline; an interrupt sends no cancel.
 - One test against the real local service for a task that completes.
+- The wait sentence quotes a path with `'`, a line break, and a right-to-left
+  override after the filter, and the opening sentence shows the same path
+  without the line break and the override.
 - Bridge tests: `unsupported request; bridge X` only for valid JSON that is not
   a request, `invalid request` for end of input and invalid JSON, and no reply
   to a peer that fails the check.
