@@ -78,7 +78,7 @@ the plugin are named `duolane`. The plugin holds:
         "hooks": [
           {
             "type": "command",
-            "command": "duolane agy notify --timeout-secs 86340",
+            "command": "duolane agy notify --help >/dev/null 2>&1 || exit 0; exec duolane agy notify --timeout-secs 86340",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -92,12 +92,11 @@ the plugin are named `duolane`. The plugin holds:
 The plugin needs a `duolane` adapter and a running bridge of 0.15.0 or later, on
 macOS or Linux; an older bridge rejects the fields the reviewer sends, and the
 skill then says to upgrade `duolane` and restart `duolane agy serve`. The hook
-needs a `duolane` binary of 0.25.0 or later on Claude Code's `PATH`; with an
-older one, every send wakes the session with the usage error for the unknown
-`notify` subcommand ([version skew](agy-notify.md#version-skew)). The hook also
-needs a Claude Code with `asyncRewake`; 2.1.341 is the version observed.
-Updating the plugin does not update the binary. Nothing in the plugin starts the
-bridge.
+needs a `duolane` binary of 0.25.0 or later on Claude Code's `PATH` to report;
+with an older one it does nothing and the adapter keeps its wait advice
+([version skew](agy-notify.md#version-skew)). The hook also needs a Claude Code
+with `asyncRewake`; 2.1.341 is the version observed. Updating the plugin does
+not update the binary. Nothing in the plugin starts the bridge.
 
 ## Install and update
 

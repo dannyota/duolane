@@ -5,8 +5,9 @@ import sys
 import tempfile
 import unittest
 
-CHECK = pathlib.Path(__file__).resolve().parents[1] / 'check-plugin.py'
-HOOKS = {'hooks': {'PostToolUse': [{'matcher': '^mcp__plugin_duolane_agy__agy_send_(message|review)$', 'hooks': [{'type': 'command', 'command': 'duolane agy notify --timeout-secs 86340', 'asyncRewake': True, 'timeout': 86400}]}]}}
+REPO = pathlib.Path(__file__).resolve().parents[2]
+CHECK = REPO / 'scripts' / 'check-plugin.py'
+HOOKS = {'hooks': {'PostToolUse': [{'matcher': '^mcp__plugin_duolane_agy__agy_send_(message|review)$', 'hooks': [{'type': 'command', 'command': 'duolane agy notify --help >/dev/null 2>&1 || exit 0; exec duolane agy notify --timeout-secs 86340', 'asyncRewake': True, 'timeout': 86400}]}]}}
 SERVER = {'command': 'duolane', 'args': ['agy', 'mcp'], 'env': {'DUOLANE_AGY_TASK_HOOK': '1'}}
 TOOLS = ['Read', 'Grep', 'Glob'] + ['mcp__plugin_duolane_agy__agy_' + name for name in ('create_session', 'get_session', 'send_review', 'get_status', 'cancel')]
 
@@ -65,6 +66,7 @@ class PluginCheck(unittest.TestCase):
             'server env missing': ('plugin/.mcp.json', {'mcpServers': {'agy': {'command': 'duolane', 'args': ['agy', 'mcp']}}}),
             'hooks matcher anchor': ('plugin/hooks/hooks.json', json.loads(json.dumps(HOOKS).replace('^mcp', 'mcp'))),
             'hooks command': ('plugin/hooks/hooks.json', json.loads(json.dumps(HOOKS).replace('86340', '600'))),
+            'hooks guard': ('plugin/hooks/hooks.json', json.loads(json.dumps(HOOKS).replace('exec duolane', 'duolane'))),
             'hooks async type': ('plugin/hooks/hooks.json', json.loads(json.dumps(HOOKS).replace('true', '1'))),
             'hooks timeout type': ('plugin/hooks/hooks.json', json.loads(json.dumps(HOOKS).replace('86400', '86400.0'))),
             'hooks missing': ('plugin/hooks/hooks.json', {}),
@@ -135,6 +137,69 @@ class PluginCheck(unittest.TestCase):
     def test_missing_file(self):
         (self.root / 'plugin/skills/agy-review/SKILL.md').unlink()
         self.assertNotEqual(self.run_check().returncode, 0)
+
+
+class ShippedHookCommand(unittest.TestCase):
+    INPUT = '{"hook_event_name":"PostToolUse"}'
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        hooks = json.loads((REPO / 'plugin/hooks/hooks.json').read_text())
+        self.command = hooks['hooks']['PostToolUse'][0]['hooks'][0]['command']
+
+    def fake(self, body):
+        path = self.bin / 'duolane'
+        path.write_text('#!/bin/sh\n' + body)
+        path.chmod(0o755)
+
+    def run_hook(self):
+        return subprocess.run(
+            ['/bin/sh', '-c', self.command],
+            input=self.INPUT,
+            capture_output=True,
+            text=True,
+            env={'PATH': str(self.bin)},
+            cwd=self.root,
+            timeout=30,
+        )
+
+    def test_binary_without_notify_exits_zero_and_silent(self):
+        ran = self.root / 'notify-ran'
+        self.fake(
+            'if [ "$1" = agy ] && [ "$2" = notify ] && [ "$3" = --help ]; then\n'
+            '  echo "error: unrecognized subcommand notify" >&2\n'
+            '  exit 2\n'
+            'fi\n'
+            f'echo ran > {ran}\n'
+            'exit 2\n'
+        )
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(result.stderr, '')
+        self.assertFalse(ran.exists())
+
+    def test_binary_with_notify_gets_the_input_and_returns_its_exit_code(self):
+        received = self.root / 'received'
+        arguments = self.root / 'arguments'
+        self.fake(
+            'if [ "$3" = --help ]; then\n'
+            '  echo usage\n'
+            '  exit 0\n'
+            'fi\n'
+            f'/bin/cat > {received}\n'
+            f'echo "$@" > {arguments}\n'
+            'exit 2\n'
+        )
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(received.read_text(), self.INPUT)
+        self.assertEqual(arguments.read_text(), 'agy notify --timeout-secs 86340\n')
 
 
 if __name__ == '__main__':

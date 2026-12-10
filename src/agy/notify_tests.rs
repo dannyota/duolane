@@ -126,7 +126,8 @@ async fn notify_with(
         timeout_secs,
         |path: &Path| {
             *record_path.borrow_mut() = Some(path.to_owned());
-            Ok(move |request: Request| -> Pending {
+            let resolved = Workspace::resolve(path).map_or_else(|_| path.to_owned(), |w| w.path);
+            Ok((resolved, move |request: Request| -> Pending {
                 record
                     .borrow_mut()
                     .push(serde_json::to_value(&request).unwrap());
@@ -137,7 +138,7 @@ async fn notify_with(
                     }
                     Step::Hang => Box::pin(std::future::pending()),
                 }
-            })
+            }))
         },
         &mut stderr,
     )
@@ -367,7 +368,7 @@ async fn workspace_that_is_not_a_directory_gives_the_could_not_be_watched_line()
         None,
         |path: &Path| {
             Workspace::resolve(path)?;
-            Ok(|_: Request| -> Pending { unreachable!() })
+            Ok((path.to_owned(), |_: Request| -> Pending { unreachable!() }))
         },
         &mut stderr,
     )
@@ -556,7 +557,7 @@ async fn real_client_reports_a_missing_bridge_and_maps_free_text_errors() {
     let project = dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let socket = dir.path().join("bridge.sock");
-    let quoted = format!("'{}'", project.display());
+    let quoted = format!("'{}'", project.canonicalize().unwrap().display());
     let run = |bytes: Vec<u8>| {
         let socket = socket.clone();
         let project = project.clone();
@@ -569,10 +570,11 @@ async fn real_client_reports_a_missing_bridge_and_maps_free_text_errors() {
                 None,
                 |path: &Path| {
                     let workspace = std::sync::Arc::new(Workspace::resolve(path)?);
-                    Ok(move |request: Request| {
+                    let resolved = workspace.path.clone();
+                    Ok((resolved, move |request: Request| {
                         let (socket, workspace) = (socket.clone(), workspace.clone());
                         async move { local::request_at(&socket, &workspace, request).await }
-                    })
+                    }))
                 },
                 &mut stderr,
             )
@@ -618,12 +620,12 @@ async fn closed_standard_error_still_exits_two() {
         BOUND,
         Ok("/work/project".into()),
         None,
-        |_: &Path| {
-            Ok(|_: Request| -> Pending {
+        |path: &Path| {
+            Ok((path.to_owned(), |_: Request| -> Pending {
                 Box::pin(std::future::ready(Ok(
                     json!({"status":"completed","next_cursor":1}),
                 )))
-            })
+            }))
         },
         FailingWriter,
     )
@@ -634,9 +636,12 @@ async fn closed_standard_error_still_exits_two() {
         BOUND,
         Ok("/work/project".into()),
         None,
-        |_: &Path| Ok(|_: Request| -> Pending { unreachable!() }),
+        |path: &Path| Ok((path.to_owned(), |_: Request| -> Pending { unreachable!() })),
         FailingWriter,
     )
     .await;
     assert_eq!(code, 2);
 }
+
+#[path = "notify_runtime_tests.rs"]
+mod runtime;

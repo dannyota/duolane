@@ -215,14 +215,14 @@ Antigravity and returns a short summary, and a task-end hook. After each send,
 the hook runs `duolane agy notify`, which wakes the main conversation with the
 task ID, status, and result size, never the result text, when the task ends;
 Claude reads the result with `agy_get_status`. Sends from `agy-reviewer` are
-skipped. The hook needs duolane 0.25.0 or later on Claude Code's `PATH`. If
-settings disable hooks (`disableAllHooks` or `allowManagedHooksOnly`), run
-`duolane agy wait` instead. If you registered `agy` by hand before, find its
-scope with `claude mcp get agy` in the same profile, remove it from that scope,
-for example `claude mcp remove agy --scope user`, and start a new session;
-`/mcp` then lists `plugin:duolane:agy`. A named Claude profile has its own
-plugins, so install the plugin once per profile. Without the plugin, register
-the server by hand with
+skipped. The hook needs duolane 0.25.0 or later on Claude Code's `PATH` and does
+nothing with an older one. If settings disable hooks (`disableAllHooks` or
+`allowManagedHooksOnly`), run `duolane agy wait` instead. If you registered
+`agy` by hand before, find its scope with `claude mcp get agy` in the same
+profile, remove it from that scope, for example
+`claude mcp remove agy --scope user`, and start a new session; `/mcp` then lists
+`plugin:duolane:agy`. A named Claude profile has its own plugins, so install the
+plugin once per profile. Without the plugin, register the server by hand with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
 In the `duolane agy serve` terminal, a band of usage cards sits above Projects

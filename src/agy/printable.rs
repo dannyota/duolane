@@ -15,7 +15,10 @@ pub(super) fn shell_single_quote(text: &str) -> String {
 }
 
 pub(super) fn single_line(text: &str) -> String {
-    safe_text(text).chars().filter(|c| *c != '\n').collect()
+    safe_text(text)
+        .chars()
+        .filter(|c| !matches!(*c, '\n' | '\u{2028}' | '\u{2029}'))
+        .collect()
 }
 
 pub(super) fn quoted_path(path: &Path) -> String {
@@ -58,6 +61,10 @@ mod tests {
         assert_eq!(
             quoted_path(Path::new("/o'wn\ner\u{202e}/p\u{1b}x")),
             "'/o'\\''wner/px'"
+        );
+        assert_eq!(
+            quoted_path(Path::new("/work/a\u{2028}b\u{2029}c")),
+            "'/work/abc'"
         );
     }
 }

@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::future::Future;
 use std::io::{self, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -155,49 +156,70 @@ fn report(task_id: &str, reply: &Value, agent_type: Option<&str>) -> Option<Stri
     ))
 }
 
-fn wait_command(workspace: &io::Result<PathBuf>, task_id: &str) -> String {
-    match workspace {
-        Ok(path) => format!(
+fn wait_command(path: Option<&Path>, task_id: &str) -> String {
+    match path {
+        Some(path) => format!(
             "duolane agy wait --workspace {} {task_id}",
             quoted_path(path)
         ),
-        Err(_) => format!("duolane agy wait {task_id}"),
+        None => format!("duolane agy wait {task_id}"),
     }
 }
 
-fn unreadable_line(workspace: &io::Result<PathBuf>) -> String {
-    let command = wait_command(workspace, "TASK_ID");
+fn unreadable_line(path: Option<&Path>) -> String {
+    let command = wait_command(path, "TASK_ID");
     format!(
         "duolane agy notify could not read a task ID from this hook input; no further report will follow. To wait for the task the send started, run {command} in the background with the task ID from the send result, or read it with agy_get_status."
     )
 }
 
-async fn watch<C, S, Fut>(
+struct Target<S> {
+    path: Option<PathBuf>,
+    send: Result<S, String>,
+}
+
+fn connect_workspace<C, S>(workspace: io::Result<PathBuf>, connect: C) -> Target<S>
+where
+    C: FnOnce(&Path) -> Result<(PathBuf, S)>,
+{
+    match workspace {
+        Ok(given) => match connect(&given) {
+            Ok((resolved, send)) => Target {
+                path: Some(resolved),
+                send: Ok(send),
+            },
+            Err(error) => Target {
+                path: Some(given),
+                send: Err(error.to_string()),
+            },
+        },
+        Err(error) => Target {
+            path: None,
+            send: Err(error.to_string()),
+        },
+    }
+}
+
+async fn watch<S, Fut>(
     task_id: String,
     agent_type: Option<String>,
-    workspace: io::Result<PathBuf>,
+    target: Target<S>,
     timeout_secs: Option<u64>,
-    connect: C,
 ) -> String
 where
-    C: FnOnce(&Path) -> Result<S>,
     S: FnMut(Request) -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
-    let command = wait_command(&workspace, &task_id);
+    let command = wait_command(target.path.as_deref(), &task_id);
     let failed = |message: &str| {
         format!(
             "Antigravity task {task_id} could not be watched: {}; no further report will follow. To keep waiting, run {command} in the background, or read it with agy_get_status and task_id {task_id}.",
             single_line(message)
         )
     };
-    let path = match &workspace {
-        Ok(path) => path,
-        Err(error) => return failed(&error.to_string()),
-    };
-    let send = match connect(path) {
+    let send = match target.send {
         Ok(send) => send,
-        Err(error) => return failed(&error.to_string()),
+        Err(message) => return failed(&message),
     };
     match wait_until_finished(task_id.clone(), timeout_secs, send).await {
         Ok(WaitOutcome::Finished { reply, .. }) => report(&task_id, &reply, agent_type.as_deref())
@@ -220,7 +242,7 @@ pub(super) async fn execute_notify<R, C, S, Fut>(
 ) -> u8
 where
     R: AsyncRead + Unpin,
-    C: FnOnce(&Path) -> Result<S>,
+    C: FnOnce(&Path) -> Result<(PathBuf, S)>,
     S: FnMut(Request) -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
@@ -229,11 +251,17 @@ where
         .map_or(Hook::Unreadable, |bytes| parse_hook(&bytes));
     let line = match hook {
         Hook::Silent => return 0,
-        Hook::Unreadable => unreadable_line(&workspace),
+        Hook::Unreadable => {
+            let target = connect_workspace(workspace, connect);
+            unreadable_line(target.path.as_deref())
+        }
         Hook::Task {
             task_id,
             agent_type,
-        } => watch(task_id, agent_type, workspace, timeout_secs, connect).await,
+        } => {
+            let target = connect_workspace(workspace, connect);
+            watch(task_id, agent_type, target, timeout_secs).await
+        }
     };
     let _ = writeln!(stderr, "{line}");
     let _ = stderr.flush();
@@ -254,50 +282,70 @@ pub(super) fn select_workspace(
     current_dir()
 }
 
-fn stdin_reader() -> Box<dyn AsyncRead + Unpin> {
-    use std::os::fd::AsFd;
-    match io::stdin().as_fd().try_clone_to_owned() {
-        Ok(fd) => Box::new(tokio::fs::File::from_std(std::fs::File::from(fd))),
-        Err(_) => Box::new(tokio::io::empty()),
+fn stdin_fd() -> Option<OwnedFd> {
+    io::stdin().as_fd().try_clone_to_owned().ok()
+}
+
+fn fd_reader(fd: Option<OwnedFd>) -> Box<dyn AsyncRead + Unpin> {
+    match fd {
+        Some(fd) => Box::new(tokio::fs::File::from_std(std::fs::File::from(fd))),
+        None => Box::new(tokio::io::empty()),
     }
 }
 
-pub(super) fn run_notify(workspace: Option<PathBuf>, timeout_secs: Option<u64>) -> u8 {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+fn run_with(
+    input: Option<OwnedFd>,
+    read_bound: Duration,
+    workspace: io::Result<PathBuf>,
+    timeout_secs: Option<u64>,
+    mut stderr: impl Write,
+) -> u8 {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
         Err(error) => {
             let _ = writeln!(
-                io::stderr(),
+                stderr,
                 "duolane agy notify could not start: {}",
                 single_line(&error.to_string())
             );
             return 2;
         }
     };
+    let code = runtime.block_on(execute_notify(
+        fd_reader(input),
+        read_bound,
+        workspace,
+        timeout_secs,
+        |path: &Path| {
+            let workspace = Arc::new(Workspace::resolve(path)?);
+            let resolved = workspace.path.clone();
+            Ok((resolved, move |request: Request| {
+                let workspace = workspace.clone();
+                async move { local::request(&workspace, request).await }
+            }))
+        },
+        stderr,
+    ));
+    runtime.shutdown_background();
+    code
+}
+
+pub(super) fn run_notify(workspace: Option<PathBuf>, timeout_secs: Option<u64>) -> u8 {
     let workspace = select_workspace(
         workspace,
         |name| std::env::var_os(name),
         std::env::current_dir,
     );
-    let code = runtime.block_on(execute_notify(
-        stdin_reader(),
+    run_with(
+        stdin_fd(),
         READ_BOUND,
         workspace,
         timeout_secs,
-        |path: &Path| {
-            let workspace = Arc::new(Workspace::resolve(path)?);
-            Ok(move |request: Request| {
-                let workspace = workspace.clone();
-                async move { local::request(&workspace, request).await }
-            })
-        },
         io::stderr(),
-    ));
-    runtime.shutdown_background();
-    code
+    )
 }
 
 #[cfg(test)]

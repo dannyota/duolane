@@ -101,11 +101,11 @@ When `DUOLANE_AGY_TASK_HOOK` is not exactly `1`, including when it is unset or
 empty, the MCP adapter's startup instructions end with the wait sentence below.
 When it is `1`, they end with the hook text that the
 [reporting design](agy-notify.md#instructions) owns. `PATH` is the project path
-with every control character, line breaks included, and every invisible or
-bidirectional formatting character that `safe_text` in `src/agy/printable.rs`
-removes taken out, then single-quoted with each `'` written as `'\''`. The
-opening sentence of the instructions names the project path through the same
-filter, unquoted.
+with every control character, line breaks and the line and paragraph separators
+U+2028 and U+2029 included, and every invisible or bidirectional formatting
+character that `safe_text` in `src/agy/printable.rs` removes taken out, then
+single-quoted with each `'` written as `'\''`. The opening sentence of the
+instructions names the project path through the same filter, unquoted.
 
 ```text
 If you have a shell, you can run `duolane agy wait --workspace PATH TASK_ID` in the background after agy_send_message or agy_send_review and read the printed JSON when it exits.

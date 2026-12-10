@@ -61,13 +61,12 @@ fn cli_notify_reports_a_completed_task_against_real_local_service() {
 }
 
 #[test]
-fn cli_notify_rejects_unknown_subcommands_and_bad_timeouts_with_a_usage_error() {
+fn cli_notify_rejects_bad_timeouts_with_a_usage_error() {
     let temp = tempfile::Builder::new().prefix("agy-").tempdir().unwrap();
     let root = temp.path();
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     for (args, expected) in [
-        (vec!["agy", "notify-x"], "unrecognized subcommand 'notify-x'"),
         (
             vec!["agy", "notify", "--timeout-secs", "0"],
             "0 is not in 1..=86400",

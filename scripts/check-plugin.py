@@ -15,7 +15,7 @@ HOOKS = {
                 'hooks': [
                     {
                         'type': 'command',
-                        'command': 'duolane agy notify --timeout-secs 86340',
+                        'command': 'duolane agy notify --help >/dev/null 2>&1 || exit 0; exec duolane agy notify --timeout-secs 86340',
                         'asyncRewake': True,
                         'timeout': 86400,
                     }

@@ -117,14 +117,15 @@ the wait loop ends at the first failed request, and the line hands the task to
 
 `PATH` is the one free-text field, filtered and quoted as the
 [wait sentence](agy-wait.md#plugin-and-instructions) quotes it, so the report
-and the instructions show the same command. When the workspace fails to resolve,
-`PATH` is the path that was given, from `--workspace`, `CLAUDE_PROJECT_DIR`, or
-the current directory, through the same filter. When no path exists because the
-current directory cannot be read, the line names the command without
-`--workspace PATH`. The input is checked before the workspace, so unreadable
-input gives the unreadable line whatever the workspace. Free text is acceptable
-there: the owner chose the project path, the MCP instructions already show it,
-and no model writes it.
+and the instructions show the same command: when the workspace resolves, `PATH`
+is the resolved project path the adapter shows, not the path as given. When the
+workspace fails to resolve, `PATH` is the path that was given, from
+`--workspace`, `CLAUDE_PROJECT_DIR`, or the current directory, through the same
+filter. When no path exists because the current directory cannot be read, the
+line names the command without `--workspace PATH`. The input is checked before
+the workspace, so unreadable input gives the unreadable line whatever the
+workspace. Free text is acceptable there: the owner chose the project path, the
+MCP instructions already show it, and no model writes it.
 
 ### Streams, exit, and limits
 
@@ -181,6 +182,7 @@ The plugin's `hooks/hooks.json`
   again.
 - The command uses shell form: it has no substituted value, so `sh -c` runs it
   as written, and `duolane` resolves on the `PATH` of Claude Code's environment.
+  Its guard and `exec` are described under [version skew](#version-skew).
 - A subagent's tool call runs the same hook, with `agent_id` and `agent_type` in
   the input, and its wake reaches the main session (observation 5).
 - `disableAllHooks` turns hooks off, and `allowManagedHooksOnly` runs only the
@@ -220,15 +222,19 @@ codes.
 ## Version skew
 
 The plugin and the binary update apart: the plugin through `/plugin`, the binary
-through its own install. `notify` first ships in 0.25.0, and the plugin of that
-version is the first with the hook and the variable.
+through its own install. `notify` first ships in 0.25.0. A plugin with the hook
+can also reach a machine before any binary has `notify`: a fresh
+`/plugin install` fetches the marketplace's current tree, so between a merge and
+the release the hook is installed under the previous version.
 
-- A plugin of 0.25.0 or later with an older binary runs a `notify` the binary
-  does not know. clap exits 2 with `error: unrecognized subcommand 'notify'` and
-  its usage, so every send wakes the session with an error that names the
-  missing subcommand. The older adapter ignores `DUOLANE_AGY_TASK_HOOK` and
-  keeps the wait sentence. Installing `duolane` 0.25.0 or later fixes it; the
-  bridge needs no change, because `notify` uses only `status` with `wait_secs`.
+- A plugin with the hook and a binary without `notify` behave as before the
+  hook. The hook command first runs `duolane agy notify --help` and exits 0 with
+  no output when that fails, so Claude Code wakes nothing; it then `exec`s
+  `notify`, which inherits the hook's standard input. The older adapter ignores
+  `DUOLANE_AGY_TASK_HOOK` and keeps the wait sentence, so the session gets the
+  advice that matches the binary. Installing `duolane` 0.25.0 or later turns the
+  report on; the bridge needs no change, because `notify` uses only `status`
+  with `wait_secs`.
 - A binary of 0.25.0 or later with an older plugin keeps the wait sentence: that
   plugin sets no `DUOLANE_AGY_TASK_HOOK`, so the adapter does not claim a hook
   that is not installed.
@@ -276,8 +282,13 @@ records every request:
   message and the wait advice; a bridge error with free text reports
   `agy request failed`.
 - Exit: a report exits 2; a closed standard error still exits 2.
-- Version skew: `duolane agy notify-x` exits 2 with a usage error naming it on
-  standard error, the behavior an older binary shows for `notify`.
+- Version skew: the shipped hook command, run through `sh -c` with a fake
+  `duolane` on `PATH` that rejects `notify`, exits 0 with both streams empty;
+  with a fake that accepts it, the command passes the hook input to `notify`'s
+  standard input and returns its exit code.
+- Open input: the production reader and runtime, given an OS pipe whose writer
+  stays open and a short read bound, give the unreadable line and exit 2 instead
+  of hanging on the blocked read.
 - Instructions: `DUOLANE_AGY_TASK_HOOK` of `1` gives the hook text and no wait
   sentence; `true` gives the wait sentence and no hook text. The test passes the
   environment lookup as a parameter, as `Limits::parse` does, so no test changes
