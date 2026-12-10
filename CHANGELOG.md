@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.25.0
+
+### Added
+
+- The Claude Code plugin wakes the session when an Antigravity task it started
+  with `agy_send_message` or `agy_send_review` ends, through a hook that runs
+  the new `duolane agy notify`. The report gives the task ID, status, stop
+  reason, and result size, never the result text, so Claude reads the result
+  with `agy_get_status`. Sends from `agy-reviewer` are skipped, and with a
+  binary that has no `notify` the hook stays silent.
+
+### Changed
+
+- With the plugin, the `agy` MCP instructions describe the hook instead of
+  advising `duolane agy wait`. Run `/plugin update duolane@duolane` and start a
+  new session to get the hook.
+- Project paths in the `agy` MCP instructions drop invisible and bidirectional
+  characters and line separators.
+
 ## 0.24.0
 
 ### Added
