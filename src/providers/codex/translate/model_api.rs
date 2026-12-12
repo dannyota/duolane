@@ -141,6 +141,7 @@ pub fn source_model_union(
     order: &[AuthSource],
     chatgpt: Option<&[String]>,
     api: Option<Option<&[String]>>,
+    pins: &PinSet,
 ) -> Vec<String> {
     let mut ids = BTreeSet::new();
     if order.contains(&AuthSource::ChatGpt)
@@ -158,9 +159,8 @@ pub fn source_model_union(
             ids.insert(format!("{id}-fast"));
             ids.insert(format!("{id}-ultrafast"));
         }
-        let no_pins = PinSet::default();
         for family in FAMILY_ALIASES {
-            if resolve_api_model_with_pin(family, Some(catalog), &no_pins).is_some() {
+            if resolve_api_model_with_pin(family, Some(catalog), pins).is_some() {
                 ids.insert((*family).to_string());
                 ids.insert(format!("claude-{family}"));
                 ids.insert(format!("{family}-fast"));
@@ -292,7 +292,12 @@ mod tests {
                 resolve_api_model(&format!("gpt-99-sol-{suffix}"), Some(&catalog)).unwrap();
             assert_eq!(resolved.service_tier, Some(ServiceTier::Priority));
         }
-        let ids = source_model_union(&[AuthSource::ApiKey], None, Some(Some(&catalog)));
+        let ids = source_model_union(
+            &[AuthSource::ApiKey],
+            None,
+            Some(Some(&catalog)),
+            &PinSet::default(),
+        );
         assert!(ids.contains(&"sol".to_string()));
         assert!(ids.contains(&"gpt-99-sol-fast".to_string()));
         assert!(ids.contains(&"sol-fast".to_string()));
@@ -302,17 +307,48 @@ mod tests {
     }
 
     #[test]
+    fn api_discovery_hides_alias_its_pin_cannot_serve() {
+        let catalog = vec!["gpt-6.2-astra".to_string()];
+        let pinned = PinSet::parse_env("astra=6.3").unwrap();
+        let ids = source_model_union(&[AuthSource::ApiKey], None, Some(Some(&catalog)), &pinned);
+        assert!(!ids.contains(&"astra".to_string()));
+        let ids = source_model_union(
+            &[AuthSource::ApiKey],
+            None,
+            Some(Some(&catalog)),
+            &PinSet::default(),
+        );
+        assert!(ids.contains(&"astra".to_string()));
+    }
+
+    #[test]
     fn discovery_uses_only_enabled_credential_catalogs() {
         let api = vec!["gpt-99-sol".into()];
         let chat = vec!["gpt-88-luna".into()];
-        let ids = source_model_union(&[AuthSource::ApiKey], Some(&chat), Some(Some(&api)));
+        let ids = source_model_union(
+            &[AuthSource::ApiKey],
+            Some(&chat),
+            Some(Some(&api)),
+            &PinSet::default(),
+        );
         assert!(ids.contains(&"gpt-99-sol".to_string()));
         assert!(ids.contains(&"sol".to_string()));
         assert!(!ids.contains(&"gpt-88-luna".to_string()));
-        assert!(source_model_union(&[AuthSource::ApiKey], Some(&chat), None).is_empty());
-        assert!(source_model_union(&[AuthSource::ApiKey], None, Some(Some(&[]))).is_empty());
         assert!(
-            source_model_union(&[AuthSource::ApiKey], None, Some(None))
+            source_model_union(&[AuthSource::ApiKey], Some(&chat), None, &PinSet::default())
+                .is_empty()
+        );
+        assert!(
+            source_model_union(
+                &[AuthSource::ApiKey],
+                None,
+                Some(Some(&[])),
+                &PinSet::default()
+            )
+            .is_empty()
+        );
+        assert!(
+            source_model_union(&[AuthSource::ApiKey], None, Some(None), &PinSet::default())
                 .contains(&"gpt-5.5".to_string())
         );
     }

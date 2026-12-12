@@ -86,6 +86,7 @@ impl Registry {
                 startup.sources().order().sources(),
                 chatgpt,
                 api,
+                &crate::config::codex_pin_version(),
             ),
         )
     }
@@ -237,6 +238,7 @@ impl Registry {
             startup.sources().order().sources(),
             chat_models.as_deref(),
             api,
+            &crate::config::codex_pin_version(),
         );
         let mut out = Vec::new();
         for provider in self.handlers.keys() {

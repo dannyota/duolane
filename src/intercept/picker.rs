@@ -61,8 +61,9 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) 
             let base =
                 split_tier_suffix_with(model, is_allowed, catalog).map_or(model, |(base, _)| base);
             if is_family_alias(base) {
-                resolve_family_in_with_pin(base, catalog, pins)
-                    .is_some_and(|resolved| known_context(&resolved.model))
+                resolve_family_in_with_pin(base, catalog, pins).is_some_and(|resolved| {
+                    is_allowed(&resolved.model) && known_context(&resolved.model)
+                })
             } else {
                 known_context(base) && is_allowed(base)
             }
@@ -103,7 +104,7 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) 
             _ => "Astra",
         };
         let known = resolve_family_in_with_pin(alias, catalog, pins)
-            .is_some_and(|resolved| known_context(&resolved.model));
+            .is_some_and(|resolved| is_allowed(&resolved.model) && known_context(&resolved.model));
         options.insert(i, row(alias, Some(name), override_known && known));
     }
     options.truncate(MAX_ROWS);
@@ -423,6 +424,23 @@ mod tests {
                 build(&[row.clone(), override_entry.clone()], Some(name), &no_pins).unwrap();
             assert_eq!(lineup.options[4].model, "gpt-6.1-sol[1m]");
         }
+    }
+
+    #[test]
+    fn alias_hint_requires_eligible_model() {
+        let mut entry = model("gpt-6.2-astra", 1, true, None);
+        let pins = PinSet::parse_env("astra=6.2").unwrap();
+        entry.supported_in_api = false;
+        let lineup = build(&[entry.clone()], Some("astra"), &pins).unwrap();
+        assert!(
+            lineup
+                .options
+                .iter()
+                .all(|row| !row.model.ends_with("[1m]"))
+        );
+        entry.supported_in_api = true;
+        let lineup = build(&[entry], Some("astra"), &pins).unwrap();
+        assert_eq!(lineup.options[2].model, "astra[1m]");
     }
 
     #[test]

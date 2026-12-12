@@ -611,15 +611,17 @@ fn full_lane_web_search_model_in<'a>(
     match model {
         "gpt-5.6-luna" => (Cow::Borrowed("gpt-5.6-sol"), None),
         "gpt-6-luna" => (Cow::Borrowed("gpt-6-sol"), None),
-        _ if version(model, "luna").is_some() && resolved.uses_responses_lite(false) => {
+        _ if version(model, "luna").is_some() => {
             let sibling = format!("{}-sol", model.strip_suffix("-luna").unwrap_or(model));
-            let catalog: Vec<_> = catalog()
-                .into_iter()
+            let full_catalog = catalog();
+            let catalog: Vec<_> = full_catalog
+                .iter()
                 .filter(|entry| {
                     !entry.use_responses_lite
                         || ALLOWED_MODELS.contains(&entry.slug.as_str())
                         || FULL_LANE_MODELS.contains(&entry.slug.as_str())
                 })
+                .cloned()
                 .collect();
             if ALLOWED_MODELS.contains(&sibling.as_str())
                 || FULL_LANE_MODELS.contains(&sibling.as_str())
@@ -631,6 +633,22 @@ fn full_lane_web_search_model_in<'a>(
             } else {
                 let sol_pin = pins.for_family("sol");
                 resolve_family_candidates("sol", &catalog, pins)
+                    .and_then(|(resolved, used_fallback)| {
+                        let excluded_own_pin = pins.own_pin("sol").is_some_and(|pin| {
+                            resolved.model == format!("gpt-{pin}-sol")
+                                && !ALLOWED_MODELS.contains(&resolved.model.as_str())
+                                && full_catalog
+                                    .iter()
+                                    .any(|entry| entry.slug == resolved.model)
+                                && !catalog.iter().any(|entry| entry.slug == resolved.model)
+                        });
+                        if excluded_own_pin {
+                            resolve_family_candidates("sol", &catalog, &PinSet::default())
+                                .map(|(resolved, _)| (resolved, true))
+                        } else {
+                            Some((resolved, used_fallback))
+                        }
+                    })
                     .map(|(resolved, used_fallback)| {
                         let fallback =
                             used_fallback
@@ -664,6 +682,50 @@ pub fn is_valid_model_for_codex(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_luna_moves_on_search() {
+        let catalog = vec![
+            catalog_entry("gpt-6.3-luna", false),
+            catalog_entry("gpt-6.2-sol", false),
+        ];
+        let luna = resolve_family_in_with_pin("luna", &catalog, &PinSet::default()).unwrap();
+        assert_eq!(
+            full_lane_web_search_model_in(&luna, || catalog, &PinSet::default()).0,
+            "gpt-6.2-sol"
+        );
+    }
+
+    #[test]
+    fn pinned_lite_only_sol_falls_back_on_search() {
+        let luna = resolve_family_in_with_pin(
+            "luna",
+            &[catalog_entry("gpt-99-luna", true)],
+            &PinSet::default(),
+        )
+        .unwrap();
+        let pins = pins("sol=6.3");
+        let catalog = vec![
+            catalog_entry("gpt-6.3-sol", true),
+            catalog_entry("gpt-6.2-sol", false),
+        ];
+        assert_eq!(
+            full_lane_web_search_model_in(&luna, || catalog.clone(), &pins),
+            (
+                Cow::Owned("gpt-6.2-sol".to_string()),
+                Some(PendingPinFallback {
+                    source: AuthSource::ChatGpt,
+                    family: "sol",
+                    pin: pin("6.3"),
+                    selected: "gpt-6.2-sol".to_string()
+                })
+            )
+        );
+        assert_eq!(
+            full_lane_web_search_model_in(&luna, || vec![catalog[1].clone()], &pins),
+            (Cow::Owned("gpt-6.3-sol".to_string()), None)
+        );
+    }
 
     #[test]
     fn unlisted_family_id_is_allowed() {
