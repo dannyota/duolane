@@ -106,9 +106,12 @@ and the Claude aliases' ordered target lists are not changed.
 - [Luna search](codex.md#lanes) prefers a known full-lane Sol of Luna's version
   even when Luna is unlisted. Otherwise the `sol` alias considers only known
   full-lane candidates. Only Sol's own pin can select an unlisted Sol. duolane
-  never constructs one from Luna's version. Before choosing a source, duolane
-  checks the final Sol id against the same slug limits and source eligibility
-  rules as a direct request, including when Sol's pin supplies the exact id.
+  never constructs one from Luna's version. A pinned Sol the catalog lists as
+  Lite-only is not unlisted, so the pin falls back as a `*` miss does. Every
+  Luna moves, whatever its catalog Lite field says. Before choosing a source,
+  duolane checks the final Sol id against the same slug limits and source
+  eligibility rules as a direct request, including when Sol's pin supplies the
+  exact id.
 - The selection is made once per request and held across retries, as today.
 
 ## Logging
