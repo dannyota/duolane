@@ -67,6 +67,80 @@ async fn messages(router: &Router, model: &str, stream: bool) {
 }
 
 #[tokio::test]
+async fn moved_sol_must_be_eligible() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/responses", listener.local_addr().unwrap());
+    setup(dir.path(), &base, "http");
+    std::fs::write(dir.path().join("models_cache.json"), json!({"models":[
+        {"slug":"gpt-6.3-sol","supported_in_api":false,"visibility":"list","use_responses_lite":false},
+        {"slug":"gpt-6.9-luna","supported_in_api":true,"visibility":"list","use_responses_lite":true}
+    ]}).to_string()).unwrap();
+    std::fs::write(
+        dir.path().join("config.json"),
+        r#"{"codex":{"pinVersion":{"sol":"6.3"}}}"#,
+    )
+    .unwrap();
+    unsafe {
+        std::env::set_var("CODEX_HOME", dir.path());
+        std::env::set_var("DUOLANE_CONFIG_DIR", dir.path());
+        std::env::remove_var("DUOLANE_CODEX_PIN_VERSION");
+    }
+    let router = router(dir.path()).await;
+    let request = Request::post("/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"model":"luna","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}).to_string()))
+        .unwrap();
+    let response =
+        tokio::time::timeout(std::time::Duration::from_secs(10), router.oneshot(request))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        listener.into_std().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn denied_luna_is_not_rescued_by_search_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/responses", listener.local_addr().unwrap());
+    setup(dir.path(), &base, "http");
+    std::fs::write(dir.path().join("models_cache.json"), json!({"models":[
+        {"slug":"gpt-6.3-sol","supported_in_api":true,"visibility":"list","use_responses_lite":false},
+        {"slug":"gpt-6.3-luna","supported_in_api":false,"visibility":"list","use_responses_lite":true}
+    ]}).to_string()).unwrap();
+    std::fs::write(
+        dir.path().join("config.json"),
+        r#"{"codex":{"pinVersion":{"luna":"6.3"}}}"#,
+    )
+    .unwrap();
+    unsafe {
+        std::env::set_var("CODEX_HOME", dir.path());
+        std::env::set_var("DUOLANE_CONFIG_DIR", dir.path());
+        std::env::remove_var("DUOLANE_CODEX_PIN_VERSION");
+    }
+    let router = router(dir.path()).await;
+    let request = Request::post("/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"model":"luna","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}).to_string()))
+        .unwrap();
+    let response =
+        tokio::time::timeout(std::time::Duration::from_secs(10), router.oneshot(request))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        listener.into_std().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
 async fn access_program_http_wire() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

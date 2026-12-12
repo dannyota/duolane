@@ -1734,7 +1734,13 @@ async fn models_endpoint_uses_selected_api_catalog() {
     )
     .await
     .unwrap();
-    assert!(registry.provider_for_model("gpt-99-sol", None).is_none());
+    assert_eq!(
+        registry
+            .provider_for_model("gpt-99-sol", None)
+            .unwrap()
+            .name(),
+        "codex"
+    );
     assert_eq!(
         registry
             .translated_provider_for_model("gpt-99-sol", None)
@@ -1800,11 +1806,10 @@ async fn models_endpoint_distinguishes_empty_unknown_and_excluded_catalogs() {
         )
         .await
         .unwrap();
-        assert_eq!(
+        assert!(
             registry
                 .translated_provider_for_model("gpt-99-sol", None)
-                .is_some(),
-            order == "api-key"
+                .is_some()
         );
         let (_, value) = get_models(app(Arc::new(registry)), "/v1/models").await;
         let found = value["data"]

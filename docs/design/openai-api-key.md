@@ -131,10 +131,13 @@ capture records only the status and the allowlisted code for API errors.
   has arrived do the built-in Codex versions stand in, as tentative defaults; a
   built-in id absent from a successful list is unavailable.
 - A Codex family alias resolves against the catalog of the source that sends the
-  request, and again after a switch; an exact id stays fixed. A source whose
-  known catalog lacks an exact id is skipped before sending; a source with no
-  catalog yet is tried. Model discovery lists only ids a source in the order can
-  serve.
+  request, and again after a switch; an exact id stays fixed. `chatgpt` serves
+  built-in Codex ids, `models_cache.json` entries with `supported_in_api: true`,
+  and valid [unlisted family ids](codex.md#model-catalog) the cache does not
+  mark `supported_in_api: false`. `api-key` serves the ids in its fetched list,
+  and before any list arrives tries built-in Codex ids and valid family ids. A
+  source that cannot serve an exact id is skipped before sending. Model
+  discovery lists only ids a source in the order can serve.
 - A `-fast` suffix asks for priority processing. `-ultrafast` narrows to
   priority.
 - Hosted web search uses the API's `web_search` tool in the same Responses
