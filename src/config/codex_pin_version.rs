@@ -91,6 +91,10 @@ impl PinSet {
             .all(|name| self.for_family(name).is_none())
     }
 
+    pub fn own_pin(&self, family: &str) -> Option<&PinVersion> {
+        self.families[family_index(family)?].as_ref()?.as_ref()
+    }
+
     pub fn for_family(&self, family: &str) -> Option<&PinVersion> {
         let idx = family_index(family)?;
         match &self.families[idx] {

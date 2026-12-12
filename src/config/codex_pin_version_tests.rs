@@ -243,3 +243,13 @@ fn invalid_environment_value_rejects_the_whole_list() {
         );
     }
 }
+
+#[test]
+fn own_pin_reports_family_entry_only() {
+    let pins = PinSet::parse_env("6.1, astra=6.3").unwrap();
+    assert_eq!(
+        pins.own_pin("astra").map(ToString::to_string).as_deref(),
+        Some("6.3")
+    );
+    assert!(pins.own_pin("sol").is_none());
+}

@@ -175,7 +175,7 @@ pub(in crate::providers::codex) fn resolve_family(model: &str) -> Option<Resolve
 fn resolve_family_with_pin(model: &str, pins: &PinSet) -> Option<ResolvedModel> {
     let family = canonical_family(model)?;
     let pin = pins.for_family(family);
-    let (mut resolved, used_fallback) = resolve_family_candidates(family, &catalog_models(), pin)?;
+    let (mut resolved, used_fallback) = resolve_family_candidates(family, &catalog_models(), pins)?;
     if used_fallback && let Some(pin) = pin {
         resolved.pin_fallbacks.push(PendingPinFallback {
             source: AuthSource::ChatGpt,
@@ -198,8 +198,17 @@ pub(crate) fn resolve_family_in_with_pin(
     pins: &PinSet,
 ) -> Option<ResolvedModel> {
     let family = model.strip_prefix("claude-").unwrap_or(model);
-    resolve_family_candidates(family, catalog, pins.for_family(family))
-        .map(|(resolved, _)| resolved)
+    resolve_family_candidates(family, catalog, pins).and_then(|(mut resolved, fallback)| {
+        if fallback && let Some(pin) = pins.for_family(family) {
+            resolved.pin_fallbacks.push(PendingPinFallback {
+                source: AuthSource::ChatGpt,
+                family: canonical_family(family)?,
+                pin: pin.clone(),
+                selected: resolved.model.clone(),
+            });
+        }
+        Some(resolved)
+    })
 }
 
 fn select_family_candidate(
@@ -221,8 +230,9 @@ fn select_family_candidate(
 fn resolve_family_candidates(
     family: &str,
     catalog: &[CatalogModel],
-    pin: Option<&PinVersion>,
+    pins: &PinSet,
 ) -> Option<(ResolvedModel, bool)> {
+    let pin = pins.for_family(family);
     let catalog_candidates: Vec<_> = catalog
         .iter()
         .filter(|entry| entry.listed && entry.supported_in_api)
@@ -251,6 +261,18 @@ fn resolve_family_candidates(
             .collect();
         if !matching_builtin.is_empty() {
             return select_family_candidate(matching_builtin).map(|resolved| (resolved, false));
+        }
+        if let Some(pin) = pins.own_pin(family) {
+            return Some((
+                ResolvedModel {
+                    model: format!("gpt-{pin}-{family}"),
+                    service_tier: None,
+                    family_catalog_lite: None,
+                    pins: PinSet::default(),
+                    pin_fallbacks: Vec::new(),
+                },
+                false,
+            ));
         }
         let unpinned = if catalog_candidates.is_empty() {
             builtin_candidates()
@@ -651,7 +673,7 @@ fn full_lane_web_search_model_in<'a>(
                 (Cow::Owned(sibling), None)
             } else {
                 let sol_pin = pins.for_family("sol");
-                resolve_family_candidates("sol", &catalog, sol_pin)
+                resolve_family_candidates("sol", &catalog, pins)
                     .map(|(resolved, used_fallback)| {
                         let fallback =
                             used_fallback
@@ -1258,6 +1280,30 @@ mod tests {
     }
 
     #[test]
+    fn own_pin_miss_selects_exact_unlisted_id() {
+        let catalog = [catalog_entry("gpt-6.2-astra", true)];
+        let own = resolve_family_in_with_pin("astra", &catalog, &pins("astra=06.3")).unwrap();
+        assert_eq!(own.model, "gpt-6.3-astra");
+        assert!(own.pin_fallbacks.is_empty());
+        assert_eq!(own.family_catalog_lite, None);
+        let wildcard = resolve_family_in_with_pin("astra", &catalog, &pins("6.9")).unwrap();
+        assert_eq!(wildcard.model, "gpt-6.2-astra");
+        assert_eq!(wildcard.pin_fallbacks.len(), 1);
+    }
+
+    #[test]
+    fn own_pin_exact_id_obeys_eligibility() {
+        let long_pin = format!("astra={}", "1".repeat(130));
+        let resolved = resolve_family_in_with_pin("astra", &[], &pins(&long_pin)).unwrap();
+        assert!(resolved.assert_allowed().is_err());
+        let mut denied = catalog_entry("gpt-6.3-astra", false);
+        denied.supported_in_api = false;
+        let resolved =
+            resolve_family_in_with_pin("astra", &[denied.clone()], &pins("astra=6.3")).unwrap();
+        assert!(!is_allowed_model_in(&resolved.model, &[denied]));
+    }
+
+    #[test]
     fn pin_selects_chatgpt_catalog_builtin_and_fallback_candidates() {
         let catalog = [
             catalog_entry("gpt-6-sol", true),
@@ -1404,15 +1450,7 @@ mod tests {
                 || search_catalog,
                 &pins("luna=6.1, sol=6.5"),
             ),
-            (
-                Cow::Owned("gpt-6.2-sol".to_string()),
-                Some(PendingPinFallback {
-                    source: AuthSource::ChatGpt,
-                    family: "sol",
-                    pin: pin("6.5"),
-                    selected: "gpt-6.2-sol".to_string(),
-                })
-            )
+            (Cow::Owned("gpt-6.5-sol".to_string()), None)
         );
     }
 
