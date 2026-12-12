@@ -125,11 +125,11 @@ another version when `*` has no match is expected and informational.
   hash per source, the environment and the file, cleared when that source is
   valid, empty, or unset. The log names only the setting, never a key, family
   name, or value from the input, which may be a secret pasted by mistake.
-- Only a `*` miss that selects another version logs
-  `codex_pin_version_fallback`. An exact selection or a skipped source never
-  logs a fallback. The event is logged once per source, family, and pin: the
-  proxy remembers the last pin logged for each of the eight source and family
-  pairs. The model list and the picker never log.
+- Only a `*` miss that selects another version, or a Luna search move whose
+  pinned Sol is Lite-only, logs `codex_pin_version_fallback`. An exact selection
+  or a skipped source never logs a fallback. The event is logged once per
+  source, family, and pin: the proxy remembers the last pin logged for each of
+  the eight source and family pairs. The model list and the picker never log.
 
 ## Tests
 
