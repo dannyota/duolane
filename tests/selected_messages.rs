@@ -245,8 +245,9 @@ async fn chatgpt_quota_falls_back_and_marks_source() {
         ))
         .unwrap();
     let response = app(Arc::new(registry)).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 5);
+    assert_eq!(api_calls.load(Ordering::SeqCst), 4);
     assert!(valid.load(Ordering::SeqCst));
     chat_server.abort();
     api_server.abort();

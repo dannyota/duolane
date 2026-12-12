@@ -8,7 +8,7 @@ use once_cell::sync::Lazy;
 
 use crate::config::{self, PinSet, PinVersion, codex_auth::AuthSource};
 
-use super::model_catalog::{CatalogModel, catalog_model, catalog_models};
+use super::model_catalog::{CatalogModel, catalog_model, catalog_models, valid_slug};
 use super::request::ServiceTier;
 
 pub const ALLOWED_MODELS: &[&str] = &[
@@ -348,9 +348,23 @@ impl ResolvedModel {
     }
 }
 
-pub fn is_allowed_model(model: &str) -> bool {
+fn is_unlisted_family_id(model: &str) -> bool {
+    valid_slug(model) && model_family(model).is_some()
+}
+
+pub fn is_allowed_model_in(model: &str, catalog: &[CatalogModel]) -> bool {
     ALLOWED_MODELS.contains(&model)
-        || catalog_model(model).is_some_and(|entry| entry.supported_in_api)
+        || catalog
+            .iter()
+            .find(|entry| entry.slug == model)
+            .map_or_else(
+                || is_unlisted_family_id(model),
+                |entry| entry.supported_in_api,
+            )
+}
+
+pub fn is_allowed_model(model: &str) -> bool {
+    is_allowed_model_in(model, &catalog_models())
 }
 
 pub fn allowed_models() -> Vec<String> {
@@ -561,8 +575,10 @@ pub fn uses_responses_lite(model: &str) -> bool {
             | "gpt-6.1-sol"
             | "gpt-6.1-terra"
     ) || (!ALLOWED_MODELS.contains(&model)
-        && catalog_model(model)
-            .is_some_and(|entry| entry.supported_in_api && entry.use_responses_lite))
+        && catalog_model(model).map_or_else(
+            || is_unlisted_family_id(model),
+            |entry| entry.supported_in_api && entry.use_responses_lite,
+        ))
 }
 
 pub fn uses_responses_lite_with_full_lane(model: &str, full_lane: bool) -> bool {
@@ -648,9 +664,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unlisted_family_id_is_allowed() {
+        for id in ["gpt-6.3-astra", "gpt-7-luna"] {
+            assert!(is_allowed_model_in(id, &[]));
+        }
+        for id in [
+            "gpt-6.1.2.3-luna",
+            "gpt-6.3-astro",
+            "gpt-.3-sol",
+            &format!("gpt-{}-sol", "1".repeat(129)),
+        ] {
+            assert!(!is_allowed_model_in(id, &[]));
+        }
+    }
+
+    #[test]
+    fn catalog_entry_not_in_api_excludes_unlisted_id() {
+        let entry = CatalogModel {
+            slug: "gpt-6.3-astra".to_string(),
+            use_responses_lite: false,
+            supported_in_api: false,
+            listed: true,
+            priority: None,
+            display_name: None,
+            available_cyber_access_programs: None,
+        };
+        assert!(!is_allowed_model_in(
+            &entry.slug,
+            std::slice::from_ref(&entry)
+        ));
+        let builtin = CatalogModel {
+            slug: "gpt-6.1-terra".to_string(),
+            ..entry
+        };
+        assert!(is_allowed_model_in(
+            &builtin.slug,
+            std::slice::from_ref(&builtin)
+        ));
+    }
+
+    #[test]
+    fn unlisted_family_id_uses_lite_unless_full_lane_known() {
+        assert!(uses_responses_lite_with_full_lane("gpt-6.3-astra", false));
+        assert!(uses_responses_lite_with_full_lane("gpt-6.3-astra", true));
+        assert!(uses_responses_lite_with_full_lane("gpt-6.2-astra", false));
+        assert!(!uses_responses_lite_with_full_lane("gpt-6.2-astra", true));
+    }
+
+    #[test]
     fn selected_family_model_remains_valid_after_catalog_removal() {
         let id = "gpt-99.1-sol";
-        assert!(!is_allowed_model(id));
+        assert!(is_allowed_model(id));
         for lite in [true, false] {
             let resolved = resolve_family_in(
                 "claude-sol",

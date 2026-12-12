@@ -7,8 +7,8 @@ use serde::de::IgnoredAny;
 
 use crate::config::PinSet;
 use crate::providers::codex::translate::model_allowlist::{
-    ALLOWED_MODELS, FAMILY_ALIASES, is_family_alias, resolve_family_in_with_pin,
-    split_tier_suffix_with,
+    ALLOWED_MODELS, FAMILY_ALIASES, is_allowed_model_in, is_family_alias,
+    resolve_family_in_with_pin, split_tier_suffix_with,
 };
 use crate::providers::codex::translate::model_catalog::{self, CatalogModel, valid_slug};
 
@@ -54,12 +54,7 @@ pub(super) fn lineup() -> Option<Lineup> {
 }
 
 fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) -> Option<Lineup> {
-    let is_allowed = |model: &str| {
-        ALLOWED_MODELS.contains(&model)
-            || catalog
-                .iter()
-                .any(|entry| entry.slug == model && entry.supported_in_api)
-    };
+    let is_allowed = |model: &str| is_allowed_model_in(model, catalog);
     let override_known = override_model
         .filter(|model| !model.is_empty())
         .is_none_or(|model| {
@@ -411,10 +406,15 @@ mod tests {
         let mut override_entry = model("gpt-6.2-astra", 2, false, None);
         override_entry.supported_in_api = false;
         let no_pins = PinSet::default();
-        for catalog in [vec![row.clone()], vec![row.clone(), override_entry.clone()]] {
-            let lineup = build(&catalog, Some("gpt-6.2-astra"), &no_pins).unwrap();
-            assert_eq!(lineup.options[4].model, "gpt-6.1-sol");
-        }
+        let lineup = build(std::slice::from_ref(&row), Some("gpt-6.2-astra"), &no_pins).unwrap();
+        assert_eq!(lineup.options[4].model, "gpt-6.1-sol[1m]");
+        let lineup = build(
+            &[row.clone(), override_entry.clone()],
+            Some("gpt-6.2-astra"),
+            &no_pins,
+        )
+        .unwrap();
+        assert_eq!(lineup.options[4].model, "gpt-6.1-sol");
         override_entry.supported_in_api = true;
         for name in ["gpt-6.2-astra", "gpt-6.2-astra-fast"] {
             let lineup =

@@ -680,6 +680,17 @@ mod tests {
     }
 
     #[test]
+    fn unlisted_family_model_and_fast_variant_route_to_codex() {
+        let registry = Registry::new(AliasProvider::Anthropic);
+        for model in ["gpt-6.3-astra", "gpt-6.3-astra-fast"] {
+            assert_eq!(
+                registry.provider_for_model(model, None).unwrap().name(),
+                "codex"
+            );
+        }
+    }
+
+    #[test]
     fn explicit_codex_model_routes_to_codex_while_default_is_anthropic() {
         let registry = Registry::new(AliasProvider::Anthropic);
         let p = registry.provider_for_model("gpt-5.6-terra", None);
