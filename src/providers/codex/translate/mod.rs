@@ -7,6 +7,7 @@ pub(super) mod live_stream_read_args;
 pub mod model_allowlist;
 pub mod model_api;
 pub mod model_catalog;
+mod model_tiers;
 pub mod read_rewrite;
 pub mod reasoning_signature;
 pub mod reducer;

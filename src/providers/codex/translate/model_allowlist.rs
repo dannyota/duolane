@@ -9,7 +9,14 @@ use once_cell::sync::Lazy;
 use crate::config::{self, PinSet, PinVersion, codex_auth::AuthSource};
 
 use super::model_catalog::{CatalogModel, catalog_model, catalog_models, valid_slug};
+use super::model_tiers::tier_model_variants_in;
 use super::request::ServiceTier;
+
+pub(crate) use super::model_tiers::split_tier_suffix_with;
+pub use super::model_tiers::{
+    ULTRAFAST_MODELS, service_tier_for_model, split_tier_suffix, supports_ultrafast_in,
+    tier_model_variants,
+};
 
 pub const ALLOWED_MODELS: &[&str] = &[
     "gpt-5.2",
@@ -390,10 +397,14 @@ pub fn is_allowed_model(model: &str) -> bool {
 }
 
 pub fn allowed_models() -> Vec<String> {
+    allowed_models_in(&catalog_models())
+}
+
+fn allowed_models_in(catalog: &[CatalogModel]) -> Vec<String> {
     let mut set: BTreeSet<String> = ALLOWED_MODELS.iter().map(|m| (*m).to_string()).collect();
-    for entry in catalog_models() {
+    for entry in catalog {
         if entry.supported_in_api && entry.listed {
-            set.insert(entry.slug);
+            set.insert(entry.slug.clone());
         }
     }
     set.into_iter().collect()
@@ -412,10 +423,11 @@ pub fn allowed_models_display() -> String {
 }
 
 pub fn listed_models() -> Vec<String> {
-    let mut models: Vec<String> = allowed_models()
+    let catalog = catalog_models();
+    let mut models: Vec<String> = allowed_models_in(&catalog)
         .into_iter()
         .flat_map(|m| {
-            let variants = tier_model_variants(&m);
+            let variants = tier_model_variants_in(&m, &catalog);
             std::iter::once(m).chain(variants)
         })
         .collect();
@@ -427,65 +439,6 @@ pub fn listed_models() -> Vec<String> {
     }
     models.sort_unstable();
     models
-}
-
-pub const ULTRAFAST_MODELS: &[&str] = &["gpt-6-astra", "gpt-6.1-sol"];
-
-const FAST_SUFFIX: &str = "-fast";
-const ULTRAFAST_SUFFIX: &str = "-ultrafast";
-
-pub fn split_tier_suffix(model: &str) -> Option<(&str, ServiceTier)> {
-    let catalog = catalog_models();
-    split_tier_suffix_with(model, |id| is_allowed_model_in(id, &catalog), &catalog)
-}
-
-pub(crate) fn split_tier_suffix_with<'a>(
-    model: &'a str,
-    is_allowed: impl FnOnce(&str) -> bool,
-    catalog: &[CatalogModel],
-) -> Option<(&'a str, ServiceTier)> {
-    if let Some(base) = model.strip_suffix(ULTRAFAST_SUFFIX) {
-        return (is_family_alias(base)
-            || (is_allowed(base) && supports_ultrafast_in(base, catalog)))
-        .then_some((base, ServiceTier::Ultrafast));
-    }
-    let base = model.strip_suffix(FAST_SUFFIX)?;
-    (is_family_alias(base) || is_allowed(base)).then_some((base, ServiceTier::Priority))
-}
-
-pub fn supports_ultrafast_in(model: &str, catalog: &[CatalogModel]) -> bool {
-    catalog
-        .iter()
-        .find(|entry| entry.slug == model)
-        .and_then(|entry| entry.ultrafast)
-        .unwrap_or_else(|| ULTRAFAST_MODELS.contains(&model))
-}
-
-pub fn tier_model_variants(model: &str) -> Vec<String> {
-    tier_model_variants_in(model, &catalog_models())
-}
-
-fn tier_model_variants_in(model: &str, catalog: &[CatalogModel]) -> Vec<String> {
-    let mut variants = vec![format!("{model}{FAST_SUFFIX}")];
-    if supports_ultrafast_in(model, catalog) {
-        variants.push(format!("{model}{ULTRAFAST_SUFFIX}"));
-    }
-    variants
-}
-
-pub fn service_tier_for_model(model: &str, tier: ServiceTier) -> ServiceTier {
-    service_tier_for_model_in(model, tier, &catalog_models())
-}
-
-fn service_tier_for_model_in(
-    model: &str,
-    tier: ServiceTier,
-    catalog: &[CatalogModel],
-) -> ServiceTier {
-    match tier {
-        ServiceTier::Ultrafast if !supports_ultrafast_in(model, catalog) => ServiceTier::Priority,
-        tier => tier,
-    }
 }
 
 pub(in crate::providers::codex) fn resolve_tier_model_alias(model: &str) -> ResolvedModel {
@@ -711,66 +664,6 @@ pub fn is_valid_model_for_codex(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ultrafast_suffix_follows_catalog() {
-        let mut supported = catalog_entry("gpt-6.2-astra", false);
-        supported.ultrafast = Some(true);
-        let mut denied = catalog_entry("gpt-6-astra", false);
-        denied.ultrafast = Some(false);
-        let catalog = [supported, denied];
-        assert_eq!(
-            split_tier_suffix_with(
-                "gpt-6.2-astra-ultrafast",
-                |id| is_allowed_model_in(id, &catalog),
-                &catalog
-            ),
-            Some(("gpt-6.2-astra", ServiceTier::Ultrafast))
-        );
-        assert_eq!(
-            split_tier_suffix_with(
-                "gpt-6-astra-ultrafast",
-                |id| is_allowed_model_in(id, &catalog),
-                &catalog
-            ),
-            None
-        );
-        assert_eq!(
-            service_tier_for_model_in("gpt-6-astra", ServiceTier::Ultrafast, &catalog),
-            ServiceTier::Priority
-        );
-        assert_eq!(
-            service_tier_for_model_in("gpt-6.2-astra", ServiceTier::Ultrafast, &catalog),
-            ServiceTier::Ultrafast
-        );
-        assert_eq!(
-            tier_model_variants_in("gpt-6.2-astra", &catalog),
-            ["gpt-6.2-astra-fast", "gpt-6.2-astra-ultrafast"]
-        );
-        assert_eq!(
-            tier_model_variants_in("gpt-6-astra", &catalog),
-            ["gpt-6-astra-fast"]
-        );
-        assert!(supports_ultrafast_in("gpt-6-astra", &[]));
-        assert!(!supports_ultrafast_in("gpt-6.2-astra", &[]));
-    }
-
-    #[test]
-    fn unlisted_family_id_rejects_ultrafast_suffix() {
-        let allowed = |id: &str| is_allowed_model_in(id, &[]);
-        assert_eq!(
-            split_tier_suffix_with("gpt-6.3-astra-fast", allowed, &[]),
-            Some(("gpt-6.3-astra", ServiceTier::Priority))
-        );
-        assert_eq!(
-            split_tier_suffix_with("gpt-6.3-astra-ultrafast", allowed, &[]),
-            None
-        );
-        assert_eq!(
-            split_tier_suffix_with("astra-ultrafast", allowed, &[]),
-            Some(("astra", ServiceTier::Ultrafast))
-        );
-    }
 
     #[test]
     fn unlisted_family_id_is_allowed() {
@@ -1117,55 +1010,6 @@ mod tests {
         for model in ULTRAFAST_MODELS {
             assert!(ALLOWED_MODELS.contains(model), "{model}");
         }
-    }
-
-    #[test]
-    fn service_tier_narrows_to_what_the_model_offers() {
-        for (model, tier, expected) in [
-            (
-                "gpt-6-astra",
-                ServiceTier::Ultrafast,
-                ServiceTier::Ultrafast,
-            ),
-            ("gpt-6-astra", ServiceTier::Priority, ServiceTier::Priority),
-            ("gpt-6-astra", ServiceTier::Flex, ServiceTier::Flex),
-            (
-                "gpt-6.1-sol",
-                ServiceTier::Ultrafast,
-                ServiceTier::Ultrafast,
-            ),
-            ("gpt-6-sol", ServiceTier::Ultrafast, ServiceTier::Priority),
-            ("gpt-6-luna", ServiceTier::Ultrafast, ServiceTier::Priority),
-            ("gpt-6-sol", ServiceTier::Priority, ServiceTier::Priority),
-            ("gpt-6-sol", ServiceTier::Flex, ServiceTier::Flex),
-        ] {
-            assert_eq!(
-                service_tier_for_model(model, tier.clone()),
-                expected,
-                "{model} {tier:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn tier_suffix_is_stripped_once() {
-        assert_eq!(
-            split_tier_suffix("gpt-6-astra-fast"),
-            Some(("gpt-6-astra", ServiceTier::Priority))
-        );
-        assert_eq!(split_tier_suffix("gpt-6-astra-fast-fast"), None);
-        assert_eq!(split_tier_suffix("gpt-6-astra-ultrafast-fast"), None);
-        assert_eq!(split_tier_suffix("gpt-6-astra"), None);
-        assert_eq!(split_tier_suffix("-fast"), None);
-    }
-
-    #[test]
-    fn tier_model_variants_lists_supported_suffixes() {
-        assert_eq!(
-            tier_model_variants("gpt-6-astra"),
-            ["gpt-6-astra-fast", "gpt-6-astra-ultrafast"]
-        );
-        assert_eq!(tier_model_variants("gpt-6-sol"), ["gpt-6-sol-fast"]);
     }
 
     #[test]
