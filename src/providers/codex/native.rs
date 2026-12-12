@@ -124,6 +124,10 @@ pub(crate) fn prepare_native_request(
         })?;
     let pins = crate::config::codex_pin_version_for_request();
     let mut resolved = resolve_native_model(requested, &pins);
+    let hosted_web_search = has_native_hosted_web_search(object);
+    if hosted_web_search {
+        apply_full_lane_web_search_model(&mut resolved);
+    }
     if let Err(error) = resolved.assert_allowed() {
         return Err(openai_error(
             StatusCode::BAD_REQUEST,
@@ -136,10 +140,6 @@ pub(crate) fn prepare_native_request(
             Some("model"),
             Some("model_not_supported"),
         ));
-    }
-    let hosted_web_search = has_native_hosted_web_search(object);
-    if hosted_web_search {
-        apply_full_lane_web_search_model(&mut resolved);
     }
     let use_responses_lite = !hosted_web_search && resolved.uses_responses_lite(full_lane);
     let pin_fallbacks = resolved.take_pin_fallbacks();

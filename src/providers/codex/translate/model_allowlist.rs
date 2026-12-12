@@ -640,7 +640,10 @@ pub fn full_lane_web_search_model(resolved: &ResolvedModel) -> Cow<'_, str> {
 pub(in crate::providers::codex) fn apply_full_lane_web_search_model(resolved: &mut ResolvedModel) {
     let (model, fallback) = full_lane_web_search_model_in(resolved, catalog_models, &resolved.pins);
     let next = model.into_owned();
-    resolved.model = next;
+    if resolved.model != next {
+        resolved.family_catalog_lite = None;
+        resolved.model = next;
+    }
     if let Some(fallback) = fallback {
         resolved.pin_fallbacks.push(fallback);
     }
@@ -666,6 +669,7 @@ fn full_lane_web_search_model_in<'a>(
                 })
                 .collect();
             if ALLOWED_MODELS.contains(&sibling.as_str())
+                || FULL_LANE_MODELS.contains(&sibling.as_str())
                 || catalog
                     .iter()
                     .any(|entry| entry.slug == sibling && entry.listed && entry.supported_in_api)
@@ -840,6 +844,28 @@ mod tests {
             assert!(resolved.assert_allowed().is_ok());
             assert_eq!(resolved.uses_responses_lite(true), lite);
         }
+    }
+
+    #[test]
+    fn unlisted_luna_search_moves_to_known_full_lane_sol() {
+        let resolved = resolve_model_request_for_request("gpt-6.2-luna", None, &PinSet::default());
+        assert_eq!(
+            full_lane_web_search_model_in(&resolved, Vec::new, &PinSet::default()).0,
+            "gpt-6.2-sol"
+        );
+    }
+
+    #[test]
+    fn unlisted_luna_search_never_invents_sol() {
+        let resolved = resolve_model_request_for_request("gpt-6.9-luna", None, &PinSet::default());
+        assert_eq!(
+            full_lane_web_search_model_in(&resolved, Vec::new, &PinSet::default()).0,
+            "gpt-6.1-sol"
+        );
+        assert_eq!(
+            full_lane_web_search_model_in(&resolved, Vec::new, &pins("sol=6.3")).0,
+            "gpt-6.3-sol"
+        );
     }
 
     #[test]

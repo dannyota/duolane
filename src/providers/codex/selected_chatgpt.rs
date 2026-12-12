@@ -25,10 +25,18 @@ impl CodexProvider {
         conversation_identity: Option<ConversationIdentity>,
     ) -> Response {
         let model = body.model.as_deref().unwrap_or("opus");
-        let resolved = super::translate::model_allowlist::resolve_model_request_for_codex_request(
-            model,
-            !body.bypass_provider_model_override,
-        );
+        let mut resolved =
+            super::translate::model_allowlist::resolve_model_request_for_codex_request(
+                model,
+                !body.bypass_provider_model_override,
+            );
+        if !search::is_standalone_search_request(&body) {
+            apply_model_lane_for_request(
+                &mut resolved,
+                &body,
+                config::codex_full_lane().unwrap_or(true),
+            );
+        }
         if let Err(e) = resolved.assert_allowed() {
             return crate::anthropic::error::json_error(
                 http::StatusCode::BAD_REQUEST,

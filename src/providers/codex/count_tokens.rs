@@ -30,6 +30,11 @@ impl CodexProvider {
         let pins = config::codex_pin_version_for_request();
         let mut resolved =
             resolve_model_request_for_request(model, override_model.as_deref(), &pins);
+        let use_responses_lite = apply_model_lane_for_request(
+            &mut resolved,
+            &body,
+            config::codex_full_lane().unwrap_or(true),
+        );
         if let Err(e) = resolved.assert_allowed() {
             return json_error(
                 StatusCode::BAD_REQUEST,
@@ -40,11 +45,6 @@ impl CodexProvider {
                 ),
             );
         }
-        let use_responses_lite = apply_model_lane_for_request(
-            &mut resolved,
-            &body,
-            config::codex_full_lane().unwrap_or(true),
-        );
         if let Some(monitor) = ctx.monitor.as_ref() {
             monitor.model_resolved(&ctx.req_id, &resolved.model);
         }
