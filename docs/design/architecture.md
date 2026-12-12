@@ -28,9 +28,8 @@ other model.
 | Codex model ids                   | Codex     | Translate to the OpenAI Responses API    |
 | Anything else                     | None      | HTTP 400 that lists the supported models |
 
-- Codex model ids come from a built-in list plus the API-capable entries in the
-  Codex CLI's `models_cache.json`. Unlisted catalog entries are accepted when
-  requested by exact id but are not advertised.
+- [Codex](codex.md#model-catalog) accepts hidden API-capable models and unlisted
+  `gpt-<version>-<family>` models by exact id without advertising them.
 - `terra`, `sol`, `astra`, and `luna`, and their `claude-` forms such as
   `claude-terra`, select Codex before the `claude-*` rule and before any
   auto-review override. Each of the eight names also takes a

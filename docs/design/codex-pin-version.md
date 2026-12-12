@@ -8,6 +8,15 @@ one setting that pins the version every family alias selects (owner,
 
 ## Approaches
 
+On 2026-12-12 Codex CLI 0.177.3 listed `gpt-6.3-astra` and 0.174.0 omitted it.
+An older CLI could replace the newer cache.
+
+- Exact family ids and per-family pins for versions missing from the cache,
+  chosen by the owner on 2026-12-12. The backend decides access.
+- A separate catalog fetch by duolane, rejected by the owner. It adds a network
+  request and requires claiming a Codex
+  [`client_version`](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/endpoint/models.rs)
+  fixed in a release or invented by duolane.
 - One version pin for every family, chosen by the owner. One value moves every
   alias at once, a later patch of the pinned version still updates on its own,
   and a family without that version keeps working.
@@ -81,28 +90,43 @@ and the Claude aliases' ordered target lists are not changed.
   and `gpt-6-terra` do not; `6` matches every 6.x; `6.0` matches `gpt-6-sol`.
 - Each source keeps its own candidates. With the ChatGPT login: the matching
   listed, API-capable catalog entries, as without a pin, then the matching
-  built-in models, then the family's newest model as without a pin. With the API
-  key: only OpenAI's model list when it has been fetched, or the built-in models
-  before that; a family with no match there uses that same list's newest, and a
-  family absent from it stays absent, so the request moves to the next source as
-  today.
+  built-in models. With the API key: only OpenAI's model list when it has been
+  fetched, or the built-in models before that.
 - Among matching candidates the alias selects the highest by the existing rule.
+- If no candidate matches a family's own pin, the alias selects the
+  [exact id](codex.md#model-catalog) `gpt-<pin>-<family>` with the normalized
+  pin's component count. For example, `astra=06.3` selects `gpt-6.3-astra`. The
+  same slug limits and source eligibility apply as if the caller had typed that
+  id. duolane skips an API key whose fetched list lacks the id. A backend
+  refusal never causes a switch to another version.
+- If no candidate matches `*` (including a string pin or a bare environment
+  pin), the alias selects as if unpinned. With `{"*": "6.1", "astra": "6.3"}`,
+  Luna keeps its newest version if it lacks 6.1. A family absent from a fetched
+  API list stays unavailable there.
+- [Luna search](codex.md#lanes) prefers a known full-lane Sol of Luna's version
+  even when Luna is unlisted. Otherwise the `sol` alias considers only known
+  full-lane candidates. Only Sol's own pin can select an unlisted Sol. duolane
+  never constructs one from Luna's version. Before choosing a source, duolane
+  checks the final Sol id against the same slug limits and source eligibility
+  rules as a direct request, including when Sol's pin supplies the exact id.
 - The selection is made once per request and held across retries, as today.
 
 ## Logging
 
 Through the proxy's logger. An invalid value is a warning, which the logger also
-prints to standard error when no dashboard owns the terminal. A family without a
-match is the designed outcome and is informational:
+prints to standard error when no dashboard owns the terminal. Falling back to
+another version when `*` has no match is expected and informational.
 
 - An invalid value is logged at start, and again when a request reads an invalid
   value different from the last one logged for that source. The proxy keeps one
   hash per source, the environment and the file, cleared when that source is
   valid, empty, or unset. The log names only the setting, never a key, family
   name, or value from the input, which may be a secret pasted by mistake.
-- A family without a match is logged when a request resolves it, once per
-  source, family, and pin: the proxy remembers the last pin logged for each of
-  the eight source and family pairs. The model list and the picker never log.
+- Only a `*` miss that selects another version logs
+  `codex_pin_version_fallback`. An exact selection or a skipped source never
+  logs a fallback. The event is logged once per source, family, and pin: the
+  proxy remembers the last pin logged for each of the eight source and family
+  pairs. The model list and the picker never log.
 
 ## Tests
 
@@ -129,6 +153,11 @@ match is the designed outcome and is informational:
   one-component pin, `6.0` against a one-component model, a match only among
   built-in models, and a family with no match whether newer or older versions
   exist.
+- With no matching version, `astra=06.3` selects `gpt-6.3-astra` on ChatGPT and
+  skips an API key whose fetched list lacks it. Neither logs a fallback. The
+  same miss on `*` selects the newest available version and logs once.
+- ChatGPT rejects a pinned id marked `supported_in_api: false` or longer than
+  128 bytes, including a Sol id selected during a Luna search move.
 - Selection with the API key: a fetched list with and without a match, an empty
   list, and the built-in models before the list arrives.
 - A `claude-` form, a tier suffix that the pinned model narrows, `codex.model`
