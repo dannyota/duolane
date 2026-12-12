@@ -30,6 +30,16 @@ impl CodexProvider {
                 model,
                 !body.bypass_provider_model_override,
             );
+        if let Err(e) = resolved.assert_allowed() {
+            return crate::anthropic::error::json_error(
+                http::StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!(
+                    "Model \"{model}\" resolves to unsupported model \"{}\"",
+                    e.model
+                ),
+            );
+        }
         if !search::is_standalone_search_request(&body) {
             apply_model_lane_for_request(
                 &mut resolved,

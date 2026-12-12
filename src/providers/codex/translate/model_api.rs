@@ -160,7 +160,7 @@ pub fn source_model_union(
             ids.insert(format!("{id}-ultrafast"));
         }
         for family in FAMILY_ALIASES {
-            if resolve_api_model_with_pin(family, Some(catalog), pins).is_some() {
+            if resolve_api_model_with_pin(family, api, pins).is_some() {
                 ids.insert((*family).to_string());
                 ids.insert(format!("claude-{family}"));
                 ids.insert(format!("{family}-fast"));
@@ -304,6 +304,13 @@ mod tests {
         assert!(ids.contains(&"claude-sol-fast".to_string()));
         assert!(!ids.contains(&"claude-sol-ultrafast".to_string()));
         assert!(!ids.contains(&"anthropic-sol".to_string()));
+    }
+
+    #[test]
+    fn api_discovery_before_first_list_keeps_pinned_alias() {
+        let pins = PinSet::parse_env("astra=6.3").unwrap();
+        let ids = source_model_union(&[AuthSource::ApiKey], None, Some(None), &pins);
+        assert!(ids.contains(&"astra".to_string()));
     }
 
     #[test]

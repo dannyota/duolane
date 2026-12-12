@@ -90,6 +90,7 @@ pub(crate) async fn handle(
                         configured_model.as_deref(),
                         &pins,
                     );
+                resolved.assert_allowed().ok()?;
                 if !standalone_search {
                     super::request_state::apply_model_lane_for_request(
                         &mut resolved,

@@ -30,6 +30,16 @@ impl CodexProvider {
         let pins = config::codex_pin_version_for_request();
         let mut resolved =
             resolve_model_request_for_request(model, override_model.as_deref(), &pins);
+        if let Err(e) = resolved.assert_allowed() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!(
+                    "Model \"{model}\" resolves to unsupported model \"{}\"",
+                    e.model
+                ),
+            );
+        }
         let use_responses_lite = apply_model_lane_for_request(
             &mut resolved,
             &body,

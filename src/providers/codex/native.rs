@@ -124,6 +124,19 @@ pub(crate) fn prepare_native_request(
         })?;
     let pins = crate::config::codex_pin_version_for_request();
     let mut resolved = resolve_native_model(requested, &pins);
+    if let Err(error) = resolved.assert_allowed() {
+        return Err(openai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            format!(
+                "Model '{requested}' resolves to unsupported model '{}'. Supported: {}",
+                error.model,
+                allowed_models_display()
+            ),
+            Some("model"),
+            Some("model_not_supported"),
+        ));
+    }
     let hosted_web_search = has_native_hosted_web_search(object);
     if hosted_web_search {
         apply_full_lane_web_search_model(&mut resolved);
