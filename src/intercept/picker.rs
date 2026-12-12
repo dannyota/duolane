@@ -58,7 +58,8 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) 
     let override_known = override_model
         .filter(|model| !model.is_empty())
         .is_none_or(|model| {
-            let base = split_tier_suffix_with(model, is_allowed).map_or(model, |(base, _)| base);
+            let base =
+                split_tier_suffix_with(model, is_allowed, catalog).map_or(model, |(base, _)| base);
             if is_family_alias(base) {
                 resolve_family_in_with_pin(base, catalog, pins)
                     .is_some_and(|resolved| known_context(&resolved.model))
@@ -317,6 +318,7 @@ mod tests {
 
     fn model(slug: &str, priority: i64, listed: bool, name: Option<&str>) -> CatalogModel {
         CatalogModel {
+            ultrafast: None,
             available_cyber_access_programs: None,
             slug: slug.to_string(),
             use_responses_lite: false,

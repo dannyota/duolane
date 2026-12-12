@@ -413,32 +413,55 @@ const FAST_SUFFIX: &str = "-fast";
 const ULTRAFAST_SUFFIX: &str = "-ultrafast";
 
 pub fn split_tier_suffix(model: &str) -> Option<(&str, ServiceTier)> {
-    split_tier_suffix_with(model, is_allowed_model)
+    let catalog = catalog_models();
+    split_tier_suffix_with(model, |id| is_allowed_model_in(id, &catalog), &catalog)
 }
 
-pub(crate) fn split_tier_suffix_with(
-    model: &str,
+pub(crate) fn split_tier_suffix_with<'a>(
+    model: &'a str,
     is_allowed: impl FnOnce(&str) -> bool,
-) -> Option<(&str, ServiceTier)> {
+    catalog: &[CatalogModel],
+) -> Option<(&'a str, ServiceTier)> {
     if let Some(base) = model.strip_suffix(ULTRAFAST_SUFFIX) {
-        return (is_family_alias(base) || ULTRAFAST_MODELS.contains(&base))
-            .then_some((base, ServiceTier::Ultrafast));
+        return (is_family_alias(base)
+            || (is_allowed(base) && supports_ultrafast_in(base, catalog)))
+        .then_some((base, ServiceTier::Ultrafast));
     }
     let base = model.strip_suffix(FAST_SUFFIX)?;
     (is_family_alias(base) || is_allowed(base)).then_some((base, ServiceTier::Priority))
 }
 
+pub fn supports_ultrafast_in(model: &str, catalog: &[CatalogModel]) -> bool {
+    catalog
+        .iter()
+        .find(|entry| entry.slug == model)
+        .and_then(|entry| entry.ultrafast)
+        .unwrap_or_else(|| ULTRAFAST_MODELS.contains(&model))
+}
+
 pub fn tier_model_variants(model: &str) -> Vec<String> {
+    tier_model_variants_in(model, &catalog_models())
+}
+
+fn tier_model_variants_in(model: &str, catalog: &[CatalogModel]) -> Vec<String> {
     let mut variants = vec![format!("{model}{FAST_SUFFIX}")];
-    if ULTRAFAST_MODELS.contains(&model) {
+    if supports_ultrafast_in(model, catalog) {
         variants.push(format!("{model}{ULTRAFAST_SUFFIX}"));
     }
     variants
 }
 
 pub fn service_tier_for_model(model: &str, tier: ServiceTier) -> ServiceTier {
+    service_tier_for_model_in(model, tier, &catalog_models())
+}
+
+fn service_tier_for_model_in(
+    model: &str,
+    tier: ServiceTier,
+    catalog: &[CatalogModel],
+) -> ServiceTier {
     match tier {
-        ServiceTier::Ultrafast if !ULTRAFAST_MODELS.contains(&model) => ServiceTier::Priority,
+        ServiceTier::Ultrafast if !supports_ultrafast_in(model, catalog) => ServiceTier::Priority,
         tier => tier,
     }
 }
@@ -664,6 +687,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ultrafast_suffix_follows_catalog() {
+        let mut supported = catalog_entry("gpt-6.2-astra", false);
+        supported.ultrafast = Some(true);
+        let mut denied = catalog_entry("gpt-6-astra", false);
+        denied.ultrafast = Some(false);
+        let catalog = [supported, denied];
+        assert_eq!(
+            split_tier_suffix_with(
+                "gpt-6.2-astra-ultrafast",
+                |id| is_allowed_model_in(id, &catalog),
+                &catalog
+            ),
+            Some(("gpt-6.2-astra", ServiceTier::Ultrafast))
+        );
+        assert_eq!(
+            split_tier_suffix_with(
+                "gpt-6-astra-ultrafast",
+                |id| is_allowed_model_in(id, &catalog),
+                &catalog
+            ),
+            None
+        );
+        assert_eq!(
+            service_tier_for_model_in("gpt-6-astra", ServiceTier::Ultrafast, &catalog),
+            ServiceTier::Priority
+        );
+        assert_eq!(
+            service_tier_for_model_in("gpt-6.2-astra", ServiceTier::Ultrafast, &catalog),
+            ServiceTier::Ultrafast
+        );
+        assert_eq!(
+            tier_model_variants_in("gpt-6.2-astra", &catalog),
+            ["gpt-6.2-astra-fast", "gpt-6.2-astra-ultrafast"]
+        );
+        assert_eq!(
+            tier_model_variants_in("gpt-6-astra", &catalog),
+            ["gpt-6-astra-fast"]
+        );
+        assert!(supports_ultrafast_in("gpt-6-astra", &[]));
+        assert!(!supports_ultrafast_in("gpt-6.2-astra", &[]));
+    }
+
+    #[test]
+    fn unlisted_family_id_rejects_ultrafast_suffix() {
+        let allowed = |id: &str| is_allowed_model_in(id, &[]);
+        assert_eq!(
+            split_tier_suffix_with("gpt-6.3-astra-fast", allowed, &[]),
+            Some(("gpt-6.3-astra", ServiceTier::Priority))
+        );
+        assert_eq!(
+            split_tier_suffix_with("gpt-6.3-astra-ultrafast", allowed, &[]),
+            None
+        );
+        assert_eq!(
+            split_tier_suffix_with("astra-ultrafast", allowed, &[]),
+            Some(("astra", ServiceTier::Ultrafast))
+        );
+    }
+
+    #[test]
     fn unlisted_family_id_is_allowed() {
         for id in ["gpt-6.3-astra", "gpt-7-luna"] {
             assert!(is_allowed_model_in(id, &[]));
@@ -687,6 +770,7 @@ mod tests {
             listed: true,
             priority: None,
             display_name: None,
+            ultrafast: None,
             available_cyber_access_programs: None,
         };
         assert!(!is_allowed_model_in(
@@ -719,6 +803,7 @@ mod tests {
             let resolved = resolve_family_in(
                 "claude-sol",
                 &[CatalogModel {
+                    ultrafast: None,
                     available_cyber_access_programs: None,
                     slug: id.to_string(),
                     use_responses_lite: lite,
@@ -740,6 +825,7 @@ mod tests {
         let resolved = resolve_family_in(
             "luna",
             &[CatalogModel {
+                ultrafast: None,
                 available_cyber_access_programs: None,
                 slug: "gpt-99-luna".to_string(),
                 use_responses_lite: true,
@@ -761,6 +847,7 @@ mod tests {
         let catalog: Vec<_> = ["gpt-6.2-luna", "gpt-6.2-sol"]
             .into_iter()
             .map(|slug| CatalogModel {
+                ultrafast: None,
                 available_cyber_access_programs: None,
                 slug: slug.to_string(),
                 use_responses_lite: true,
@@ -781,6 +868,7 @@ mod tests {
     fn full_lane_overrides_catalog_for_known_family_models() {
         for (family, id) in [("sol", "gpt-6.2-sol"), ("astra", "gpt-6.2-astra")] {
             let catalog = [CatalogModel {
+                ultrafast: None,
                 available_cyber_access_programs: None,
                 slug: id.to_string(),
                 use_responses_lite: true,
@@ -1150,6 +1238,7 @@ mod tests {
 
     fn catalog_entry(slug: &str, lite: bool) -> CatalogModel {
         CatalogModel {
+            ultrafast: None,
             available_cyber_access_programs: None,
             slug: slug.to_string(),
             use_responses_lite: lite,

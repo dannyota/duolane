@@ -16,6 +16,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogModel {
     pub slug: String,
+    pub ultrafast: Option<bool>,
     pub use_responses_lite: bool,
     pub supported_in_api: bool,
     pub listed: bool,
@@ -58,6 +59,10 @@ struct CacheModel {
     model_messages: Option<serde_json::Value>,
     #[serde(default)]
     available_access_programs: Option<serde_json::Value>,
+    #[serde(default)]
+    service_tiers: Option<serde_json::Value>,
+    #[serde(default)]
+    additional_speed_tiers: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +136,26 @@ fn parse_catalog(bytes: &[u8]) -> Option<Vec<CatalogEntry>> {
                         .and_then(|value| {
                             serde_json::from_value::<Vec<String>>(value.clone()).ok()
                         }),
+                    ultrafast: {
+                        let service = model
+                            .service_tiers
+                            .as_ref()
+                            .and_then(serde_json::Value::as_array);
+                        let additional = model
+                            .additional_speed_tiers
+                            .as_ref()
+                            .and_then(serde_json::Value::as_array);
+                        (service.is_some() || additional.is_some()).then(|| {
+                            service.is_some_and(|tiers| {
+                                tiers.iter().any(|tier| {
+                                    tier.get("id").and_then(serde_json::Value::as_str)
+                                        == Some("ultrafast")
+                                })
+                            }) || additional.is_some_and(|tiers| {
+                                tiers.iter().any(|tier| tier.as_str() == Some("ultrafast"))
+                            })
+                        })
+                    },
                     listed: matches!(model.visibility, Visibility::List),
                     slug: model.slug,
                     use_responses_lite: model.use_responses_lite,
@@ -217,6 +242,24 @@ pub fn catalog_model(slug: &str) -> Option<CatalogModel> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catalog_ultrafast_from_tier_fields() {
+        let models = json!({"models": [
+            {"slug":"gpt-a","supported_in_api":true,"visibility":"list","service_tiers":[{"id":"ultrafast"}]},
+            {"slug":"gpt-b","supported_in_api":true,"visibility":"list","additional_speed_tiers":["ultrafast"]},
+            {"slug":"gpt-c","supported_in_api":true,"visibility":"list","service_tiers":[7]},
+            {"slug":"gpt-d","supported_in_api":true,"visibility":"list","service_tiers":"ultrafast"}
+        ]});
+        let parsed = parse_catalog(&serde_json::to_vec(&models).unwrap()).unwrap();
+        assert_eq!(
+            parsed
+                .iter()
+                .map(|entry| entry.ultrafast)
+                .collect::<Vec<_>>(),
+            [Some(true), Some(true), Some(false), None]
+        );
+    }
 
     #[test]
     fn access_program_catalog_capabilities() {
