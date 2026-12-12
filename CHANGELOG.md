@@ -7,9 +7,9 @@
 - The ChatGPT source accepts an unlisted Codex family model ID such as
   `gpt-6.3-astra` on the Responses Lite lane. New family versions no longer need
   a duolane release or a Codex CLI catalog refresh.
-- A family's own `codex.pinVersion` pin, such as `astra=6.3`, selects that exact
-  version even when the catalog does not list it. The `*` pin keeps its fallback
-  to the newest listed version.
+- A family's own `codex.pinVersion` pin, such as `{"astra": "6.3"}`, selects
+  that exact version even when the catalog does not list it. The `*` pin keeps
+  its fallback to the newest listed version.
 
 ### Changed
 

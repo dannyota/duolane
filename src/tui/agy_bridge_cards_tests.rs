@@ -249,7 +249,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     let program = write_fake_agy(
         dir.path(),
         &format!(
-            "printf x >> '{count_path}'\nprintf '%s' \"$$\" > '{pid_path}'\nwhile [ -f '{gate_path}' ]; do sleep 0.02; done\nprintf '%s' '{json}'"
+            "printf x >> '{count_path}'\nprintf '%s' \"$$\" > '{pid_path}.tmp'\nmv '{pid_path}.tmp' '{pid_path}'\nwhile [ -f '{gate_path}' ]; do sleep 0.02; done\nprintf '%s' '{json}'"
         ),
     );
     let bridge = crate::agy::Bridge::new(program, false, true);
@@ -279,6 +279,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     permits.pop();
     let t10 = t5 + Duration::from_secs(300);
     std::fs::write(&gate_file, b"hold").unwrap();
+    std::fs::remove_file(&pid_file).unwrap();
     dashboard.usage.tick_at(t10);
     assert!(dashboard.usage.is_refreshing());
 
