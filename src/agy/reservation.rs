@@ -133,6 +133,7 @@ impl Hub {
                 }
                 verify_turn(&session, turn.model.as_deref(), applied_effort.as_deref())?;
                 self.check_workspace().await?;
+                self.snapshot(&session);
                 Ok::<_, anyhow::Error>((session, applied_effort))
             };
             let setup_result = tokio::select! {

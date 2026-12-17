@@ -230,3 +230,72 @@ for line in sys.stdin:
         hub.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod review_snapshot_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn review_mode_effort_is_visible_while_prompt_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("peer");
+        std::fs::write(&program, r##"#!/usr/bin/python3
+import json, os, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get('method')
+    if method == 'initialize': result = {'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'list':{},'resume':{}}}}
+    elif method == 'session/list': result = {'sessions':[{'sessionId':'one','cwd':os.getcwd()}]}
+    elif method == 'session/resume': result = {'configOptions':[{'id':'mode','category':'mode','currentValue':'other','options':[{'value':'other'},{'value':'default'}]},{'id':'effort','category':'thought_level','currentValue':'low','options':[{'value':'low'},{'value':'high'}]}]}
+    elif method == 'session/set_config_option': result = {'configOptions':[{'id':'mode','category':'mode','currentValue':'default','options':[{'value':'other'},{'value':'default'}]},{'id':'effort','category':'thought_level','currentValue':'high','options':[{'value':'low'},{'value':'high'}]}]}
+    elif method == 'session/prompt':
+        prompt_id = request['id']
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'one','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ready'}}}}),flush=True)
+        continue
+    elif method == 'session/cancel':
+        print(json.dumps({'jsonrpc':'2.0','id':prompt_id,'result':{'stopReason':'cancelled'}}),flush=True)
+        continue
+    else: result = {}
+    if 'id' in request: print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let workspace = super::super::super::local::Workspace::resolve(dir.path()).unwrap();
+        let hub = Hub::new(program, workspace, false).unwrap();
+        let task = hub
+            .request(Request::SendReview {
+                session_id: "one".into(),
+                message: "hello".into(),
+                model: None,
+                effort: None,
+                timeout_secs: None,
+            })
+            .await
+            .unwrap();
+        let id = task["task_id"].as_str().unwrap().to_owned();
+        let status = tokio::time::timeout(
+            Duration::from_secs(20),
+            hub.request(Request::Status {
+                task_id: id.clone(),
+                cursor: None,
+                wait_secs: Some(30),
+                include_events: None,
+                include_prompt: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(status["status"], "running");
+        let value = hub
+            .request(Request::GetSession {
+                session_id: "one".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(value["effort"], "high");
+        hub.request(Request::Cancel { task_id: id }).await.unwrap();
+        hub.shutdown().await;
+    }
+}

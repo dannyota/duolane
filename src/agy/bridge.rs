@@ -46,6 +46,7 @@ struct Inner {
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
     shutdown_begun: Arc<std::sync::atomic::AtomicBool>,
+    shutdown_at: std::sync::OnceLock<tokio::time::Instant>,
     quota: super::quota::Coordinator,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
     state: Mutex<State>,
@@ -110,6 +111,7 @@ impl Bridge {
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
                 shutdown_begun: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                shutdown_at: std::sync::OnceLock::new(),
                 quota: super::quota::Coordinator::default(),
                 permissions: Arc::new(Mutex::new(super::task::PermissionQueue::default())),
                 state: Mutex::new(State {
@@ -291,18 +293,14 @@ impl Bridge {
         };
         if matches!(request, Request::Quota {}) {
             let models = hub.quota_models();
-            let bridge = self.clone();
-            return tokio::task::spawn_blocking(move || {
-                let waiter = bridge
-                    .quota_start(true, super::children::PROCESS_LIMIT)
-                    .map_err(|error| anyhow!(error.reason()))?;
-                let snapshot = waiter
-                    .wait(&std::sync::atomic::AtomicBool::new(false))
-                    .map_err(|error| anyhow!(error.reason()))?;
-                super::quota::response(&snapshot, &models)
-            })
-            .await
-            .map_err(|_| anyhow!("failed"))?;
+            let waiter = self
+                .quota_start(true, super::children::PROCESS_LIMIT)
+                .map_err(|error| anyhow!(error.reason()))?;
+            let snapshot = waiter
+                .wait_async()
+                .await
+                .map_err(|error| anyhow!(error.reason()))?;
+            return super::quota::response(&snapshot, &models);
         }
         hub.request_with_operation(request, Some(_operation), Some(self.clone()))
             .await
@@ -476,7 +474,13 @@ impl Bridge {
     pub(super) fn shutdown_begun(&self) -> bool {
         self.inner.shutdown_begun.load(Ordering::Acquire)
     }
+    pub(super) fn shutdown_at(&self) -> Option<tokio::time::Instant> {
+        self.inner.shutdown_at.get().copied()
+    }
     pub fn begin_shutdown(&self) {
+        self.inner
+            .shutdown_at
+            .get_or_init(tokio::time::Instant::now);
         self.inner.shutdown_begun.store(true, Ordering::Release);
         self.inner.stopping.send_replace(true);
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());

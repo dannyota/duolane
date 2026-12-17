@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 struct Flight {
     result: Mutex<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
     ready: Condvar,
+    async_ready: tokio::sync::watch::Sender<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
 }
 
 #[derive(Default)]
@@ -27,6 +28,18 @@ pub(crate) struct QuotaWaiter {
 }
 
 impl QuotaWaiter {
+    pub(crate) async fn wait_async(self) -> Result<QuotaSnapshot, LiveAgyFailure> {
+        let mut receiver = self.flight.async_ready.subscribe();
+        loop {
+            if let Some(result) = receiver.borrow_and_update().clone() {
+                return result;
+            }
+            if receiver.changed().await.is_err() {
+                return Err(LiveAgyFailure::Failed);
+            }
+        }
+    }
+
     pub(crate) fn wait(self, cancel: &AtomicBool) -> Result<QuotaSnapshot, LiveAgyFailure> {
         let mut result = self.flight.result.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -79,6 +92,7 @@ impl Coordinator {
                 flight: Arc::new(Flight {
                     result: Mutex::new(Some(Ok(value.clone()))),
                     ready: Condvar::new(),
+                    async_ready: tokio::sync::watch::channel(Some(Ok(value.clone()))).0,
                 }),
             });
         }
@@ -88,6 +102,7 @@ impl Coordinator {
         let flight = Arc::new(Flight {
             result: Mutex::new(None),
             ready: Condvar::new(),
+            async_ready: tokio::sync::watch::channel(None).0,
         });
         state.flight = Some(flight.clone());
         state.cache = None;
@@ -121,7 +136,8 @@ impl Coordinator {
             *result_flight
                 .result
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(result);
+                .unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+            result_flight.async_ready.send_replace(Some(result));
             state.flight = None;
             result_flight.ready.notify_all();
         });
@@ -451,9 +467,14 @@ impl super::hub::Hub {
         receipt: time::OffsetDateTime,
         deadline: Option<tokio::time::Instant>,
     ) -> (&'static str, Option<String>, Option<serde_json::Value>) {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let stopped = |task: &super::task::Task| {
-            let cancelled = *task.cancel.borrow();
+            let cancelled = [
+                *task.cancel.borrow(),
+                bridge.as_ref().and_then(Bridge::shutdown_at),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             if cancelled.is_some_and(|at| deadline.is_none_or(|end| at <= end)) {
                 Some("cancelled")
             } else if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
@@ -467,31 +488,21 @@ impl super::hub::Hub {
         if let Some(status) = stopped(task) {
             return (status, None, None);
         }
-        let Some(bridge) = bridge else {
+        let Some(bridge) = bridge.as_ref() else {
             return ("failed", Some("quota_unconfirmed".into()), None);
         };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = cancel.clone();
-        let mut worker = tokio::task::spawn_blocking(move || {
-            bridge
-                .quota_start(false, super::children::PROCESS_LIMIT)
-                .and_then(|waiter| waiter.wait(&worker_cancel))
-        });
+        let waiter = bridge.quota_start(false, super::children::PROCESS_LIMIT);
         let mut receiver = task.cancel_receiver();
         let result = tokio::select! {
             biased;
             _ = receiver.wait_for(Option::is_some) => None,
             _ = async { match deadline { Some(end) => tokio::time::sleep_until(end).await, None => std::future::pending().await } } => None,
-            result = &mut worker => Some(result),
+            result = async { match waiter { Ok(waiter) => waiter.wait_async().await, Err(error) => Err(error) } } => Some(result),
         };
-        if result.is_none() {
-            cancel.store(true, Ordering::Release);
-            let _ = worker.await;
-        }
         if let Some(status) = stopped(task) {
             return (status, None, None);
         }
-        match result.and_then(|value| value.ok()).and_then(Result::ok) {
+        match result.and_then(Result::ok) {
             Some(snapshot) => match confirm(&snapshot, model.as_deref(), &candidate, receipt) {
                 Confirmation::Matched(quota) => {
                     ("failed", Some("quota_exhausted".into()), Some(quota))
@@ -661,5 +672,79 @@ for line in sys.stdin:
                 .await
                 .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_race_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+
+    #[tokio::test]
+    async fn shutdown_takes_priority_when_reader_fails_before_task_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("usage.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let program = dir.path().join("fake-agy");
+        std::fs::write(
+            &program,
+            r##"#!/usr/bin/python3
+import os, socket
+peer = socket.socket(socket.AF_UNIX)
+peer.connect(os.path.join(os.path.dirname(__file__), 'usage.sock'))
+peer.recv(1)
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let workspace = super::super::local::Workspace::resolve(dir.path()).unwrap();
+        let bridge = Bridge::new(program.clone(), false, false);
+        let hub = super::super::hub::Hub::new(program, workspace, false).unwrap();
+        let task = Arc::new(hub.new_task("s".into()));
+        let candidate = super::super::turn::quota_candidate::Candidate {
+            countdown: Duration::from_secs(45),
+            window: None,
+            third_party: false,
+        };
+        let task_hub = hub.clone();
+        let task_bridge = bridge.clone();
+        let task_task = task.clone();
+        let task_candidate = candidate.clone();
+        let confirmation = tokio::spawn(async move {
+            task_hub
+                .confirm_quota(
+                    Some(task_bridge),
+                    &task_task,
+                    Some("gemini-test".into()),
+                    task_candidate,
+                    time::OffsetDateTime::now_utc(),
+                    None,
+                )
+                .await
+        });
+        let (_peer, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let earlier_deadline = tokio::time::Instant::now() - Duration::from_secs(1);
+        bridge.begin_shutdown();
+        let outcome = tokio::time::timeout(Duration::from_secs(20), confirmation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome.0, "cancelled");
+        let timed_out = hub
+            .confirm_quota(
+                Some(bridge.clone()),
+                &task,
+                Some("gemini-test".into()),
+                candidate,
+                time::OffsetDateTime::now_utc(),
+                Some(earlier_deadline),
+            )
+            .await;
+        assert_eq!(timed_out.0, "timed_out");
+        bridge.closed().await;
     }
 }

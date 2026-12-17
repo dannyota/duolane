@@ -158,3 +158,57 @@ fn out_of_range_utc_reset_is_null_in_quota_response() {
     assert_eq!(snapshot.groups[0].buckets[0].reset_at, None);
     assert!(response(&snapshot, &[]).unwrap()["groups"][0]["buckets"][0]["reset_time"].is_null());
 }
+
+#[test]
+fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = super::super::local::Workspace::resolve(dir.path()).unwrap();
+    let bridge = Bridge::new(program(dir.path()), false, false);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let first_bridge = bridge.clone();
+        let path = workspace.path.clone();
+        let dev = workspace.dev;
+        let ino = workspace.ino;
+        let first = tokio::spawn(async move {
+            first_bridge
+                .request(&path, dev, ino, super::super::hub::Request::Quota {})
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !dir.path().join("calls").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        first.abort();
+        let _ = first.await;
+        let probe =
+            tokio::time::timeout(Duration::from_secs(1), tokio::task::spawn_blocking(|| ())).await;
+        assert_eq!(bridge.screen(None).processes_in_use, 1);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        assert!(
+            probe.is_ok(),
+            "quota waiter held the blocking pool after request dropped"
+        );
+        let result = bridge
+            .request(
+                &workspace.path,
+                workspace.dev,
+                workspace.ino,
+                super::super::hub::Request::Quota {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["groups"][0]["group"], "Gemini Models");
+        assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"x");
+        bridge.begin_shutdown();
+        bridge.closed().await;
+    });
+}
