@@ -46,6 +46,7 @@ struct Inner {
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
     shutdown_begun: Arc<std::sync::atomic::AtomicBool>,
+    quota: super::quota::Coordinator,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
     state: Mutex<State>,
     limit: usize,
@@ -109,6 +110,7 @@ impl Bridge {
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
                 shutdown_begun: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                quota: super::quota::Coordinator::default(),
                 permissions: Arc::new(Mutex::new(super::task::PermissionQueue::default())),
                 state: Mutex::new(State {
                     stopping: false,
@@ -346,6 +348,19 @@ impl Bridge {
     pub(crate) fn shutdown_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
         self.inner.shutdown_begun.clone()
     }
+    pub(crate) fn quota_start(
+        &self,
+        cached: bool,
+        limit: usize,
+    ) -> Result<super::quota::QuotaWaiter, super::live_usage::LiveAgyFailure> {
+        self.inner.quota.start(self.clone(), cached, limit)
+    }
+    pub(crate) fn wait_for_quota_shutdown(&self) {
+        if self.shutdown_begun() {
+            self.inner.quota.wait_for_shutdown();
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn usage_permit(&self) -> Option<super::ProcessPermit> {
         self.usage_permit_below(super::children::PROCESS_LIMIT)
     }

@@ -1,0 +1,134 @@
+use super::Bridge;
+use super::live_usage::{LiveAgyFailure, QuotaSnapshot, run_usage};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant, SystemTime};
+
+struct Flight {
+    result: Mutex<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    flight: Option<Arc<Flight>>,
+    cache: Option<(QuotaSnapshot, Instant)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Coordinator {
+    state: Arc<Mutex<State>>,
+}
+
+pub(crate) struct QuotaWaiter {
+    flight: Arc<Flight>,
+}
+
+impl QuotaWaiter {
+    pub(crate) fn wait(self, cancel: &AtomicBool) -> Result<QuotaSnapshot, LiveAgyFailure> {
+        let mut result = self.flight.result.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(value) = &*result {
+                return value.clone();
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err(LiveAgyFailure::Failed);
+            }
+            result = self
+                .flight
+                .ready
+                .wait_timeout(result, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Coordinator {
+    pub(crate) fn wait_for_shutdown(&self) {
+        let flight = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flight
+            .clone();
+        if let Some(flight) = flight {
+            let _ = QuotaWaiter { flight }.wait(&AtomicBool::new(false));
+        }
+    }
+
+    pub(crate) fn start(
+        &self,
+        bridge: Bridge,
+        cached: bool,
+        limit: usize,
+    ) -> Result<QuotaWaiter, LiveAgyFailure> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flight) = &state.flight {
+            return Ok(QuotaWaiter {
+                flight: flight.clone(),
+            });
+        }
+        if cached
+            && let Some((value, expires)) = &state.cache
+            && Instant::now() < *expires
+        {
+            return Ok(QuotaWaiter {
+                flight: Arc::new(Flight {
+                    result: Mutex::new(Some(Ok(value.clone()))),
+                    ready: Condvar::new(),
+                }),
+            });
+        }
+        let permit = bridge
+            .usage_permit_below(limit)
+            .ok_or(LiveAgyFailure::ProcessLimitReached)?;
+        let flight = Arc::new(Flight {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        });
+        state.flight = Some(flight.clone());
+        state.cache = None;
+        let state = self.state.clone();
+        let result_flight = flight.clone();
+        std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            let result = run_usage(
+                bridge.program(),
+                &cancel,
+                &bridge.shutdown_flag(),
+                &bridge.children(),
+            );
+            drop(permit);
+            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(snapshot) = &result {
+                let now = SystemTime::now();
+                let age = now.duration_since(snapshot.observed_at).unwrap_or_default();
+                let until_reset = snapshot
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.buckets)
+                    .filter_map(|b| b.reset_at)
+                    .filter(|at| *at > snapshot.observed_at)
+                    .map(|at| at.duration_since(now).unwrap_or_default())
+                    .min()
+                    .unwrap_or(Duration::from_secs(15));
+                let remaining = Duration::from_secs(15).saturating_sub(age).min(until_reset);
+                state.cache = Some((snapshot.clone(), Instant::now() + remaining));
+            }
+            *result_flight
+                .result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(result);
+            state.flight = None;
+            result_flight.ready.notify_all();
+        });
+        Ok(QuotaWaiter { flight })
+    }
+}
+
+#[cfg(test)]
+#[path = "quota_tests.rs"]
+mod tests;

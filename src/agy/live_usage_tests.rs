@@ -10,157 +10,39 @@ fn fake_agy(dir: &Path, body: &str) -> PathBuf {
 }
 
 #[test]
-fn parses_good_output_epoch_reset_and_truncates_name() {
-    let observed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let long_name = "Group\x1b[31m\u{202e}\u{200b} 123456789012345678901234567890";
-    let payload = json!({
-        "status": "SUCCESS",
-        "num_turns": 0,
-        "extra": true,
-        "command": {
-            "data": {
-                "groups": [
-                    {
-                        "name": "Gemini Models",
-                        "ignored": 42,
-                        "buckets": [
-                            {
-                                "window": "weekly",
-                                "remaining_fraction": 0.75,
-                                "reset_time": "2027-01-15T12:00:00Z"
-                            },
-                            {
-                                "window": "5h",
-                                "remaining_fraction": 1,
-                                "reset_time": "1970-01-01T00:00:00Z"
-                            },
-                            {
-                                "window": "monthly",
-                                "remaining_fraction": 0.5,
-                                "reset_time": "2027-02-01T00:00:00Z"
-                            },
-                            {
-                                "window": "other",
-                                "remaining_fraction": 0.1,
-                                "reset_time": "2027-02-01T00:00:00Z"
-                            },
-                            {
-                                "window": "5h",
-                                "remaining_fraction": 0.2,
-                                "reset_time": "2027-02-01T00:00:00Z"
-                            }
-                        ]
-                    },
-                    {
-                        "name": long_name,
-                        "buckets": [
-                            {
-                                "window": "5h",
-                                "remaining_fraction": 0.0,
-                                "reset_time": "2027-01-15T17:00:00Z"
-                            }
-                        ]
-                    }
-                ]
-            }
-        }
-    });
-    let usage = parse_usage(payload.to_string().as_bytes(), observed).unwrap();
-    assert_eq!(usage.observed_at, observed);
-    assert_eq!(usage.groups.len(), 2);
-    let first = &usage.groups[0];
-    assert_eq!(first.name, "Gemini Models");
-    let five = first.five_hour.unwrap();
-    assert!((five.used_percent - 0.0).abs() < 1e-9);
-    assert_eq!(five.reset_at, None);
-    let weekly = first.weekly.unwrap();
-    assert!((weekly.used_percent - 25.0).abs() < 1e-9);
-    assert!(weekly.reset_at.is_some());
-    let second = &usage.groups[1];
-    assert_eq!(second.name, "Group 1234567890123456789012345…");
-    assert_eq!(second.five_hour.unwrap().used_percent, 100.0);
-    assert_eq!(second.weekly, None);
-}
-
-#[test]
-fn name_filter_removes_osc_c1_and_cuts_wide_characters_to_32_cells() {
-    let observed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let wide_even = format!("a{}", "界".repeat(16));
-    let wide_odd = "界".repeat(17);
-    let escaped = "Hi\x1b]0;evil-osc\x07\x1b]2;st-osc\x1b\\\u{9b}31m\u{9d}c1-osc\u{9c}!";
-    let payload = json!({
-        "status": "SUCCESS",
-        "num_turns": 0,
-        "command": {
-            "data": {
-                "groups": [
-                    {"name": wide_even, "buckets": []},
-                    {"name": wide_odd, "buckets": []},
-                    {"name": escaped, "buckets": []}
-                ]
-            }
-        }
-    });
-    let usage = parse_usage(payload.to_string().as_bytes(), observed).unwrap();
-    assert_eq!(usage.groups[0].name, format!("a{}…", "界".repeat(15)));
-    assert_eq!(usage.groups[1].name, format!("{}…", "界".repeat(15)));
-    assert_eq!(usage.groups[2].name, "Hi!");
-
-    let only_escapes = json!({
-        "status": "SUCCESS",
-        "num_turns": 0,
-        "command": {
-            "data": {
-                "groups": [
-                    {"name": "\x1b]0;hidden\x07\u{9b}31m\u{9d}secret\u{9c}", "buckets": []}
-                ]
-            }
-        }
-    });
-    assert_eq!(
-        parse_usage(only_escapes.to_string().as_bytes(), observed),
-        Err(LiveAgyFailure::InvalidOutput)
-    );
-}
-
-#[test]
-fn rejects_duplicate_window_bad_fraction_and_caps_groups() {
-    let observed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let mut groups = vec![
-        json!({
-            "name": "DuplicateAndBad",
-            "buckets": [
-                {"window": "5h", "remaining_fraction": 0.5, "reset_time": "2027-01-15T12:00:00Z"},
-                {"window": "5h", "remaining_fraction": 0.6, "reset_time": "2027-01-15T13:00:00Z"},
-                {"window": "weekly", "remaining_fraction": 1.2, "reset_time": "2027-01-20T12:00:00Z"}
-            ]
-        }),
-        json!({
-            "name": "NegativeFraction",
-            "buckets": [
-                {"window": "5h", "remaining_fraction": -0.1, "reset_time": "2027-01-15T12:00:00Z"},
-                {"window": "weekly", "remaining_fraction": 0.5, "reset_time": "not-rfc3339"}
-            ]
-        }),
-    ];
-    for index in 2..10 {
-        groups.push(json!({
-            "name": format!("Group {index}"),
-            "buckets": []
-        }));
-    }
-    let payload = json!({
-        "status": "SUCCESS",
-        "num_turns": 0,
-        "command": {"data": {"groups": groups}}
-    });
-    let usage = parse_usage(payload.to_string().as_bytes(), observed).unwrap();
+fn parses_bounded_groups_and_independent_bucket_values() {
+    let groups: Vec<_> = (0..10).map(|n| json!({
+        "name": format!("Group {n}"),
+        "buckets": [
+            {"window":"5h", "remaining_fraction":1.5, "reset_time":"2027-01-15T13:00:00+01:00"},
+            {"window":"weekly", "remaining_fraction":0.5, "reset_time":"1970-01-01T00:00:00Z"},
+            {"window":"weekly", "remaining_fraction":0.2},
+            {"window":"monthly", "remaining_fraction":0.8, "reset_time":null},
+            {"window":"ignored", "remaining_fraction":0.1}
+        ]
+    })).collect();
+    let payload = json!({"status":"SUCCESS", "num_turns":0, "command":{"name":"usage", "data":{"groups":groups}}});
+    let usage = parse_usage(payload.to_string().as_bytes(), SystemTime::now()).unwrap();
     assert_eq!(usage.groups.len(), 8);
-    assert_eq!(usage.groups[0].five_hour, None);
-    assert_eq!(usage.groups[0].weekly, None);
-    assert_eq!(usage.groups[1].five_hour, None);
-    assert_eq!(usage.groups[1].weekly, None);
-    assert_eq!(usage.groups[7].name, "Group 7");
+    let buckets = &usage.groups[0].buckets;
+    assert_eq!(buckets.len(), 3);
+    assert_eq!(buckets[0].remaining_fraction, None);
+    assert!(buckets[0].reset_at.is_some());
+    assert_eq!(buckets[1].remaining_fraction, Some(0.5));
+    assert_eq!(buckets[1].reset_at, None);
+    assert_eq!(buckets[2].reset_at, None);
+}
+
+#[test]
+fn accepts_only_valid_window_names() {
+    let payload = json!({"status":"SUCCESS", "num_turns":0, "command":{"data":{"groups":[
+        {"name":"group", "buckets":[
+            {"window":"bad window"}, {"window":"valid-1_2"}, {"window":"valid-1_2"}, {"window":""}
+        ]}
+    ]}}});
+    let snapshot = parse_usage(payload.to_string().as_bytes(), SystemTime::now()).unwrap();
+    assert_eq!(snapshot.groups[0].buckets.len(), 1);
+    assert_eq!(snapshot.groups[0].buckets[0].window, "valid-1_2");
 }
 
 #[test]
@@ -191,6 +73,32 @@ fn rejects_empty_names_wrong_status_and_nonzero_turns() {
             Err(LiveAgyFailure::InvalidOutput)
         );
     }
+}
+
+#[test]
+fn rejects_invalid_group_names_and_skips_duplicate_groups() {
+    let payload = json!({
+        "status": "SUCCESS", "num_turns": 0,
+        "command": {"data": {"groups": [
+            {"name": "Gemini"}, {"name": "Gemini"}, {"name": "bad\u{200b}name"}
+        ]}}
+    });
+    let usage = parse_usage(payload.to_string().as_bytes(), SystemTime::now()).unwrap();
+    assert_eq!(usage.groups.len(), 1);
+    assert_eq!(usage.groups[0].name, "Gemini");
+}
+
+#[test]
+fn rejects_unexpected_command_name() {
+    let payload = json!({
+        "status": "SUCCESS",
+        "num_turns": 0,
+        "command": {"name": "other", "data": {"groups": [{"name": "Gemini"}]}}
+    });
+    assert_eq!(
+        parse_usage(payload.to_string().as_bytes(), SystemTime::now()),
+        Err(LiveAgyFailure::InvalidOutput)
+    );
 }
 
 #[test]
@@ -225,7 +133,15 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
     );
     let usage = run_usage_with_timeout(&ok_script, Duration::from_secs(5), &cancel).unwrap();
     assert_eq!(usage.groups[0].name, "Gemini Models");
-    assert!((usage.groups[0].five_hour.unwrap().used_percent - 40.0).abs() < 1e-9);
+    assert!(
+        (usage.display_usage().groups[0]
+            .five_hour
+            .unwrap()
+            .used_percent
+            - 40.0)
+            .abs()
+            < 1e-9
+    );
 
     let fail_script = fake_agy(root.path(), "#!/bin/sh\nexit 1\n");
     assert_eq!(

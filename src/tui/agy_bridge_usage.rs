@@ -1,5 +1,5 @@
 use super::*;
-use crate::agy::live_usage::{LiveAgyFailure, LiveAgyUsage, run_usage};
+use crate::agy::live_usage::{LiveAgyFailure, LiveAgyUsage};
 use crate::tui::agy_usage::AgyPaneView;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -114,35 +114,27 @@ impl Usage {
         {
             return;
         }
-        let Some(program) = self.program.clone() else {
-            return;
-        };
         let Some(bridge) = self.bridge.as_ref() else {
             return;
         };
-        let permit = match timed_limit {
-            Some(limit) => bridge.usage_permit_below(limit),
-            None => bridge.usage_permit(),
-        };
-        let Some(permit) = permit else {
-            self.next = Some(now + REFRESH_INTERVAL);
-            if timed_limit.is_none() {
-                self.limit_reached = true;
-                self.value = None;
+        let waiter = match bridge.quota_start(false, timed_limit.unwrap_or(50)) {
+            Ok(waiter) => waiter,
+            Err(_) => {
+                self.next = Some(now + REFRESH_INTERVAL);
+                if timed_limit.is_none() {
+                    self.limit_reached = true;
+                    self.value = None;
+                }
+                return;
             }
-            return;
         };
         self.limit_reached = false;
         self.last = Some(now);
         self.next = Some(now + REFRESH_INTERVAL);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
-        let shutdown = bridge.shutdown_flag();
-        let children = bridge.children();
-        let worker = std::thread::spawn(move || {
-            let _permit = permit;
-            run_usage(&program, &flag, &shutdown, &children)
-        });
+        let worker =
+            std::thread::spawn(move || waiter.wait(&flag).map(|snapshot| snapshot.display_usage()));
         self.worker = Some(Worker {
             cancel,
             handle: worker,
@@ -179,6 +171,9 @@ impl Usage {
                 worker.cancel.store(true, Ordering::Release);
             }
             let _ = worker.handle.join();
+        }
+        if let Some(bridge) = &self.bridge {
+            bridge.wait_for_quota_shutdown();
         }
         self.next = None;
     }
