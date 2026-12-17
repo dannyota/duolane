@@ -23,12 +23,15 @@ that reports the end of a task.
 
 `duolane agy wait TASK_ID [--timeout-secs N] [--workspace PATH]`
 
-It uses only the existing `status` request, so it works with any bridge that has
-`wait_secs`.
+Wait uses the existing `status` fields. Full task IDs work with any bridge that
+has `wait_secs`. Prefix lookup needs a bridge with
+[task prefix support](antigravity.md#task-status-and-takeover).
 
-1. The first request has no cursor and `wait_secs` 0. Until a valid reply
-   confirms the task, no outcome is a timeout: a missing task, a bridge error,
-   or a deadline that passes first all exit with 2.
+1. The first request has no cursor and `wait_secs` 0. For a prefix, pin the full
+   `task_id` from that reply for every later request. An absent or malformed
+   full ID or one that does not match the prefix gives `invalid status reply`.
+   Until a valid reply confirms the task, a missing task, an ambiguous prefix, a
+   bridge error, or a deadline that passes first all exit with 2.
 2. Every later request carries the previous `next_cursor` and `wait_secs` equal
    to the whole seconds left before the deadline, rounded up, from 1 to 60, or
    60 without `--timeout-secs`. The request races the deadline; when the
@@ -48,9 +51,9 @@ Output and exit:
 - Nothing is written while the task runs, on standard output or standard error.
 - When the task ends, standard output gets the last reply once as JSON, without
   `events`, `next_cursor`, and the event `truncated` flag, which describe only
-  the last read; `status`, `stop_reason`, `result`, and `result_truncated` stay.
-  To read the events, run `status` without `--cursor`. Text passes the same
-  terminal filter as `status`.
+  the last read. `status`, `stop_reason`, `quota` when present, `result`, and
+  `result_truncated` stay. To read events, run `status` without `--cursor`. Text
+  passes the same terminal filter as `status`.
 - `--timeout-secs` takes 1 to 86400; without it the command waits as long as the
   task runs. A configured turn timeout can still end the task.
 - An interrupt keeps the default signal action: the process ends, its connection

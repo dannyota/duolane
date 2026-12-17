@@ -77,8 +77,41 @@ model output and tool results can drive shell commands and file edits in those
 projects; `duolane agy serve --review` brings the permission requests that
 Antigravity sends over ACP to the bridge's own terminal. The bridge bounds its
 processes, projects, messages, and retained events. Antigravity manages its own
-login, tool rules, and terminal sandbox; the bridge rejects every request to
-bypass that sandbox, in both modes.
+login, tool rules, and terminal sandbox. The bridge rejects every request to
+bypass that sandbox in both modes.
+
+### Antigravity review limits
+
+The bridge rejects permission requests during a review turn, except for
+[verified worktree reads](agy-review-reads.md). A review turn provides no
+sandbox guarantee. Since 1.5.30, ACP honors saved `permissions` rules. An
+explicit allow can skip the bridge and a deny can block an action directly. The
+CLI documents that `toolPermission: always-proceed` overrides `auto`, but
+whether ACP honors `toolPermission` is open. ACP documents no per-process or
+per-session settings or permission override. `agy acp` 1.5.32 rejects
+`--settings`; plain `agy acp --sandbox` initializes with `tier`,
+`systemPrompt.append`, `autoReview`, and `turnUsage` in `_meta.antigravity`. ACP
+documents workspace `.agents/hooks.json` and user `~/.gemini/config/hooks.json`
+with no stated trust condition.
+[CLI permissions](https://antigravity.google/docs/permissions/),
+[ACP CLI](https://antigravity.google/docs/cli/acp/),
+[ACP hooks](https://antigravity.google/docs/ide/extensions/acp/#hooks)
+
+After quota resets, use Antigravity 1.5.32 and a throwaway workspace. Confirm
+the review session is in `default` mode. Check ACP requests and marker files.
+Count only attempted actions. When ACP asks, verify the bridge rejects the
+request and the marker stays unchanged.
+
+1. With user `toolPermission: always-proceed` and no `permissions` key, try a
+   shell write and a native file edit separately. Record whether each emits an
+   ACP permission request, runs, or is denied by Antigravity.
+2. Repeat both actions with the same `toolPermission` and matching explicit user
+   `permissions.allow` rules. Record the same outcomes.
+3. Add a harmless marker hook in `.agents/hooks.json` and check whether it runs
+   during a review turn. Verify ordinary workspace reads and searches still
+   work.
+
+Enforcement is a separate decision after those results.
 
 ## Session switching
 
