@@ -79,7 +79,7 @@ reaches `notify`, the line only repeats what the session already saw.
 When the task ends, `notify` writes one line to standard error and exits 2:
 
 ```text
-Antigravity task TASK_ID ended: status STATUS, session_id SESSION, stop_reason REASON, reset_time RESET, result N bytes, result_truncated TRUNCATED, agent_type AGENT. Read the result with agy_get_status, task_id TASK_ID, and include_events false.
+Antigravity task TASK_ID ended: status STATUS, session_id SESSION, stop_reason REASON, reset_time RESET, result N bytes, result_truncated TRUNCATED, agent_type AGENT. Read the result with agy_get_status and task_id TASK_ID.
 ```
 
 - `STATUS` is `completed`, `cancelled`, `timed_out`, `failed`, or
@@ -153,12 +153,11 @@ MCP instructions already show it, and no model writes it.
 - An interrupt keeps the default signal action, as for the wait command, and no
   cancel is sent.
 - Each waiting `notify` holds one bridge connection. The hook starts one
-  `notify` per send, a task holds an `agy` process while it runs, and the bridge
-  runs at most 50. If Claude Code loads the plugin twice, each send starts two
-  `notify` processes and the session gets two reports; the bound becomes 2 x 50,
-  still below the 256 general connections. One that lands on a connection
-  reserved for status and cancel gets `wait_secs` 0 and is paced at 250
-  milliseconds.
+  `notify` per send. A duplicate plugin registration can produce two reports. A
+  task confirming quota can have released its ACP process slot, so the process
+  limit alone does not bound waiting hooks. The bridge enforces its
+  [connection limits](antigravity.md#approach). A connection reserved for status
+  and cancel gets `wait_secs` 0 and is paced at 250 milliseconds.
 
 ## Task-end hook
 
@@ -217,12 +216,13 @@ the hook text in place of the
 wait sentence. `PATH` is filtered and quoted as in the wait sentence.
 
 ```text
-After agy_send_message or agy_send_review, the duolane plugin reports the task ID, terminal status, stop reason, and quota reset time when available. Let the hook wait while the main session stays open. When the report arrives, read the result with agy_get_status and include_events false. A task whose result you already read, or that you cancelled, needs no action. If Claude Code disables hooks (disableAllHooks or allowManagedHooksOnly) and you have a shell, run `duolane agy wait --workspace PATH TASK_ID` in the background after each send. A report that says no further report will follow names the same command. The hook wakes only the main conversation. If you are a subagent or the main session will end before the task, wait with agy_get_status, wait_secs, and include_events false.
+After agy_send_message or agy_send_review, the duolane plugin reports the task ID, terminal status, stop reason, and quota reset time when available. Let the hook wait while the main session stays open. When the report arrives, read the result with agy_get_status and the full task ID. A task whose result you already read, or that you cancelled, needs no action. If Claude Code disables hooks (disableAllHooks or allowManagedHooksOnly) and you have a shell, run `duolane agy wait --workspace PATH TASK_ID` in the background after each send. A report that says no further report will follow names the same command. The hook wakes only the main conversation. If you are a subagent or the main session will end before the task, wait with agy_get_status and wait_secs.
 ```
 
 The `agy-review` skill's review subagent keeps waiting with `agy_get_status`,
 and `notify` skips its sends. The CLI page documents `notify` and its exit
-codes.
+codes. The adapter's [tool guidance](claude-code-plugin.md#mixed-versions) owns
+optional status fields and the fallback for older clients.
 
 ## Version skew
 
@@ -274,9 +274,10 @@ records every request:
   and exit 2.
 - Report: a completed task gives the exact line, empty standard output, and
   exit 2. A confirmed quota failure adds `reset_time`. An old reply or a reset
-  value containing a newline omits it and keeps the status and stop reason. A
-  `result` and `error` holding an instruction and a bidirectional override
-  appear nowhere in the output.
+  value containing a newline omits it and keeps the status and stop reason. Both
+  report variants give the same full-UUID lookup advice. A `result` and `error`
+  holding an instruction and a bidirectional override appear nowhere in the
+  output.
 - Safe token: `end_turn`, a UUID session ID, and `general-purpose` are shown; a
   65-byte `stop_reason`, a `session_id` with a space, and an `agent_type` with a
   line break are left out with their labels.

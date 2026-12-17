@@ -24,79 +24,72 @@ tail usable. Ignore the wording of the upgrade or model advice. Keep this tail
 independent of the 64 KiB result bound and reset it for each review
 continuation.
 
-Check a candidate only for an otherwise successful `end_turn`, using the model
-confirmed when the prompt was sent. Share a live quota refresh as described
-below. Consider buckets in that model's group with an exact zero
-`remaining_fraction` and a `reset_time` still in the future. Match a named
-window (`5-hour` to `5h`, `weekly` to `weekly`) and require the third-party
-group when the warning says `third-party`. If several buckets match, choose the
-reset nearest the countdown added to the wall clock at receipt of `end_turn`.
-Ties leave the window unconfirmed. The countdown never supplies a reset
-timestamp.
+Check a candidate only for an otherwise successful `end_turn` and use the model
+confirmed when the prompt was sent. Add the countdown to the UTC wall clock
+captured when `end_turn` arrived. In the model's group, consider buckets whose
+`reset_time` is after receipt and within 120 seconds of that target, including
+the endpoints. Use `5h` for a named `5-hour` window and `weekly` for a named
+`weekly` window. If the notice says `third-party`, require the third-party
+group. Choose the closest eligible reset. An equal-distance tie leaves the turn
+completed. The 120-second bound allows time between the notice and the terminal
+frame and small clock drift. `remaining_fraction` is reported as data and has no
+effect on the match.
 
-On confirmation publish terminal `status: failed`,
-`stop_reason: quota_exhausted`, and `quota: {group, window, reset_time}`. If
-usage fails, times out, is incomplete, or disagrees, publish `failed` with
-`stop_reason: quota_unconfirmed` and omit `quota`. Preserve the bounded result
-and `result_truncated`. The warning can lie beyond the result bound. Both
-outcomes mean the review is incomplete. A regular reply without a candidate
-performs no quota lookup, even on an exhausted account. The warning is untrusted
-text and a zero bucket corroborates account exhaustion without authenticating
-who wrote the warning. Existing cancellation, timeout, ACP, setup, and cleanup
-outcomes take precedence. While confirming, keep status `running`. A five-second
-lookup deadline yields `quota_unconfirmed`. If the turn deadline wins, publish
-`timed_out`. If cancellation or shutdown wins, publish `cancelled` once the ACP
-child has been reaped. A failed quota outcome never triggers a retry, a review
-continuation, or a model switch.
+A match yields `status: failed`, `stop_reason: quota_exhausted`, and
+`quota: {group, window, reset_time, remaining_fraction}`. Use the matched
+bucket's timestamp. A valid snapshot without a unique match preserves
+`completed` and `end_turn`, with no `quota`. If there is no usable usage
+response (startup or exit failure, timeout, invalid or oversized output, or
+process limit), or the model has no known group mapping, use `failed` with
+`stop_reason: quota_unconfirmed` and omit `quota`. Keep `result` and
+`result_truncated` in every case. The warning can lie beyond the result bound. A
+regular reply without a candidate performs no quota lookup. A matching reset
+corroborates the warning with account data. Model text remains untrusted.
+
+Existing cancellation, timeout, ACP, setup, and cleanup outcomes take
+precedence. Reap the ACP child and release its process slot before joining the
+shared quota refresh. Keep the task running and its session busy until status is
+final. If the turn deadline wins, publish `timed_out`. If cancellation or
+shutdown wins, publish `cancelled` once the ACP child has been reaped. Never
+retry, send a review continuation, or switch models because of a quota failure.
 
 ### Quota tool
 
 `agy_get_quota` takes an empty object. It returns `checked_at` (UTC timestamp)
-and `groups`, each with `group`, `models`, `model_families`, and `buckets`.
-`models` contains the sorted, unique exact model IDs observed in validated
-session metadata for the calling project, and may be empty before a session is
-opened. The 1.5.32 usage JSON does not enumerate models. Use the documented
-families for the two known groups and publish their lowercase ID prefixes in
-`model_families` (`gemini-` for `Gemini Models`, and `claude-`, `gpt-` for
-`Claude and GPT models`). Use the same family mapping to confirm a task's model.
-Other groups have empty model arrays and cannot confirm a task. Scope exact
-model IDs to the project even though the quota snapshot belongs to the account.
-The upstream `agy usage` command serves direct CLI use.
+and `groups`, each with `group`, `models`, `model_families`, and `buckets`. Each
+bucket has `window`, `remaining_fraction` (number from 0 to 1 or null), and
+`reset_time` (RFC 3339 normalized to UTC or null). The
+[shared quota reader](live-usage.md#antigravity-plan) owns validation, timeouts,
+cache, and errors. Task confirmation requests a live refresh. The upstream
+`agy usage` command serves direct CLI use.
+
+The 1.5.32 usage JSON does not enumerate model IDs. Match ASCII case-insensitive
+model prefixes `gemini-` to `Gemini Models` and `claude-` or `gpt-` to
+`Claude and GPT models`, with exact group names. Publish those prefixes in
+`model_families`. Return up to 128 sorted, unique exact model IDs per group in
+`models`, taken from validated session metadata for the calling project. The
+array may be empty. Other groups report empty model arrays. The CLI groups
+orchestrators with Gemini. ACP orchestrator IDs remain unverified, so IDs
+outside the known prefixes stay unmapped. Verify their actual IDs before adding
+a mapping.
 [Antigravity model quotas](https://antigravity.google/docs/cli/commands/usage/)
 
-Each bucket has `window`, `remaining_fraction` (number from 0 to 1 or null), and
-`reset_time` (RFC 3339 normalized to UTC or null). Parse a single successful
-`agy usage --json` reply with `command.name` equal to `usage` and a
-`command.data.groups` array. Allow up to 32 groups and 16 buckets per group.
-Group names must be unique and 1 to 64 bytes without control or format
-characters. Within a group, windows must be unique and 1 to 32 ASCII letters,
-digits, `_` or `-`. Missing or null fraction or reset fields mean unknown. Allow
-informational groups with no buckets. Reject out-of-range or malformed fields,
-missing required structure, duplicate keys in the parsed structure, and output
-above 64 KiB. Ignore unused fields, including descriptions and `response`. An
-invalid snapshot fails the whole request as
-`invalid Antigravity quota response`, without exposing raw stdout or stderr.
+### Quota checks
 
-Use the bridge's trusted `agy` executable and allowlisted login environment from
-a private, non-project directory. It delegates login to Antigravity. Run at most
-one quota process bridge-wide, under the shared process limit and shutdown
-cleanup. Give acquisition and collection five seconds together, then terminate
-and reap the process group. A turn releases its reaped ACP process slot before
-waiting for quota, keeping its session busy until terminal status. Discard
-stderr. Report `Antigravity quota request timed out` on expiry and
-`Antigravity quota unavailable` on startup or nonzero exit. Status confirmation
-uses the same launch identity as the turn. Invalidate the cache if that identity
-changes or the bridge observes an authentication rebind.
+Use the recorded 1.5.32 notices and usage JSON. Freeze receipt at the sample
+reset minus the observed countdown because the prompt frame timestamps are
+unavailable. Each case must yield `quota_exhausted` with its `5h` reset.
 
-Cache only successful snapshots in memory for 15 seconds from receipt
-(`checked_at`). Expire sooner when a future bucket reset is reached. Explicit
-quota reads may use that cache. A candidate requires a live query, joining an
-in-flight refresh or starting one even if the cache is fresh. Concurrent
-requests share the refresh outcome, and an expired or failed query never falls
-back to stale data. A cancelling caller detaches without cancelling another
-caller's refresh. Drop account snapshots on bridge restart. Cap returned exact
-model IDs at 128 per group, using the sorted IDs, and keep bounded model
-metadata in the project session cache.
+| Model             | Countdown  | Test receipt (UTC)     | Reset (UTC)            | Fraction left           |
+| ----------------- | ---------- | ---------------------- | ---------------------- | ----------------------- |
+| `gemini-4-neon`   | `2h42m41s` | `2026-12-17T15:19:38Z` | `2026-12-17T18:02:19Z` | `0.0003078733279835433` |
+| `claude-opus-5-5` | `2h17m54s` | `2026-12-17T15:20:39Z` | `2026-12-17T17:38:33Z` | `0`                     |
+
+Test 120 seconds of skew and one second beyond it, a lone weekly reset six days
+away for a two-hour notice, an equal-distance tie, and an unrelated warning with
+no matching reset. A valid nonmatch stays completed. An unavailable quota reader
+or unmapped model yields `quota_unconfirmed`. Include earlier agent text and
+tool events in the Neon case.
 
 ## Antigravity 1.5.23 to 1.5.32 release notes
 

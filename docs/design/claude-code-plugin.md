@@ -89,19 +89,28 @@ the plugin are named `duolane`. The plugin holds:
 ```
 
 The plugin needs a `duolane` adapter and running bridge on macOS or Linux.
-Review tools first shipped in 0.15.0. The event-free wait in the current review
-workflow needs 0.27.0 or later for both. If an older adapter or bridge rejects
-the fields, the skill says to upgrade `duolane` and restart `duolane agy serve`.
-The hook needs `duolane` 0.25.0 or later on Claude Code's `PATH` to report. An
-older binary keeps the wait advice and the hook stays silent
+Review tools first shipped in 0.15.0. The event-free wait and busy session
+metadata need an adapter and bridge of 0.27.0 or later. The hook needs `duolane`
+0.25.0 or later on Claude Code's `PATH` to report. An older binary keeps the
+wait advice and the hook stays silent
 ([version skew](agy-notify.md#version-skew)). The hook also needs Claude Code
 with `asyncRewake`, observed in 2.1.341. Update the binary separately from the
 plugin and start the bridge separately.
 
-The adapter advertises `agy_get_quota` for checking account quota and describes
-`include_events: false` for a terminal result and `include_prompt: true` for
-manual takeover. The instructions name `quota_exhausted` and `quota_unconfirmed`
-as failed outcomes. The hook still matches the two send tools.
+### Mixed versions
+
+The adapter advertises `agy_get_quota` and describes `include_events: false` for
+a terminal result and `include_prompt: true` for manual takeover. It explains
+`quota_exhausted` and `quota_unconfirmed`. If a status field is rejected, read
+the task again with `agy_get_status` and the full UUID, omitting the new fields.
+A status retry never resends the task. This applies in the main session and in
+the reviewer. The hook matches the two send tools and its report requires only
+the UUID.
+
+For other unsupported requests, or to use the new status fields, upgrade
+`duolane`, reconnect the adapter through `/mcp` or restart its Claude Code
+session, and restart `duolane agy serve`. Read retained tasks through the
+compatibility path before restarting the bridge, which drops their state.
 
 ## Install and update
 

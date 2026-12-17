@@ -231,15 +231,15 @@ permission request is rejected, even when the prompt asked it to go on. A review
 turn therefore starts its prompt with a fixed notice, worded in
 [review worktree reads](agy-review-reads.md#prompts): reads and searches under
 the workspace and file reads under the repository's other worktrees are
-available, and every other read or search, which Antigravity also asks
-permission for, every command, and every file change will be rejected. When the
-turn still ends with `end_turn`, no agent text since the last rejection, and at
-least one `review_turn` rejection, the bridge sends a fixed follow-up prompt in
-the same session saying the request was rejected because this is a review turn
-and asking it to continue with what that notice allows. It does this at most
-twice per task, within the task's deadline; the follow-ups are recorded as task
-events of kind `review_continue`, and `result` is the agent text of the whole
-task.
+available. The notice tells the agent to avoid other reads or searches,
+commands, and file changes. The bridge rejects requests for those actions. When
+the turn still ends with `end_turn`, no agent text since the last rejection, and
+at least one `review_turn` rejection, the bridge sends a fixed follow-up prompt
+in the same session saying the request was rejected because this is a review
+turn and asking it to continue with what that notice allows. It does this at
+most twice per task, within the task's deadline; the follow-ups are recorded as
+task events of kind `review_continue`, and `result` is the agent text of the
+whole task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,
@@ -328,18 +328,16 @@ cap is refused with a message naming the cap. A turn without a limit holds its
 
 ## Busy session metadata
 
-`agy_get_session` returns `busy: false` after a regular lookup. Under the same
-lock that reserves a session, a busy lookup returns `busy: true` and the last
-verified session snapshot without taking a reservation or starting ACP. The
-snapshot includes `model` and `effort` (nullable), `model_options` and
-`effort_options` (arrays for that model), and the usual session fields. Publish
-the snapshot after creation or workspace-verified restore and after each
-confirmed model or effort change. Replace the whole snapshot atomically. Keep up
-to 128 snapshots per open project, evicting the least recently used idle entry
-first. Drop them with the project and invalidate a snapshot on a verified
-deletion or foreign inventory entry. A busy ID without a verified snapshot
-returns `session metadata not ready; try again`. Concurrent operations that
-open, change, or prompt the busy session still fail as `session is busy`.
+MCP `agy_get_session` sends wire op `get_session` with `session_id`. While idle,
+it uses the verified resume path and returns `busy: false`. While reserved, it
+reads the snapshot under the reservation lock and returns `busy: true` without
+starting ACP. The snapshot includes the usual fields, nullable `model` and
+`effort`, and their option arrays. Replace it atomically after verified create,
+restore, or configuration changes. Keep 128 per project, evicting the least
+recently used idle entry first. Invalidate on project eviction, verified session
+deletion, or foreign inventory. A busy session without a snapshot gives
+`session metadata not ready; try again`. CLI `resume` keeps wire op `resume`.
+Resume, load, and send on a reserved session still give `session is busy`.
 
 ## Task status and takeover
 
@@ -368,15 +366,17 @@ waits. Reserved status and cancel connections never wait. Disconnect ends the
 wait. `send --wait` streams events. Terminal status returns `result` (up to 64
 KiB of agent text) and `result_truncated`, including on quota failure.
 
-`include_prompt: true` works with either event setting. Return `prompt` once
-sent, as the exact initial `session/prompt` text, including any review notice.
-Keep at most 64 KiB plus 1 KiB of notice in the retained task's memory, outside
-the hook, screen, and logs. If the serialized MCP reply with both fields would
-exceed 1 MiB, omit the oldest events until it fits, set `truncated: true`, and
-keep `next_cursor` and the prompt. If it still exceeds the limit, return
-`Response exceeds limit`. For takeover, inspect the result and prior edits, then
-send the brief to a fresh session without `session/fork` or its inherited
-history. The bridge never schedules a resume.
+`include_prompt` works with either event setting. Once sent, `prompt` holds the
+exact initial ACP prompt (64 KiB plus up to 1 KiB of review notice). Retain it
+only in task memory and omit it from the hook, screen, and logs. For takeover,
+inspect the result and prior edits and send the brief to a fresh session. Defer
+`session/fork`; there is no scheduled resume.
+
+Before writing the socket reply, the bridge bounds the serialized envelope at 1
+MiB. The adapter repeats the check after wrapping the inner JSON as MCP text. At
+each layer, omit the oldest events until the reply fits and mark
+`truncated: true`. Preserve `next_cursor`, prompt, and result. If the envelope
+still exceeds the cap without events, return `Response exceeds limit`.
 
 ## Quota notices
 
