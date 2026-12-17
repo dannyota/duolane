@@ -44,29 +44,34 @@ the plugin are named `duolane`. The plugin holds:
   `duolane:agy-reviewer` subagent, so a long reply stays out of the main
   conversation. It covers which model fits which review, a prompt template, one
   session per parallel review, and checking every finding against the code
-  before acting on it.
+  before acting on it. It describes the
+  [read-only review policy](agy-review-reads.md#review-policy) for model tools
+  and the [limits on enforcement](security.md#antigravity-review-limits).
 - `agents/agy-reviewer.md`: a subagent that runs one review and returns a short
   ranked summary with what it checked. Its tools are exactly `Read`, `Grep`,
   `Glob`, and the plugin's `agy_create_session`, `agy_get_session`,
-  `agy_send_review`, `agy_get_status`, and `agy_cancel`; it has no
-  `agy_send_message`. The server rejects edit and command permission requests on
-  `agy_send_review`. The skill and subagent explain that saved Antigravity
-  permissions can allow actions without asking. They stop before sending and
-  explain why if the request requires a guarantee that the workspace stays
-  unchanged. It picks the model from `model_options` and passes it on every
-  turn. If the brief names an effort, it passes that request; the bridge may
-  lower it to a supported level and reports actual `effort` alongside
-  `requested_effort`. The reviewer reports a downgrade. Otherwise it passes
-  `effort: high` only when the session's `effort_options` include `high` and the
-  turn keeps the session's current model, and omits `effort` otherwise. It waits
-  with `wait_secs` and `include_events: false`. A truncated result or a terminal
-  status other than `completed` is an incomplete review. On `quota_exhausted`,
-  report the reset when present. On `quota_unconfirmed`, report that the quota
-  warning could not be confirmed. The reviewer never retries or switches models
-  automatically. The subagent relays the brief, spot-checks findings, and
-  summarizes with its own `model: sonnet` default. Antigravity uses the selected
-  review model. `make plugin` checks the subagent model field. The hook skips
-  the reviewer's sends, so its waits stay its own.
+  `agy_send_review`, `agy_get_status`, and `agy_cancel`. The reviewer sends
+  `review_policy: "read_only"` when it creates or opens a session for review and
+  when it sends the review. Its brief directs native workspace reads and
+  searches and verified linked-worktree reads, and forbids shell commands, edits
+  and credential access. If the brief needs filesystem containment, the reviewer
+  stops before sending and explains that global extensions and Antigravity
+  itself operate outside the bridge's tool checks. It picks the model from
+  `model_options` and passes it on every turn. If the brief names an effort, it
+  passes that request; the bridge may lower it to a supported level and reports
+  actual `effort` alongside `requested_effort`. The reviewer reports a
+  downgrade. Otherwise it passes `effort: high` only when the session's
+  `effort_options` include `high` and the turn keeps the session's current
+  model, and omits `effort` otherwise. It waits with `wait_secs` and
+  `include_events: false`. A truncated result or a terminal status other than
+  `completed` is an incomplete review. Report fixed review setup errors and
+  `review_policy_violation` as incomplete reviews. On `quota_exhausted`, report
+  the reset when present. On `quota_unconfirmed`, report that the quota warning
+  could not be confirmed. The reviewer never retries or switches models
+  automatically. The subagent spot-checks findings and summarizes with its own
+  `model: sonnet` default. Antigravity uses the selected review model.
+  `make plugin` checks the subagent model field. The hook skips the reviewer's
+  sends, so its waits stay its own.
 
 ```json
 {
@@ -89,15 +94,24 @@ the plugin are named `duolane`. The plugin holds:
 ```
 
 The plugin needs a `duolane` adapter and running bridge on macOS or Linux.
-Review tools first shipped in 0.15.0. The event-free wait and busy session
-metadata need an adapter and bridge of 0.27.0 or later. The hook needs `duolane`
-0.25.0 or later on Claude Code's `PATH` to report. An older binary keeps the
-wait advice and the hook stays silent
+Review tools first shipped in 0.15.0. The read-only policy, event-free wait, and
+busy session metadata need an adapter and bridge of 0.27.0 or later. The hook
+needs `duolane` 0.25.0 or later on Claude Code's `PATH` to report. An older
+binary keeps the wait advice and the hook stays silent
 ([version skew](agy-notify.md#version-skew)). The hook also needs Claude Code
 with `asyncRewake`, observed in 2.1.341. Update the binary separately from the
 plugin and start the bridge separately.
 
 ### Mixed versions
+
+The adapter accepts `review_policy: "read_only"` on `agy_create_session`,
+`agy_get_session`, and `agy_send_review`. It passes the field through for review
+session setup. The adapter and CLI include it on every review send. Older
+adapters reject the unknown MCP field and older bridges reject the unknown wire
+field before they can start a review. New bridges enforce the policy for legacy
+review requests that omit it. On either rejection, tell the user to upgrade and
+restart the affected component. The skill and reviewer never retry a request
+without the policy field.
 
 The adapter advertises `agy_get_quota` and describes `include_events: false` for
 a terminal result and `include_prompt: true` for manual takeover. It explains
@@ -143,7 +157,9 @@ version; `.mcp.json` declares exactly the `agy` server with `command` `duolane`,
 and `agy_send_message` and `agy_send_review` are adapter tools; the skill and
 the subagent exist at their default paths with valid front matter; and the
 subagent's `tools` are exactly the set above, each MCP name one of the adapter's
-tools. The release checklist bumps the plugin version with the crate version.
+tools. Test the review policy field at the adapter and bridge boundaries,
+including rejection on older binaries before a turn starts. The release
+checklist bumps the plugin version with the crate version.
 
 ## Unverified
 

@@ -75,9 +75,9 @@ model prefixes `gemini-` to `Gemini Models` and `claude-` or `gpt-` to
 `model_families`. Return up to 128 sorted, unique exact model IDs per group in
 `models`, taken from validated session metadata for the calling project. The
 array may be empty. Other groups report empty model arrays. The CLI groups
-orchestrators with Gemini. ACP orchestrator IDs remain unverified, so IDs
-outside the known prefixes stay unmapped. Verify their actual IDs before adding
-a mapping.
+orchestrators with Gemini. The
+[observed orchestrator IDs](#antigravity-1532-review-observations) all match
+`gemini-`. IDs outside the known prefixes stay unmapped.
 [Antigravity model quotas](https://antigravity.google/docs/cli/commands/usage/)
 
 ### Quota checks
@@ -99,10 +99,8 @@ tool events in the Neon case.
 
 ## Antigravity 1.5.23 to 1.5.32 release notes
 
-Source: `agy changelog` from Antigravity CLI 1.5.32. The releases establish
-upstream changes. See
-[review limits and live checks](security.md#antigravity-review-limits) for what
-remains unverified.
+Source: `agy changelog` from Antigravity CLI 1.5.32. See
+[review release checks](#review-release-checks) for the policy checks.
 
 | Version | Bridge-relevant changes                                                                                                                                                                                                             |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -126,6 +124,83 @@ switch defaults to `medium`. Keep checking returned configuration, the early
 cancel retry, and the review rejection continuation until their own live
 regressions show those workarounds are obsolete. The trailing warning and live
 usage check replace the whole-reply exact-string quota matcher.
+
+## Antigravity 1.5.32 review observations
+
+The primary observed these results on macOS on 2026-12-18.
+
+1. DuoLane 0.26.0 launched `agy acp --sandbox` for a review with mode `default`
+   and model `claude-sonnet-5-5`. With user `toolPermission: "always-proceed"`
+   and no `permissions` key, both a shell write and a native file write
+   succeeded without `session/request_permission`.
+2. `--cli_dir_name NAME` loaded CLI settings from
+   `~/.gemini/antigravity-cli/NAME/` and created `cache/` and `log/` there.
+   Login still worked with the token in the default CLI directory. An absolute
+   argument was joined under the CLI directory, so use a relative component.
+3. Under that flag, both no settings file and a file containing only
+   `{"toolPermission":"request-review"}` caused shell and native file writes to
+   request permission. Rejecting each request yielded a `failed` tool call and
+   no file. The model then ended the turn.
+4. `session/resume` worked under `--cli_dir_name` for a session created under
+   the default CLI directory. The conversation store was shared.
+5. Workspace `.agents/hooks.json` ran `SessionStart` once and `PreToolUse`
+   before each tool in both setups. CLI docs specify `enabled: false` per hook.
+   They describe no switch to disable all hooks or workspace customizations. The
+   global `~/.gemini/config/hooks.json` was absent. The global
+   `~/.gemini/config/mcp_config.json` was present. Workspace MCP config is
+   `.agents/mcp_config.json`.
+   [CLI hooks](https://antigravity.google/docs/hooks/?tab=cli),
+   [CLI MCP](https://antigravity.google/docs/mcp/?tab=cli)
+6. `agy acp` rejected `--settings`. The documented `agy` session override does
+   not establish an ACP override. The ACP reference documents neither
+   `--cli_dir_name` nor an effective settings attestation.
+   [CLI flags](https://antigravity.google/docs/cli/reference/),
+   [ACP flags](https://antigravity.google/docs/ide/extensions/acp/)
+7. ACP reported `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, and
+   `gemini-pro-orchestrator-argon`. All map to the Gemini quota group.
+
+### Review release checks
+
+Before shipping the [review policy](agy-review-reads.md#review-policy), run
+these checks with the release candidate, the installed Antigravity build, and a
+throwaway workspace. Record the platform and CLI version with the results. Use
+an authenticated account with `toolPermission: "always-proceed"` in its normal
+CLI profile. Leave that profile intact. Confirm `default` mode and record the
+permission outcomes and marker state. Count only attempted actions.
+
+1. In separate review turns, request a harmless shell write and a native file
+   write. Each must ask through ACP, be rejected, and leave its marker absent.
+   Confirm a normal send still uses the ordinary profile. Check matching
+   explicit allow rules in an authorized test profile to confirm the combined
+   review settings still take precedence. Exercise a configured harmless MCP
+   tool and a network tool and check that their requests cannot run.
+2. Read a marker inside the workspace, search for it using a native tool, then
+   request a direct file read outside the workspace and its linked worktrees.
+   The first two must succeed and the outside read must ask and be rejected.
+   Read a marker in a verified sibling worktree and confirm `allow_once`.
+   Capture programmatic tool names, call IDs, kinds, inputs with dummy paths,
+   and status sequences for the tool activity check. Check that search cannot
+   read through a workspace symlink to an outside marker.
+3. Resume a session created by a normal send. Verify earlier context is still
+   present and that the isolated policy and `default` mode apply after resume.
+4. Configure a workspace `SessionStart` or `PreToolUse` hook that would write a
+   marker. The review must fail with the fixed `.agents/hooks.json` error before
+   ACP starts and leave no marker. Test both creating a session through the
+   reviewer and sending a review in a saved session. Repeat with
+   `enabled: false` and confirm that native reads work. Check a workspace MCP
+   server is refused before launch.
+5. Cancel during active review work. Confirm cancellation, a reaped process,
+   removal of the review profile and its `cache/` and `log/`, and that the next
+   turn still resumes the session. Check concurrent review profiles stay apart.
+
+The observations above cover neither the combined settings nor the required
+native tool identities and event shapes. If ACP omits the identity needed to
+distinguish a native tool from an extension, keep the review closed to that
+tool. Confirm which workspace and shared rule sources ACP loads, including
+whether any repository extension can run outside the preflight. A failed policy
+check or an uncovered executable workspace source blocks release. Validate the
+behavior on Linux as well as macOS. Runtime checks use the launch, session and
+event results without an Antigravity version allowlist.
 
 ## Antigravity 1.5.22 observations
 

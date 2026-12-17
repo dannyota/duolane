@@ -1,53 +1,183 @@
-# Review worktree reads
+# Review permissions and worktree reads
 
-A review turn rejects Antigravity permission requests except for the reads
-specified here ([Antigravity design](antigravity.md)). Antigravity asks
-permission to read a file outside the session workspace, so a reviewer could not
-read a sibling Git worktree of the same repository, such as
-`/src/app-worktrees/feat/x` beside `/src/app`, and the turn ended empty. The
-owner allowed those reads only (owner, 2026-12-03). This document owns the rule;
-the Antigravity design owns review turns.
+Review turns use bridge-owned permissions and allow native workspace reads and
+searches plus verified file reads from the repository's linked worktrees (owner,
+2026-12-03 and 2026-12-18). This document owns the policy. The
+[bridge design](antigravity.md#permissions-and-limits) owns turn lifecycle.
 
 ## Approaches
 
-- Allow reads of the repository's own worktrees, chosen. Reviews read the
-  changed tree directly, and nothing else becomes readable.
-- Allow every read request, rejected: a review turn could then read any file the
-  user can, including credentials.
-- Keep rejecting and ask callers to copy inputs into the workspace, rejected: it
-  works but every caller has to do it, and a forgotten copy ends the turn empty.
+A private CLI settings directory gives each review its own permission rules
+while keeping the same login and conversation store. The default settings allow
+actions without ACP requests, and `agy acp` rejects `--settings` on the
+[observed build](agy-compatibility.md#antigravity-1532-review-observations).
+Refusing executable workspace configuration keeps hooks and server startup out
+of review turns. Owner-installed extensions remain trusted under the
+[security design](security.md#antigravity-review-limits).
 
-The bridge finds the worktrees by reading Git's own link files, not by running
-`git`. Running `git` would load repository configuration, needs one process per
-candidate to confirm it, and leaves the answer to output that has to be parsed
-and bounded; the link files are small and can be checked in both directions.
+The bridge checks Git's link files directly. Invoking Git would load repository
+configuration and require a separate process for each candidate worktree.
+
+## Review policy
+
+### Review process
+
+Use `agy acp --sandbox --cli_dir_name duolane-review-<id>` for each review
+process. `<id>` is a fresh random 32-character lowercase hexadecimal UUID. The
+value is one relative path component below `$HOME/.gemini/antigravity-cli`. Pass
+the same `HOME` used for validation to the child and keep the existing child
+environment allowlist. The user settings, login and conversation files stay in
+their existing locations. The bridge never reads credentials or copies, links,
+or edits user settings. Use the same profile and preflight for session creation
+or lookup explicitly requested for a review. Other lifecycle calls, normal
+sends, and interactive approvals keep their existing process arguments.
+
+Write `settings.json` as the following UTF-8 bytes with a final newline.
+
+```json
+{
+  "toolPermission": "request-review",
+  "permissions": {
+    "ask": [
+      "read_file(*)",
+      "write_file(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "command(*)",
+      "unsandboxed(*)",
+      "mcp(*)"
+    ]
+  }
+}
+```
+
+`toolPermission` was verified in the isolated directory. Antigravity documents
+`permissions.ask` and these namespaces. Ask takes precedence over an allow from
+another scope. The read rule asks even for native workspace file reads so
+another scope cannot preapprove an outside read. Terminal sandbox bypass is
+always rejected, including on accounts that ignore `unsandboxed` rules. The
+combined file, wildcard behavior in ACP, and native search shape still need
+[release checks](agy-compatibility.md#review-release-checks).
+[CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
+
+On the bounded, cancellable setup path, open the absolute `HOME` and existing
+CLI parent by directory handles without following symlinks. Require each of
+`HOME`, `.gemini`, and `antigravity-cli` to be owned by the effective UID and
+protected against writes by other users. Exclusively create the review directory
+with mode `0700`. A pre-existing entry causes failure, regardless of its
+contents. Inside that directory, create a temporary regular file with mode
+`0600`, write and sync the exact bytes, and publish it atomically as
+`settings.json` without replacing an entry. Reopen without following symlinks
+and verify ownership, modes, effective access, a single link on the file,
+identity, and exact bytes. Revalidate the directory chain and profile before
+spawning and before each prompt. A review never falls back to the ordinary
+profile. Use the same stay-within-deadline rule for follow-up prompts. A missing
+or unsafe path, any tampering, a rejected launch flag, or failure to confirm
+`default` mode after resume and model/effort selection stops the operation.
+Publish the fixed `review policy unavailable` error in task status before
+sending a prompt, or return it directly for review session creation or lookup.
+Keep cancellation and timeout outcomes if they win. ACP mode confirmation is
+independent of settings-file loading.
+
+The launch owns the profile from creation through child reaping, including after
+an abandoned launch, cancellation or bridge shutdown. Clean up failed setup
+without a child. After reaping, delete the generated `cache/`, `log/`, and
+settings and remove the profile directory. Use descriptor-relative cleanup
+within the recorded directory identity, without following links or crossing
+mounts. Only remove a directory entry that matches the recorded profile. Leave
+private remnants after a failed cleanup or unclean bridge exit. Emit a fixed
+`review_profile_cleanup_failed` task event when a task can report it. For
+session setup outside a task, return the fixed error
+`review profile cleanup failed` if cleanup is the only failure. Other operations
+never reuse or scavenge these directories.
+
+### Workspace preflight
+
+Before launching ACP, inspect `.agents` through the held workspace directory and
+check it again before every prompt. An absent `.agents` passes. If the bridge
+cannot inspect it as a real directory, fail with `review blocked by .agents`.
+Open each configuration relative to that directory with no symlink following.
+Treat missing files as absent. Require regular files with a 64 KiB read limit
+and valid JSON objects with unique keys. An unreadable, linked, oversized or
+unrecognized file blocks the review, including if a check times out before it
+can determine the file is safe. Use the fixed errors below.
+
+| Path                      | When present                                                                            | Fixed error                                 |
+| ------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `.agents/hooks.json`      | Every named entry must explicitly set `enabled: false`.                                 | `review blocked by .agents/hooks.json`      |
+| `.agents/mcp_config.json` | Require `mcpServers` as the sole top-level key. Every server must set `disabled: true`. | `review blocked by .agents/mcp_config.json` |
+| `.agents/plugins`         | Refuse any entry at this path.                                                          | `review blocked by .agents/plugins`         |
+
+An empty hook map or `mcpServers` map passes. Hook and server names and values
+never enter errors or events. Hooks run at session start and during a turn, so
+checking only at prompt time would be too late. The bridge still sends an empty
+ACP `mcpServers` list. The preflight covers the documented workspace locations
+and relies on the workspace remaining stable while ACP runs.
+[CLI hooks](https://antigravity.google/docs/hooks/?tab=cli),
+[CLI MCP](https://antigravity.google/docs/mcp/?tab=cli),
+[CLI settings](https://antigravity.google/docs/settings/?tab=cli)
+
+### Tool activity check
+
+Check raw `tool_call` and `tool_call_update` frames for the current session in
+the prompt loop, before events are shortened or evicted. Use the bounded tool
+cache to merge updates by `toolCallId`. For each prompt, bind a grant to its
+call ID and checked inputs. Record the grant only after sending the matching
+`allow_once` response. Remember which calls have run, and recheck authorization
+if a later update contradicts the checked details, even if it omits `status`.
+Bound this history by the existing 1024-ID loss-tracking limit. Exhaustion fails
+the review. Ignore other sessions and reset history for continuations.
+
+When a tool is reported `in_progress` or `completed`, require a matching grant
+or a native search that passes the workspace search rule below. Establish the
+native file-read and search identities and their input shapes from live ACP
+frames. Use the programmatic tool identity and structured input to distinguish
+native tools from extensions. ACP `kind` and the title alone give presentation
+data. A running or completed call with unknown identity, missing or conflicting
+authorization details, loss of grant tracking or a sandbox bypass fails the
+review. A reported mode change away from `default` also fails immediately. A
+`pending` call or a `failed` call alone is insufficient evidence of execution. A
+rejected request followed by `failed` is expected.
+[ACP tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls)
+
+On a violation, record `review_policy_violation` with the bounded tool call ID
+when available and the known ACP kind, or `unknown` for an unrecognized kind.
+Use `mode` for a mode change. Do not include input, output or title in the
+violation event. Terminate and reap the child immediately, then report
+`status: failed` and `stop_reason: review_policy_violation`. Skip the quota
+lookup and every review continuation. Preserve cancellation or timeout if
+already underway. Tool observations are a backstop for policy drift. They can
+arrive after an action took effect, and ACP may omit them altogether.
 
 ## Rule
 
 The bridge answers a review turn's permission request with its `allow_once`
 option, and records `permission_resolved` with outcome `allowed` and reason
-`review_read`, only when all of these hold. Any other request is rejected with
-reason `review_turn`, as before.
+`review_read`, only when all of these hold. Reject other requests with
+`reject_once` or `cancelled` and reason `review_turn`.
 
 1. The request passes the same tool checks as a request in review mode: the tool
    call is known, none of its updates was lost or too large, it does not ask to
    bypass the terminal sandbox, and its options contain exactly one `allow_once`
    and one `reject_once`.
-2. The tool call has no conflict. In its cache entry for each tool call ID,
-   within the cache's existing bounds, the bridge keeps the first value it saw
-   for `kind`, `rawInput`, `args`, and `locations`, across all updates and
-   permission requests, including requests it rejected. A later different value
-   is a conflict for the rest of the turn, and an ID that was evicted or lost
-   counts as lost under check 1.
-3. `kind` is `read`. An update that omits `kind` is fine; one that gives another
-   kind is a conflict.
+2. The tool call has no conflict. In its bounded cache entry for each tool call
+   ID, the bridge keeps the first value it saw for the programmatic tool name,
+   `kind`, `rawInput`, `args`, and `locations` across all updates and permission
+   requests, including rejected requests. A later different value is a conflict
+   for the rest of the prompt. An evicted ID counts as lost under check 1.
+3. The programmatic name and input shape identify a known native file read
+   (`kind: read`) or a native workspace search (`kind: search`). The first
+   observed values apply when a later update omits them.
 4. `rawInput` is a JSON object, at most 8 levels deep with at most 256 values,
-   and `args` is absent or equal to it. Its string values, not its keys, number
+   and `args` is absent or equal to it. For file reads, its string values number
    1 to 16. `locations` is absent or a list of at most 16 objects, each with a
    string `path`.
-5. Every string value in `rawInput` and every `locations[].path` passes the path
-   check below. A string that is not an absolute path fails, so a URL or a
-   search query is never allowed.
+5. For file reads, every string in `rawInput` and every `locations[].path`
+   passes the path check. For native searches, validate the known fields for
+   that tool and apply the path check to its targets and locations with the
+   workspace as the sole root. A query field is text. An omitted search root is
+   allowed only for a tool verified to default to the workspace. Reject
+   traversal options and tools that can follow symlinks outside the workspace.
 6. The turn is not cancelled and its deadline has not passed when the answer is
    sent; otherwise the request is cancelled, as for any request.
 
@@ -65,12 +195,12 @@ reason `review_turn`, as before.
 
 ### Allowed roots
 
-The roots are loaded on the first request that passes checks 1 to 4 and the raw
-path check in a review task, and reused for the follow-up prompts of that task.
-Loading is one blocking job per task, counted in the shared resolver's 1024
-jobs, with 2 seconds, capped by the turn deadline and dropped on cancel; until
-it ends the request waits, and a load that does not end in time leaves the task
-with no roots.
+The canonical workspace is always a root. A read wholly within it needs no Git
+metadata. Load additional roots on the first request with a resolved path
+outside the workspace that passes the tool and path checks. Reuse them for the
+review task, including follow-up prompts. Loading uses one shared resolver job
+with at most 2 seconds within the turn deadline. The request waits for the load,
+and a timeout leaves no additional roots. Cancellation ends the check.
 
 A link file is opened with `O_NOFOLLOW` and `O_NONBLOCK`, must be a regular file
 of at most 4 KiB by `fstat`, and its value is its content with one trailing `\n`
@@ -106,29 +236,32 @@ through `core.worktree`, are not found either, and their reads are rejected.
 
 ## Prompts
 
-The review notice and the follow-up prompt in the
-[Antigravity design](antigravity.md) say that reads and searches under the
-workspace and file reads under the repository's other worktrees are allowed.
-They tell the agent to avoid other reads or searches, commands, and file
-changes. The bridge rejects requests for those actions.
+Begin the prompt with this notice, followed by a blank line and the brief.
+
+> This is a read-only review turn. Use only native file reads and searches in
+> the workspace and file reads in verified linked worktrees. The bridge rejects
+> other permission requests. Base your answer on the files you can read.
+
+Begin a follow-up with `The review policy rejected the previous request.` and
+repeat the notice.
 
 ## What the screen and status show
 
-`status`, `send --wait`, and the bridge screen show the event as allowed with
-reason `review_read`; the screen labels it `worktree read`. A read that is
-allowed does not count as a rejection for the follow-up prompts.
+`status`, `send --wait`, and the bridge screen show allowed reads with reason
+`review_read`. The screen labels them `review read`. These grants do not count
+as rejections for follow-up prompts. A policy violation makes the result an
+incomplete review even if ACP later sends `end_turn`.
 
 ## Limits
 
-- The resolved path can change before Antigravity opens it. A same-user process
-  can replace the file with a symbolic link, and a review action allowed by
-  saved rules can also write without asking the bridge. The path check cannot
-  detect changes after approval. Enforcement is a separate decision after
-  [live checks](security.md#antigravity-review-limits).
-- A blocking job stuck on a hung mount keeps its thread after its time runs out;
-  the shared resolver's job limit bounds how many such threads exist.
-- Case-insensitive file systems are handled by resolving both sides, which
-  returns the stored case.
+- The resolved path can change before Antigravity opens it. The path check
+  cannot prevent a same-user process replacing a file with a symbolic link after
+  approval. The [security design](security.md#antigravity-review-limits) defines
+  the review policy's boundary.
+- A blocking job stuck on a hung mount keeps its thread after its time runs out.
+  The shared resolver's job limit bounds how many such threads exist.
+- Resolution on a case-insensitive file system returns the stored case for both
+  the candidate and root.
 
 ## Tests
 
@@ -141,6 +274,14 @@ query string, `..`, `.`, or `//`, a symbolic link out of the root, a `/` or
 worktree, a `gitdir` entry pointing to another repository, a symbolic link at
 `C/worktrees` or an entry, a main worktree, more than 64 entries, a link file
 over 4 KiB or not a regular file, a slow load, cancel, and deadline. Relative
-link files from `git worktree add --relative-paths` are allowed. A non-review
-turn is unchanged. A live check before the release confirms the shape of a real
-Antigravity 1.5.22 read request outside the workspace.
+link files from `git worktree add --relative-paths` are allowed. Cover a native
+workspace read without Git metadata, a search with a verified workspace root,
+and a permission request for an outside read that has no linked root.
+
+Use fake ACP sessions and temporary homes to cover profile setup and cleanup,
+refusal of tampered settings and enabled workspace extensions before a prompt,
+and the normal launch arguments. Test a read granted over ACP, a rejected write
+followed by `failed`, and an unauthorized tool reported running or completed.
+Confirm a policy violation stays failed when followed by `end_turn` and that
+cancellation still reaps the child. See the
+[release checks](agy-compatibility.md#review-release-checks) for the live cases.
