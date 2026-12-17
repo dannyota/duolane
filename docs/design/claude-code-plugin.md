@@ -102,10 +102,11 @@ plugin and start the bridge separately.
 The adapter advertises `agy_get_quota` and describes `include_events: false` for
 a terminal result and `include_prompt: true` for manual takeover. It explains
 `quota_exhausted` and `quota_unconfirmed`. If a status field is rejected, read
-the task again with `agy_get_status` and the full UUID, omitting the new fields.
-A status retry never resends the task. This applies in the main session and in
-the reviewer. The hook matches the two send tools and its report requires only
-the UUID.
+the task again with `agy_get_status` and the full UUID, omitting the new fields,
+and pass each reply's `next_cursor` as `cursor` on the next wait so a wait
+returns only new events. A status retry never resends the task. This applies in
+the main session and in the reviewer. The hook matches the two send tools and
+its report requires only the UUID.
 
 For other unsupported requests, or to use the new status fields, upgrade
 `duolane`, reconnect the adapter through `/mcp` or restart its Claude Code

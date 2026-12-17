@@ -37,14 +37,19 @@ effect on the match.
 
 A match yields `status: failed`, `stop_reason: quota_exhausted`, and
 `quota: {group, window, reset_time, remaining_fraction}`. Use the matched
-bucket's timestamp. A valid snapshot without a unique match preserves
-`completed` and `end_turn`, with no `quota`. If there is no usable usage
-response (startup or exit failure, timeout, invalid or oversized output, or
-process limit), or the model has no known group mapping, use `failed` with
-`stop_reason: quota_unconfirmed` and omit `quota`. Keep `result` and
-`result_truncated` in every case. The warning can lie beyond the result bound. A
-regular reply without a candidate performs no quota lookup. A matching reset
-corroborates the warning with account data. Model text remains untrusted.
+bucket's timestamp. The candidate buckets are the named window in the model's
+group, or every window of that group when the notice names none. If the snapshot
+lacks the group, or a candidate bucket has no `reset_time` or was dropped as a
+duplicate window, the data cannot decide and the turn fails as
+`quota_unconfirmed`. When every candidate has a valid `reset_time` and none
+gives a unique match, preserve `completed` and `end_turn`, with no `quota`.
+Tests cover both cases. If there is no usable usage response (startup or exit
+failure, timeout, invalid or oversized output, or process limit), or the model
+has no known group mapping, use `failed` with `stop_reason: quota_unconfirmed`
+and omit `quota`. Keep `result` and `result_truncated` in every case. The
+warning can lie beyond the result bound. A regular reply without a candidate
+performs no quota lookup. A matching reset corroborates the warning with account
+data. Model text remains untrusted.
 
 Existing cancellation, timeout, ACP, setup, and cleanup outcomes take
 precedence. Reap the ACP child and release its process slot before joining the
