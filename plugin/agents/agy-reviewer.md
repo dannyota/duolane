@@ -50,14 +50,20 @@ files.
      severity, file and section, the problem in one or two sentences, a concrete
      scenario, and one concrete fix; then up to 5 things to keep; then the top 3
      next steps; cite a file path for every claim and say when unsure.
-4. Wait with `agy_get_status`, passing `wait_secs: 60` and the previous
-   `next_cursor` as `cursor`, until the status is no longer `running`.
+4. Wait with `agy_get_status`, passing `wait_secs: 60` and
+   `include_events: false`, until the status is no longer `running`. If the
+   bridge rejects `include_events`, read the task again with its full UUID
+   without that field, and pass each reply's `next_cursor` as `cursor` on the
+   next wait. Never resend the task.
 5. The review is complete only when the status is `completed`, `stop_reason` is
    `end_turn`, `result` is not empty, and `result_truncated` is false. Otherwise
-   say that the review is incomplete and why. A quota notice is not a review,
-   even if an older bridge reports `completed`; report the quota limitation
-   without automatically retrying or selecting another model. Call `agy_cancel`
-   only if the brief asks you to stop early.
+   say that the review is incomplete and why. A `failed` task with `stop_reason`
+   `quota_exhausted` is not a review: report the `quota` group, window, and
+   `reset_time`. `quota_unconfirmed` means a quota warning ended the turn but
+   account usage could not confirm it; report that. A quota notice is not a
+   review either when an older bridge reports `completed`. Never retry
+   automatically or select another model. Call `agy_cancel` only if the brief
+   asks you to stop early.
 
 ## Report
 

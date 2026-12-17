@@ -47,9 +47,11 @@ and the turn keeps the session's current model; otherwise it omits `effort`.
 
 Check every finding against the code or the live system before changing
 anything. A quota notice is not a review, including when an older bridge calls
-it `completed`; report it without automatically retrying or switching models.
-Reviewers can be wrong about behaviour they did not observe. Report which
-findings you confirmed and which you could not.
+it `completed`. A `quota_exhausted` failure carries the reset in
+`quota.reset_time`; `quota_unconfirmed` means the warning could not be confirmed
+against account usage. Report either without automatically retrying or switching
+models. Reviewers can be wrong about behaviour they did not observe. Report
+which findings you confirmed and which you could not.
 
 ## Limits
 
