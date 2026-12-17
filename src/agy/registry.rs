@@ -91,10 +91,14 @@ impl super::hub::Hub {
 
     pub(super) fn forget(&self, id: &str) {
         self.inner.records.remove(id);
+        self.remove_snapshot(id);
     }
 
     pub(super) fn observe_page(&self, page: &super::session::Page) {
         self.inner.records.observe(page);
+        for id in &page.foreign_ids {
+            self.remove_snapshot(id);
+        }
         for session in &page.sessions {
             self.record_title(session);
         }

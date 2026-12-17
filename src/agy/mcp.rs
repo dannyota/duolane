@@ -34,7 +34,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "agy_get_session",
-        op: "resume",
+        op: "get_session",
         description: "Open a saved session of this project and return its current model, effort, model_options, and effort_options",
         schema: session_schema,
     },
@@ -453,7 +453,7 @@ mod tests {
         let request = tool_request("agy_get_session", json!({"session_id":"session-1"})).unwrap();
         assert_eq!(
             serde_json::to_value(request).unwrap(),
-            json!({"op":"resume","session_id":"session-1"})
+            json!({"op":"get_session","session_id":"session-1"})
         );
         assert!(tool_request("agy_get_session", json!({})).is_err());
         assert!(

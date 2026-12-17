@@ -257,7 +257,8 @@ fn safe_error(error: &str) -> &str {
         "task not found in this workspace"
     } else if matches!(
         error,
-        "task not found in this workspace"
+        "session metadata not ready; try again"
+            | "task not found in this workspace"
             | "invalid task ID; use a UUID or a prefix of at least 8 characters"
             | "ambiguous task ID; use a longer prefix"
     ) {
@@ -546,6 +547,9 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("Response exceeds limit") => "Response exceeds limit".into(),
         Some("bridge is busy") => "bridge is busy".into(),
         Some("session is busy") => "session is busy".into(),
+        Some("session metadata not ready; try again") => {
+            "session metadata not ready; try again".into()
+        }
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
         Some("session not found in this workspace") => "session not found in this workspace".into(),

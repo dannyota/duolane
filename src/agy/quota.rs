@@ -143,6 +143,21 @@ impl super::hub::Hub {
                     .clone()
                     .filter(|model| super::task::valid_reported(model))
             })
+            .chain(state.snapshots.iter().filter_map(|(_, session)| {
+                session["model"]
+                    .as_str()
+                    .filter(|model| super::task::valid_reported(model))
+                    .map(str::to_owned)
+            }))
+            .chain(state.snapshots.iter().flat_map(|(_, session)| {
+                session["model_options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|model| model.as_str())
+                    .filter(|model| super::task::valid_reported(model))
+                    .map(str::to_owned)
+            }))
             .collect()
     }
 }

@@ -45,6 +45,9 @@ pub enum Request {
     Resume {
         session_id: String,
     },
+    GetSession {
+        session_id: String,
+    },
     Send {
         session_id: String,
         message: String,
@@ -96,6 +99,7 @@ pub(super) struct State {
     pub(super) tasks: HashMap<String, Arc<Task>>,
     order: VecDeque<String>,
     titles: VecDeque<(String, String)>,
+    pub(super) snapshots: VecDeque<(String, Value)>,
 }
 pub(super) struct Inner {
     program: PathBuf,
@@ -126,6 +130,8 @@ pub struct Hub {
 }
 #[path = "reservation.rs"]
 mod reservation;
+#[path = "snapshots.rs"]
+mod snapshots;
 use reservation::{Reservation, ReservationLease};
 fn valid(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
@@ -137,7 +143,6 @@ struct TurnInput {
     timeout: Option<Duration>,
     review_turn: bool,
 }
-
 impl Hub {
     pub(super) fn new_task(&self, session_id: String) -> Task {
         Task::new_shared_controlled(
@@ -218,6 +223,7 @@ impl Hub {
                     tasks: HashMap::new(),
                     order: VecDeque::new(),
                     titles: VecDeque::new(),
+                    snapshots: VecDeque::new(),
                 }),
                 notify: Notify::new(),
                 #[cfg(test)]
@@ -239,7 +245,15 @@ impl Hub {
         session: Option<&str>,
         operation: Option<Arc<super::bridge::Operation>>,
     ) -> Result<Reservation> {
-        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.reserve_locked(state, session, operation)
+    }
+    fn reserve_locked(
+        &self,
+        mut state: std::sync::MutexGuard<'_, State>,
+        session: Option<&str>,
+        operation: Option<Arc<super::bridge::Operation>>,
+    ) -> Result<Reservation> {
         if state.stopping {
             bail!("service stopping");
         }
@@ -401,7 +415,9 @@ impl Hub {
             }
             other => {
                 let session = match &other {
-                    Request::Load { session_id } | Request::Resume { session_id } => {
+                    Request::Load { session_id }
+                    | Request::Resume { session_id }
+                    | Request::GetSession { session_id } => {
                         if !valid(session_id, 256) {
                             bail!("invalid session");
                         }
@@ -415,7 +431,29 @@ impl Hub {
                     }
                     _ => None,
                 };
-                let reservation = self.reserve_with_operation(session, operation)?;
+                let reservation = {
+                    let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(&other, Request::GetSession { .. })
+                        && session.is_some_and(|id| state.sessions.contains_key(id))
+                    {
+                        let mut state = state;
+                        let id = session.unwrap_or_default();
+                        let pos = state
+                            .snapshots
+                            .iter()
+                            .position(|(key, _)| key == id)
+                            .ok_or_else(|| anyhow!("session metadata not ready; try again"))?;
+                        let entry = state
+                            .snapshots
+                            .remove(pos)
+                            .ok_or_else(|| anyhow!("session metadata not ready; try again"))?;
+                        let mut result = entry.1.clone();
+                        state.snapshots.push_back(entry);
+                        result["busy"] = json!(true);
+                        return Ok(result);
+                    }
+                    self.reserve_locked(state, session, operation)?
+                };
                 let hub = self.clone();
                 tokio::spawn(async move {
                     let _reservation = reservation;
@@ -542,6 +580,7 @@ impl Hub {
             .map_err(|_| anyhow!("project directory is not responding"))??;
         let mut conn = self.start_connection(deadline, permit).await?;
         let replay = matches!(&request, Request::Load { .. });
+        let get_session = matches!(&request, Request::GetSession { .. });
         let mut stopping = self.inner.stopping.subscribe();
         let operation = async {
             conn.initialize().await?;
@@ -607,11 +646,14 @@ impl Hub {
                         bail!("invalid session");
                     }
                     self.record_title(&session);
+                    self.snapshot(&session);
                     self.remember(&session.session_id);
                     conn.close(&session.session_id).await;
                     Ok(session_json(&session))
                 }
-                Request::Load { session_id } | Request::Resume { session_id } => {
+                Request::Load { session_id }
+                | Request::Resume { session_id }
+                | Request::GetSession { session_id } => {
                     let remembered = self.verify(&mut conn, &session_id).await?;
                     self.check_workspace().await?;
                     let session = self
@@ -622,8 +664,13 @@ impl Hub {
                         bail!("invalid restored session");
                     }
                     self.record_title(&session);
+                    self.snapshot(&session);
                     conn.close(&session_id).await;
-                    Ok(session_json(&session))
+                    let mut value = session_json(&session);
+                    if get_session {
+                        value["busy"] = json!(false);
+                    }
+                    Ok(value)
                 }
                 _ => bail!("invalid operation"),
             }

@@ -116,11 +116,15 @@ impl Hub {
                     bail!("invalid restored session");
                 }
                 self.record_title(&session);
+                self.snapshot(&session);
                 if let Some(model) = turn.model.as_deref() {
                     conn.set_model(&mut session, model).await?;
+                    self.snapshot(&session);
                 }
                 let applied_effort = if let Some(effort) = turn.effort.as_deref() {
-                    Some(conn.set_effort(&mut session, effort).await?)
+                    let applied = conn.set_effort(&mut session, effort).await?;
+                    self.snapshot(&session);
+                    Some(applied)
                 } else {
                     None
                 };
