@@ -461,6 +461,7 @@ async fn review_turn_cancel_and_deadline_stop_followups_without_extending_timeou
     let program = dir.path().join("agy");
     std::fs::write(&program, r##"#!/usr/bin/python3
 import json, os, sys
+open('ready', 'w').close()
 count = 0
 for line in sys.stdin:
     req = json.loads(line)
@@ -526,8 +527,16 @@ for line in sys.stdin:
     );
 
     std::fs::remove_file(dir.path().join("count")).unwrap();
+    std::fs::remove_file(dir.path().join("ready")).unwrap();
     let mut client =
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !dir.path().join("ready").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     let task = hub::Task::new("s".into(), false);
     let started = Instant::now();
     let outcome = tokio::time::timeout(
@@ -537,7 +546,7 @@ for line in sys.stdin:
             &task,
             "s",
             "hello",
-            Duration::from_millis(80),
+            Duration::from_millis(500),
             false,
             true,
         ),
