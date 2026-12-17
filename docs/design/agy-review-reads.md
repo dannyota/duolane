@@ -131,11 +131,13 @@ continuations, and teardown. Check raw permission requests, `tool_call`, and
 for the review session by `toolCallId` and ignore unrelated sessions. A tool
 call during setup of a new session, before its ID is known, fails review setup.
 Grant permissions only during an active prompt. Outside a prompt, answer a
-permission request with `cancelled`. Record grants or denials only after sending
-the ACP response. Bind each decision to the call ID and its observed action.
-Recheck any later contradiction even if the update omits `status`. Keep decision
-and outcome history across continuations. Use the existing 1024-ID tracking
-limit, and fail if the bridge loses information needed to classify a call.
+permission request with `cancelled`. A request that arrives after stdin closed
+cannot be answered: it fails the review and records no decision. Record grants
+or denials only after sending the ACP response. Bind each decision to the call
+ID and its observed action. Recheck any later contradiction even if the update
+omits `status`. Keep decision and outcome history across continuations. Use the
+existing 1024-ID tracking limit, and fail if the bridge loses information needed
+to classify a call.
 
 - `pending` leaves the action unresolved. A sent `reject_once` or `cancelled`
   decision settles it as denied if there is no evidence it ran.
@@ -188,7 +190,7 @@ option, and records `permission_resolved` with outcome `allowed` and reason
    ID, the bridge keeps the first value it saw for the programmatic tool name,
    `kind`, `rawInput`, `args`, and `locations` across all updates and permission
    requests, including rejected requests. A later different value is a conflict
-   for the rest of the prompt. An evicted ID counts as lost under check 1.
+   until the ACP child is reaped. An evicted ID counts as lost under check 1.
 3. The programmatic name and input shape identify a known native file read
    (`kind: read`) or a native workspace search (`kind: search`). The first
    observed values apply when a later update omits them.
