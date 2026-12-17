@@ -60,23 +60,29 @@ combined file, wildcard behavior in ACP, and native search shape still need
 [release checks](agy-compatibility.md#review-release-checks).
 [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
 
-On the bounded, cancellable setup path, open the absolute `HOME` and existing
-CLI parent by directory handles without following symlinks. Require each of
-`HOME`, `.gemini`, and `antigravity-cli` to be owned by the effective UID and
-protected against writes by other users. Exclusively create the review directory
-with mode `0700`. A pre-existing entry causes failure, regardless of its
-contents. Inside that directory, create a temporary regular file with mode
+On the bounded, cancellable setup path, require an absolute `HOME` with no `.`
+or `..` components. Walk from `/` through `HOME` and the existing CLI parent
+using directory handles without following symlinks. Check owner, mode, and ACL
+at every component under the [local path rules](security.md#local-paths).
+Ancestors above `HOME` may belong to root or the bridge user. `HOME`, `.gemini`,
+and `antigravity-cli` must belong to the bridge's effective UID. Use the shared
+safe-mode predicate, including its primary-group exception (owner, 2026-12-07).
+The sticky ancestor exception applies above `HOME` when the next entry is owned
+by root or the bridge user, so another user cannot replace it. A process running
+with the same UID is outside the threat model.
+
+Exclusively create the review directory with mode `0700`. A pre-existing entry
+causes failure. Inside that directory, create a temporary regular file with mode
 `0600`, write and sync the exact bytes, and publish it atomically as
 `settings.json` without replacing an entry. Reopen without following symlinks
 and verify ownership, modes, effective access, a single link on the file,
-identity, and exact bytes. Revalidate the directory chain and profile before
-spawning and before each prompt. A review never falls back to the ordinary
-profile. Use the same stay-within-deadline rule for follow-up prompts. A missing
-or unsafe path, any tampering, a rejected launch flag, or failure to confirm
-`default` mode after resume and model/effort selection stops the operation.
-Publish the fixed `review policy unavailable` error in task status before
-sending a prompt, or return it directly for review session creation or lookup.
-Keep cancellation and timeout outcomes if they win. ACP mode confirmation is
+identity, and exact bytes. Before spawning and before each prompt, retraverse
+the full path. Compare identities and permissions with the checked handles and
+read back the exact settings bytes. A missing or unsafe path, tampering, a
+rejected launch flag, or failure to confirm `default` mode after resume and
+model/effort selection stops the operation. Report `review policy unavailable`
+in task status or directly for session creation or lookup. Preserve a
+cancellation or timeout that has already won. ACP mode confirmation is
 independent of settings-file loading.
 
 The launch owns the profile from creation through child reaping, including after
@@ -119,35 +125,53 @@ and relies on the workspace remaining stable while ACP runs.
 
 ### Tool activity check
 
-Check raw `tool_call` and `tool_call_update` frames for the current session in
-the prompt loop, before events are shortened or evicted. Use the bounded tool
-cache to merge updates by `toolCallId`. For each prompt, bind a grant to its
-call ID and checked inputs. Record the grant only after sending the matching
-`allow_once` response. Remember which calls have run, and recheck authorization
-if a later update contradicts the checked details, even if it omits `status`.
-Bound this history by the existing 1024-ID loss-tracking limit. Exhaustion fails
-the review. Ignore other sessions and reset history for continuations.
+Use one review tool tracker for the ACP child, including setup, prompts,
+continuations, and teardown. Check raw permission requests, `tool_call`, and
+`tool_call_update` frames before events are shortened or evicted. Merge updates
+for the review session by `toolCallId` and ignore unrelated sessions. A tool
+call during setup of a new session, before its ID is known, fails review setup.
+Grant permissions only during an active prompt. Outside a prompt, answer a
+permission request with `cancelled`. Record grants or denials only after sending
+the ACP response. Bind each decision to the call ID and its observed action.
+Recheck any later contradiction even if the update omits `status`. Keep decision
+and outcome history across continuations. Use the existing 1024-ID tracking
+limit, and fail if the bridge loses information needed to classify a call.
 
-When a tool is reported `in_progress` or `completed`, require a matching grant
-or a native search that passes the workspace search rule below. Establish the
-native file-read and search identities and their input shapes from live ACP
-frames. Use the programmatic tool identity and structured input to distinguish
-native tools from extensions. ACP `kind` and the title alone give presentation
-data. A running or completed call with unknown identity, missing or conflicting
-authorization details, loss of grant tracking or a sandbox bypass fails the
-review. A reported mode change away from `default` also fails immediately. A
-`pending` call or a `failed` call alone is insufficient evidence of execution. A
-rejected request followed by `failed` is expected.
+- `pending` leaves the action unresolved. A sent `reject_once` or `cancelled`
+  decision settles it as denied if there is no evidence it ran.
+- `in_progress` and `completed` require a matching grant or a native search that
+  passes the workspace search rule below. The search exception applies only to
+  calls first seen during a prompt that never asked for permission.
+- `failed` requires a matching denial sent before the failure and no reported
+  execution, or a valid read or search under the same checks as `completed`. An
+  unauthorized action can have effects before reporting failure.
+
+An omitted status leaves the call's state intact. An unrecognized status makes
+the call unclassifiable. Use the programmatic tool identity and structured input
+to distinguish native reads and searches from extensions. Confirm their
+identities and input shapes from live ACP frames. The ACP `kind` and title
+describe the action for display. Once setup confirms `default`, a reported mode
+change away from it fails immediately.
 [ACP tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls)
+
+Treat `end_turn` as provisional. Use the same tracker for frames interleaved
+with `session/close`, after stdin closes, and for stdout buffered at process
+exit. Decode through the existing frame reader until EOF, within the bounded
+shutdown path, and reap the child. If EOF cannot be reached in time, a frame is
+malformed, or an observed action is still unresolved, fail the review. An
+authorized action observed running must reach `completed` or `failed`. Send a
+continuation only if the tracker has settled every observed call at that prompt
+boundary. Publish a successful result or start quota confirmation only after
+validating the full stream and reaping the ACP child.
 
 On a violation, record `review_policy_violation` with the bounded tool call ID
 when available and the known ACP kind, or `unknown` for an unrecognized kind.
-Use `mode` for a mode change. Do not include input, output or title in the
-violation event. Terminate and reap the child immediately, then report
-`status: failed` and `stop_reason: review_policy_violation`. Skip the quota
-lookup and every review continuation. Preserve cancellation or timeout if
-already underway. Tool observations are a backstop for policy drift. They can
-arrive after an action took effect, and ACP may omit them altogether.
+Use `mode` for a mode change. Omit input, output, and title. Latch the first
+violation, terminate and reap the child, and report `status: failed` and
+`stop_reason: review_policy_violation`. Skip quota confirmation and every
+remaining continuation. Preserve a cancellation or timeout that has already won.
+Tool observations detect reported policy violations, including after an action
+took effect. ACP may omit activity altogether.
 
 ## Rule
 
@@ -208,31 +232,30 @@ or `\r\n` removed. A relative path in it is resolved against the folder named
 below. A folder that must be real is checked with `lstat` and must be a
 directory, not a symbolic link.
 
-1. `HOME` must be set, absolute, and resolvable; without it there are no roots.
-2. The workspace `W`, resolved, must hold `.git` itself, so a workspace inside a
-   repository's subfolder, or inside a dotfiles repository at `$HOME`, has no
-   roots. `W/.git` must not be a symbolic link.
-3. The common directory `C`, resolved: when `W/.git` is a directory, `C` is it.
-   When it is a link file of the form `gitdir: <path>`, the path, resolved
-   against `W`, is the worktree's Git directory `G`; `C` is the link file
-   `G/commondir` resolved against `G`, `G` must be `C/worktrees/<name>`, and the
-   link file `G/gitdir`, resolved against `G`, must resolve to `W/.git`.
-4. `C/worktrees` must be real and hold at most 64 entries; reading stops at the
-   65th, and the task then has no roots. Each entry `E = C/worktrees/<name>`
-   must have `<name>` as one normal path component and be real.
-5. For an entry `E`, the link file `E/commondir`, resolved against `E`, must
-   resolve to `C`, and the link file `E/gitdir`, resolved against `E`, names
-   `R/.git`. `R/.git` must be a link file, not a symbolic link, whose `gitdir:`
-   path, resolved against `R`, resolves to `E`. Then `R` is a root. An entry
-   whose folder was removed fails to resolve and is skipped.
-6. A root that is `W`, that is `/`, that is `$HOME`, or that contains `$HOME` is
-   skipped; `W` already follows Antigravity's own rules.
+The following checks affect only additional roots.
 
-Only linked worktrees become roots. The main worktree is not one, because a
-repository stored as a bare `.git` folder looks the same as a main worktree
-without reading Git configuration; a review run from a linked worktree therefore
-cannot read the main one. Worktrees that Git links some other way, such as
-through `core.worktree`, are not found either, and their reads are rejected.
+1. `HOME` must be set, absolute, and resolvable to load additional roots.
+2. Resolve the workspace `W` and inspect only its own `.git`. A missing or
+   symlinked `W/.git` leaves the workspace as the sole root. This includes a
+   workspace inside a repository or dotfiles repository that lacks its own
+   `.git`.
+3. When `W/.git` is a directory, use it as the common directory `C`. When it is
+   a link file of the form `gitdir: <path>`, resolve the path against `W` to
+   find the worktree's Git directory `G`. Resolve `G/commondir` against `G` to
+   find `C`. Require `G` to be `C/worktrees/<name>` and `G/gitdir` to resolve
+   against `G` to `W/.git`.
+4. Require a real `C/worktrees` directory. Stop at the 65th entry and discard
+   all additional roots. Each entry `E = C/worktrees/<name>` must be a real
+   directory with `<name>` as one normal path component.
+5. For each entry `E`, require `E/commondir` to resolve against `E` to `C` and
+   `E/gitdir` to name `R/.git`. Open `R/.git` as a link file and require its
+   `gitdir:` path to resolve against `R` to `E`. Skip a removed worktree.
+6. Add each verified `R` except `W`, `/`, `$HOME`, or an ancestor of `$HOME`.
+
+The bridge discovers only linked worktrees as additional roots. A bare `.git`
+folder and a main worktree's Git directory look alike without reading Git
+configuration. A main worktree outside `W` and worktrees linked through
+`core.worktree` are therefore outside the detected roots.
 
 ## Prompts
 
@@ -279,9 +302,15 @@ workspace read without Git metadata, a search with a verified workspace root,
 and a permission request for an outside read that has no linked root.
 
 Use fake ACP sessions and temporary homes to cover profile setup and cleanup,
-refusal of tampered settings and enabled workspace extensions before a prompt,
-and the normal launch arguments. Test a read granted over ACP, a rejected write
-followed by `failed`, and an unauthorized tool reported running or completed.
-Confirm a policy violation stays failed when followed by `end_turn` and that
-cancellation still reaps the child. See the
+refusal of a writable ancestor above an otherwise private `HOME`, tampered
+settings, enabled workspace extensions, and the normal launch arguments. Use
+fake owner IDs for safe root-owned ancestors and the sticky exception.
+
+Test a granted read and a denied write followed by `failed`. Reject a write that
+reports only `failed` without permission, and an unresolved call at shutdown.
+Send an unauthorized tool update after `end_turn`, once during `session/close`
+and once after it, with the frame split across buffered and unread stdout. A
+quota candidate must cause no lookup in either case. Confirm that a valid read
+completing during the drain can still yield `completed`, and that cancellation
+still reaps the child. See the
 [release checks](agy-compatibility.md#review-release-checks) for the live cases.

@@ -52,12 +52,15 @@ limit), or the model has no known group mapping, use `failed` with
 regular reply without a candidate performs no quota lookup. A matching reset
 corroborates the warning with account data. Model text remains untrusted.
 
-Existing cancellation, timeout, ACP, setup, and cleanup outcomes take
-precedence. Reap the ACP child and release its process slot before joining the
-shared quota refresh. Keep the task running and its session busy until status is
-final. If the turn deadline wins, publish `timed_out`. If cancellation or
-shutdown wins, publish `cancelled` once the ACP child has been reaped. Never
-retry, send a review continuation, or switch models because of a quota failure.
+Cancellation, timeout, ACP, setup, and cleanup failures take precedence over
+quota confirmation. Reap the ACP child and release its process slot before
+joining the shared quota refresh. For a review, also finish the
+[tool activity check](agy-review-reads.md#tool-activity-check) before starting
+confirmation. Drop any quota candidate if the review violates its policy. Keep
+the task running and its session busy until status is final. If the turn
+deadline wins, publish `timed_out`. If cancellation or shutdown wins, publish
+`cancelled` once the ACP child has been reaped. Never retry, send a review
+continuation, or switch models because of a quota failure.
 
 ### Quota tool
 

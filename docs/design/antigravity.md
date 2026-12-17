@@ -131,12 +131,14 @@ an agent knows which project's Antigravity sessions it is using.
   switch models, select one of the ACP session's advertised model options before
   a turn and let Antigravity validate and apply it. The MCP schema and startup
   instructions point to `model_options` from `agy_create_session` for a new
-  session and `agy_get_session` for a saved session. An idle lookup resumes it.
-  An explicit model selection applies to that turn and is confirmed from the
-  returned `currentValue` of the model option; a response that does not confirm
-  it fails the turn before the prompt as `requested model is unavailable`.
-  Otherwise use the model selected on open. Task status reports the `model` and
-  `effort` Antigravity confirmed before the prompt.
+  session and `agy_get_session` for a saved session. Review callers use
+  [`agy_create_review_session` and `agy_get_review_session`](claude-code-plugin.md#mixed-versions).
+  An idle lookup resumes the session. An explicit model selection applies to
+  that turn and is confirmed from the returned `currentValue` of the model
+  option; a response that does not confirm it fails the turn before the prompt
+  as `requested model is unavailable`. Otherwise use the model selected on open.
+  Task status reports the `model` and `effort` Antigravity confirmed before the
+  prompt.
 - Effort is the ACP session's `thought_level` select option. Sessions report
   `effort` and `effort_options` beside the model. The offered levels depend on
   the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
@@ -226,9 +228,11 @@ of enforcement.
 
 Antigravity 1.5.22 can end with `end_turn` and no reply after a rejection. A
 review starts with the [review notice](agy-review-reads.md#prompts). After
-`end_turn` with a `review_turn` rejection and no text since the last rejection,
-the bridge may send the fixed follow-up in the same session. It can do this at
-most twice within the task's deadline. Each follow-up records `review_continue`.
+`end_turn`, the bridge may send the fixed follow-up in the same session if it
+recorded a `review_turn` rejection, saw no text since the last rejection, and
+settled every observed tool call under the
+[activity check](agy-review-reads.md#tool-activity-check). It does this at most
+twice within the task's deadline. Each follow-up records `review_continue`.
 `result` contains the agent text of the whole task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
