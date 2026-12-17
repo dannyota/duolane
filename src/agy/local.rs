@@ -257,6 +257,14 @@ fn safe_error(error: &str) -> &str {
         "task not found in this workspace"
     } else if matches!(
         error,
+        "session metadata not ready; try again"
+            | "task not found in this workspace"
+            | "invalid task ID; use a UUID or a prefix of at least 8 characters"
+            | "ambiguous task ID; use a longer prefix"
+    ) {
+        error
+    } else if matches!(
+        error,
         "workspace mismatch"
             | "too many active projects"
             | "project directory was replaced while tasks are running"
@@ -347,8 +355,9 @@ async fn handle_checked(
             if reserved && let Request::Status { wait_secs, .. } = &mut frame.request {
                 *wait_secs = Some(0);
             }
-            let waiting =
-                matches!(&frame.request, Request::Status { wait_secs: Some(n), .. } if *n > 0);
+            let quota = matches!(&frame.request, Request::Quota {});
+            let waiting = quota
+                || matches!(&frame.request, Request::Status { wait_secs: Some(n), .. } if *n > 0);
             let operation = bridge.request(&frame.workspace, frame.dev, frame.ino, frame.request);
             let result = if waiting {
                 let mut buffer = [0; 1];
@@ -357,8 +366,30 @@ async fn handle_checked(
                 operation.await
             };
             match result {
-                Ok(result) => json!({"result": result}),
-                Err(error) => json!({"error":safe_error(&error.to_string())}),
+                Ok(mut result) => {
+                    if wire::bound_reply(&mut result, |value| json!({"result": value})).is_ok() {
+                        json!({"result": result})
+                    } else {
+                        json!({"error":"Response exceeds limit"})
+                    }
+                }
+                Err(error) => {
+                    let text = error.to_string();
+                    let reason = if quota
+                        && matches!(
+                            text.as_str(),
+                            "timed out"
+                                | "failed"
+                                | "output too large"
+                                | "invalid output"
+                                | "process limit reached"
+                        ) {
+                        text.as_str()
+                    } else {
+                        safe_error(&text)
+                    };
+                    json!({"error":reason})
+                }
             }
         }
         ParsedFrame::Unsupported => {
@@ -513,12 +544,20 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("Antigravity bridge is stopping or must be restarted") => {
             "Antigravity bridge is stopping or must be restarted".into()
         }
+        Some("Response exceeds limit") => "Response exceeds limit".into(),
         Some("bridge is busy") => "bridge is busy".into(),
         Some("session is busy") => "session is busy".into(),
+        Some("session metadata not ready; try again") => {
+            "session metadata not ready; try again".into()
+        }
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
         Some("session not found in this workspace") => "session not found in this workspace".into(),
-        Some("task not found in this workspace") => "task not found in this workspace".into(),
+        Some(
+            message @ ("task not found in this workspace"
+            | "invalid task ID; use a UUID or a prefix of at least 8 characters"
+            | "ambiguous task ID; use a longer prefix"),
+        ) => message.into(),
         Some("Antigravity is signed out; sign in with agy acp --login") => {
             "Antigravity is signed out; sign in with agy acp --login".into()
         }
@@ -529,6 +568,9 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
             "project directory was replaced while tasks are running".into()
         }
         Some("process limit reached") => "process limit reached".into(),
+        Some("timed out" | "failed" | "output too large" | "invalid output") => {
+            error.unwrap_or_default().into()
+        }
         Some("project directory is not responding") => "project directory is not responding".into(),
         Some("invalid request") => {
             "the running bridge does not understand this request; restart duolane agy serve".into()

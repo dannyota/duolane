@@ -230,7 +230,7 @@ fn agy_pane_weekly_past_pace_shows_tick_and_marks_and_epoch_has_none() {
             }
         }
     }"#;
-    let usage = parse_usage(json, now).unwrap();
+    let usage = parse_usage(json, now).unwrap().display_usage();
     let view = AgyPaneView::Fresh(usage, now);
     let buf = crate::tui::tests::draw(90, 8, |frame| {
         render(

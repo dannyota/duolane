@@ -181,38 +181,51 @@ CLI: `codex-rs/codex-backend-openapi-models` (`rate_limit_window_snapshot.rs`,
 
 ## Antigravity plan
 
-The interactive `duolane agy serve` screen shows Antigravity plan usage on its
-usage cards and in its usage details, as the
-[bridge screen](agy-screen.md#plan-usage) defines. The bridge runs
-`agy usage --json`, which reports quota without starting a model turn or
-spending tokens. Headless bridges and proxy monitors never run this check.
+One bridge-wide coordinator runs `agy usage --json` for the
+[bridge screen](agy-screen.md#plan-usage), the
+[quota tool](agy-compatibility.md#quota-tool), and task confirmation. The
+command reports quota without starting a model turn. Headless bridges never
+poll. They run only on demand for the quota tool and task confirmation. Proxy
+monitors never run this check.
 
-- The child runs from an empty private directory, with standard input and error
-  closed, its own process group, and the environment the bridge gives its `agy`
-  children ([Antigravity design](antigravity.md)); duolane never reads
-  Antigravity credentials. At most one `agy usage` child runs at a time. It
-  holds a bridge process slot until its group is reaped. It has 10 seconds for
-  its whole life. Its standard output must reach end of file within 64 KiB; byte
-  65,537 fails the refresh and discards everything read. The process group is
-  killed and reaped at the deadline, on that byte, and when the bridge exits.
-  Its output is never logged and never enters the monitor snapshot.
-- The result counts only when the child exits 0 and its JSON has `status`
-  `SUCCESS` and `num_turns` 0. `command.data.groups` must be an array; the first
-  8 entries are read. A group needs a string `name` that is not empty after the
-  terminal text filter below; its first 4 `buckets` are read. A bucket with
-  `window` `5h` or `weekly`, a `remaining_fraction` from 0 to 1, and a
-  `reset_time` in RFC 3339 gives that window; a second bucket for the same
-  window makes that window unknown. Other fields are ignored. With no group
-  left, the refresh fails as `invalid output`.
-- Names pass through the shared terminal text filter, which removes control,
-  escape, bidirectional, and invisible format characters, and are cut to 32
-  cells with an ellipsis.
-- A failed refresh shows one fixed reason: `timed out`, `failed` (the child
-  could not start or exited non-zero), `output too large`, `invalid output`, or
-  `process limit reached` when the bridge has no free slot. Output text is never
-  shown.
-- Antigravity has one login, so the value carries no account binding. It lives
-  in the bridge TUI only.
+- Extend the existing runner. Launch the bridge's trusted `agy` from an empty
+  private directory with standard input and error closed, its own process group,
+  and the allowlisted `agy` environment. Antigravity owns login. DuoLane never
+  reads its credentials. At most one quota child runs across all consumers.
+  Acquire one shared bridge process slot or return `process limit reached`. Hold
+  it until the child group is reaped. The child has 10 seconds and at most 64
+  KiB of stdout through EOF. Kill and reap its group on expiry, at byte 65,537,
+  or on bridge shutdown. Never log child output or add it to the proxy monitor
+  snapshot.
+- Require exit 0, one JSON object with `status` `SUCCESS`, integer `num_turns`
+  0, and an array at `command.data.groups`. If `command.name` is present, it
+  must be `usage`. Read only the first eight groups and the first four buckets
+  per group. Keep names of 1 to 64 UTF-8 bytes without control or format
+  characters, skipping invalid names and excluding duplicate names. If no group
+  remains, fail as `invalid output`. Preserve informational groups with no
+  buckets. Accept window names of 1 to 32 ASCII letters, digits, `_` or `-`;
+  skip invalid or duplicate windows. Store a numeric `remaining_fraction` from 0
+  to 1 and an RFC 3339 `reset_time` in UTC independently. Missing or invalid
+  values and the Unix epoch reset become null. Ignore descriptions, response
+  text, and unrelated fields.
+- Consumers join an in-flight refresh and receive its outcome. The bridge fixes
+  its `agy` path at startup, and Antigravity has one login, so the quota belongs
+  to the account and not to a binary version. The bridge observes no
+  authentication rebind, and the usage JSON names no account, so a reply cannot
+  be matched to the account of an ACP turn. A re-login can show the previous
+  account's quota for at most one 15-second cache period. Task confirmation
+  never uses a read that started before its `end_turn` receipt: it waits for
+  such a read to finish and then starts or joins a later one. Explicit MCP quota
+  reads may reuse a successful snapshot for 15 seconds after receipt, or until
+  the first future reset, whichever comes first. The screen keeps its own
+  display age and refresh schedule. A failed attempt never returns an older
+  quota value as its result. A caller that stops waiting detaches without
+  cancelling other consumers. A request must await reaping before another quota
+  process can start. Keep snapshots only in bridge memory.
+- Expose fixed failures to the screen and as MCP tool errors: `timed out`,
+  `failed` (start or nonzero exit), `output too large`, `invalid output`, and
+  `process limit reached`. No error contains child output. Task confirmation
+  maps reader failures to `quota_unconfirmed` as its design specifies.
 
 The pane, titled `Antigravity plan` (`Stale Antigravity plan` while stale),
 starts with the state line used by the ChatGPT pane, then each group: its name,
@@ -220,16 +233,22 @@ then its `5h` and `weekly` windows in that order, each as percent used,
 `100 × (1 − remaining_fraction)`, or percent left when
 [`%`](monitor-accounts.md) chose it, with the bar and reset time of the other
 panes. It uses the ChatGPT pane's compact lines when it lacks room. When groups
-do not fit, the last line says how many were left out. A window whose
-`reset_time` is the Unix epoch has no reset: it shows `-` for the reset and
-never makes the value stale. The value is fresh while it was observed less than
-15 minutes ago and no other window's reset has passed; otherwise the whole pane
-is stale and shows no numbers.
+do not fit, the last line says how many were left out. Filter names through the
+shared terminal text filter and cut them to 32 cells with an ellipsis. A missing
+reset shows `-` and never makes the value stale. The display stays fresh for 15
+minutes from receipt or until a shown window resets, whichever comes first.
+After that the pane shows its age without numbers. These display rules do not
+alter the quota data returned to MCP or used for confirmation.
 
 Antigravity CLI 1.5.22 returned groups `Gemini Models` (Gemini 4 Neon, Carbon,
 Hydrogen, and the orchestrators) and `Claude and GPT models`, each with a
 `weekly` and a `5h` bucket, the `weekly` one first; an unused `5h` bucket had
 `remaining_fraction` 1 and `reset_time` `1970-01-01T00:00:00Z`.
+
+Test a TUI refresh, quota call, and candidate confirmation overlapping one fake
+child. Verify one process slot and one result, and that the turn has freed its
+ACP slot. Test an exhausted process pool, invalid `SUCCESS` or `num_turns`, a
+hung or oversized child, and a headless bridge that only fetches on demand.
 
 ## When it runs
 
@@ -259,8 +278,8 @@ is up, and asks for more only while its usage details are open.
   overlay is open. `Up` and `Down` move the focus through the Claude rows, then
   the ChatGPT pane. Profile actions (`Enter`, `l`, `d`, `s`) do nothing and
   their buttons are dim while a pane has the focus.
-- A source (a Claude account, the ChatGPT subscription, or the Antigravity plan)
-  is not asked again within 30 seconds of the start of its last attempt,
+- A screen does not ask a source (a Claude account, the ChatGPT subscription, or
+  the Antigravity plan) again within 30 seconds of its last attempt's start,
   measured on the monotonic clock, failed or not; an attempt cancelled when the
   details closed does not count. `r` or a click within that time leaves the
   source as it is. Opening the details is the exception for Claude: it asks

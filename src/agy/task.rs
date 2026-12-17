@@ -15,7 +15,7 @@ use uuid::Uuid;
 const EVENT_LIMIT: usize = 256 * 1024;
 pub(super) const INVALID_CURSOR: &str = "invalid cursor; use next_cursor from the last status";
 
-fn valid_reported(value: &str) -> bool {
+pub(super) fn valid_reported(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
@@ -52,6 +52,9 @@ pub(super) struct TaskState {
     pub(super) first_cursor: u64,
     pub(super) next_cursor: u64,
     pub(super) stop_reason: Option<String>,
+    pub(super) quota: Option<Value>,
+    pub(super) confirmation_deadline: Option<Option<Instant>>,
+    pub(super) confirmation_bridge: Option<super::Bridge>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) requested_effort: Option<String>,
@@ -59,6 +62,7 @@ pub(super) struct TaskState {
     pub(super) started: std::time::Instant,
     pub(super) ended: Option<std::time::Instant>,
     pub(super) permission: Option<Permission>,
+    pub(super) prompt: Option<String>,
     result: String,
     result_truncated: bool,
 }
@@ -117,6 +121,9 @@ impl Task {
                 first_cursor: 0,
                 next_cursor: 0,
                 stop_reason: None,
+                quota: None,
+                confirmation_deadline: None,
+                confirmation_bridge: None,
                 model: None,
                 effort: None,
                 requested_effort: None,
@@ -124,6 +131,7 @@ impl Task {
                 started: std::time::Instant::now(),
                 ended: None,
                 permission: None,
+                prompt: None,
                 result: String::new(),
                 result_truncated: false,
             }),
@@ -334,6 +342,33 @@ impl Task {
     }
     pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut status = status;
+        let mut reason = reason;
+        if let Some(deadline) = state.confirmation_deadline.take() {
+            let cancelled = [
+                *self.cancel.borrow(),
+                state
+                    .confirmation_bridge
+                    .take()
+                    .and_then(|bridge| bridge.shutdown_at()),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            if cancelled.is_some_and(|at| deadline.is_none_or(|end| at <= end)) {
+                status = "cancelled";
+                reason = None;
+                state.quota = None;
+            } else if deadline.is_some_and(|end| Instant::now() >= end) {
+                status = "timed_out";
+                reason = None;
+                state.quota = None;
+            } else if cancelled.is_some() {
+                status = "cancelled";
+                reason = None;
+                state.quota = None;
+            }
+        }
         state.status = status.into();
         state.ended = Some(std::time::Instant::now());
         state.stop_reason = reason;
@@ -345,7 +380,17 @@ impl Task {
         self.changed
             .send_modify(|version| *version = version.wrapping_add(1));
     }
+    #[cfg(test)]
     pub(super) fn status(&self, id: &str, cursor: Option<u64>) -> Result<Value> {
+        self.status_options(id, cursor, true, false)
+    }
+    pub(super) fn status_options(
+        &self,
+        id: &str,
+        cursor: Option<u64>,
+        include_events: bool,
+        include_prompt: bool,
+    ) -> Result<Value> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cursor = cursor.unwrap_or(0);
         if cursor > state.next_cursor {
@@ -369,6 +414,12 @@ impl Task {
             })
             .collect();
         let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
+        if !include_events && let Some(object) = value.as_object_mut() {
+            object.remove("events");
+        }
+        if include_prompt && let Some(prompt) = &state.prompt {
+            value["prompt"] = json!(prompt);
+        }
         if state.status != "running" {
             value["result"] = json!(state.result);
             value["result_truncated"] = json!(state.result_truncated);
@@ -393,6 +444,12 @@ impl Task {
         if let Some(reason) = &state.stop_reason {
             value["stop_reason"] = json!(reason);
         }
+        if state.status == "failed"
+            && state.stop_reason.as_deref() == Some("quota_exhausted")
+            && let Some(quota) = &state.quota
+        {
+            value["quota"] = quota.clone();
+        }
         if let Some(error) = &state.error {
             value["error"] = json!(error);
         }
@@ -403,6 +460,34 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_before_deadline_wins_over_late_task_cancel() {
+        let task = Task::new("session".into(), false);
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let bridge = super::super::Bridge::new("/unused".into(), false, false);
+        {
+            let mut state = task.state.lock().unwrap();
+            state.confirmation_deadline = Some(Some(deadline));
+            state.confirmation_bridge = Some(bridge.clone());
+        }
+        bridge.begin_shutdown();
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        task.cancel();
+        task.finish("cancelled", None, None);
+        assert_eq!(task.status("id", None).unwrap()["status"], "cancelled");
+    }
+
+    #[test]
+    fn cancellation_before_confirmation_is_published_wins() {
+        let task = Task::new("session".into(), false);
+        task.state.lock().unwrap().confirmation_deadline = Some(None);
+        task.cancel();
+        task.finish("failed", Some("quota_exhausted".into()), None);
+        let status = task.status("id", None).unwrap();
+        assert_eq!(status["status"], "cancelled");
+        assert!(status.get("stop_reason").is_none());
+    }
 
     #[test]
     fn cancellation_between_validation_and_lock_rejects_open() {

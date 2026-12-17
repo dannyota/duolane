@@ -81,6 +81,10 @@ pub enum Command {
         cursor: Option<u64>,
         #[arg(long, value_parser = clap::value_parser!(u64).range(0..=60), help = "Wait for task progress in seconds")]
         wait_secs: Option<u64>,
+        #[arg(long, help = "Omit events and wait for completion")]
+        no_events: bool,
+        #[arg(long, help = "Include the initial prompt once sent")]
+        include_prompt: bool,
     },
     #[command(about = "Wait for a task to finish")]
     Wait {
@@ -122,6 +126,8 @@ async fn wait_for_task(workspace: &Workspace, task_id: String) -> Result<()> {
                 task_id: task_id.clone(),
                 cursor,
                 wait_secs: None,
+                include_events: None,
+                include_prompt: None,
             },
         )
         .await?;
@@ -255,11 +261,15 @@ pub fn run(args: Args) -> Result<()> {
             task_id,
             cursor,
             wait_secs,
+            no_events,
+            include_prompt,
         } => (
             Request::Status {
                 task_id,
                 cursor,
                 wait_secs,
+                include_events: no_events.then_some(false),
+                include_prompt: include_prompt.then_some(true),
             },
             false,
         ),

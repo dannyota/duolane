@@ -40,6 +40,7 @@ pub enum LiveAgyFailure {
     Failed,
     OutputTooLarge,
     InvalidOutput,
+    ProcessLimitReached,
 }
 
 impl LiveAgyFailure {
@@ -49,6 +50,7 @@ impl LiveAgyFailure {
             Self::Failed => "failed",
             Self::OutputTooLarge => "output too large",
             Self::InvalidOutput => "invalid output",
+            Self::ProcessLimitReached => "process limit reached",
         }
     }
 }
@@ -59,92 +61,145 @@ impl std::fmt::Display for LiveAgyFailure {
     }
 }
 
-#[derive(Clone, Copy)]
-enum WindowSlot {
-    Empty,
-    Seen(Option<LiveAgyWindow>),
-    Duplicate,
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaBucket {
+    pub window: String,
+    pub remaining_fraction: Option<f64>,
+    pub reset_at: Option<SystemTime>,
 }
 
-impl WindowSlot {
-    fn record(&mut self, value: Option<LiveAgyWindow>) {
-        *self = match *self {
-            Self::Empty => Self::Seen(value),
-            Self::Seen(_) | Self::Duplicate => Self::Duplicate,
-        };
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaGroup {
+    pub name: String,
+    pub buckets: Vec<QuotaBucket>,
+}
 
-    fn finish(self) -> Option<LiveAgyWindow> {
-        match self {
-            Self::Seen(value) => value,
-            Self::Empty | Self::Duplicate => None,
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaSnapshot {
+    pub observed_at: SystemTime,
+    pub groups: Vec<QuotaGroup>,
+}
+
+impl QuotaSnapshot {
+    pub fn display_usage(&self) -> LiveAgyUsage {
+        LiveAgyUsage {
+            observed_at: self.observed_at,
+            groups: self
+                .groups
+                .iter()
+                .map(|group| {
+                    let window = |name: &str| {
+                        group
+                            .buckets
+                            .iter()
+                            .find(|b| b.window == name)
+                            .and_then(|b| {
+                                b.remaining_fraction.map(|remaining| LiveAgyWindow {
+                                    used_percent: 100.0 * (1.0 - remaining),
+                                    reset_at: b.reset_at,
+                                })
+                            })
+                    };
+                    LiveAgyGroup {
+                        name: crate::text::ellipsize_cells(
+                            &crate::text::filter_terminal_text(&group.name),
+                            MAX_NAME_CELLS,
+                        ),
+                        five_hour: window("5h"),
+                        weekly: window("weekly"),
+                    }
+                })
+                .collect(),
         }
     }
 }
 
-fn parse_bucket(bucket: &Value) -> Option<LiveAgyWindow> {
-    let remaining = bucket.get("remaining_fraction")?.as_f64()?;
-    if !remaining.is_finite() || !(0.0..=1.0).contains(&remaining) {
-        return None;
-    }
-    let reset_text = bucket.get("reset_time")?.as_str()?;
-    let reset_time = OffsetDateTime::parse(reset_text, &Rfc3339).ok()?;
-    let reset_at = if reset_time.unix_timestamp() == 0 && reset_time.nanosecond() == 0 {
-        None
-    } else {
-        Some(SystemTime::from(reset_time))
-    };
-    let used_percent = (100.0 * (1.0 - remaining)).clamp(0.0, 100.0);
-    Some(LiveAgyWindow {
-        used_percent,
-        reset_at,
-    })
+fn format_character(ch: char) -> bool {
+    matches!(ch, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
-pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<LiveAgyUsage, LiveAgyFailure> {
+pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot, LiveAgyFailure> {
     let value: Value = serde_json::from_slice(json).map_err(|_| LiveAgyFailure::InvalidOutput)?;
     if value.get("status").and_then(Value::as_str) != Some("SUCCESS")
         || value.get("num_turns").and_then(Value::as_u64) != Some(0)
+        || value
+            .get("command")
+            .and_then(|command| command.get("name"))
+            .is_some_and(|name| name.as_str() != Some("usage"))
     {
         return Err(LiveAgyFailure::InvalidOutput);
     }
     let raw_groups = value
         .get("command")
-        .and_then(|command| command.get("data"))
-        .and_then(|data| data.get("groups"))
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.get("groups"))
         .and_then(Value::as_array)
         .ok_or(LiveAgyFailure::InvalidOutput)?;
-    let mut groups = Vec::new();
+    let mut groups: Vec<QuotaGroup> = Vec::new();
     for entry in raw_groups.iter().take(MAX_GROUPS) {
-        let Some(raw_name) = entry.get("name").and_then(Value::as_str) else {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
             continue;
         };
-        let filtered = crate::text::filter_terminal_text(raw_name);
-        if filtered.trim().is_empty() {
+        if name.is_empty()
+            || name.len() > 64
+            || name.chars().any(|c| c.is_control() || format_character(c))
+            || groups.iter().any(|group| group.name == name)
+        {
             continue;
         }
-        let name = crate::text::ellipsize_cells(&filtered, MAX_NAME_CELLS);
-        let mut five_hour = WindowSlot::Empty;
-        let mut weekly = WindowSlot::Empty;
-        if let Some(buckets) = entry.get("buckets").and_then(Value::as_array) {
-            for bucket in buckets.iter().take(MAX_BUCKETS) {
-                match bucket.get("window").and_then(Value::as_str) {
-                    Some("5h") => five_hour.record(parse_bucket(bucket)),
-                    Some("weekly") => weekly.record(parse_bucket(bucket)),
-                    _ => {}
+        let mut buckets: Vec<QuotaBucket> = Vec::new();
+        if let Some(raw_buckets) = entry.get("buckets").and_then(Value::as_array) {
+            for bucket in raw_buckets.iter().take(MAX_BUCKETS) {
+                let Some(window) = bucket.get("window").and_then(Value::as_str) else {
+                    continue;
+                };
+                if window.is_empty()
+                    || window.len() > 32
+                    || !window
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    continue;
                 }
+                if let Some(existing) = buckets.iter_mut().find(|b| b.window == window) {
+                    existing.reset_at = None;
+                    continue;
+                }
+                let remaining_fraction = bucket
+                    .get("remaining_fraction")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite() && (0.0..=1.0).contains(n));
+                let reset_at = bucket
+                    .get("reset_time")
+                    .and_then(Value::as_str)
+                    .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                    .and_then(|t| t.checked_to_offset(time::UtcOffset::UTC))
+                    .filter(|t| (0..=9999).contains(&t.year()))
+                    .filter(|t| t.unix_timestamp_nanos() != 0)
+                    .and_then(|t| {
+                        let delta = t - OffsetDateTime::UNIX_EPOCH;
+                        if delta.is_negative() {
+                            SystemTime::UNIX_EPOCH.checked_sub(delta.unsigned_abs())
+                        } else {
+                            SystemTime::UNIX_EPOCH.checked_add(delta.unsigned_abs())
+                        }
+                    });
+                buckets.push(QuotaBucket {
+                    window: window.to_owned(),
+                    remaining_fraction,
+                    reset_at,
+                });
             }
         }
-        groups.push(LiveAgyGroup {
-            name,
-            five_hour: five_hour.finish(),
-            weekly: weekly.finish(),
+        groups.push(QuotaGroup {
+            name: name.to_owned(),
+            buckets,
         });
     }
     if groups.is_empty() {
         return Err(LiveAgyFailure::InvalidOutput);
     }
-    Ok(LiveAgyUsage {
+    Ok(QuotaSnapshot {
         observed_at,
         groups,
     })
@@ -155,7 +210,7 @@ pub(crate) fn run_usage(
     cancel: &AtomicBool,
     shutdown: &AtomicBool,
     children: &super::children::Children,
-) -> Result<LiveAgyUsage, LiveAgyFailure> {
+) -> Result<QuotaSnapshot, LiveAgyFailure> {
     run_usage_with(program, TIMEOUT, cancel, shutdown, children, || {})
 }
 
@@ -164,7 +219,7 @@ fn run_usage_with_timeout(
     program: &Path,
     timeout: Duration,
     cancel: &AtomicBool,
-) -> Result<LiveAgyUsage, LiveAgyFailure> {
+) -> Result<QuotaSnapshot, LiveAgyFailure> {
     let shutdown = AtomicBool::new(false);
     let children = super::children::Children::new();
     run_usage_with(program, timeout, cancel, &shutdown, &children, || {})
@@ -177,7 +232,7 @@ fn run_usage_with(
     shutdown: &AtomicBool,
     children: &super::children::Children,
     after_setup: impl FnOnce(),
-) -> Result<LiveAgyUsage, LiveAgyFailure> {
+) -> Result<QuotaSnapshot, LiveAgyFailure> {
     struct PrivateDir(PathBuf);
     impl Drop for PrivateDir {
         fn drop(&mut self) {

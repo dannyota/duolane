@@ -10,6 +10,7 @@ mod mcp;
 mod notify;
 pub(crate) mod permissions;
 mod printable;
+mod quota;
 mod registry;
 mod review_roots;
 mod screen;

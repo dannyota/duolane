@@ -49,25 +49,24 @@ the plugin are named `duolane`. The plugin holds:
   ranked summary with what it checked. Its tools are exactly `Read`, `Grep`,
   `Glob`, and the plugin's `agy_create_session`, `agy_get_session`,
   `agy_send_review`, `agy_get_status`, and `agy_cancel`; it has no
-  `agy_send_message`. `agy_send_review` makes every turn a review turn on the
-  server side (see the
-  [Antigravity design](antigravity.md#permissions-and-limits)), so the reviewer
-  cannot start a turn that changes files through a permission request. The skill
-  and the subagent say that a review turn is not a sandbox: actions the owner's
-  Antigravity settings allow without asking still run. When a request requires a
-  guarantee that the workspace stays unchanged, they stop before sending the
-  turn and say why. It picks the model from `model_options` and passes it on
-  every turn. If the brief names an effort, it passes that request; the bridge
-  may lower it to a supported level and reports actual `effort` alongside
+  `agy_send_message`. The server rejects edit and command permission requests on
+  `agy_send_review`. The skill and subagent explain that saved Antigravity
+  permissions can allow actions without asking. They stop before sending and
+  explain why if the request requires a guarantee that the workspace stays
+  unchanged. It picks the model from `model_options` and passes it on every
+  turn. If the brief names an effort, it passes that request; the bridge may
+  lower it to a supported level and reports actual `effort` alongside
   `requested_effort`. The reviewer reports a downgrade. Otherwise it passes
   `effort: high` only when the session's `effort_options` include `high` and the
   turn keeps the session's current model, and omits `effort` otherwise. It waits
-  with `wait_secs` and the previous `next_cursor` as `cursor`, and reports the
-  review as incomplete when `result_truncated` is true or the task did not
-  complete. It defaults to `model: sonnet` instead of the session model, because
-  it relays the brief, spot-checks findings, and summarizes; the review itself
-  is done by the Antigravity model. `make plugin` checks the field. The hook
-  skips the reviewer's sends, so its waits stay its own.
+  with `wait_secs` and `include_events: false`. A truncated result or a terminal
+  status other than `completed` is an incomplete review. On `quota_exhausted`,
+  report the reset when present. On `quota_unconfirmed`, report that the quota
+  warning could not be confirmed. The reviewer never retries or switches models
+  automatically. The subagent relays the brief, spot-checks findings, and
+  summarizes with its own `model: sonnet` default. Antigravity uses the selected
+  review model. `make plugin` checks the subagent model field. The hook skips
+  the reviewer's sends, so its waits stay its own.
 
 ```json
 {
@@ -89,14 +88,30 @@ the plugin are named `duolane`. The plugin holds:
 }
 ```
 
-The plugin needs a `duolane` adapter and a running bridge of 0.15.0 or later, on
-macOS or Linux; an older bridge rejects the fields the reviewer sends, and the
-skill then says to upgrade `duolane` and restart `duolane agy serve`. The hook
-needs a `duolane` binary of 0.25.0 or later on Claude Code's `PATH` to report;
-with an older one it does nothing and the adapter keeps its wait advice
-([version skew](agy-notify.md#version-skew)). The hook also needs a Claude Code
-with `asyncRewake`; 2.1.341 is the version observed. Updating the plugin does
-not update the binary. Nothing in the plugin starts the bridge.
+The plugin needs a `duolane` adapter and running bridge on macOS or Linux.
+Review tools first shipped in 0.15.0. The event-free wait and busy session
+metadata need an adapter and bridge of 0.27.0 or later. The hook needs `duolane`
+0.25.0 or later on Claude Code's `PATH` to report. An older binary keeps the
+wait advice and the hook stays silent
+([version skew](agy-notify.md#version-skew)). The hook also needs Claude Code
+with `asyncRewake`, observed in 2.1.341. Update the binary separately from the
+plugin and start the bridge separately.
+
+### Mixed versions
+
+The adapter advertises `agy_get_quota` and describes `include_events: false` for
+a terminal result and `include_prompt: true` for manual takeover. It explains
+`quota_exhausted` and `quota_unconfirmed`. If a status field is rejected, read
+the task again with `agy_get_status` and the full UUID, omitting the new fields,
+and pass each reply's `next_cursor` as `cursor` on the next wait so a wait
+returns only new events. A status retry never resends the task. This applies in
+the main session and in the reviewer. The hook matches the two send tools and
+its report requires only the UUID.
+
+For other unsupported requests, or to use the new status fields, upgrade
+`duolane`, reconnect the adapter through `/mcp` or restart its Claude Code
+session, and restart `duolane agy serve`. Read retained tasks through the
+compatibility path before restarting the bridge, which drops their state.
 
 ## Install and update
 

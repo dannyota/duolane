@@ -131,50 +131,33 @@ an agent knows which project's Antigravity sessions it is using.
   switch models, select one of the ACP session's advertised model options before
   a turn and let Antigravity validate and apply it. The MCP schema and startup
   instructions point to `model_options` from `agy_create_session` for a new
-  session and `agy_get_session`, which resumes a saved session of the project
-  and returns its current model and options. An explicit model selection applies
-  to that turn and is confirmed from the returned `currentValue` of the model
-  option; a response that does not confirm it fails the turn before the prompt
-  as `requested model is unavailable`. Without one, use the model Antigravity
-  selects when opening the session. A task's `status` reports the `model` and
-  `effort` its session held when the prompt was sent, when Antigravity reported
-  them.
+  session and `agy_get_session` for a saved session. An idle lookup resumes it.
+  An explicit model selection applies to that turn and is confirmed from the
+  returned `currentValue` of the model option; a response that does not confirm
+  it fails the turn before the prompt as `requested model is unavailable`.
+  Otherwise use the model selected on open. Task status reports the `model` and
+  `effort` Antigravity confirmed before the prompt.
 - Effort is the ACP session's `thought_level` select option. Sessions report
   `effort` and `effort_options` beside the model. The offered levels depend on
   the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
   Gemini 4 Neon and Hydrogen, and only up to `high` for Gemini 4 Carbon and the
-  Claude models. `effort_options` describes the current model, not a future
-  selection. Apply the model first, then negotiate the requested effort against
-  its returned options (owner, 2026-12-05). Use an advertised exact value;
-  otherwise choose the highest offered level no greater than the request in
-  `low < medium < high < xhigh < max`. Never upgrade. An unknown unoffered value
-  or no eligible level fails as `effort not offered`. Confirm the chosen value
-  from `currentValue`, and verify it again after setting review mode. Status
-  reports the confirmed `effort` and adds `requested_effort` only when
-  downgraded. Without `effort`, the session keeps its current level, which
-  Antigravity also keeps across a model change. Resume restores a saved
-  conversation. ACP does not promise a connection to an already running
-  Antigravity terminal or IDE. Close any other client running the conversation
-  before opening it here.
+  Claude models. `effort_options` describes the current model. Apply the model
+  first, then negotiate the requested effort against its returned options
+  (owner, 2026-12-05). Use an advertised exact value or the highest offered
+  level no greater than the request in `low < medium < high < xhigh < max`. An
+  unknown unoffered value or no eligible level fails as `effort not offered`.
+  Confirm the choice from `currentValue` and again after setting review mode.
+  Status adds `requested_effort` only on downgrade. Without a request, use the
+  effort reported after model selection. Resume restores a saved conversation.
+  ACP does not promise attachment to a live terminal or IDE. Close any other
+  client running the conversation before opening it here.
 - One operation per selected session and at most 50 simultaneous `agy` processes
   across all projects (owner, 2026-11-30), including management operations. Each
   operation owns and reaps its process and holds its slot through cleanup. A
   process whose start outlives its request keeps its slot, its session busy, and
-  its project in use until it is reaped. Give each task a unique ID. `send`
-  returns the task ID immediately. `status` reads a bounded event stream using a
-  cursor; a cursor past the task's `next_cursor` fails as
-  `invalid cursor; use next_cursor from the last status` instead of a generic
-  error, and `send --wait` displays those events as they arrive. A status
-  request may wait up to 60 seconds for a new event or the end of the task,
-  without holding a process slot. Waiting never takes capacity that a cancel
-  needs: an MCP adapter runs at most 8 waiting requests and answers any further
-  one at once, a request on a connection reserved for status and cancel never
-  waits, and a wait ends when its client disconnects. A task releases its
-  session before it reports that it ended, so the next turn can start as soon as
-  a waiting client sees the end. Each task also keeps its agent text, up to 64
-  KiB, and a finished task's status returns it as its result with a flag when
-  the bound cut it. Cancel targets the task ID. Recover the saved conversation
-  on the next explicit prompt and never retry an uncertain prompt.
+  its project in use until it is reaped. The task releases the session before
+  publishing terminal status. Recover the conversation only on an explicit new
+  prompt and never retry an uncertain prompt.
 - Stop before sending the prompt if cancellation arrives during setup. During a
   prompt, answer each outstanding or new permission request once with a
   `cancelled` outcome. Send `session/cancel` and retry the notification during
@@ -234,34 +217,29 @@ none. Hostile text in a repository, a web page, or a tool result can steer those
 actions, so run the bridge only for projects and content the owner trusts. The
 terminal sandbox flag stays on in both modes.
 
-A client can send a review turn: the MCP tool `agy_send_review` or
-`duolane agy send --review-turn`. The bridge runs that turn's `agy` process
-without `--dangerously-skip-permissions` in either mode, sets the session's
-`mode` option to `default` (ask before edits and commands) before the prompt
-when the session advertises it, and answers every permission request of the turn
-with its `reject_once` option, or `cancelled`, without showing it for review
-(owner, 2026-11-30), except reads of the same repository's worktrees that pass
-the checks in [review worktree reads](agy-review-reads.md) (owner, 2026-12-03).
-A review turn therefore still cannot change files or run commands through a
-permission request. It is not a sandbox: an action that the owner's Antigravity
-permission settings allow without asking still runs. A live check before the
-release that ships it confirms that reads and searches work in a review turn and
-that a file change is refused.
+`agy_send_review` and `duolane agy send --review-turn` omit
+`--dangerously-skip-permissions` in both bridge modes and set the advertised
+session `mode` to `default` before prompting. The bridge answers requests with
+`reject_once` or `cancelled`, without showing them for approval (owner,
+2026-11-30). Only [verified worktree reads](agy-review-reads.md) can receive
+`allow_once` (owner, 2026-12-03). Actions Antigravity allows without asking can
+still run. See
+[review limits and live checks](security.md#antigravity-review-limits).
 
 Antigravity 1.5.22 ends the turn with `end_turn` and no reply as soon as one
 permission request is rejected, even when the prompt asked it to go on. A review
 turn therefore starts its prompt with a fixed notice, worded in
 [review worktree reads](agy-review-reads.md#prompts): reads and searches under
 the workspace and file reads under the repository's other worktrees are
-available, and every other read or search, which Antigravity also asks
-permission for, every command, and every file change will be rejected. When the
-turn still ends with `end_turn`, no agent text since the last rejection, and at
-least one `review_turn` rejection, the bridge sends a fixed follow-up prompt in
-the same session saying the request was rejected because this is a review turn
-and asking it to continue with what that notice allows. It does this at most
-twice per task, within the task's deadline; the follow-ups are recorded as task
-events of kind `review_continue`, and `result` is the agent text of the whole
-task.
+available. The notice tells the agent to avoid other reads or searches,
+commands, and file changes. The bridge rejects requests for those actions. When
+the turn still ends with `end_turn`, no agent text since the last rejection, and
+at least one `review_turn` rejection, the bridge sends a fixed follow-up prompt
+in the same session saying the request was rejected because this is a review
+turn and asking it to continue with what that notice allows. It does this at
+most twice per task, within the task's deadline; the follow-ups are recorded as
+task events of kind `review_continue`, and `result` is the agent text of the
+whole task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,
@@ -348,20 +326,69 @@ Zero means unlimited. A configured default must fit a finite ceiling. A client
 cap is refused with a message naming the cap. A turn without a limit holds its
 `agy` slot until it finishes, `agy_cancel`, or the bridge stops.
 
+## Busy session metadata
+
+MCP `agy_get_session` sends wire op `get_session` with `session_id`. While idle,
+it uses the verified resume path and returns `busy: false`. While reserved, it
+reads the snapshot under the reservation lock and returns `busy: true` without
+starting ACP. The snapshot includes the usual fields, nullable `model` and
+`effort`, and their option arrays. Replace it atomically after verified create,
+restore, or configuration changes. Keep 128 per project, evicting the least
+recently used idle entry first. Invalidate on project eviction, verified session
+deletion, or foreign inventory. A busy session without a snapshot gives
+`session metadata not ready; try again`. CLI `resume` keeps wire op `resume`.
+Resume, load, and send on a reserved session still give `session is busy`.
+
+## Task status and takeover
+
+Send returns a canonical lowercase UUID immediately. MCP `agy_get_status` and
+`agy_cancel`, and CLI `status`, `cancel`, and `wait`, also accept a prefix of at
+least 8 characters of that spelling, counting hyphens. Resolve under the
+project's task lock and return the full `task_id`. A malformed or shorter ID
+fails as `invalid task ID; use a UUID or a prefix of at least 8 characters`.
+Zero matches, including evicted or foreign IDs, give
+`task not found in this workspace`. Multiple matches give
+`ambiguous task ID; use a longer prefix`. Pin a resolved ID for the entire call,
+and for later requests in a CLI wait.
+
+`agy_get_status` accepts `task_id`, optional nonnegative integer `cursor`
+(default 0), `wait_secs` (integer, 0 to 60, default 0), `include_events`
+(boolean, default true), and `include_prompt` (boolean, default false). CLI
+`status` offers `--no-events` and `--include-prompt`. With events enabled,
+return `events` from the cursor and wait for a newer event or terminal status.
+With events omitted, wait for terminal status. Both return `next_cursor` and
+`truncated` (the cursor precedes the retained event window), and reject a cursor
+past `next_cursor` as `invalid cursor; use next_cursor from the last status`.
+Omit the new flags on the local wire when callers leave them unset. Surface
+semantic errors verbatim through the local error allowlist and MCP `isError`.
+Waits use no process slot. The MCP adapter answers immediately beyond eight
+waits. Reserved status and cancel connections never wait. Disconnect ends the
+wait. `send --wait` streams events. Terminal status returns `result` (up to 64
+KiB of agent text) and `result_truncated`, including on quota failure.
+
+`include_prompt` works with either event setting. Once sent, `prompt` holds the
+exact initial ACP prompt (64 KiB plus up to 1 KiB of review notice). Retain it
+only in task memory and omit it from the hook, screen, and logs. For takeover,
+inspect the result and prior edits and send the brief to a fresh session. Defer
+`session/fork`; there is no scheduled resume.
+
+Before writing the socket reply, the bridge bounds the serialized envelope at 1
+MiB. The adapter repeats the check after wrapping the inner JSON as MCP text. At
+each layer, omit the oldest events until the reply fits and mark
+`truncated: true`. Preserve `next_cursor`, prompt, and result. If the envelope
+still exceeds the cap without events, return `Response exceeds limit`.
+
 ## Quota notices
 
-[Compatibility rules](agy-compatibility.md#quota-notices) define how known quota
-notices become failed tasks.
+See [quota reporting and confirmation](agy-compatibility.md#quota-notices).
 
 ## Antigravity 1.5.22 observations
 
-See the
-[1.5.22 observations](agy-compatibility.md#antigravity-1522-observations).
+See [1.5.22 observations](agy-compatibility.md#antigravity-1522-observations).
 
 ## Antigravity 1.5.19 observations
 
-See the
-[1.5.19 observations](agy-compatibility.md#antigravity-1519-observations).
+See [1.5.19 observations](agy-compatibility.md#antigravity-1519-observations).
 
 ## References
 

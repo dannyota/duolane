@@ -1,4 +1,6 @@
 use super::{acp, hub, permissions, review_roots};
+#[path = "quota_notice.rs"]
+pub(super) mod quota_candidate;
 #[path = "tool_cache.rs"]
 mod tool_cache;
 use anyhow::{Result, anyhow};
@@ -21,6 +23,11 @@ fn frame_received() -> Instant {
 }
 
 pub(super) struct Outcome {
+    pub(super) quota_candidate: Option<(
+        quota_candidate::Candidate,
+        (time::OffsetDateTime, Instant),
+        Option<Instant>,
+    )>,
     pub(super) status: &'static str,
     pub(super) stop_reason: Option<String>,
 }
@@ -122,25 +129,6 @@ struct PromptState {
     review_roots: Option<Vec<PathBuf>>,
 }
 
-fn quota_notice(text: &str) -> bool {
-    let Some(duration) = [
-        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ",
-        "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in ",
-    ].iter().find_map(|prefix| text.trim().strip_prefix(prefix)).and_then(|text| text.strip_suffix('.')) else { return false; };
-    let Some((hours, rest)) = duration.split_once('h') else {
-        return false;
-    };
-    let Some((minutes, seconds)) = rest.split_once('m') else {
-        return false;
-    };
-    let Some(seconds) = seconds.strip_suffix('s') else {
-        return false;
-    };
-    [hours, minutes, seconds]
-        .iter()
-        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 fn expired(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|end| Instant::now() >= end)
 }
@@ -183,6 +171,7 @@ pub(super) async fn run(
                 return Ok(Outcome {
                     status: "cancellation_unconfirmed",
                     stop_reason: None,
+                    quota_candidate: None,
                 });
             }
             Err(error) => return Err(error),
@@ -191,6 +180,7 @@ pub(super) async fn run(
         if !review_turn
             || outcome.status != "completed"
             || outcome.stop_reason.as_deref() != Some("end_turn")
+            || outcome.quota_candidate.is_some()
             || !state.rejected_without_reply
             || followups >= MAX_REVIEW_FOLLOWUPS
         {
@@ -200,12 +190,14 @@ pub(super) async fn run(
             return Ok(Outcome {
                 status: "cancelled",
                 stop_reason: None,
+                quota_candidate: None,
             });
         }
         if expired(deadline) {
             return Ok(Outcome {
                 status: "timed_out",
                 stop_reason: None,
+                quota_candidate: None,
             });
         }
         followups += 1;
@@ -227,19 +219,27 @@ async fn run_inner(
         return Ok(Outcome {
             status: "cancelled",
             stop_reason: None,
+            quota_candidate: None,
         });
     }
     if expired(deadline) {
         return Ok(Outcome {
             status: "timed_out",
             stop_reason: None,
+            quota_candidate: None,
         });
     }
     let prompt_id = client.next_id();
     let frame = json!({"jsonrpc":"2.0","id":prompt_id,"method":"session/prompt","params":{"sessionId":session_id,"prompt":[{"type":"text","text":message}]}});
     tokio::select! {
         result = async { match deadline { Some(end) => tokio::time::timeout_at(end, client.send(&frame)).await.map_err(|_| anyhow!("prompt write timed out"))?, None => client.send(&frame).await } } => result?,
-        _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancellation_unconfirmed", stop_reason: None }),
+        _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancellation_unconfirmed", stop_reason: None, quota_candidate: None }),
+    }
+    {
+        let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.prompt.is_none() {
+            state.prompt = Some(message.to_owned());
+        }
     }
     let mut grace = None;
     let mut retry = Instant::now();
@@ -247,7 +247,7 @@ async fn run_inner(
     let mut pending: Option<Pending> = None;
     let mut received_permission: Option<Instant> = None;
     let mut tools = ToolCache::default();
-    let mut quota_text = Some(String::new());
+    let mut quota_tail = quota_candidate::Tail::default();
     let result: Result<Outcome> = async {
     loop {
         let now = Instant::now();
@@ -278,7 +278,7 @@ async fn run_inner(
             if Instant::now() >= end {
                 return Ok(Outcome {
                     status: "cancellation_unconfirmed",
-                    stop_reason: None,
+                    stop_reason: None, quota_candidate: None,
                 });
             }
             if Instant::now() >= retry {
@@ -309,6 +309,7 @@ async fn run_inner(
             changed = cancel.changed(), if grace.is_none() => { if changed.is_err() { break; } }
             frame = client.next() => {
                 let received = frame_received();
+                let received_wall = time::OffsetDateTime::now_utc();
                 let frame = frame?;
                 if let Some(method) = frame.get("method").and_then(Value::as_str) {
                     if method == "session/request_permission" && frame.get("id").is_some() && frame.get("params").and_then(|p| p.get("sessionId")).and_then(Value::as_str) == Some(session_id) {
@@ -332,7 +333,6 @@ async fn run_inner(
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
-                            quota_text = None;
                             if grace.is_some() || cancel.borrow().is_some() || expired(deadline) {
                                 received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (cancel.borrow().is_none() && expired(deadline)) { Reason::Expired } else { Reason::Cancelled }, received);
                                 send(client, &cancelled(id), grace).await?;
@@ -433,9 +433,7 @@ async fn run_inner(
                             Some("agent_message_chunk") => {
                                 if update["content"]["type"] == "text"
                                     && let Some(text) = update["content"].get("text").and_then(Value::as_str) {
-                                        if let Some(buffer) = &mut quota_text {
-                                            if text.len() > 1024 - buffer.len() { quota_text = None; } else { buffer.push_str(text); }
-                                        }
+                                        quota_tail.push(text);
                                         if !text.is_empty() { state.rejected_without_reply = false; }
                                         let mut chunk = String::new();
                                         for ch in text.chars() {
@@ -443,11 +441,10 @@ async fn run_inner(
                                             chunk.push(ch);
                                         }
                                         if !chunk.is_empty() { task.append_event_at("agent_message_chunk", json!({"text":chunk}), received.into_std()); }
-                                    } else { quota_text = None; }
+                                    }
                             }
                             Some("tool_call" | "tool_call_update") => {
-                                quota_text = None;
-                                let mut reply = Ok(());
+                                    let mut reply = Ok(());
                                 if pending.as_ref().is_some_and(|p| action_changed(&p.action, update))
                                     && let Some(p) = pending.take() { reply = resolve(client, task, p, Some(false), grace, Some(received), Reason::ActionChanged).await; }
                                 if reply.is_ok() {
@@ -464,7 +461,7 @@ async fn run_inner(
                                 reply?;
                             }
                             Some("current_mode_update" | "config_option_update" | "available_commands_update" | "usage_update" | "session_info_update") => {}
-                            _ => { quota_text = None; }
+                            _ => {}
                         }
                     }
                     continue;
@@ -475,11 +472,9 @@ async fn run_inner(
                     return Err(acp::AcpError { id: prompt_id, code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) }.into());
                 }
                 let reason = bounded(frame.get("result").and_then(|r| r.get("stopReason")), 128).ok_or_else(|| anyhow!("invalid ACP prompt result"))?;
-                if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) && quota_text.as_deref().is_some_and(quota_notice) {
-                    return Ok(Outcome { status: "failed", stop_reason: Some("quota_exhausted".to_owned()) });
-                }
                 let status = if reason == "cancelled" { if timed_out { "timed_out" } else { "cancelled" } } else { "completed" };
-                return Ok(Outcome { status, stop_reason:Some(reason) });
+                let quota_candidate = if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) { quota_tail.candidate().map(|candidate| (candidate, (received_wall, received), deadline)) } else { None };
+                return Ok(Outcome { status, stop_reason:Some(reason), quota_candidate });
             }
             decision = async { match pending.as_mut() { Some(p) => (&mut p.receiver).await.ok(), None => std::future::pending().await } }, if pending.is_some() => {
                 if let Some(p) = pending.take() {

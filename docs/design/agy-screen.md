@@ -293,10 +293,10 @@ model when known, status, and outcome; and for each event the time it was
 received. It keeps the last verified title of each session in memory, bounded
 per project like its tasks. The screen reads the retained events only of the
 task it shows in details or the drawer. The permission queue entry carries the
-request's session ID and expiry deadline. Each plan usage refresh runs
-`agy usage --json` in a bridge process slot, as
-[when it runs](live-usage.md#when-it-runs) defines. The screen never reads
-credentials.
+request's session ID and expiry deadline. Plan cards and details subscribe to
+the [bridge's shared quota coordinator](live-usage.md#antigravity-plan). The
+screen owns its [refresh schedule](live-usage.md#when-it-runs). It starts no
+quota child and reads no credentials.
 
 All text from Antigravity and from clients, including titles, tool titles, agent
 text, paths, IDs, and model names, is untrusted. Outside the permission dialog,

@@ -1,12 +1,12 @@
 # Review worktree reads
 
-A review turn rejects every Antigravity permission request
-([Antigravity design](antigravity.md)). Antigravity asks permission to read a
-file outside the session workspace, so a reviewer could not read a sibling Git
-worktree of the same repository, such as `/src/app-worktrees/feat/x` beside
-`/src/app`, and the turn ended empty. The owner allowed those reads only (owner,
-2026-12-03). This document owns the rule; the Antigravity design owns review
-turns.
+A review turn rejects Antigravity permission requests except for the reads
+specified here ([Antigravity design](antigravity.md)). Antigravity asks
+permission to read a file outside the session workspace, so a reviewer could not
+read a sibling Git worktree of the same repository, such as
+`/src/app-worktrees/feat/x` beside `/src/app`, and the turn ended empty. The
+owner allowed those reads only (owner, 2026-12-03). This document owns the rule;
+the Antigravity design owns review turns.
 
 ## Approaches
 
@@ -108,9 +108,9 @@ through `core.worktree`, are not found either, and their reads are rejected.
 
 The review notice and the follow-up prompt in the
 [Antigravity design](antigravity.md) say that reads and searches under the
-workspace and file reads under the repository's other worktrees are allowed, and
-that every other read or search, every command, and every file change is
-rejected.
+workspace and file reads under the repository's other worktrees are allowed.
+They tell the agent to avoid other reads or searches, commands, and file
+changes. The bridge rejects requests for those actions.
 
 ## What the screen and status show
 
@@ -120,10 +120,11 @@ allowed does not count as a rejection for the follow-up prompts.
 
 ## Limits
 
-- A check passes before Antigravity opens the file. A file swapped for a
-  symbolic link after the check is not detected; the threat model accepts this,
-  because only the same user can change the worktree and a review turn cannot
-  write.
+- The resolved path can change before Antigravity opens it. A same-user process
+  can replace the file with a symbolic link, and a review action allowed by
+  saved rules can also write without asking the bridge. The path check cannot
+  detect changes after approval. Enforcement is a separate decision after
+  [live checks](security.md#antigravity-review-limits).
 - A blocking job stuck on a hung mount keeps its thread after its time runs out;
   the shared resolver's job limit bounds how many such threads exist.
 - Case-insensitive file systems are handled by resolving both sides, which
