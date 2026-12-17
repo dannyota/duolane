@@ -61,6 +61,7 @@ pub(super) struct TaskState {
     pub(super) started: std::time::Instant,
     pub(super) ended: Option<std::time::Instant>,
     pub(super) permission: Option<Permission>,
+    pub(super) prompt: Option<String>,
     result: String,
     result_truncated: bool,
 }
@@ -128,6 +129,7 @@ impl Task {
                 started: std::time::Instant::now(),
                 ended: None,
                 permission: None,
+                prompt: None,
                 result: String::new(),
                 result_truncated: false,
             }),
@@ -367,7 +369,17 @@ impl Task {
         self.changed
             .send_modify(|version| *version = version.wrapping_add(1));
     }
+    #[cfg(test)]
     pub(super) fn status(&self, id: &str, cursor: Option<u64>) -> Result<Value> {
+        self.status_options(id, cursor, true, false)
+    }
+    pub(super) fn status_options(
+        &self,
+        id: &str,
+        cursor: Option<u64>,
+        include_events: bool,
+        include_prompt: bool,
+    ) -> Result<Value> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cursor = cursor.unwrap_or(0);
         if cursor > state.next_cursor {
@@ -391,6 +403,12 @@ impl Task {
             })
             .collect();
         let mut value = json!({"task_id":id,"session_id":self.session_id,"status":state.status,"events":events,"next_cursor":state.next_cursor,"truncated":cursor < state.first_cursor});
+        if !include_events && let Some(object) = value.as_object_mut() {
+            object.remove("events");
+        }
+        if include_prompt && let Some(prompt) = &state.prompt {
+            value["prompt"] = json!(prompt);
+        }
         if state.status != "running" {
             value["result"] = json!(state.result);
             value["result_truncated"] = json!(state.result_truncated);

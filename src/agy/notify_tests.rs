@@ -132,7 +132,12 @@ async fn notify_with(
                     .borrow_mut()
                     .push(serde_json::to_value(&request).unwrap());
                 match steps.next().expect("unexpected request") {
-                    Step::Reply(value) => Box::pin(std::future::ready(Ok(value))),
+                    Step::Reply(mut value) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.entry("task_id").or_insert(json!(TASK));
+                        }
+                        Box::pin(std::future::ready(Ok(value)))
+                    }
                     Step::Fail(message) => {
                         Box::pin(std::future::ready(Err(anyhow::anyhow!(message))))
                     }

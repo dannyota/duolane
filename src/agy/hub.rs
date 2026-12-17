@@ -63,6 +63,10 @@ pub enum Request {
         task_id: String,
         cursor: Option<u64>,
         wait_secs: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_events: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_prompt: Option<bool>,
     },
     Cancel {
         task_id: String,
@@ -284,35 +288,43 @@ impl Hub {
                 task_id,
                 cursor,
                 wait_secs,
+                include_events,
+                include_prompt,
             } => {
                 let wait = wait_secs.unwrap_or(0);
                 if wait > 60 {
                     bail!("invalid request");
                 }
-                let task = self.find_task(&task_id)?;
+                let (task_id, task) = self.resolve_task(&task_id)?;
                 let mut changed = task.changed.subscribe();
                 let mut stopping = self.inner.stopping.subscribe();
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
                 loop {
-                    let status = task.status(&task_id, cursor)?;
+                    let status = task.status_options(
+                        &task_id,
+                        cursor,
+                        include_events.unwrap_or(true),
+                        include_prompt.unwrap_or(false),
+                    )?;
                     if wait == 0
                         || status["status"] != "running"
-                        || status["next_cursor"]
-                            .as_u64()
-                            .is_some_and(|next| next > cursor.unwrap_or(0))
+                        || include_events.unwrap_or(true)
+                            && status["next_cursor"]
+                                .as_u64()
+                                .is_some_and(|next| next > cursor.unwrap_or(0))
                         || *stopping.borrow()
                     {
                         return Ok(status);
                     }
                     tokio::select! {
                         _ = changed.changed() => (),
-                        _ = stopping.wait_for(|value| *value) => return task.status(&task_id, cursor),
-                        _ = tokio::time::sleep_until(deadline) => return task.status(&task_id, cursor),
+                        _ = stopping.wait_for(|value| *value) => return task.status_options(&task_id, cursor, include_events.unwrap_or(true), include_prompt.unwrap_or(false)),
+                        _ = tokio::time::sleep_until(deadline) => return task.status_options(&task_id, cursor, include_events.unwrap_or(true), include_prompt.unwrap_or(false)),
                     }
                 }
             }
             Request::Cancel { task_id } => {
-                let task = self.find_task(&task_id)?;
+                let (task_id, task) = self.resolve_task(&task_id)?;
                 task.cancel();
                 let status = task
                     .state
@@ -418,6 +430,28 @@ impl Hub {
                 .map_err(|_| anyhow!("operation failed"))?
             }
         }
+    }
+    fn resolve_task(&self, id: &str) -> Result<(String, Arc<Task>)> {
+        let valid = (8..=36).contains(&id.len())
+            && id.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                }
+            });
+        if !valid {
+            bail!("invalid task ID; use a UUID or a prefix of at least 8 characters");
+        }
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut matches = state.tasks.iter().filter(|(key, _)| key.starts_with(id));
+        let (key, task) = matches
+            .next()
+            .ok_or_else(|| anyhow!("task not found in this workspace"))?;
+        if matches.next().is_some() {
+            bail!("ambiguous task ID; use a longer prefix");
+        }
+        Ok((key.clone(), Arc::clone(task)))
     }
     pub(super) fn find_task(&self, id: &str) -> Result<Arc<Task>> {
         if Uuid::parse_str(id).is_err() {
@@ -611,6 +645,9 @@ impl Hub {
 #[cfg(test)]
 #[path = "hub_inventory_tests.rs"]
 mod inventory_tests;
+#[cfg(test)]
+#[path = "hub_prefix_tests.rs"]
+mod prefix_tests;
 #[cfg(test)]
 #[path = "hub_tests.rs"]
 mod tests;

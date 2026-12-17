@@ -142,6 +142,12 @@ for i in range(2):
     let mut client =
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
     let task = hub::Task::new("s".into(), false);
+    assert!(
+        task.status_options("id", None, false, true)
+            .unwrap()
+            .get("prompt")
+            .is_none()
+    );
     let outcome = tokio::time::timeout(
         Duration::from_secs(5),
         run(
@@ -175,6 +181,10 @@ for i in range(2):
             .unwrap();
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[0], format!("{REVIEW_NOTICE}check files"));
+    assert_eq!(
+        task.status_options("id", None, false, true).unwrap()["prompt"],
+        prompts[0]
+    );
     assert_eq!(prompts[1], REVIEW_CONTINUE);
 }
 

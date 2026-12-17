@@ -131,7 +131,11 @@ async fn frame_requires_matching_workspace_identity() {
             workspace.ino.wrapping_add(1),
             "workspace mismatch",
         ),
-        (workspace.path.clone(), workspace.ino, "agy request failed"),
+        (
+            workspace.path.clone(),
+            workspace.ino,
+            "invalid task ID; use a UUID or a prefix of at least 8 characters",
+        ),
     ] {
         let (mut client, server) = UnixStream::pair().unwrap();
         let task = tokio::spawn(handle(server, bridge.clone(), false));
@@ -143,6 +147,8 @@ async fn frame_requires_matching_workspace_identity() {
                 task_id: "invalid".into(),
                 cursor: None,
                 wait_secs: None,
+                include_events: None,
+                include_prompt: None,
             },
         };
         wire::write(&mut client, &serde_json::to_value(frame).unwrap())
@@ -176,7 +182,7 @@ async fn reserved_connection_serves_cancel_and_rejects_list() {
             Request::Cancel {
                 task_id: "missing".into(),
             },
-            "agy request failed",
+            "invalid task ID; use a UUID or a prefix of at least 8 characters",
         ),
         (Request::List { cursor: None }, "bridge is busy"),
     ] {
@@ -278,6 +284,8 @@ async fn reserved_status_rejects_wait_over_limit() {
                 task_id: id.clone(),
                 cursor: None,
                 wait_secs: Some(wait),
+                include_events: None,
+                include_prompt: None,
             },
         };
         wire::write(&mut client, &serde_json::to_value(frame).unwrap())

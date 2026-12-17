@@ -34,6 +34,8 @@ where
     Fut: std::future::Future<Output = Result<Value>>,
 {
     let deadline = timeout_secs.map(|secs| tokio::time::Instant::now() + Duration::from_secs(secs));
+    let mut task_id = task_id;
+    let mut pinned: Option<String> = None;
     let mut cursor: Option<u64> = None;
     let mut confirmed = false;
     loop {
@@ -53,6 +55,8 @@ where
             task_id: task_id.clone(),
             cursor,
             wait_secs: Some(wait_secs),
+            include_events: None,
+            include_prompt: None,
         });
         let value = match deadline {
             Some(end) => {
@@ -80,6 +84,22 @@ where
             Value::Object(map) => map,
             _ => bail!("invalid status reply"),
         };
+        let resolved = reply
+            .get("task_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("invalid status reply"))?;
+        let parsed =
+            uuid::Uuid::parse_str(resolved).map_err(|_| anyhow!("invalid status reply"))?;
+        if parsed.to_string() != resolved
+            || !resolved.starts_with(&task_id)
+            || pinned.as_deref().is_some_and(|id| id != resolved)
+        {
+            bail!("invalid status reply");
+        }
+        if pinned.is_none() {
+            task_id = resolved.to_owned();
+            pinned = Some(task_id.clone());
+        }
         let next_cursor = reply
             .get("next_cursor")
             .and_then(Value::as_u64)

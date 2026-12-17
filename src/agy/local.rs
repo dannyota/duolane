@@ -257,6 +257,13 @@ fn safe_error(error: &str) -> &str {
         "task not found in this workspace"
     } else if matches!(
         error,
+        "task not found in this workspace"
+            | "invalid task ID; use a UUID or a prefix of at least 8 characters"
+            | "ambiguous task ID; use a longer prefix"
+    ) {
+        error
+    } else if matches!(
+        error,
         "workspace mismatch"
             | "too many active projects"
             | "project directory was replaced while tasks are running"
@@ -358,7 +365,13 @@ async fn handle_checked(
                 operation.await
             };
             match result {
-                Ok(result) => json!({"result": result}),
+                Ok(mut result) => {
+                    if wire::bound_reply(&mut result, |value| json!({"result": value})).is_ok() {
+                        json!({"result": result})
+                    } else {
+                        json!({"error":"Response exceeds limit"})
+                    }
+                }
                 Err(error) => {
                     let text = error.to_string();
                     let reason = if quota
@@ -530,12 +543,17 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("Antigravity bridge is stopping or must be restarted") => {
             "Antigravity bridge is stopping or must be restarted".into()
         }
+        Some("Response exceeds limit") => "Response exceeds limit".into(),
         Some("bridge is busy") => "bridge is busy".into(),
         Some("session is busy") => "session is busy".into(),
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
         Some("session not found in this workspace") => "session not found in this workspace".into(),
-        Some("task not found in this workspace") => "task not found in this workspace".into(),
+        Some(
+            message @ ("task not found in this workspace"
+            | "invalid task ID; use a UUID or a prefix of at least 8 characters"
+            | "ambiguous task ID; use a longer prefix"),
+        ) => message.into(),
         Some("Antigravity is signed out; sign in with agy acp --login") => {
             "Antigravity is signed out; sign in with agy acp --login".into()
         }

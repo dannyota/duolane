@@ -51,9 +51,9 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
     let server = tokio::spawn(async move {
         let mut received = Vec::new();
         let replies = vec![
-            json!({"result":{"task_id":"t1","session_id":"s1","status":"running","events":[{"text":"a"}],"next_cursor":7,"truncated":false}}),
-            json!({"result":{"task_id":"t1","session_id":"s1","status":"running","events":[],"next_cursor":3,"truncated":false}}),
-            json!({"result":{"task_id":"t1","session_id":"s1","status":"completed","events":[{"text":"b"}],"next_cursor":9,"truncated":true,"model":"model-two","effort":"medium","requested_effort":"xhigh","stop_reason":"end_turn","result":"done\u{85}ok","result_truncated":false}}),
+            json!({"result":{"task_id":"11111111-1111-4111-8111-111111111111","session_id":"s1","status":"running","events":[{"text":"a"}],"next_cursor":7,"truncated":false}}),
+            json!({"result":{"task_id":"11111111-1111-4111-8111-111111111111","session_id":"s1","status":"running","events":[],"next_cursor":3,"truncated":false}}),
+            json!({"result":{"task_id":"11111111-1111-4111-8111-111111111111","session_id":"s1","status":"completed","events":[{"text":"b"}],"next_cursor":9,"truncated":true,"model":"model-two","effort":"medium","requested_effort":"xhigh","stop_reason":"end_turn","result":"done\u{85}ok","result_truncated":false}}),
         ];
         for reply in replies {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -71,7 +71,7 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let code = execute_wait(
-        "t1".into(),
+        "11111111-1111-4111-8111-111111111111".into(),
         None,
         |req| local::request_at(&socket, &workspace, req),
         stdout.clone(),
@@ -113,7 +113,7 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
             let _ = wire::Reader::new(&mut stream).next().await.unwrap();
             wire::write(
                 &mut stream,
-                &json!({"result":{"task_id":"t2","status":status,"events":[{"text":"x"}],"next_cursor":2,"truncated":true,"stop_reason":status,"result":"partial","result_truncated":true}}),
+                &json!({"result":{"task_id":"22222222-2222-4222-8222-222222222222","status":status,"events":[{"text":"x"}],"next_cursor":2,"truncated":true,"stop_reason":status,"result":"partial","result_truncated":true}}),
             )
             .await
             .unwrap();
@@ -122,7 +122,7 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
         let _ = wire::Reader::new(&mut stream).next().await.unwrap();
         wire::write(
             &mut stream,
-            &json!({"result":{"task_id":"t3","status":"completed","events":[],"next_cursor":1,"truncated":false,"result":"ok","result_truncated":false}}),
+            &json!({"result":{"task_id":"33333333-3333-4333-8333-333333333333","status":"completed","events":[],"next_cursor":1,"truncated":false,"result":"ok","result_truncated":false}}),
         )
         .await
         .unwrap();
@@ -132,7 +132,7 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = execute_wait(
-            "t2".into(),
+            "22222222-2222-4222-8222-222222222222".into(),
             None,
             |req| local::request_at(&socket, &workspace, req),
             &mut stdout,
@@ -152,7 +152,7 @@ async fn wait_carries_cursor_filters_output_and_handles_terminal_exits() {
 
     let mut stderr = Vec::new();
     let code = execute_wait(
-        "t3".into(),
+        "33333333-3333-4333-8333-333333333333".into(),
         None,
         |req| local::request_at(&socket, &workspace, req),
         FailingWriter,
@@ -209,7 +209,7 @@ async fn wait_rejects_invalid_replies_and_bridge_errors() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = execute_wait(
-            "t1".into(),
+            "11111111-1111-4111-8111-111111111111".into(),
             None,
             |req| local::request_at(&socket, &workspace, req),
             &mut stdout,
@@ -237,7 +237,7 @@ async fn wait_paces_immediate_running_replies_and_stays_silent_while_running() {
     let mut times = Vec::new();
 
     let code = execute_wait(
-        "t1".into(),
+        "11111111-1111-4111-8111-111111111111".into(),
         None,
         |_req| {
             assert!(check_out.snapshot().is_empty());
@@ -247,9 +247,9 @@ async fn wait_paces_immediate_running_replies_and_stays_silent_while_running() {
             index += 1;
             async move {
                 if current < 3 {
-                    Ok(json!({"status":"running","next_cursor":current + 1}))
+                    Ok(json!({"task_id":"11111111-1111-4111-8111-111111111111","status":"running","next_cursor":current + 1}))
                 } else {
-                    Ok(json!({"status":"completed","next_cursor":current + 1,"result":"ok","result_truncated":false}))
+                    Ok(json!({"task_id":"11111111-1111-4111-8111-111111111111","status":"completed","next_cursor":current + 1,"result":"ok","result_truncated":false}))
                 }
             }
         },
@@ -271,7 +271,7 @@ async fn wait_timeout_before_and_after_confirmation() {
     let mut stderr = Vec::new();
     let mut saw_initial = false;
     let code = execute_wait(
-        "t1".into(),
+        "11111111-1111-4111-8111-111111111111".into(),
         Some(2),
         |req| {
             assert!(matches!(
@@ -297,7 +297,7 @@ async fn wait_timeout_before_and_after_confirmation() {
     let mut stderr = Vec::new();
     let mut step = 0usize;
     let code = execute_wait(
-        "t1".into(),
+        "11111111-1111-4111-8111-111111111111".into(),
         Some(2),
         |req| {
             let current = step;
@@ -312,7 +312,7 @@ async fn wait_timeout_before_and_after_confirmation() {
                                 ..
                             }
                         ));
-                        Ok(json!({"status":"running","next_cursor":4}))
+                        Ok(json!({"task_id":"11111111-1111-4111-8111-111111111111","status":"running","next_cursor":4}))
                     }
                     1 => {
                         assert!(matches!(
@@ -352,7 +352,7 @@ async fn wait_lowers_wait_secs_near_deadline() {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = execute_wait(
-        "t1".into(),
+        "11111111-1111-4111-8111-111111111111".into(),
         Some(65),
         |req| {
             let Request::Status {
@@ -370,6 +370,7 @@ async fn wait_lowers_wait_secs_near_deadline() {
                     tokio::time::sleep(Duration::from_secs(delay_secs)).await;
                 }
                 Ok(json!({
+                    "task_id": "11111111-1111-4111-8111-111111111111",
                     "status": status,
                     "next_cursor": cursor,
                     "result": "ok",
@@ -384,4 +385,29 @@ async fn wait_lowers_wait_secs_near_deadline() {
     assert_eq!(code, 0);
     assert!(stderr.is_empty());
     assert_eq!(waits, vec![0, 60, 5, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_pins_resolved_prefix_and_rejects_changed_id() {
+    let mut calls = 0;
+    let id = "abcdef12-0000-4000-8000-000000000001";
+    let result = super::wait_until_finished("abcdef12".into(), None, |request| {
+        let Request::Status { task_id, .. } = request else {
+            panic!("unexpected request")
+        };
+        calls += 1;
+        if calls == 1 {
+            assert_eq!(task_id, "abcdef12");
+        } else {
+            assert_eq!(task_id, id);
+        }
+        let reply = if calls == 1 {
+            id
+        } else {
+            "abcdef12-0000-4000-8000-000000000002"
+        };
+        async move { Ok(json!({"task_id":reply,"status":"running","next_cursor":0})) }
+    })
+    .await;
+    assert_eq!(result.err().unwrap().to_string(), "invalid status reply");
 }

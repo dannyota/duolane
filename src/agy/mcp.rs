@@ -83,7 +83,7 @@ fn send_schema() -> Value {
     json!({"type":"object","properties":{"session_id":{"type":"string"},"message":{"type":"string"},"model":{"type":"string","description":"Select an Antigravity model for this turn. Use an exact ID from model_options returned by agy_create_session or agy_get_session. Pass the ID again on future turns to keep using that model. Omit it to use the model Antigravity selects when it opens the session."},"effort":{"type":"string","description":"Reasoning effort for this turn. effort_options describes the current model; after a model switch the bridge negotiates against the new model. An advertised level stays exact; otherwise ranked levels low, medium, high, xhigh, max downgrade to the highest offered level no greater than requested, never upgrade. Omit it to keep the session's current level. Status reports the applied effort and requested_effort only on downgrade."},"timeout_secs":{"type":"integer","minimum":0,"description":"Omit for the bridge default; 0 means no limit and requires an unlimited ceiling. Other values must not exceed the bridge ceiling."}},"required":["session_id","message"],"additionalProperties":false})
 }
 fn status_schema() -> Value {
-    json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60}},"required":["task_id"],"additionalProperties":false})
+    json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0},"wait_secs":{"type":"integer","minimum":0,"maximum":60},"include_events":{"type":"boolean"},"include_prompt":{"type":"boolean"}},"required":["task_id"],"additionalProperties":false})
 }
 fn cancel_schema() -> Value {
     json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false})
@@ -132,7 +132,7 @@ fn instructions(workspace: &Workspace, task_hook: bool) -> String {
         )
     };
     format!(
-        "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_get_quota to check account quota. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; effort_options depend on the model currently selected; after switching models the bridge negotiates effort against the new model. Ranked levels low, medium, high, xhigh, max automatically downgrade to the highest offered level no greater than requested, never upgrade. Status effort is the confirmed level and requested_effort appears on downgrade. A failed task with quota_exhausted is not a review result and must not be retried automatically. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking. {ending}"
+        "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_get_quota to check account quota. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; effort_options depend on the model currently selected; after switching models the bridge negotiates effort against the new model. Ranked levels low, medium, high, xhigh, max automatically downgrade to the highest offered level no greater than requested, never upgrade. Status effort is the confirmed level and requested_effort appears on downgrade. A failed task with quota_exhausted is not a review result and must not be retried automatically. quota_unconfirmed means the quota notice could not be confirmed. Use include_events: false for a terminal result and include_prompt: true for manual takeover. If a status field is rejected, read again with the full UUID and without the new fields, passing each reply's next_cursor as cursor on the next wait. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking. {ending}"
     )
 }
 
@@ -191,7 +191,10 @@ pub(super) async fn dispatch(
                 Err(_) => return Some(error(id, -32602, "Invalid params")),
             };
             match local::request(workspace, request).await {
-                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
+                Ok(mut value) => {
+                    if super::wire::bound_reply(&mut value, |value| json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":value.to_string()}]}})).is_err() { return Some(error(id, -32603, "Response exceeds limit")); }
+                    json!({"content":[{"type":"text","text":value.to_string()}]})
+                }
                 Err(error) => {
                     json!({"content":[{"type":"text","text":error.to_string()}],"isError":true})
                 }

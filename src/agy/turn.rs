@@ -235,6 +235,12 @@ async fn run_inner(
         result = async { match deadline { Some(end) => tokio::time::timeout_at(end, client.send(&frame)).await.map_err(|_| anyhow!("prompt write timed out"))?, None => client.send(&frame).await } } => result?,
         _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancellation_unconfirmed", stop_reason: None, quota_candidate: None }),
     }
+    {
+        let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.prompt.is_none() {
+            state.prompt = Some(message.to_owned());
+        }
+    }
     let mut grace = None;
     let mut retry = Instant::now();
     let mut timed_out = false;

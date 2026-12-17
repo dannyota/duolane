@@ -606,6 +606,8 @@ for line in sys.stdin:
                                 task_id: id.clone(),
                                 cursor: None,
                                 wait_secs: None,
+                                include_events: None,
+                                include_prompt: None,
                             },
                         )
                         .await
