@@ -139,10 +139,35 @@ fn report(task_id: &str, reply: &Value, agent_type: Option<&str>) -> Option<Stri
         Some(text) if !text.is_empty() => format!("result {} bytes", text.len()),
         _ => "no result".to_owned(),
     };
+    let reset_time = if status == "failed" && stop_reason == Some("quota_exhausted") {
+        reply
+            .get("quota")
+            .and_then(|quota| quota.get("reset_time"))
+            .and_then(Value::as_str)
+            .and_then(|value| {
+                time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .filter(|value| value.offset() == time::UtcOffset::UTC)
+            .map(|value| {
+                format!(
+                    "reset_time {:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                    value.year(),
+                    u8::from(value.month()),
+                    value.day(),
+                    value.hour(),
+                    value.minute(),
+                    value.second()
+                )
+            })
+    } else {
+        None
+    };
     let parts: Vec<String> = [
         Some(format!("status {status}")),
         labelled("session_id", session_id),
         labelled("stop_reason", stop_reason),
+        reset_time,
         Some(result),
         Some(format!("result_truncated {truncated}")),
         labelled("agent_type", agent_type),

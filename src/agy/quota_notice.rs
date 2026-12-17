@@ -13,12 +13,8 @@ pub(in crate::agy) struct Candidate {
     pub(in crate::agy) third_party: bool,
 }
 
-pub(super) fn parse(text: &str) -> Option<Candidate> {
-    let (complete, partial) = text.rsplit_once('\n')?;
-    if !partial.trim_matches([' ', '\t', '\r']).is_empty() {
-        return None;
-    }
-    let line = complete
+pub(in crate::agy) fn parse(text: &str) -> Option<Candidate> {
+    let line = text
         .lines()
         .rev()
         .map(|line| line.trim_matches([' ', '\t', '\r']))

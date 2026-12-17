@@ -67,8 +67,8 @@ async fn split_quota_notice_fails_and_preserves_text() {
             ),
         ],
         "end_turn",
-        "failed",
-        "quota_exhausted",
+        "completed",
+        "end_turn",
     )
     .await;
     check(
@@ -77,8 +77,8 @@ async fn split_quota_notice_fails_and_preserves_text() {
             text("upgrade your subscription to increase your limits. Resets in 1h50m38s.\n"),
         ],
         "end_turn",
-        "failed",
-        "quota_exhausted",
+        "completed",
+        "end_turn",
     )
     .await;
 }
@@ -178,12 +178,12 @@ async fn candidate_survives_tools_and_split_chunks_but_not_later_text() {
         "end_turn",
     )
     .await;
-    let (candidate, _) = outcome.quota_candidate.unwrap();
+    let (candidate, _, _) = outcome.quota_candidate.unwrap();
     assert_eq!(candidate.countdown, Duration::from_secs(8274));
     for updates in [
         vec![text(notice), text("later\n")],
         vec![text(&format!("> {notice}"))],
-        vec![text(notice.trim_end())],
+        vec![text(&format!("{}{}", "x".repeat(1024), notice.trim_end()))],
     ] {
         let outcome = check(updates, "end_turn", "completed", "end_turn").await;
         assert!(outcome.quota_candidate.is_none());
@@ -217,4 +217,10 @@ fn tail_retains_a_complete_line_at_the_capacity_boundary() {
         tail.candidate().unwrap().countdown,
         Duration::from_secs(2700)
     );
+}
+
+#[test]
+fn notice_without_trailing_newline_is_complete() {
+    let candidate = super::quota_candidate::parse("⚠ quota reached. Resets in 45m.").unwrap();
+    assert_eq!(candidate.countdown, Duration::from_secs(2700));
 }

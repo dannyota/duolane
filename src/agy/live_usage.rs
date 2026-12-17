@@ -149,7 +149,7 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
         }
         let mut buckets: Vec<QuotaBucket> = Vec::new();
         if let Some(raw_buckets) = entry.get("buckets").and_then(Value::as_array) {
-            for bucket in raw_buckets.iter().take(MAX_BUCKETS) {
+            for (index, bucket) in raw_buckets.iter().enumerate() {
                 let Some(window) = bucket.get("window").and_then(Value::as_str) else {
                     continue;
                 };
@@ -158,8 +158,14 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
                     || !window
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    || buckets.iter().any(|b| b.window == window)
                 {
+                    continue;
+                }
+                if let Some(existing) = buckets.iter_mut().find(|b| b.window == window) {
+                    existing.reset_at = None;
+                    continue;
+                }
+                if index >= MAX_BUCKETS {
                     continue;
                 }
                 let remaining_fraction = bucket

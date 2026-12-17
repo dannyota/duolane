@@ -433,3 +433,10 @@ fn usage_registers_in_children_aborts_on_shutdown_and_bounds_setup_deadline() {
         assert!(wait_process_gone(pid));
     }
 }
+
+#[test]
+fn duplicate_window_has_no_confirmable_reset() {
+    let payload = serde_json::json!({"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","reset_time":"2026-12-17T18:02:19Z"},{"window":"5h","reset_time":"2026-12-17T18:02:19Z"}]}]}}});
+    let snapshot = parse_usage(payload.to_string().as_bytes(), SystemTime::now()).unwrap();
+    assert_eq!(snapshot.groups[0].buckets[0].reset_at, None);
+}

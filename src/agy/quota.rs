@@ -181,3 +181,462 @@ pub(super) fn response(
 #[cfg(test)]
 #[path = "quota_tests.rs"]
 mod tests;
+
+pub(super) enum Confirmation {
+    Matched(serde_json::Value),
+    NoMatch,
+    Unconfirmed,
+}
+
+pub(super) fn confirm(
+    snapshot: &QuotaSnapshot,
+    model: Option<&str>,
+    candidate: &super::turn::quota_candidate::Candidate,
+    receipt: time::OffsetDateTime,
+) -> Confirmation {
+    use super::turn::quota_candidate::Window;
+    use time::format_description::well_known::Rfc3339;
+    let Some(model) = model else {
+        return Confirmation::Unconfirmed;
+    };
+    let model = model.to_ascii_lowercase();
+    let group_name =
+        if candidate.third_party || model.starts_with("claude-") || model.starts_with("gpt-") {
+            "Claude and GPT models"
+        } else if model.starts_with("gemini-") {
+            "Gemini Models"
+        } else {
+            return Confirmation::Unconfirmed;
+        };
+    let Some(group) = snapshot
+        .groups
+        .iter()
+        .find(|group| group.name == group_name)
+    else {
+        return Confirmation::Unconfirmed;
+    };
+    let window = match candidate.window {
+        Some(Window::FiveHour) => Some("5h"),
+        Some(Window::Weekly) => Some("weekly"),
+        None => None,
+    };
+    let buckets: Vec<_> = group
+        .buckets
+        .iter()
+        .filter(|bucket| window.is_none_or(|window| window == bucket.window))
+        .collect();
+    if buckets.is_empty() || buckets.iter().any(|bucket| bucket.reset_at.is_none()) {
+        return Confirmation::Unconfirmed;
+    }
+    let Ok(delta) = time::Duration::try_from(candidate.countdown) else {
+        return Confirmation::Unconfirmed;
+    };
+    let Some(target) = receipt.checked_add(delta) else {
+        return Confirmation::Unconfirmed;
+    };
+    let mut best = None;
+    let mut tie = false;
+    for bucket in buckets {
+        let Some(reset) = bucket.reset_at.map(time::OffsetDateTime::from) else {
+            return Confirmation::Unconfirmed;
+        };
+        let distance = (reset - target).abs();
+        if reset <= receipt || distance > time::Duration::seconds(120) {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((distance, bucket, reset));
+                tie = false;
+            }
+            Some((previous, _, _)) if distance < previous => {
+                best = Some((distance, bucket, reset));
+                tie = false;
+            }
+            Some((previous, _, _)) if distance == previous => tie = true,
+            _ => {}
+        }
+    }
+    let Some((_, bucket, reset)) = best.filter(|_| !tie) else {
+        return Confirmation::NoMatch;
+    };
+    let Ok(reset_time) = reset.to_offset(time::UtcOffset::UTC).format(&Rfc3339) else {
+        return Confirmation::Unconfirmed;
+    };
+    Confirmation::Matched(
+        serde_json::json!({"group": group_name, "window": bucket.window, "reset_time": reset_time, "remaining_fraction": bucket.remaining_fraction}),
+    )
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+    use crate::agy::live_usage::{QuotaBucket, QuotaGroup};
+    use crate::agy::turn::quota_candidate::{Candidate, Window};
+    use time::format_description::well_known::Rfc3339;
+
+    #[test]
+    fn confirms_observed_resets_and_rejects_unconfirmed_or_ambiguous_data() {
+        let receipt = time::OffsetDateTime::parse("2026-12-17T15:19:38Z", &Rfc3339).unwrap();
+        let candidate = Candidate {
+            countdown: Duration::from_secs(9761),
+            window: None,
+            third_party: false,
+        };
+        let bucket = |seconds: i64, window: &str| QuotaBucket {
+            window: window.into(),
+            remaining_fraction: Some(0.0),
+            reset_at: Some(SystemTime::from(receipt + time::Duration::seconds(seconds))),
+        };
+        let snapshot = |buckets| QuotaSnapshot {
+            observed_at: SystemTime::from(receipt),
+            groups: vec![QuotaGroup {
+                name: "Gemini Models".into(),
+                buckets,
+            }],
+        };
+        let Confirmation::Matched(first) = confirm(
+            &snapshot(vec![bucket(9761, "5h")]),
+            Some("gemini-4-neon"),
+            &candidate,
+            receipt,
+        ) else {
+            panic!("first notice did not match");
+        };
+        assert_eq!(first["reset_time"], "2026-12-17T18:02:19Z");
+        assert_eq!(first["window"], "5h");
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![bucket(9881, "5h")]),
+                Some("gemini-4-neon"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::Matched(_)
+        ));
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![bucket(9882, "5h")]),
+                Some("gemini-4-neon"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::NoMatch
+        ));
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![bucket(9760, "5h"), bucket(9762, "weekly")]),
+                Some("gemini-4-neon"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::NoMatch
+        ));
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![bucket(518400, "weekly")]),
+                Some("gemini-4-neon"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::NoMatch
+        ));
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![QuotaBucket {
+                    reset_at: None,
+                    ..bucket(9761, "5h")
+                }]),
+                Some("gemini-4-neon"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::Unconfirmed
+        ));
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![bucket(9761, "5h")]),
+                Some("unknown"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::Unconfirmed
+        ));
+        let unrelated =
+            super::super::turn::quota_candidate::parse("⚠ quota reached. Resets in 45m.").unwrap();
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![bucket(9761, "5h")]),
+                Some("gemini-4-neon"),
+                &unrelated,
+                receipt
+            ),
+            Confirmation::NoMatch
+        ));
+        assert!(matches!(
+            confirm(
+                &snapshot(vec![]),
+                Some("gemini-4-neon"),
+                &candidate,
+                receipt
+            ),
+            Confirmation::Unconfirmed
+        ));
+        let second = Candidate {
+            countdown: Duration::from_secs(8274),
+            window: Some(Window::FiveHour),
+            third_party: true,
+        };
+        let second_receipt = time::OffsetDateTime::parse("2026-12-17T15:20:39Z", &Rfc3339).unwrap();
+        let other = QuotaSnapshot {
+            observed_at: SystemTime::from(second_receipt),
+            groups: vec![QuotaGroup {
+                name: "Claude and GPT models".into(),
+                buckets: vec![QuotaBucket {
+                    window: "5h".into(),
+                    remaining_fraction: Some(0.0),
+                    reset_at: Some(SystemTime::from(
+                        second_receipt + time::Duration::seconds(8274),
+                    )),
+                }],
+            }],
+        };
+        let Confirmation::Matched(second_match) =
+            confirm(&other, Some("CLAUDE-opus"), &second, second_receipt)
+        else {
+            panic!("second notice did not match");
+        };
+        assert!(matches!(
+            confirm(
+                &other,
+                Some("gemini-pro-orchestrator"),
+                &second,
+                second_receipt
+            ),
+            Confirmation::Matched(_)
+        ));
+        assert_eq!(second_match["reset_time"], "2026-12-17T17:38:33Z");
+        assert_eq!(second_match["window"], "5h");
+    }
+}
+
+impl super::hub::Hub {
+    pub(super) async fn confirm_quota(
+        &self,
+        bridge: Option<Bridge>,
+        task: &std::sync::Arc<super::task::Task>,
+        model: Option<String>,
+        candidate: super::turn::quota_candidate::Candidate,
+        receipt: time::OffsetDateTime,
+        deadline: Option<tokio::time::Instant>,
+    ) -> (&'static str, Option<String>, Option<serde_json::Value>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stopped = |task: &super::task::Task| {
+            let cancelled = *task.cancel.borrow();
+            if cancelled.is_some_and(|at| deadline.is_none_or(|end| at <= end)) {
+                Some("cancelled")
+            } else if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+                Some("timed_out")
+            } else if cancelled.is_some() {
+                Some("cancelled")
+            } else {
+                None
+            }
+        };
+        if let Some(status) = stopped(task) {
+            return (status, None, None);
+        }
+        let Some(bridge) = bridge else {
+            return ("failed", Some("quota_unconfirmed".into()), None);
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let mut worker = tokio::task::spawn_blocking(move || {
+            bridge
+                .quota_start(false, super::children::PROCESS_LIMIT)
+                .and_then(|waiter| waiter.wait(&worker_cancel))
+        });
+        let mut receiver = task.cancel_receiver();
+        let result = tokio::select! {
+            biased;
+            _ = receiver.wait_for(Option::is_some) => None,
+            _ = async { match deadline { Some(end) => tokio::time::sleep_until(end).await, None => std::future::pending().await } } => None,
+            result = &mut worker => Some(result),
+        };
+        if result.is_none() {
+            cancel.store(true, Ordering::Release);
+            let _ = worker.await;
+        }
+        if let Some(status) = stopped(task) {
+            return (status, None, None);
+        }
+        match result.and_then(|value| value.ok()).and_then(Result::ok) {
+            Some(snapshot) => match confirm(&snapshot, model.as_deref(), &candidate, receipt) {
+                Confirmation::Matched(quota) => {
+                    ("failed", Some("quota_exhausted".into()), Some(quota))
+                }
+                Confirmation::NoMatch => ("completed", Some("end_turn".into()), None),
+                Confirmation::Unconfirmed => ("failed", Some("quota_unconfirmed".into()), None),
+            },
+            None => ("failed", Some("quota_unconfirmed".into()), None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use crate::agy::hub::Request;
+    use crate::agy::local::Workspace;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::UnixListener;
+
+    #[tokio::test]
+    async fn reader_failure_returns_quota_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("missing-fake-agy");
+        let workspace = Workspace::resolve(dir.path()).unwrap();
+        let hub = super::super::hub::Hub::new(program.clone(), workspace, false).unwrap();
+        let bridge = Bridge::new(program, false, false);
+        let task = Arc::new(hub.new_task("s".into()));
+        let candidate = super::super::turn::quota_candidate::Candidate {
+            countdown: Duration::from_secs(45),
+            window: None,
+            third_party: false,
+        };
+        let outcome = hub
+            .confirm_quota(
+                Some(bridge.clone()),
+                &task,
+                Some("gemini-4-neon".into()),
+                candidate,
+                time::OffsetDateTime::now_utc(),
+                None,
+            )
+            .await;
+        assert_eq!(outcome.0, "failed");
+        assert_eq!(outcome.1.as_deref(), Some("quota_unconfirmed"));
+        assert!(outcome.2.is_none());
+        bridge.begin_shutdown();
+        bridge.closed().await;
+    }
+
+    #[tokio::test]
+    async fn confirmation_releases_acp_slot_keeps_session_busy_and_honors_cancel() {
+        for cancel in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("usage.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let program = dir.path().join("fake-agy");
+            std::fs::write(&program, r##"#!/usr/bin/python3
+import datetime, json, os, socket, sys
+if len(sys.argv) > 1 and sys.argv[1] == 'usage':
+    peer = socket.socket(socket.AF_UNIX)
+    peer.connect(os.path.join(os.path.dirname(__file__), 'usage.sock'))
+    peer.recv(1)
+    reset = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).isoformat()
+    print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'data':{'groups':[{'name':'Gemini Models','buckets':[{'window':'5h','reset_time':reset,'remaining_fraction':0.1}]}]}}}))
+    sys.exit(0)
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    if method == 'initialize': result = {'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'list':{},'resume':{},'close':{}}}}
+    elif method == 'session/list': result = {'sessions':[{'sessionId':'s','cwd':os.getcwd()}]}
+    elif method == 'session/resume': result = {'models':{'currentModelId':'gemini-4-neon'}}
+    elif method == 'session/prompt':
+        for update in [{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Earlier work\n'}}, {'sessionUpdate':'tool_call','toolCallId':'c'}, {'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'⚠ Individual quota reached. Resets in 2h.'}}]:
+            print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':update}}), flush=True)
+        result = {'stopReason':'end_turn'}
+    elif method == 'session/close': result = {}
+    else: continue
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+"##).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let workspace = Workspace::resolve(dir.path()).unwrap();
+            let bridge = Bridge::new(program, false, false);
+            let send = || Request::Send {
+                session_id: "s".into(),
+                message: "hello".into(),
+                model: None,
+                effort: None,
+                timeout_secs: None,
+            };
+            let started = bridge
+                .request(&workspace.path, workspace.dev, workspace.ino, send())
+                .await
+                .unwrap();
+            let id = started["task_id"].as_str().unwrap().to_owned();
+            let (mut peer, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(bridge.screen(None).processes_in_use, 1);
+            assert!(
+                bridge
+                    .request(&workspace.path, workspace.dev, workspace.ino, send())
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("session busy")
+            );
+            if cancel {
+                bridge
+                    .request(
+                        &workspace.path,
+                        workspace.dev,
+                        workspace.ino,
+                        Request::Cancel {
+                            task_id: id.clone(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                peer.write_all(b"x").await.unwrap();
+            }
+            let status = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let value = bridge
+                        .request(
+                            &workspace.path,
+                            workspace.dev,
+                            workspace.ino,
+                            Request::Status {
+                                task_id: id.clone(),
+                                cursor: None,
+                                wait_secs: None,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    if value["status"] != "running" {
+                        break value;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            if cancel {
+                assert_eq!(status["status"], "cancelled");
+                assert!(status.get("quota").is_none());
+                peer.write_all(b"x").await.unwrap();
+            } else {
+                assert_eq!(status["status"], "failed");
+                assert_eq!(status["stop_reason"], "quota_exhausted");
+                assert_eq!(status["quota"]["group"], "Gemini Models");
+                assert_eq!(status["quota"]["window"], "5h");
+                assert_eq!(
+                    status["result"],
+                    "Earlier work\n⚠ Individual quota reached. Resets in 2h."
+                );
+                assert_eq!(status["result_truncated"], false);
+            }
+            bridge.begin_shutdown();
+            tokio::time::timeout(Duration::from_secs(20), bridge.closed())
+                .await
+                .unwrap();
+        }
+    }
+}

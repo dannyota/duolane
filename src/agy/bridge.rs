@@ -304,7 +304,8 @@ impl Bridge {
             .await
             .map_err(|_| anyhow!("failed"))?;
         }
-        hub.request_with_operation(request, Some(_operation)).await
+        hub.request_with_operation(request, Some(_operation), Some(self.clone()))
+            .await
     }
     pub fn screen(&self, selected: Option<Uuid>) -> super::Screen {
         let (pending_count, pending, pending_generation) = {

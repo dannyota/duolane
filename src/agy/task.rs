@@ -52,6 +52,8 @@ pub(super) struct TaskState {
     pub(super) first_cursor: u64,
     pub(super) next_cursor: u64,
     pub(super) stop_reason: Option<String>,
+    pub(super) quota: Option<Value>,
+    pub(super) confirmation_deadline: Option<Option<Instant>>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) requested_effort: Option<String>,
@@ -117,6 +119,8 @@ impl Task {
                 first_cursor: 0,
                 next_cursor: 0,
                 stop_reason: None,
+                quota: None,
+                confirmation_deadline: None,
                 model: None,
                 effort: None,
                 requested_effort: None,
@@ -334,6 +338,24 @@ impl Task {
     }
     pub(super) fn finish(&self, status: &str, reason: Option<String>, error: Option<String>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut status = status;
+        let mut reason = reason;
+        if let Some(deadline) = state.confirmation_deadline.take() {
+            let cancelled = *self.cancel.borrow();
+            if cancelled.is_some_and(|at| deadline.is_none_or(|end| at <= end)) {
+                status = "cancelled";
+                reason = None;
+                state.quota = None;
+            } else if deadline.is_some_and(|end| Instant::now() >= end) {
+                status = "timed_out";
+                reason = None;
+                state.quota = None;
+            } else if cancelled.is_some() {
+                status = "cancelled";
+                reason = None;
+                state.quota = None;
+            }
+        }
         state.status = status.into();
         state.ended = Some(std::time::Instant::now());
         state.stop_reason = reason;
@@ -393,6 +415,12 @@ impl Task {
         if let Some(reason) = &state.stop_reason {
             value["stop_reason"] = json!(reason);
         }
+        if state.status == "failed"
+            && state.stop_reason.as_deref() == Some("quota_exhausted")
+            && let Some(quota) = &state.quota
+        {
+            value["quota"] = quota.clone();
+        }
         if let Some(error) = &state.error {
             value["error"] = json!(error);
         }
@@ -403,6 +431,17 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_before_confirmation_is_published_wins() {
+        let task = Task::new("session".into(), false);
+        task.state.lock().unwrap().confirmation_deadline = Some(None);
+        task.cancel();
+        task.finish("failed", Some("quota_exhausted".into()), None);
+        let status = task.status("id", None).unwrap();
+        assert_eq!(status["status"], "cancelled");
+        assert!(status.get("stop_reason").is_none());
+    }
 
     #[test]
     fn cancellation_between_validation_and_lock_rejects_open() {

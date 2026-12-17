@@ -29,11 +29,12 @@ confirmed when the prompt was sent. Add the countdown to the UTC wall clock
 captured when `end_turn` arrived. In the model's group, consider buckets whose
 `reset_time` is after receipt and within 120 seconds of that target, including
 the endpoints. Use `5h` for a named `5-hour` window and `weekly` for a named
-`weekly` window. If the notice says `third-party`, require the third-party
-group. Choose the closest eligible reset. An equal-distance tie leaves the turn
-completed. The 120-second bound allows time between the notice and the terminal
-frame and small clock drift. `remaining_fraction` is reported as data and has no
-effect on the match.
+`weekly` window. A notice that says `third-party` matches against
+`Claude and GPT models`, the group it names, whatever the session model. Choose
+the closest eligible reset. An equal-distance tie leaves the turn completed. The
+120-second bound allows time between the notice and the terminal frame and small
+clock drift. `remaining_fraction` is reported as data and has no effect on the
+match.
 
 A match yields `status: failed`, `stop_reason: quota_exhausted`, and
 `quota: {group, window, reset_time, remaining_fraction}`. Use the matched

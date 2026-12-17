@@ -252,27 +252,30 @@ impl Hub {
         }
         state.active += 1;
         let completion = Arc::new(Mutex::new(None));
-        Ok(Reservation {
+        let lease = Arc::new(ReservationLease {
+            inner: Arc::downgrade(&self.inner),
+            session: session.map(str::to_owned),
+            operation,
             completion: completion.clone(),
+        });
+        Ok(Reservation {
+            completion,
             permit: Arc::new(super::children::ProcessPermit {
                 processes: self.inner.processes.clone(),
-                lease: Box::new(ReservationLease {
-                    inner: Arc::downgrade(&self.inner),
-                    session: session.map(str::to_owned),
-                    operation,
-                    completion,
-                }),
+                lease: Box::new(lease.clone()),
             }),
+            lease,
         })
     }
     #[cfg(test)]
     pub async fn request(&self, request: Request) -> Result<Value> {
-        self.request_with_operation(request, None).await
+        self.request_with_operation(request, None, None).await
     }
     pub(super) async fn request_with_operation(
         &self,
         request: Request,
         operation: Option<Arc<super::bridge::Operation>>,
+        bridge: Option<super::Bridge>,
     ) -> Result<Value> {
         let review_turn = matches!(&request, Request::SendReview { .. });
         match request {
@@ -378,7 +381,7 @@ impl Hub {
                     FS_WAITING
                         .scope(
                             std::cell::Cell::new(false),
-                            hub.run_task(task, reservation, turn),
+                            hub.run_task(task, reservation, turn, bridge),
                         )
                         .await;
                 });
@@ -602,89 +605,6 @@ impl Hub {
             return Err(error);
         }
         result
-    }
-    async fn run_task(&self, task: Arc<Task>, reservation: Reservation, turn: TurnInput) {
-        let result = async {
-            if task.cancel.borrow().is_some() {
-                return Ok(("cancelled", None));
-            }
-            let deadline = self.operation_deadline();
-            let mut initial_cancel = task.cancel_receiver();
-            tokio::select! {
-                result = tokio::time::timeout_at(deadline, self.check_workspace()) => result.map_err(|_| anyhow!("project directory is not responding"))??,
-                _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
-            }
-            let mut conn = tokio::select! {
-                result = self.start_connection_review(deadline, reservation.permit.clone(), turn.review_turn) => result?,
-                _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
-            };
-            let mut cancelled = task.cancel_receiver();
-            let setup = async {
-                conn.initialize().await?;
-                let remembered = self.verify(&mut conn, &task.session_id).await?;
-                self.check_workspace().await?;
-                let mut session = self
-                    .restore_checked(&mut conn, &task.session_id, false, remembered, deadline)
-                    .await?;
-                self.check_workspace().await?;
-                if session.session_id != task.session_id || session.workspace != self.inner.cwd {
-                    bail!("invalid restored session");
-                }
-                self.record_title(&session);
-                if let Some(model) = turn.model.as_deref() {
-                    conn.set_model(&mut session, model).await?;
-                }
-                let applied_effort = if let Some(effort) = turn.effort.as_deref() {
-                    Some(conn.set_effort(&mut session, effort).await?)
-                } else {
-                    None
-                };
-                if turn.review_turn {
-                    conn.set_review_mode(&mut session).await?;
-                }
-                verify_turn(&session, turn.model.as_deref(), applied_effort.as_deref())?;
-                self.check_workspace().await?;
-                Ok::<_, anyhow::Error>((session, applied_effort))
-            };
-            let setup_result = tokio::select! {
-                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("session setup timed out")) },
-                _ = cancelled.wait_for(Option::is_some) => Err(anyhow!("session setup cancelled")),
-            };
-            let result = match setup_result {
-                Err(_) if task.cancel.borrow().is_some() => Ok(("cancelled", None)),
-                Err(error) => Err(error),
-                Ok(_) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
-                Ok((session, applied_effort)) => {
-                    task.sync_session(&session, turn.effort.as_deref().filter(|requested| Some(*requested) != applied_effort.as_deref()));
-                    match turn::run(&mut conn.client, &task, &task.session_id, &turn.message, turn.timeout, self.inner.review, turn.review_turn).await {
-                        Ok(outcome) => {
-                            if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
-                            Ok((outcome.status, outcome.stop_reason))
-                        },
-                        Err(error) => Err(error),
-                    }
-                }
-            };
-            let cleanup = if matches!(&result, Ok(("cancellation_unconfirmed", _))) {
-                conn.client.stop_immediately().await
-            } else {
-                conn.client.stop().await
-            };
-            if let Err(error) = cleanup {
-                self.begin_shutdown();
-                conn.client.reap().await;
-                return Err(error);
-            }
-            result
-        }
-        .await;
-        match result {
-            Ok((status, reason)) => reservation.finish(&task, status, reason, None),
-            Err(_) if task.cancel.borrow().is_some() => {
-                reservation.finish(&task, "cancelled", None, None)
-            }
-            Err(error) => reservation.finish(&task, "failed", None, Some(Task::safe_error(&error))),
-        }
     }
 }
 

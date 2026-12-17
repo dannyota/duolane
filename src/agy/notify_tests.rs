@@ -645,3 +645,28 @@ async fn closed_standard_error_still_exits_two() {
 
 #[path = "notify_os_tests.rs"]
 mod os;
+
+#[test]
+fn quota_reset_is_reported_only_when_valid_and_exhausted() {
+    let reply = json!({"status":"failed","stop_reason":"quota_exhausted","quota":{"reset_time":"2026-12-17T18:02:19Z"},"result":"ok","result_truncated":false});
+    assert_eq!(
+        super::report(TASK, &reply, None).unwrap(),
+        ended(
+            "status failed, stop_reason quota_exhausted, reset_time 2026-12-17T18:02:19Z, result 2 bytes, result_truncated false"
+        )
+    );
+    for reset in [
+        json!(null),
+        json!("bad"),
+        json!("2026-12-17T18:02:19+01:00"),
+    ] {
+        let mut invalid = reply.clone();
+        invalid["quota"]["reset_time"] = reset;
+        assert_eq!(
+            super::report(TASK, &invalid, None).unwrap(),
+            ended(
+                "status failed, stop_reason quota_exhausted, result 2 bytes, result_truncated false"
+            )
+        );
+    }
+}
