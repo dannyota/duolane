@@ -129,6 +129,55 @@ impl Coordinator {
     }
 }
 
+impl super::hub::Hub {
+    pub(super) fn quota_models(&self) -> Vec<String> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .tasks
+            .values()
+            .filter_map(|task| {
+                task.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .model
+                    .clone()
+                    .filter(|model| super::task::valid_reported(model))
+            })
+            .collect()
+    }
+}
+
+pub(super) fn response(
+    snapshot: &QuotaSnapshot,
+    models: &[String],
+) -> anyhow::Result<serde_json::Value> {
+    use serde_json::json;
+    use time::format_description::well_known::Rfc3339;
+    let timestamp = |value: SystemTime| -> anyhow::Result<String> {
+        time::OffsetDateTime::from(value)
+            .to_offset(time::UtcOffset::UTC)
+            .format(&Rfc3339)
+            .map_err(|_| anyhow::anyhow!("invalid output"))
+    };
+    let groups = snapshot.groups.iter().map(|group| -> anyhow::Result<_> {
+        let families: &[&str] = match group.name.as_str() {
+            "Gemini Models" => &["gemini-"],
+            "Claude and GPT models" => &["claude-", "gpt-"],
+            _ => &[],
+        };
+        let matching: std::collections::BTreeSet<_> = models.iter().filter(|model| {
+            families.iter().any(|prefix| model.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
+        }).cloned().collect();
+        let matching: Vec<_> = matching.into_iter().take(128).collect();
+        let buckets: Vec<_> = group.buckets.iter().map(|bucket| -> anyhow::Result<_> {
+            Ok(json!({"window":bucket.window, "remaining_fraction":bucket.remaining_fraction,
+                "reset_time":bucket.reset_at.map(timestamp).transpose()?}))
+        }).collect::<anyhow::Result<_>>()?;
+        Ok(json!({"group":group.name, "models":matching, "model_families":families, "buckets":buckets}))
+    }).collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(json!({"checked_at":timestamp(snapshot.observed_at)?, "groups":groups}))
+}
+
 #[cfg(test)]
 #[path = "quota_tests.rs"]
 mod tests;

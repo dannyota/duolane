@@ -83,3 +83,64 @@ fn cache_expires_live_bypasses_and_failure_discards_old_value() {
     );
     assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"xxxxx");
 }
+
+#[test]
+fn quota_response_maps_groups_and_caps_sorted_models() {
+    let payload = serde_json::json!({"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2027-01-01T01:00:00+01:00"}]},
+        {"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":null,"reset_time":null}]},
+        {"name":"gemini models","buckets":[]}
+    ]}}});
+    let observed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let snapshot =
+        super::super::live_usage::parse_usage(payload.to_string().as_bytes(), observed).unwrap();
+    let mut models: Vec<_> = (0..150).rev().map(|n| format!("Gemini-{n:03}")).collect();
+    models.extend([
+        "CLAUDE-a".into(),
+        "gPt-b".into(),
+        "other".into(),
+        "Gemini-001".into(),
+    ]);
+    let result = response(&snapshot, &models).unwrap();
+    assert_eq!(result["checked_at"], "2027-01-15T08:00:00Z");
+    assert_eq!(
+        result["groups"][0]["model_families"],
+        serde_json::json!(["gemini-"])
+    );
+    assert_eq!(result["groups"][0]["models"].as_array().unwrap().len(), 128);
+    assert_eq!(result["groups"][0]["models"][0], "Gemini-000");
+    assert_eq!(
+        result["groups"][0]["buckets"][0],
+        serde_json::json!({"window":"5h","remaining_fraction":0.5,"reset_time":"2027-01-01T00:00:00Z"})
+    );
+    assert_eq!(
+        result["groups"][1]["model_families"],
+        serde_json::json!(["claude-", "gpt-"])
+    );
+    assert_eq!(
+        result["groups"][1]["models"],
+        serde_json::json!(["CLAUDE-a", "gPt-b"])
+    );
+    assert_eq!(
+        result["groups"][1]["buckets"][0]["remaining_fraction"],
+        serde_json::Value::Null
+    );
+    assert_eq!(result["groups"][2]["model_families"], serde_json::json!([]));
+    assert_eq!(result["groups"][2]["models"], serde_json::json!([]));
+}
+
+#[test]
+fn project_models_come_from_retained_task_session_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = super::super::local::Workspace::resolve(dir.path()).unwrap();
+    let hub = super::super::hub::Hub::new("/unused".into(), workspace, false).unwrap();
+    let task = Arc::new(hub.new_task("session".into()));
+    task.state.lock().unwrap().model = Some("gemini-example".into());
+    hub.inner
+        .state
+        .lock()
+        .unwrap()
+        .tasks
+        .insert("task".into(), task);
+    assert_eq!(hub.quota_models(), vec!["gemini-example"]);
+}

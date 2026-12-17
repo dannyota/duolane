@@ -556,3 +556,65 @@ async fn socket_reports_configured_timeout_ceiling() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn quota_wire_returns_fixed_failure_without_child_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("fake-agy");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf secret-child-output\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let bridge = Bridge::new(executable, false, false);
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle(server, bridge, false));
+    wire::write(
+        &mut client,
+        &serde_json::to_value(Frame {
+            workspace: workspace.path.clone(),
+            dev: workspace.dev,
+            ino: workspace.ino,
+            request: Request::Quota {},
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let reply = wire::Reader::new(&mut client)
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!({"error":"failed"}));
+    assert_eq!(map_reply_error(reply["error"].as_str(), "0.26.0"), "failed");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn quota_failure_is_an_mcp_tool_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("fake-agy");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf secret-child-output\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let socket_dir = state_dir().unwrap().join("agy");
+    fs::create_dir_all(&socket_dir).unwrap();
+    let guard = lock_socket_dir(&socket_dir).unwrap();
+    let listener = UnixListener::bind(&guard.path).unwrap();
+    let service = Service::start(Bridge::new(executable, false, false), listener, guard);
+    let reply = super::super::mcp::dispatch(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"agy_get_quota","arguments":{}}}), &workspace, false).await.unwrap();
+    assert_eq!(
+        reply["result"],
+        json!({"isError":true,"content":[{"type":"text","text":"failed"}]})
+    );
+    service.stop().await;
+}

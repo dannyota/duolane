@@ -347,8 +347,9 @@ async fn handle_checked(
             if reserved && let Request::Status { wait_secs, .. } = &mut frame.request {
                 *wait_secs = Some(0);
             }
-            let waiting =
-                matches!(&frame.request, Request::Status { wait_secs: Some(n), .. } if *n > 0);
+            let quota = matches!(&frame.request, Request::Quota {});
+            let waiting = quota
+                || matches!(&frame.request, Request::Status { wait_secs: Some(n), .. } if *n > 0);
             let operation = bridge.request(&frame.workspace, frame.dev, frame.ino, frame.request);
             let result = if waiting {
                 let mut buffer = [0; 1];
@@ -358,7 +359,23 @@ async fn handle_checked(
             };
             match result {
                 Ok(result) => json!({"result": result}),
-                Err(error) => json!({"error":safe_error(&error.to_string())}),
+                Err(error) => {
+                    let text = error.to_string();
+                    let reason = if quota
+                        && matches!(
+                            text.as_str(),
+                            "timed out"
+                                | "failed"
+                                | "output too large"
+                                | "invalid output"
+                                | "process limit reached"
+                        ) {
+                        text.as_str()
+                    } else {
+                        safe_error(&text)
+                    };
+                    json!({"error":reason})
+                }
             }
         }
         ParsedFrame::Unsupported => {
@@ -529,6 +546,9 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
             "project directory was replaced while tasks are running".into()
         }
         Some("process limit reached") => "process limit reached".into(),
+        Some("timed out" | "failed" | "output too large" | "invalid output") => {
+            error.unwrap_or_default().into()
+        }
         Some("project directory is not responding") => "project directory is not responding".into(),
         Some("invalid request") => {
             "the running bridge does not understand this request; restart duolane agy serve".into()

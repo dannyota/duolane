@@ -15,7 +15,7 @@ use uuid::Uuid;
 const EVENT_LIMIT: usize = 256 * 1024;
 pub(super) const INVALID_CURSOR: &str = "invalid cursor; use next_cursor from the last status";
 
-fn valid_reported(value: &str) -> bool {
+pub(super) fn valid_reported(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 

@@ -38,6 +38,7 @@ pub enum Request {
         cursor: Option<String>,
     },
     Create,
+    Quota {},
     Load {
         session_id: String,
     },
@@ -88,7 +89,7 @@ pub(super) struct State {
     stopping: bool,
     active: usize,
     sessions: HashMap<String, ()>,
-    tasks: HashMap<String, Arc<Task>>,
+    pub(super) tasks: HashMap<String, Arc<Task>>,
     order: VecDeque<String>,
     titles: VecDeque<(String, String)>,
 }
@@ -275,6 +276,7 @@ impl Hub {
     ) -> Result<Value> {
         let review_turn = matches!(&request, Request::SendReview { .. });
         match request {
+            Request::Quota {} => bail!("invalid request"),
             Request::Status {
                 task_id,
                 cursor,

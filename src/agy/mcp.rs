@@ -57,6 +57,12 @@ const TOOLS: &[Tool] = &[
         schema: status_schema,
     },
     Tool {
+        name: "agy_get_quota",
+        op: "quota",
+        description: "Check account quota",
+        schema: empty_schema,
+    },
+    Tool {
         name: "agy_cancel",
         op: "cancel",
         description: "Cancel a task",
@@ -126,7 +132,7 @@ fn instructions(workspace: &Workspace, task_hook: bool) -> String {
         )
     };
     format!(
-        "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; effort_options depend on the model currently selected; after switching models the bridge negotiates effort against the new model. Ranked levels low, medium, high, xhigh, max automatically downgrade to the highest offered level no greater than requested, never upgrade. Status effort is the confirmed level and requested_effort appears on downgrade. A failed task with quota_exhausted is not a review result and must not be retried automatically. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking. {ending}"
+        "Antigravity sessions for the project at {path}. Every session and task these tools return belongs to this project only. Use agy_get_quota to check account quota. Use agy_list_sessions or agy_create_session to pick a session, agy_send_message or agy_send_review to start a turn (it returns a task ID at once), agy_get_status to read progress and the result, and agy_cancel to stop a task. agy_send_message and agy_send_review can take a model ID from model_options and an effort level from effort_options returned by agy_create_session or agy_get_session; effort_options depend on the model currently selected; after switching models the bridge negotiates effort against the new model. Ranked levels low, medium, high, xhigh, max automatically downgrade to the highest offered level no greater than requested, never upgrade. Status effort is the confirmed level and requested_effort appears on downgrade. A failed task with quota_exhausted is not a review result and must not be retried automatically. Pass wait_secs to agy_get_status to wait for progress instead of polling, read result when the task finishes, repeat model on each turn that needs it, and tell Antigravity when a task must not change files, because the bridge may let it act without asking. {ending}"
     )
 }
 
@@ -134,7 +140,11 @@ fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-async fn dispatch(frame: Value, workspace: &Workspace, task_hook: bool) -> Option<Value> {
+pub(super) async fn dispatch(
+    frame: Value,
+    workspace: &Workspace,
+    task_hook: bool,
+) -> Option<Value> {
     let Some(obj) = frame.as_object() else {
         return Some(error(Value::Null, -32600, "Invalid Request"));
     };
@@ -338,6 +348,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quota_tool_is_advertised_and_accepts_empty_arguments() {
+        let workspace = Workspace::resolve(std::path::Path::new(".")).unwrap();
+        assert!(instructions(&workspace, false).contains("agy_get_quota"));
+        assert!(
+            tools().as_array().unwrap().iter().any(
+                |tool| tool["name"] == "agy_get_quota" && tool["inputSchema"] == empty_schema()
+            )
+        );
+        assert!(tool_request("agy_get_quota", json!({})).is_ok());
+        assert!(tool_request("agy_get_quota", json!({"extra":true})).is_err());
+    }
+
+    #[test]
     fn every_registered_tool_dispatches() {
         for tool in TOOLS {
             let schema = (tool.schema)();
@@ -415,6 +438,7 @@ mod tests {
                 "agy_send_message",
                 "agy_send_review",
                 "agy_get_status",
+                "agy_get_quota",
                 "agy_cancel"
             ]
         );

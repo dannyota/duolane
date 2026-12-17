@@ -289,6 +289,21 @@ impl Bridge {
                 bail!("project directory is not responding");
             }
         };
+        if matches!(request, Request::Quota {}) {
+            let models = hub.quota_models();
+            let bridge = self.clone();
+            return tokio::task::spawn_blocking(move || {
+                let waiter = bridge
+                    .quota_start(true, super::children::PROCESS_LIMIT)
+                    .map_err(|error| anyhow!(error.reason()))?;
+                let snapshot = waiter
+                    .wait(&std::sync::atomic::AtomicBool::new(false))
+                    .map_err(|error| anyhow!(error.reason()))?;
+                super::quota::response(&snapshot, &models)
+            })
+            .await
+            .map_err(|_| anyhow!("failed"))?;
+        }
         hub.request_with_operation(request, Some(_operation)).await
     }
     pub fn screen(&self, selected: Option<Uuid>) -> super::Screen {
