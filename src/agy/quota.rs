@@ -211,18 +211,20 @@ pub(super) fn confirm(
 ) -> Confirmation {
     use super::turn::quota_candidate::Window;
     use time::format_description::well_known::Rfc3339;
-    let Some(model) = model else {
-        return Confirmation::Unconfirmed;
-    };
-    let model = model.to_ascii_lowercase();
-    let group_name =
-        if candidate.third_party || model.starts_with("claude-") || model.starts_with("gpt-") {
+    let group_name = if candidate.third_party {
+        "Claude and GPT models"
+    } else if let Some(model) = model {
+        let model = model.to_ascii_lowercase();
+        if model.starts_with("claude-") || model.starts_with("gpt-") {
             "Claude and GPT models"
         } else if model.starts_with("gemini-") {
             "Gemini Models"
         } else {
             return Confirmation::Unconfirmed;
-        };
+        }
+    } else {
+        return Confirmation::Unconfirmed;
+    };
     let Some(group) = snapshot
         .groups
         .iter()
@@ -428,6 +430,10 @@ mod confirmation_tests {
                 &second,
                 second_receipt
             ),
+            Confirmation::Matched(_)
+        ));
+        assert!(matches!(
+            confirm(&other, None, &second, second_receipt),
             Confirmation::Matched(_)
         ));
         assert_eq!(second_match["reset_time"], "2026-12-17T17:38:33Z");

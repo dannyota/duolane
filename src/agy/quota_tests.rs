@@ -144,3 +144,17 @@ fn project_models_come_from_retained_task_session_metadata() {
         .insert("task".into(), task);
     assert_eq!(hub.quota_models(), vec!["gemini-example"]);
 }
+
+#[test]
+fn out_of_range_utc_reset_is_null_in_quota_response() {
+    let payload = serde_json::json!({"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"window":"5h","reset_time":"9999-12-31T23:59:59-01:00"}]}
+    ]}}});
+    let snapshot = super::super::live_usage::parse_usage(
+        payload.to_string().as_bytes(),
+        SystemTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    assert_eq!(snapshot.groups[0].buckets[0].reset_at, None);
+    assert!(response(&snapshot, &[]).unwrap()["groups"][0]["buckets"][0]["reset_time"].is_null());
+}

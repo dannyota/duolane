@@ -224,3 +224,10 @@ fn notice_without_trailing_newline_is_complete() {
     let candidate = super::quota_candidate::parse("⚠ quota reached. Resets in 45m.").unwrap();
     assert_eq!(candidate.countdown, Duration::from_secs(2700));
 }
+
+#[test]
+fn advice_does_not_change_quota_group_or_window() {
+    let candidate = super::quota_candidate::parse("⚠ Individual quota reached. Try third-party models with a 5-hour or weekly limit. Resets in 45m.").unwrap();
+    assert!(!candidate.third_party);
+    assert_eq!(candidate.window, None);
+}

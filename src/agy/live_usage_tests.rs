@@ -440,3 +440,17 @@ fn duplicate_window_has_no_confirmable_reset() {
     let snapshot = parse_usage(payload.to_string().as_bytes(), SystemTime::now()).unwrap();
     assert_eq!(snapshot.groups[0].buckets[0].reset_at, None);
 }
+
+#[test]
+fn fifth_bucket_cannot_invalidate_first_four() {
+    let payload = json!({"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"window":"5h","reset_time":"2027-01-01T00:00:00Z"},
+            {"window":"weekly"}, {"window":"monthly"}, {"window":"daily"},
+            {"window":"5h","reset_time":"2027-01-01T00:00:00Z"}
+        ]}
+    ]}}});
+    let snapshot = parse_usage(payload.to_string().as_bytes(), SystemTime::UNIX_EPOCH).unwrap();
+    assert_eq!(snapshot.groups[0].buckets.len(), 4);
+    assert!(snapshot.groups[0].buckets[0].reset_at.is_some());
+}

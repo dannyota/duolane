@@ -37,12 +37,13 @@ pub(in crate::agy) fn parse(text: &str) -> Option<Candidate> {
     let quota = (0..words.len()).find(|&index| {
         words[index] == "quota" || words[index..].starts_with(&["usage", "limit"])
     })?;
-    if !words[quota + 1..]
+    let limit_end = words
         .iter()
-        .any(|word| *word == "reached" || *word == "exhausted")
-    {
+        .position(|word| *word == "reached" || *word == "exhausted")?;
+    if limit_end <= quota {
         return None;
     }
+    let words = &words[..limit_end];
     let countdown = countdown.strip_suffix('.').unwrap_or(countdown);
     let mut seconds = 0u64;
     let mut number = None::<u64>;

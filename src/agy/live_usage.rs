@@ -149,7 +149,7 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
         }
         let mut buckets: Vec<QuotaBucket> = Vec::new();
         if let Some(raw_buckets) = entry.get("buckets").and_then(Value::as_array) {
-            for (index, bucket) in raw_buckets.iter().enumerate() {
+            for bucket in raw_buckets.iter().take(MAX_BUCKETS) {
                 let Some(window) = bucket.get("window").and_then(Value::as_str) else {
                     continue;
                 };
@@ -165,9 +165,6 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
                     existing.reset_at = None;
                     continue;
                 }
-                if index >= MAX_BUCKETS {
-                    continue;
-                }
                 let remaining_fraction = bucket
                     .get("remaining_fraction")
                     .and_then(Value::as_f64)
@@ -176,8 +173,16 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
                     .get("reset_time")
                     .and_then(Value::as_str)
                     .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                    .and_then(|t| t.checked_to_offset(time::UtcOffset::UTC))
                     .filter(|t| t.unix_timestamp_nanos() != 0)
-                    .map(SystemTime::from);
+                    .and_then(|t| {
+                        let delta = t - OffsetDateTime::UNIX_EPOCH;
+                        if delta.is_negative() {
+                            SystemTime::UNIX_EPOCH.checked_sub(delta.unsigned_abs())
+                        } else {
+                            SystemTime::UNIX_EPOCH.checked_add(delta.unsigned_abs())
+                        }
+                    });
                 buckets.push(QuotaBucket {
                     window: window.to_owned(),
                     remaining_fraction,
