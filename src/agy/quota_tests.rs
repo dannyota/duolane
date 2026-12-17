@@ -253,7 +253,13 @@ async fn confirmation_discards_flight_started_before_receipt() {
             .await
         }
     });
-    tokio::task::yield_now().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while first.flight.async_ready.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     std::fs::write(dir.path().join("release"), "").unwrap();
     let outcome = tokio::time::timeout(Duration::from_secs(20), confirming)
         .await

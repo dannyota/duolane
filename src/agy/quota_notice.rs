@@ -30,7 +30,20 @@ pub(in crate::agy) fn parse(text: &str) -> Option<Candidate> {
     {
         return None;
     }
-    let words: Vec<_> = description
+    let mut clause = description;
+    for sentence in description.split_inclusive(['.', '!', '?']) {
+        let words: Vec<_> = sentence
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .filter(|word| !word.is_empty())
+            .collect();
+        if (0..words.len())
+            .any(|index| words[index] == "quota" || words[index..].starts_with(&["usage", "limit"]))
+        {
+            break;
+        }
+        clause = clause.strip_prefix(sentence)?;
+    }
+    let words: Vec<_> = clause
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .filter(|word| !word.is_empty())
         .collect();

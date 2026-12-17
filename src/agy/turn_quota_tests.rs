@@ -240,3 +240,13 @@ fn quota_notice_ignores_reached_before_quota() {
     .unwrap();
     assert_eq!(candidate.countdown, std::time::Duration::from_secs(45 * 60));
 }
+
+#[test]
+fn quota_notice_uses_only_the_sentence_containing_the_limit() {
+    use super::quota_candidate::{Window, parse};
+    let previous =
+        parse("⚠ You reached your weekly cap. Individual quota exhausted. Resets in 45m.").unwrap();
+    assert_eq!(previous.window, None);
+    let current = parse("⚠ Weekly quota reached. Resets in 45m.").unwrap();
+    assert_eq!(current.window, Some(Window::Weekly));
+}
