@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 const NOTICE: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 70h23m28s.";
 const THIRD_PARTY_NOTICE: &str = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h50m38s.";
 
-async fn check(updates: Vec<Value>, reason: &str, status: &str, expected_reason: &str) {
+async fn check(updates: Vec<Value>, reason: &str, status: &str, expected_reason: &str) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("peer");
     std::fs::write(
@@ -50,6 +50,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':reaso
         assert!([NOTICE, THIRD_PARTY_NOTICE].contains(&text.trim()));
     }
     client.stop().await.unwrap();
+    outcome
 }
 
 fn text(text: &str) -> Value {
@@ -147,4 +148,73 @@ for line in sys.stdin:
         .unwrap();
     assert_eq!(outcome.status, "cancelled");
     assert_eq!(outcome.stop_reason.as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn observed_quota_notices_parse_countdowns_and_windows() {
+    use super::quota_candidate::{Window, parse};
+    let first = parse("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h42m41s.\n").unwrap();
+    assert_eq!(first.countdown, Duration::from_secs(9761));
+    assert_eq!(first.window, None);
+    assert!(!first.third_party);
+    let second = parse("\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 2h17m54s.\n").unwrap();
+    assert_eq!(second.countdown, Duration::from_secs(8274));
+    assert_eq!(second.window, Some(Window::FiveHour));
+    assert!(second.third_party);
+}
+
+#[tokio::test]
+async fn candidate_survives_tools_and_split_chunks_but_not_later_text() {
+    let notice = "⚠ 5-hour third-party usage limit reached. Resets in 2h17m54s.\n";
+    let outcome = check(
+        vec![
+            text(&format!("{}\nearlier\n", "é".repeat(35000))),
+            json!({"sessionUpdate":"tool_call","toolCallId":"c"}),
+            text("⚠ 5-hour third-party "),
+            text("usage limit reached. Resets in 2h17m54s.\n"),
+        ],
+        "end_turn",
+        "completed",
+        "end_turn",
+    )
+    .await;
+    let (candidate, _) = outcome.quota_candidate.unwrap();
+    assert_eq!(candidate.countdown, Duration::from_secs(8274));
+    for updates in [
+        vec![text(notice), text("later\n")],
+        vec![text(&format!("> {notice}"))],
+        vec![text(notice.trim_end())],
+    ] {
+        let outcome = check(updates, "end_turn", "completed", "end_turn").await;
+        assert!(outcome.quota_candidate.is_none());
+    }
+}
+
+#[test]
+fn countdown_accepts_ordered_units_and_rejects_malformed_values() {
+    use super::quota_candidate::parse;
+    for (countdown, seconds) in [("45m", 2700), ("1h5s", 3605)] {
+        let input = format!("⚠ weekly quota exhausted. Resets in {countdown}\n");
+        let candidate = parse(&input).unwrap();
+        assert_eq!(candidate.countdown, Duration::from_secs(seconds));
+        assert_eq!(
+            candidate.window,
+            Some(super::quota_candidate::Window::Weekly)
+        );
+    }
+    for countdown in ["5m1h", "1hfive", "1.5h"] {
+        assert!(parse(&format!("⚠ quota reached. Resets in {countdown}\n")).is_none());
+    }
+}
+
+#[test]
+fn tail_retains_a_complete_line_at_the_capacity_boundary() {
+    let notice = "⚠ quota reached. Resets in 45m.";
+    let line = format!("{notice}{}\n", " ".repeat(1024 - notice.len() - 1));
+    let mut tail = super::quota_candidate::Tail::default();
+    tail.push(&format!("earlier\n{line}"));
+    assert_eq!(
+        tail.candidate().unwrap().countdown,
+        Duration::from_secs(2700)
+    );
 }
