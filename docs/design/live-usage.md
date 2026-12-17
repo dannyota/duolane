@@ -211,13 +211,15 @@ monitors never run this check.
 - Consumers join an in-flight refresh and receive its outcome. The bridge fixes
   its `agy` path at startup, and Antigravity has one login, so the quota belongs
   to the account and not to a binary version. The bridge observes no
-  authentication rebind; a re-login can show the previous account's quota for at
-  most one 15-second cache period, and task confirmation always reads live.
-  Explicit MCP quota reads may reuse a successful snapshot for 15 seconds after
-  receipt, or until the first future reset, whichever comes first. Task
-  confirmation joins an in-flight refresh or starts a new one. The screen keeps
-  its own display age and refresh schedule. A failed attempt never returns an
-  older quota value as its result. A caller that stops waiting detaches without
+  authentication rebind, and the usage JSON names no account, so a reply cannot
+  be matched to the account of an ACP turn. A re-login can show the previous
+  account's quota for at most one 15-second cache period. Task confirmation
+  never uses a read that started before its `end_turn` receipt: it waits for
+  such a read to finish and then starts or joins a later one. Explicit MCP quota
+  reads may reuse a successful snapshot for 15 seconds after receipt, or until
+  the first future reset, whichever comes first. The screen keeps its own
+  display age and refresh schedule. A failed attempt never returns an older
+  quota value as its result. A caller that stops waiting detaches without
   cancelling other consumers. A request must await reaping before another quota
   process can start. Keep snapshots only in bridge memory.
 - Expose fixed failures to the screen and as MCP tool errors: `timed out`,
