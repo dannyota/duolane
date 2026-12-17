@@ -208,16 +208,18 @@ monitors never run this check.
   to 1 and an RFC 3339 `reset_time` in UTC independently. Missing or invalid
   values and the Unix epoch reset become null. Ignore descriptions, response
   text, and unrelated fields.
-- Consumers join an in-flight refresh of the same launch identity and receive
-  its outcome. Explicit MCP quota reads may reuse a successful snapshot for 15
-  seconds after receipt, or until the first future reset, whichever comes first.
-  Task confirmation joins an in-flight refresh or starts a new one. The screen
-  keeps its own display age and refresh schedule. A failed attempt never returns
-  an older quota value as its result. A caller that stops waiting detaches
-  without cancelling other consumers. Discard snapshots and in-flight results on
-  a change in launch identity or observed authentication rebind. A request must
-  await reaping before another quota process can start. Keep snapshots only in
-  bridge memory.
+- Consumers join an in-flight refresh and receive its outcome. The bridge fixes
+  its `agy` path at startup, and Antigravity has one login, so the quota belongs
+  to the account and not to a binary version. The bridge observes no
+  authentication rebind; a re-login can show the previous account's quota for at
+  most one 15-second cache period, and task confirmation always reads live.
+  Explicit MCP quota reads may reuse a successful snapshot for 15 seconds after
+  receipt, or until the first future reset, whichever comes first. Task
+  confirmation joins an in-flight refresh or starts a new one. The screen keeps
+  its own display age and refresh schedule. A failed attempt never returns an
+  older quota value as its result. A caller that stops waiting detaches without
+  cancelling other consumers. A request must await reaping before another quota
+  process can start. Keep snapshots only in bridge memory.
 - Expose fixed failures to the screen and as MCP tool errors: `timed out`,
   `failed` (start or nonzero exit), `output too large`, `invalid output`, and
   `process limit reached`. No error contains child output. Task confirmation
