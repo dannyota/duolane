@@ -174,6 +174,7 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
                     .and_then(Value::as_str)
                     .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
                     .and_then(|t| t.checked_to_offset(time::UtcOffset::UTC))
+                    .filter(|t| (0..=9999).contains(&t.year()))
                     .filter(|t| t.unix_timestamp_nanos() != 0)
                     .and_then(|t| {
                         let delta = t - OffsetDateTime::UNIX_EPOCH;

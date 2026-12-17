@@ -25,7 +25,7 @@ fn frame_received() -> Instant {
 pub(super) struct Outcome {
     pub(super) quota_candidate: Option<(
         quota_candidate::Candidate,
-        time::OffsetDateTime,
+        (time::OffsetDateTime, Instant),
         Option<Instant>,
     )>,
     pub(super) status: &'static str,
@@ -473,7 +473,7 @@ async fn run_inner(
                 }
                 let reason = bounded(frame.get("result").and_then(|r| r.get("stopReason")), 128).ok_or_else(|| anyhow!("invalid ACP prompt result"))?;
                 let status = if reason == "cancelled" { if timed_out { "timed_out" } else { "cancelled" } } else { "completed" };
-                let quota_candidate = if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) { quota_tail.candidate().map(|candidate| (candidate, received_wall, deadline)) } else { None };
+                let quota_candidate = if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) { quota_tail.candidate().map(|candidate| (candidate, (received_wall, received), deadline)) } else { None };
                 return Ok(Outcome { status, stop_reason:Some(reason), quota_candidate });
             }
             decision = async { match pending.as_mut() { Some(p) => (&mut p.receiver).await.ok(), None => std::future::pending().await } }, if pending.is_some() => {

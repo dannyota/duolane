@@ -231,3 +231,12 @@ fn advice_does_not_change_quota_group_or_window() {
     assert!(!candidate.third_party);
     assert_eq!(candidate.window, None);
 }
+
+#[test]
+fn quota_notice_ignores_reached_before_quota() {
+    let candidate = super::quota_candidate::parse(
+        "⚠ You reached your cap. Individual quota exhausted. Resets in 45m.",
+    )
+    .unwrap();
+    assert_eq!(candidate.countdown, std::time::Duration::from_secs(45 * 60));
+}

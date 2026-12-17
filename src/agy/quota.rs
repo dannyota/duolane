@@ -7,6 +7,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 struct Flight {
+    started: tokio::time::Instant,
     result: Mutex<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
     ready: Condvar,
     async_ready: tokio::sync::watch::Sender<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
@@ -90,6 +91,7 @@ impl Coordinator {
         {
             return Ok(QuotaWaiter {
                 flight: Arc::new(Flight {
+                    started: tokio::time::Instant::now(),
                     result: Mutex::new(Some(Ok(value.clone()))),
                     ready: Condvar::new(),
                     async_ready: tokio::sync::watch::channel(Some(Ok(value.clone()))).0,
@@ -100,6 +102,7 @@ impl Coordinator {
             .usage_permit_below(limit)
             .ok_or(LiveAgyFailure::ProcessLimitReached)?;
         let flight = Arc::new(Flight {
+            started: tokio::time::Instant::now(),
             result: Mutex::new(None),
             ready: Condvar::new(),
             async_ready: tokio::sync::watch::channel(None).0,
@@ -464,7 +467,7 @@ impl super::hub::Hub {
         task: &std::sync::Arc<super::task::Task>,
         model: Option<String>,
         candidate: super::turn::quota_candidate::Candidate,
-        receipt: time::OffsetDateTime,
+        receipt: (time::OffsetDateTime, tokio::time::Instant),
         deadline: Option<tokio::time::Instant>,
     ) -> (&'static str, Option<String>, Option<serde_json::Value>) {
         let stopped = |task: &super::task::Task| {
@@ -491,19 +494,25 @@ impl super::hub::Hub {
         let Some(bridge) = bridge.as_ref() else {
             return ("failed", Some("quota_unconfirmed".into()), None);
         };
-        let waiter = bridge.quota_start(false, super::children::PROCESS_LIMIT);
         let mut receiver = task.cancel_receiver();
         let result = tokio::select! {
             biased;
             _ = receiver.wait_for(Option::is_some) => None,
             _ = async { match deadline { Some(end) => tokio::time::sleep_until(end).await, None => std::future::pending().await } } => None,
-            result = async { match waiter { Ok(waiter) => waiter.wait_async().await, Err(error) => Err(error) } } => Some(result),
+            result = async {
+                loop {
+                    let waiter = bridge.quota_start(false, super::children::PROCESS_LIMIT)?;
+                    let stale = waiter.flight.started <= receipt.1;
+                    let result = waiter.wait_async().await;
+                    if !stale { break result; }
+                }
+            } => Some(result),
         };
         if let Some(status) = stopped(task) {
             return (status, None, None);
         }
         match result.and_then(Result::ok) {
-            Some(snapshot) => match confirm(&snapshot, model.as_deref(), &candidate, receipt) {
+            Some(snapshot) => match confirm(&snapshot, model.as_deref(), &candidate, receipt.0) {
                 Confirmation::Matched(quota) => {
                     ("failed", Some("quota_exhausted".into()), Some(quota))
                 }
@@ -543,7 +552,7 @@ mod integration_tests {
                 &task,
                 Some("gemini-4-neon".into()),
                 candidate,
-                time::OffsetDateTime::now_utc(),
+                (time::OffsetDateTime::now_utc(), tokio::time::Instant::now()),
                 None,
             )
             .await;
@@ -718,7 +727,7 @@ peer.recv(1)
                     &task_task,
                     Some("gemini-test".into()),
                     task_candidate,
-                    time::OffsetDateTime::now_utc(),
+                    (time::OffsetDateTime::now_utc(), tokio::time::Instant::now()),
                     None,
                 )
                 .await
@@ -740,7 +749,7 @@ peer.recv(1)
                 &task,
                 Some("gemini-test".into()),
                 candidate,
-                time::OffsetDateTime::now_utc(),
+                (time::OffsetDateTime::now_utc(), tokio::time::Instant::now()),
                 Some(earlier_deadline),
             )
             .await;

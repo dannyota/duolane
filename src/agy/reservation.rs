@@ -172,12 +172,13 @@ impl Hub {
         match result {
             Ok((_, _, Some((candidate, receipt, deadline, model)))) => {
                 let (status, reason, quota) = self
-                    .confirm_quota(bridge, &task, model, candidate, receipt, deadline)
+                    .confirm_quota(bridge.clone(), &task, model, candidate, receipt, deadline)
                     .await;
                 {
                     let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
                     state.quota = quota;
                     state.confirmation_deadline = Some(deadline);
+                    state.confirmation_bridge = bridge.clone();
                 }
                 reservation.finish(&task, status, reason, None);
             }

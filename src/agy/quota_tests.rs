@@ -212,3 +212,54 @@ fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
         bridge.closed().await;
     });
 }
+
+#[test]
+fn negative_utc_year_reset_is_null_in_quota_response() {
+    let payload = serde_json::json!({"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"window":"5h","reset_time":"0000-01-01T00:00:00+01:00"}]}
+    ]}}});
+    let snapshot = super::super::live_usage::parse_usage(
+        payload.to_string().as_bytes(),
+        SystemTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    assert!(response(&snapshot, &[]).unwrap()["groups"][0]["buckets"][0]["reset_time"].is_null());
+}
+
+#[tokio::test]
+async fn confirmation_discards_flight_started_before_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = super::super::local::Workspace::resolve(dir.path()).unwrap();
+    let bridge = Bridge::new(program(dir.path()), false, true);
+    let hub = super::super::hub::Hub::new("/unused".into(), workspace, false).unwrap();
+    let task = Arc::new(hub.new_task("session".into()));
+    let first = bridge.quota_start(false, 50).unwrap();
+    wait_for(&dir.path().join("calls"));
+    let confirming = tokio::spawn({
+        let bridge = bridge.clone();
+        async move {
+            hub.confirm_quota(
+                Some(bridge),
+                &task,
+                Some("gemini-test".into()),
+                super::super::turn::quota_candidate::Candidate {
+                    countdown: Duration::from_secs(60),
+                    window: None,
+                    third_party: false,
+                },
+                (time::OffsetDateTime::now_utc(), tokio::time::Instant::now()),
+                None,
+            )
+            .await
+        }
+    });
+    tokio::task::yield_now().await;
+    std::fs::write(dir.path().join("release"), "").unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(20), confirming)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.1.as_deref(), Some("quota_unconfirmed"));
+    assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"xx");
+    wait(first).unwrap();
+}

@@ -54,6 +54,7 @@ pub(super) struct TaskState {
     pub(super) stop_reason: Option<String>,
     pub(super) quota: Option<Value>,
     pub(super) confirmation_deadline: Option<Option<Instant>>,
+    pub(super) confirmation_bridge: Option<super::Bridge>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) requested_effort: Option<String>,
@@ -122,6 +123,7 @@ impl Task {
                 stop_reason: None,
                 quota: None,
                 confirmation_deadline: None,
+                confirmation_bridge: None,
                 model: None,
                 effort: None,
                 requested_effort: None,
@@ -343,7 +345,16 @@ impl Task {
         let mut status = status;
         let mut reason = reason;
         if let Some(deadline) = state.confirmation_deadline.take() {
-            let cancelled = *self.cancel.borrow();
+            let cancelled = [
+                *self.cancel.borrow(),
+                state
+                    .confirmation_bridge
+                    .take()
+                    .and_then(|bridge| bridge.shutdown_at()),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             if cancelled.is_some_and(|at| deadline.is_none_or(|end| at <= end)) {
                 status = "cancelled";
                 reason = None;
@@ -449,6 +460,23 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_before_deadline_wins_over_late_task_cancel() {
+        let task = Task::new("session".into(), false);
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let bridge = super::super::Bridge::new("/unused".into(), false, false);
+        {
+            let mut state = task.state.lock().unwrap();
+            state.confirmation_deadline = Some(Some(deadline));
+            state.confirmation_bridge = Some(bridge.clone());
+        }
+        bridge.begin_shutdown();
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        task.cancel();
+        task.finish("cancelled", None, None);
+        assert_eq!(task.status("id", None).unwrap()["status"], "cancelled");
+    }
 
     #[test]
     fn cancellation_before_confirmation_is_published_wins() {
