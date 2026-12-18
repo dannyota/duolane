@@ -16,6 +16,8 @@ mod review_launch;
 mod review_preflight;
 mod review_profile;
 mod review_roots;
+#[cfg_attr(not(test), allow(dead_code))]
+mod review_tracker;
 mod screen;
 mod session;
 mod task;
