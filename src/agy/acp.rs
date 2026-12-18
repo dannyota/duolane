@@ -1,4 +1,4 @@
-use super::wire;
+use super::{review_launch::ReviewLaunch, wire};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -41,13 +41,42 @@ pub(super) struct Client {
     slot: Option<usize>,
     child_id: u32,
     permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
+    review: Option<ReviewLaunch>,
 }
 
-fn arguments(review: bool) -> &'static [&'static str] {
-    if review {
-        &["acp", "--sandbox"]
-    } else {
-        &["acp", "--sandbox", "--dangerously-skip-permissions"]
+pub(super) enum Launch {
+    Bypass,
+    Interactive,
+    Review(ReviewLaunch),
+}
+
+impl Launch {
+    pub(super) fn normal(review: bool) -> Self {
+        if review {
+            Self::Interactive
+        } else {
+            Self::Bypass
+        }
+    }
+
+    fn arguments(&self) -> Result<Vec<String>> {
+        let mut arguments = vec!["acp".to_owned(), "--sandbox".to_owned()];
+        match self {
+            Self::Bypass => arguments.push("--dangerously-skip-permissions".to_owned()),
+            Self::Interactive => {}
+            Self::Review(review) => {
+                arguments.push("--cli_dir_name".to_owned());
+                arguments.push(review.name()?.to_owned());
+            }
+        }
+        Ok(arguments)
+    }
+
+    fn into_review(self) -> Option<ReviewLaunch> {
+        match self {
+            Self::Review(review) => Some(review),
+            _ => None,
+        }
     }
 }
 
@@ -94,7 +123,7 @@ impl Client {
         Self::start_shared(
             program,
             cwd,
-            review,
+            Launch::normal(review),
             std::sync::Arc::new(super::children::Children::new()),
             None,
         )
@@ -102,7 +131,7 @@ impl Client {
     pub(super) fn start_shared(
         program: &Path,
         cwd: &File,
-        review: bool,
+        launch: Launch,
         children: std::sync::Arc<super::children::Children>,
         permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     ) -> Result<Self> {
@@ -117,12 +146,19 @@ impl Client {
             command.pre_exec(move || rustix::process::fchdir(&cwd).map_err(Into::into));
         }
         apply_child_env(&mut command);
+        let arguments = launch.arguments()?;
+        if let Launch::Review(review) = &launch {
+            command.env("HOME", review.home()?);
+        }
         command
-            .args(arguments(review))
+            .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
+        if let Launch::Review(review) = &launch {
+            review.verify()?;
+        }
         let mut child = command
             .spawn()
             .map_err(|_| anyhow!("failed to start agy"))?;
@@ -169,7 +205,24 @@ impl Client {
             slot: Some(slot),
             child_id,
             permit,
+            review: launch.into_review(),
         })
+    }
+
+    pub(super) async fn verify_review(&self) -> Result<()> {
+        match &self.review {
+            Some(review) => review.verify_bounded().await,
+            None => Ok(()),
+        }
+    }
+
+    pub(super) async fn finish_review(&mut self) {
+        if self.slot.is_some() {
+            return;
+        }
+        if let Some(review) = self.review.take() {
+            review.finish().await;
+        }
     }
 
     pub(super) fn next_id(&mut self) -> u64 {
@@ -349,11 +402,13 @@ impl Drop for Client {
         if self.kill_group().is_err() {
             let _ = self.child.kill();
         }
+        let review = std::sync::Arc::new(std::sync::Mutex::new(self.review.take()));
         if let Some(slot) = self.slot.take() {
             let children = self.children.clone();
             let id = self.child_id;
             let permit = self.permit.take();
             let worker_permit = permit.clone();
+            let worker_review = review.clone();
             children.remove(slot, id);
             let wait = move || {
                 let mut status = 0;
@@ -370,12 +425,21 @@ impl Drop for Client {
                 .spawn(move || {
                     let _permit = worker_permit;
                     wait();
+                    drop(
+                        worker_review
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take(),
+                    );
                 })
                 .is_err()
             {
                 wait();
+                drop(review.lock().unwrap_or_else(|e| e.into_inner()).take());
             }
             drop(permit);
+        } else {
+            drop(review.lock().unwrap_or_else(|e| e.into_inner()).take());
         }
     }
 }
@@ -389,10 +453,13 @@ mod tests {
     #[test]
     fn bypass_adds_skip_permissions_argument() {
         assert_eq!(
-            arguments(false),
+            Launch::Bypass.arguments().unwrap(),
             ["acp", "--sandbox", "--dangerously-skip-permissions"]
         );
-        assert_eq!(arguments(true), ["acp", "--sandbox"]);
+        assert_eq!(
+            Launch::Interactive.arguments().unwrap(),
+            ["acp", "--sandbox"]
+        );
     }
 
     #[tokio::test]

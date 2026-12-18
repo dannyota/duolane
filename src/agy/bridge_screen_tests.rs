@@ -135,7 +135,8 @@ for line in sys.stdin:
 "##).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let workspace = super::super::local::Workspace::resolve(dir.path()).unwrap();
-    let bridge = Bridge::new(program, true, true);
+    let (_home, home) = crate::agy::review_launch::tests::temp_home();
+    let bridge = Bridge::new_with_home(program, true, true, Some(home));
     let started = Instant::now();
     let mut ids = Vec::new();
     let mut first_permission = None;

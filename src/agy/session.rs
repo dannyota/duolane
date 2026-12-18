@@ -258,7 +258,7 @@ impl Connection {
             program,
             cwd,
             workspace,
-            review,
+            acp::Launch::normal(review),
             std::sync::Arc::new(super::children::Children::new()),
             None,
         )
@@ -267,14 +267,14 @@ impl Connection {
         program: &Path,
         cwd: &Path,
         workspace: &std::fs::File,
-        review: bool,
+        launch: acp::Launch,
         children: std::sync::Arc<super::children::Children>,
         permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     ) -> Result<Self> {
         if cwd.to_str().is_none() {
             bail!("workspace must be UTF-8");
         }
-        let client = acp::Client::start_shared(program, workspace, review, children, permit)?;
+        let client = acp::Client::start_shared(program, workspace, launch, children, permit)?;
         Ok(Self {
             client,
             cwd: cwd.to_path_buf(),

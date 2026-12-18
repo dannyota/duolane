@@ -632,6 +632,7 @@ async fn timeout_refusal_comes_from_hub_before_session_lookup() {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(super::super::children::Children::new()),
             Arc::new(Mutex::new(super::super::task::PermissionQueue::default())),
+            None,
         ),
         super::super::limits::Limits {
             default: 600,

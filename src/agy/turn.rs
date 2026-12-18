@@ -229,6 +229,12 @@ async fn run_inner(
             quota_candidate: None,
         });
     }
+    if state.review_turn {
+        tokio::select! {
+            verified = client.verify_review() => verified?,
+            _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancelled", stop_reason: None, quota_candidate: None }),
+        }
+    }
     let prompt_id = client.next_id();
     let frame = json!({"jsonrpc":"2.0","id":prompt_id,"method":"session/prompt","params":{"sessionId":session_id,"prompt":[{"type":"text","text":message}]}});
     tokio::select! {

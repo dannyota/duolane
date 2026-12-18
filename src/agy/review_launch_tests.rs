@@ -1,0 +1,319 @@
+use super::super::{Bridge, hub::Request, local::Workspace};
+use serde_json::Value;
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const AGENT: &str = r##"#!/usr/bin/python3
+import json, os, sys
+home = os.environ['HOME']
+argv = sys.argv[1:]
+with open('launch', 'w') as f:
+    f.write(json.dumps({'args': argv, 'home': home}))
+profile = None
+if '--cli_dir_name' in argv:
+    profile = os.path.join(home, '.gemini', 'antigravity-cli', argv[argv.index('--cli_dir_name') + 1])
+def mode(value):
+    return {'id': 'mode', 'category': 'mode', 'currentValue': value, 'options': [{'value': 'other'}, {'value': 'default'}]}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get('method')
+    params = request.get('params', {})
+    if method == 'initialize':
+        if profile and os.path.exists('tamper'):
+            with open(os.path.join(profile, 'settings.json'), 'w') as f: f.write('x')
+        if profile and os.path.exists('litter'):
+            with open(os.path.join(profile, 'extra'), 'w') as f: f.write('x')
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}}}
+    elif method == 'session/list':
+        result = {'sessions': [{'sessionId': 'one', 'cwd': os.getcwd()}]}
+    elif method == 'session/resume':
+        result = {'configOptions': [mode('other')]}
+    elif method == 'session/set_config_option':
+        result = {'configOptions': [mode('other' if os.path.exists('mode-fail') else 'default')]}
+    elif method == 'session/prompt':
+        prompt_id = request['id']
+        if os.path.exists('hang'):
+            open('prompting', 'w').close()
+            continue
+        print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'done'}}}}), flush=True)
+        print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'end_turn'}}), flush=True)
+        continue
+    elif method == 'session/cancel':
+        print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'cancelled'}}), flush=True)
+        continue
+    else:
+        result = {}
+    if 'id' in request:
+        print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
+"##;
+
+pub(in crate::agy) fn temp_home() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    (dir, home)
+}
+
+struct Rig {
+    _workspace_dir: tempfile::TempDir,
+    _home_dir: tempfile::TempDir,
+    home: PathBuf,
+    workspace: Workspace,
+    bridge: Bridge,
+}
+
+impl Rig {
+    fn new(review: bool) -> Self {
+        let (home_dir, home) = temp_home();
+        Self::with_home(review, home_dir, Some(home.clone()), home, None)
+    }
+
+    fn with_home(
+        review: bool,
+        home_dir: tempfile::TempDir,
+        injected: Option<PathBuf>,
+        home: PathBuf,
+        program: Option<&str>,
+    ) -> Self {
+        let workspace_dir = tempfile::tempdir().unwrap();
+        let program = match program {
+            Some(program) => PathBuf::from(program),
+            None => {
+                let path = workspace_dir.path().join("agent");
+                std::fs::write(&path, AGENT).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                path
+            }
+        };
+        let workspace = Workspace::resolve(workspace_dir.path()).unwrap();
+        Self {
+            bridge: Bridge::new_with_home(program, review, false, injected),
+            _workspace_dir: workspace_dir,
+            _home_dir: home_dir,
+            home,
+            workspace,
+        }
+    }
+
+    fn mark(&self, name: &str) {
+        std::fs::write(self.workspace.path.join(name), "").unwrap();
+    }
+
+    fn profiles(&self) -> Vec<String> {
+        std::fs::read_dir(self.home.join(".gemini/antigravity-cli"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    async fn call(&self, request: Request) -> Value {
+        self.bridge
+            .request(
+                &self.workspace.path,
+                self.workspace.dev,
+                self.workspace.ino,
+                request,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn send(&self, review: bool) -> String {
+        let session_id = "one".to_owned();
+        let message = "hello".to_owned();
+        let request = if review {
+            Request::SendReview {
+                session_id,
+                message,
+                model: None,
+                effort: None,
+                timeout_secs: None,
+            }
+        } else {
+            Request::Send {
+                session_id,
+                message,
+                model: None,
+                effort: None,
+                timeout_secs: None,
+            }
+        };
+        self.call(request).await["task_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn status(&self, id: &str, wait_secs: u64, events: bool) -> Value {
+        self.call(Request::Status {
+            task_id: id.into(),
+            cursor: None,
+            wait_secs: Some(wait_secs),
+            include_events: Some(events),
+            include_prompt: None,
+        })
+        .await
+    }
+
+    async fn finished(&self, id: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while self.status(id, 5, false).await["status"] == "running" {}
+        })
+        .await
+        .unwrap();
+        self.status(id, 0, true).await
+    }
+
+    fn launch(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.workspace.path.join("launch")).unwrap())
+            .unwrap()
+    }
+}
+
+fn has_event(status: &Value, kind: &str) -> bool {
+    status["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["kind"] == kind)
+}
+
+fn is_profile_name(name: &str) -> bool {
+    name.strip_prefix("duolane-review-").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+#[tokio::test]
+async fn review_send_uses_profile_and_injected_home_while_normal_send_does_not() {
+    for review in [false, true] {
+        let rig = Rig::new(review);
+        let id = rig.send(true).await;
+        let status = rig.finished(&id).await;
+        assert_eq!(status["status"], "completed");
+        let launch = rig.launch();
+        let args: Vec<_> = launch["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(&args[..3], ["acp", "--sandbox", "--cli_dir_name"]);
+        assert_eq!(args.len(), 4);
+        assert!(is_profile_name(args[3]));
+        assert_eq!(Path::new(launch["home"].as_str().unwrap()), rig.home);
+        assert!(rig.profiles().is_empty());
+        let id = rig.send(false).await;
+        let status = rig.finished(&id).await;
+        assert_eq!(status["status"], "completed");
+        let launch = rig.launch();
+        assert_eq!(
+            launch["args"],
+            if review {
+                serde_json::json!(["acp", "--sandbox"])
+            } else {
+                serde_json::json!(["acp", "--sandbox", "--dangerously-skip-permissions"])
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn profile_is_removed_after_cancellation() {
+    let rig = Rig::new(false);
+    rig.mark("hang");
+    let id = rig.send(true).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !rig.workspace.path.join("prompting").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rig.profiles().len(), 1);
+    rig.call(Request::Cancel {
+        task_id: id.clone(),
+    })
+    .await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "cancelled");
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
+async fn profile_is_removed_after_failed_spawn() {
+    let (home_dir, home) = temp_home();
+    let rig = Rig::with_home(
+        false,
+        home_dir,
+        Some(home.clone()),
+        home,
+        Some("/nonexistent/duolane-agy"),
+    );
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
+async fn tampered_settings_fail_the_prompt() {
+    let rig = Rig::new(false);
+    rig.mark("tamper");
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["error"], "review policy unavailable");
+    assert!(!rig.workspace.path.join("prompting").exists());
+}
+
+#[tokio::test]
+async fn cleanup_failure_is_an_event_and_keeps_the_status() {
+    let rig = Rig::new(false);
+    rig.mark("litter");
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "completed");
+    assert!(has_event(&status, "review_profile_cleanup_failed"));
+    let event = status["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "review_profile_cleanup_failed")
+        .unwrap();
+    assert_eq!(event.as_object().unwrap().len(), 2);
+    assert_eq!(rig.profiles().len(), 1);
+}
+
+#[tokio::test]
+async fn mode_confirmation_failure_is_a_policy_failure() {
+    let rig = Rig::new(false);
+    rig.mark("mode-fail");
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["error"], "review policy unavailable");
+    assert!(!rig.workspace.path.join("prompting").exists());
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
+async fn missing_or_relative_home_fails_review_sends_only() {
+    for injected in [None, Some(PathBuf::from("relative/home"))] {
+        let (home_dir, home) = temp_home();
+        let rig = Rig::with_home(false, home_dir, injected, home, None);
+        let id = rig.send(true).await;
+        let status = rig.finished(&id).await;
+        assert_eq!(status["status"], "failed");
+        assert_eq!(status["error"], "review policy unavailable");
+        assert!(!rig.workspace.path.join("launch").exists());
+        let id = rig.send(false).await;
+        assert_eq!(rig.finished(&id).await["status"], "completed");
+    }
+}

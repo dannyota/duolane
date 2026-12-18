@@ -100,7 +100,13 @@ impl Hub {
                 _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
             }
             let mut conn = tokio::select! {
-                result = self.start_connection_review(deadline, reservation.permit.clone(), turn.review_turn) => result?,
+                result = async {
+                    if turn.review_turn {
+                        self.start_review_connection(deadline, reservation.permit.clone(), task.clone()).await
+                    } else {
+                        self.start_connection(deadline, reservation.permit.clone()).await
+                    }
+                } => result?,
                 _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
             };
             let mut cancelled = task.cancel_receiver();
@@ -129,7 +135,7 @@ impl Hub {
                     None
                 };
                 if turn.review_turn {
-                    conn.set_review_mode(&mut session).await?;
+                    conn.set_review_mode(&mut session).await.map_err(|_| anyhow!("review policy unavailable"))?;
                 }
                 verify_turn(&session, turn.model.as_deref(), applied_effort.as_deref())?;
                 self.check_workspace().await?;
@@ -163,8 +169,10 @@ impl Hub {
             if let Err(error) = cleanup {
                 self.begin_shutdown();
                 conn.client.reap().await;
+                conn.client.finish_review().await;
                 return Err(error);
             }
+            conn.client.finish_review().await;
             result
         }
         .await;

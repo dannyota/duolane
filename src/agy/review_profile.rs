@@ -159,6 +159,9 @@ impl ReviewProfile {
     pub(super) fn name(&self) -> &str {
         &self.name
     }
+    pub(super) fn home(&self) -> &Path {
+        &self.home
+    }
     pub(super) fn verify(&self) -> std::result::Result<(), ProfileError> {
         self.verify_inner().map_err(|_| ProfileError(false))
     }

@@ -6,6 +6,8 @@ mod fs;
 #[path = "hub_screen.rs"]
 mod screen;
 use super::{
+    acp::Launch,
+    review_launch::ReviewLaunch,
     session::{Connection, Session, session_json, verify_turn},
     turn,
 };
@@ -75,22 +77,7 @@ pub enum Request {
         task_id: String,
     },
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct Activity {
-    pub running: u64,
-    pub pending_permissions: u64,
-    pub completed: u64,
-    pub failed: u64,
-    pub cancelled: u64,
-}
-#[derive(Clone, Debug)]
-pub struct PendingPermission {
-    pub id: Uuid,
-    pub details: String,
-    pub workspace: PathBuf,
-    pub session_id: String,
-    pub deadline: std::time::Instant,
-}
+pub use screen::{Activity, PendingPermission};
 
 pub(super) struct State {
     stopping: bool,
@@ -110,6 +97,7 @@ pub(super) struct Inner {
     pub(super) records: Arc<super::registry::RecordStore>,
     interactive: Arc<std::sync::atomic::AtomicBool>,
     review: bool,
+    review_home: Option<PathBuf>,
     limits: super::limits::Limits,
     processes: Arc<AtomicUsize>,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
@@ -176,6 +164,7 @@ impl Hub {
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(super::children::Children::new()),
                 Arc::new(Mutex::new(super::task::PermissionQueue::default())),
+                None,
             ),
             super::limits::Limits::default(),
         )
@@ -190,6 +179,7 @@ impl Hub {
             Arc<AtomicUsize>,
             Arc<super::children::Children>,
             Arc<Mutex<super::task::PermissionQueue>>,
+            Option<PathBuf>,
         ),
         limits: super::limits::Limits,
     ) -> Result<Self> {
@@ -212,6 +202,7 @@ impl Hub {
                 records,
                 interactive: interactive_permissions,
                 review,
+                review_home: process_state.3,
                 limits,
                 processes: process_state.0,
                 permissions: process_state.2,
