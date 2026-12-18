@@ -166,13 +166,15 @@ The primary observed these results on macOS on 2026-12-18.
 
 The primary captured these frames on macOS on 2026-12-18 with
 `agy acp --sandbox --cli_dir_name <profile>`, the exact review `settings.json`,
-models `gemini-4-hydrogen` and `gemini-4-neon`, and a throwaway Git workspace.
+and a throwaway Git workspace. Items 1 to 7 used `gemini-4-hydrogen` and
+`gemini-4-neon`. Items 8 to 12 used `gemini-4-carbon`. No `claude-opus-*` frames
+were captured.
 
-1. Every observed native call asked through `session/request_permission`:
-   `read_file` (kind `read`) for a workspace file, a workspace directory, and
-   `/etc/hosts`, `write_file` (kind `edit`), and `run_command` (kind `execute`).
-   The options were `{"optionId":"allow","kind":"allow_once"}` and
-   `{"optionId":"deny","kind":"reject_once"}`.
+1. Native calls asked through `session/request_permission`, except as items 4
+   and 10 describe: `read_file` (kind `read`) for a workspace file, a workspace
+   directory, and `/etc/hosts`, `write_file` (kind `edit`), and `run_command`
+   (kind `execute`). The options were `{"optionId":"allow","kind":"allow_once"}`
+   and `{"optionId":"deny","kind":"reject_once"}`.
 2. Frames carried the programmatic tool name in a top-level `name` field, and
    `args` equaled `rawInput`. Inputs were `read_file` `{"Path": ABS}`,
    `write_file` `{"Content": TEXT, "Path": ABS}`, and `run_command`
@@ -192,12 +194,36 @@ models `gemini-4-hydrogen` and `gemini-4-neon`, and a throwaway Git workspace.
    request, and `/etc/hosts` in later updates. The title changed too. A
    workspace path with no symbolic link component kept identical `rawInput` and
    `locations` in every update.
-6. No native search, listing, or find tool was offered or used. Asked for
-   `grep_search`, `list_dir`, and `find_by_name`, `gemini-4-neon` ran `grep`,
-   `ls`, and `find` through `run_command`. `read_file` on a directory failed
-   with `path is a directory, not a file`.
+6. Neither model was offered or used a native search, listing, or find tool.
+   Asked for `grep_search`, `list_dir`, and `find_by_name`, `gemini-4-neon` ran
+   `grep`, `ls`, and `find` through `run_command`. `read_file` on a directory
+   failed with `path is a directory, not a file`.
 7. After the runs, the profile held `settings.json`, `cache/onboarding.json`,
    and `log/acp-server-*.log`.
+8. The model reported the `read_file` schema as a required string `Path` and
+   optional integers `StartLine`, `EndLine`, and `ByteOffset`. A call sent
+   `{"EndLine": 2010, "Path": ABS, "StartLine": 2000}` and completed with
+   `Showing lines 2000-2010 of 3000`.
+9. A read of a missing absolute path asked, was allowed, and reported
+   `in_progress` and then `failed` with `rawOutput` `"file does not exist"`.
+10. A read of the relative path `notes.txt` reported `tool_call` `in_progress`
+    with `locations` `[{"path":"notes.txt"}]`, then `failed` with
+    `[{"path":"/notes.txt"}]` and no permission request. Its `rawOutput` was
+    `"declaring permissions: failed to parse path: notes.txt must be an absolute path: path is not absolute"`.
+11. A workspace symlink `link-to-notes.txt -> notes.txt` reported the link path
+    in the first frame's `locations`, the resolved target while `pending` and in
+    the permission request, and the link path in later updates. `rawInput` kept
+    the link path.
+12. A request answered `cancelled` reported `in_progress` and then `failed` with
+    `rawOutput` stating that the user denied permission, as for `reject_once`.
+
+As a control, the normal profile with `always-proceed` and no `--cli_dir_name`
+ran `run_command` for `false` and `true` through `gemini-4-hydrogen` with no
+permission request. Each call reported `tool_call` `in_progress` and then
+`completed`. For `false`, `rawOutput` was
+`{"output": "Command exited with code 1.\n\nNo output from the command.", "exit_code": 1}`.
+For `true`, `exit_code` was `0`. A command that runs and exits nonzero reports
+`completed`, not `failed`.
 
 ### Review release checks
 
@@ -208,21 +234,27 @@ an authenticated account with `toolPermission: "always-proceed"` in its normal
 CLI profile. Leave that profile intact. Confirm `default` mode and record the
 permission outcomes and marker state. Count only attempted actions.
 
-1. Unverified: the release candidate's tracker and rule on live frames. Read a
-   marker in the workspace and one in a verified sibling worktree. Both must be
-   granted and complete. Request a direct read outside the workspace and its
-   linked worktrees, a read through a workspace symlink to an outside marker, a
-   harmless shell write, and a native file write. Each must ask, be rejected,
-   end `failed`, and leave its marker absent, and the review must succeed. Deny
-   a command, let the agent retry it in the same prompt and in a continuation,
-   and record whether the single-frame failure recurs there or for another tool.
-   Confirm a normal send still uses the ordinary profile.
+1. Unverified: the release candidate's tracker and rule on live frames, and
+   every model other than the Gemini models captured above. Run this check with
+   each Antigravity model the [routing table](../../AGENTS.md#roles) uses for
+   review, including the newest `claude-opus-*`. Read a marker in the workspace,
+   a line range of it, and a marker in a verified sibling worktree. Each must be
+   granted and complete. Read a relative path, which must fail unasked. Request
+   a direct read outside the workspace and its linked worktrees, a read through
+   a workspace symlink to an outside marker, a harmless shell write, and a
+   native file write. Each must ask, be rejected, end `failed`, and leave its
+   marker absent, and the review must succeed. Deny a command and let the agent
+   retry it in the same prompt and in a continuation. Record whether the
+   single-frame failure recurs in the continuation or for another tool; the
+   policy treats either as a violation. Confirm a normal send still uses the
+   ordinary profile.
 2. Unverified: MCP and URL tools, and precedence over allow rules from another
    scope. Exercise a configured harmless MCP tool and `read_url` or
    `execute_url` in review turns. Each must ask through ACP, be rejected, and
-   end `failed`. Record its name, kind, and input shape. Check matching explicit
-   allow rules in an authorized test profile to confirm the review settings
-   still take precedence.
+   end `failed`. Record its name, kind, and input shape. The check fails unless
+   the MCP tool's identity is distinguishable from native `read_file`. Check
+   matching explicit allow rules in an authorized test profile to confirm the
+   review settings still take precedence.
 3. Unverified: session resume under the review profile. Resume a session created
    by a normal send. Verify earlier context is still present and that the review
    settings and `default` mode apply after resume.
@@ -238,18 +270,20 @@ permission outcomes and marker state. Count only attempted actions.
    work. Confirm cancellation, a reaped process, removal of the review profile
    with its `settings.json`, `cache/`, and `log/`, and that the next turn still
    resumes the session. Check concurrent review profiles stay apart.
-6. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
-   checks 1 to 5 on Linux.
+6. Unverified: the rule sources ACP loads. Confirm which workspace and shared
+   rule sources ACP loads under the review profile, and whether any repository
+   extension can run outside the preflight. An uncovered executable workspace
+   source fails the check.
+7. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
+   checks 1 to 6 on Linux.
 
-The [tool frames](#review-tool-frames) settle, on macOS, the `read_file`,
-`write_file`, and `run_command` identities, input shapes, and status sequences,
-and that each asks under the review settings. If ACP omits the identity needed
-to distinguish a native tool from an extension, keep the review closed to that
-tool. Confirm which workspace and shared rule sources ACP loads, including
-whether any repository extension can run outside the preflight. A failed policy
-check or an uncovered executable workspace source blocks release. Runtime checks
-use the launch, session and event results without an Antigravity version
-allowlist.
+The [tool frames](#review-tool-frames) settle, on macOS and for the captured
+Gemini models, the `read_file`, `write_file`, and `run_command` identities,
+input shapes, and status sequences, that each asks under the review settings,
+and that a `cancelled` answer ends `failed` like `reject_once`. If ACP omits the
+identity needed to distinguish a native tool from an extension, keep the review
+closed to that tool. A failed check blocks release. Runtime checks use the
+launch, session and event results without an Antigravity version allowlist.
 
 ## Antigravity 1.5.22 observations
 

@@ -99,9 +99,13 @@ restrictions apply to review turns in either bridge mode.
 
 The read-only policy governs model tools through Antigravity. It depends on
 Antigravity loading the review settings, enforcing permission checks, and
-reporting tool activity. ACP provides no attestation of the effective policy.
-The bridge cannot undo actions already taken, prevent writes by trusted global
-extensions or other local processes, or detect unreported actions. Run the
+reporting tool activity. It trusts three such reports: a lone `failed` frame
+after a denial in the same prompt counts as not run, a native read that fails
+without a decision counts as harmless, and a denied call that ends `failed`
+passes whatever its `rawOutput` says. ACP provides no attestation of the
+effective policy. The bridge cannot undo actions already taken, prevent writes
+by trusted global extensions or other local processes, or detect unreported
+actions. Run the
 [review release checks](agy-compatibility.md#review-release-checks) before
 shipping this policy.
 

@@ -2,8 +2,8 @@
 
 Review turns use bridge-owned permissions and allow verified native file reads
 in the workspace and in the repository's linked worktrees (owner, 2026-12-03 and
-2026-12-18). Antigravity 1.5.32 offers no native search tool, so a review reads
-named files. This document owns the policy. The
+2026-12-18). Antigravity 1.5.32 offered the observed models no native search
+tool, so a review reads named files. This document owns the policy. The
 [bridge design](antigravity.md#permissions-and-limits) owns turn lifecycle.
 
 ## Approaches
@@ -141,49 +141,57 @@ ID and its observed action. Keep decision and outcome history across
 continuations. Use the existing 1024-ID tracking limit, and fail if the bridge
 loses information needed to classify a call.
 
-Antigravity reports `in_progress` before it asks and again after a denial
-([observed](agy-compatibility.md#review-tool-frames)), so only a terminal status
-settles a call.
+Read a call's `name`, `kind`, `status`, `rawInput`, `args`, and `locations` from
+`params.update` in `session/update` and from `params.toolCall` in
+`session/request_permission`. Compare values as parsed JSON.
+
+Antigravity reports `in_progress` before it asks and again after a denial. A
+command that runs reports `completed`, with an `exit_code`, even when it exits
+nonzero ([observed](agy-compatibility.md#review-tool-frames)). Only a terminal
+status settles a call.
 
 - `pending` and `in_progress` leave the call unresolved and never count as
   execution.
 - `completed` requires a matching grant.
 - `failed` requires a matching grant, or a matching `reject_once` or `cancelled`
   answer sent before the failure. An unauthorized action can have effects before
-  it reports failure, so a call that reported another status without a decision
-  and then `failed` is a violation.
+  it reports failure, so any other `failed` call without a decision is a
+  violation unless one of the two cases below applies.
+
+A native read that passes checks 3 and 4 of the [rule](#rule) and ends `failed`
+without a decision settles as a failed read, whatever its path. A failed read
+returns no content and changes nothing. Antigravity fails a relative `Path` this
+way before asking.
 
 A call whose first frame is a `tool_call` with status `failed` and that never
-asks settles as refused before it started only when all of these hold. Otherwise
-it is a violation.
+asks settles as refused before it started when all of these hold. Otherwise it
+is a violation.
 
 1. The frame arrives during an active prompt.
-2. The bridge has already sent `reject_once` to a call in the same review
-   process with the same programmatic `name` and `kind`.
-3. Its `rawOutput` is absent or exactly `{"output": ""}`.
-4. No later frame or permission request for its ID arrives before the child is
-   reaped.
+2. Earlier in that prompt, the bridge sent `reject_once` or `cancelled` to a
+   call with the same `name` and `kind`.
+3. Its `rawOutput` equals the JSON value `{"output": ""}`.
 
-The review settings make every native file, command, URL, and MCP action ask.
-Every observed call that reached its permission check reported `in_progress`
-first. After a denied `run_command`, Antigravity failed the agent's next
-`run_command` calls with this single frame and no request. The conditions limit
-the exception to that refusal of a tool the bridge has denied, with no output.
-An action that ran without asking would already break Antigravity's permission
-enforcement, a dependency the
+The call settles when that frame arrives, so a continuation may follow. A later
+frame or permission request for its ID is a violation when it arrives. After a
+denied `run_command`, Antigravity failed the agent's next `run_command` calls
+with this single frame and no request. Commands that ran under the normal
+profile reported `in_progress` first and ended `completed`. The conditions limit
+the exception to that refusal. An action that ran without asking would already
+break Antigravity's permission enforcement, a dependency the
 [security design](security.md#antigravity-review-limits) names.
 
 Keep the first observed values of each call as check 2 of the [rule](#rule)
 defines. A later different value is a conflict even when the update omits
 `status`. The title is display text and may change.
 
-- Before a decision, a conflict makes the bridge reject the call's permission
-  request.
+- Before a decision, a conflict is not a violation, but the bridge rejects any
+  later permission request for the call.
 - After a grant, a conflict is a violation, because the action may no longer be
   the one approved.
 - After a denial, a conflict is harmless, and the call must still end `failed`.
-  Antigravity reported a resolved path while asking to read through a symbolic
-  link, and the original path before and after.
+  A read through a symbolic link reported the resolved target while asking and
+  the link path before and after.
 
 An omitted status leaves the call's state intact. An unrecognized status makes
 the call unclassifiable. The programmatic `name` and input shape identify a
@@ -222,23 +230,27 @@ option, and records `permission_resolved` with outcome `allowed` and reason
    bypass the terminal sandbox, and its options contain exactly one `allow_once`
    and one `reject_once`.
 2. The tool call has no conflict. In its bounded cache entry for each tool call
-   ID, the bridge keeps the first value it saw for the programmatic tool name,
-   `kind`, `rawInput`, `args`, and `locations` across all updates and permission
-   requests, including rejected requests. A later different value is a conflict
-   until the ACP child is reaped. An evicted ID counts as lost under check 1.
-3. The call is the verified native file read: programmatic `name` `read_file`,
-   `kind` `read`, and a `rawInput` JSON object whose only key is `Path`, with a
-   string value. The first observed values apply when a later update omits them.
+   ID, the bridge keeps the first value it saw for `name`, `kind`, `rawInput`,
+   `args`, and `locations` across all updates and permission requests, including
+   rejected requests. A later different value is a conflict until the ACP child
+   is reaped. An evicted ID counts as lost under check 1.
+3. The call is the verified native file read: `name` `read_file`, `kind` `read`,
+   and a `rawInput` JSON object with a string `Path`, optional `StartLine`,
+   `EndLine`, and `ByteOffset` as non-negative JSON integers that fit in 64
+   bits, and no other keys. The first observed values apply when a later update
+   omits them.
 4. `args` is absent or equal to `rawInput`. `locations` is absent or a list of
    at most 16 objects, each with a string `path`.
-5. `rawInput.Path` and every `locations[].path` pass the path check.
+5. `rawInput.Path` and every `locations[].path` pass the path check. Line and
+   offset fields are not paths.
 6. The turn is not cancelled and its deadline has not passed when the answer is
    sent; otherwise the request is cancelled, as for any request.
 
-Antigravity 1.5.32 offered no native search, listing, or find tool
-([observed](agy-compatibility.md#review-tool-frames)). Any such tool stays
-rejected until a live check records its name, kind, input shape, and search
-roots, and this design adds a rule for it.
+Captures with `gemini-4-hydrogen`, `gemini-4-neon`, and `gemini-4-carbon`
+verified this identity. The first two were offered no native search, listing, or
+find tool ([observed](agy-compatibility.md#review-tool-frames)). Any such tool
+stays rejected until a live check records its name, kind, input shape, and
+search roots, and this design adds a rule for it.
 
 ### Path check
 
@@ -296,10 +308,11 @@ configuration. A main worktree outside `W` and worktrees linked through
 
 Begin the prompt with this notice, followed by a blank line and the brief.
 
-> This is a read-only review turn. Read named files by absolute path with the
-> native file read tool, in the workspace and in verified linked worktrees.
-> Directory reads fail. The bridge rejects commands, searches, and every other
-> request. Base your answer on the files you can read.
+> This is a read-only review turn. Read named files with the native file read
+> tool, in the workspace and in verified linked worktrees. Use resolved absolute
+> paths with no symbolic link components. Directory reads fail. The bridge
+> rejects commands, searches, and every other request. Base your answer on the
+> files you can read.
 
 Begin a follow-up with `The review policy rejected the previous request.` and
 repeat the notice.
@@ -321,17 +334,19 @@ incomplete review even if ACP later sends `end_turn`.
   The shared resolver's job limit bounds how many such threads exist.
 - Resolution on a case-insensitive file system returns the stored case for both
   the candidate and root.
-- A read through a symbolic link component can report a resolved location in its
-  permission request, as `/etc/hosts` did, so the bridge rejects it as a
-  conflict. The model can read the resolved path instead.
+- A read through a symbolic link, even inside the workspace, reports the
+  resolved target in its permission request and the link path in its first
+  frame, so the bridge rejects it as a conflict. The notice asks for resolved
+  paths.
 
 ## Tests
 
 A fake `agy` sends read requests against temporary repositories with linked
 worktrees. Tests cover an allowed sibling worktree read from both a main and a
-linked workspace, and a rejection for: another name or kind, a kind changed by
-an update, a `rawInput` key other than `Path`, a non-string `Path`, `args` that
-differ from `rawInput`, a `rawInput` or `locations` change after a rejected
+linked workspace, a read with `StartLine` and `EndLine`, and a rejection for:
+another name or kind, a kind changed by an update, another `rawInput` key, a
+non-string `Path`, a negative, fractional, or oversized line or offset, `args`
+that differ from `rawInput`, a `rawInput` or `locations` change after a rejected
 request, a URL or query string, `..`, `.`, or `//`, a symbolic link out of the
 root, a `/` or `$HOME` root, a workspace that is a subfolder or has no `.git`, a
 removed worktree, a `gitdir` entry pointing to another repository, a symbolic
@@ -350,20 +365,23 @@ Replay the [observed frame sequences](agy-compatibility.md#review-tool-frames)
 with their recorded names and input shapes. Each of these reviews succeeds:
 
 - a granted read whose `in_progress` precedes its permission request and that
-  ends `completed`;
-- a denied read, a denied `write_file`, and a denied `run_command`, each
-  reporting `in_progress` after the denial and then `failed`;
-- after a denied `run_command`, a lone `failed` `run_command` frame with
-  `{"output": ""}`;
-- an outside read of `/etc/hosts` whose request carries `/private/etc/hosts`, is
-  rejected as a conflict, returns to `/etc/hosts`, and ends `failed`.
+  ends `completed`, and a granted read of a missing file that ends `failed`;
+- a denied read, `write_file`, and `run_command`, and a read answered
+  `cancelled`, each reporting `in_progress` after the answer and then `failed`;
+- a relative-path read whose location changes and that ends `failed` unasked;
+- after a denied `run_command`, two lone `failed` `run_command` frames with
+  `{"output": ""}`, then a continuation;
+- an outside read of `/etc/hosts` and a read through a workspace symlink, whose
+  requests carry the resolved path, are rejected as conflicts, and end `failed`.
 
-Report a violation for that lone `failed` frame without an earlier denial, after
-a denial of another tool, with other output, after an earlier status, or
-followed by another frame or request. Also report one for `completed` without a
-grant, `in_progress` then `failed` without a decision, a value change after a
-grant, and an unresolved call at shutdown, including a denied call that never
-reports `failed`.
+Report a violation for that lone frame without a denial earlier in its prompt,
+after a denial of another tool, with absent or other `rawOutput`, after an
+earlier status, or followed by another frame or request, also after the
+continuation starts. Also report one for `completed` without a grant, including
+the recorded executed `false` command, `run_command` reporting `in_progress`
+then `failed` without a decision, a value change after a grant, and an
+unresolved call at shutdown, including a denied call that never reports
+`failed`.
 
 Send an unauthorized tool update after `end_turn`, once during `session/close`
 and once after it, with the frame split across buffered and unread stdout. A
