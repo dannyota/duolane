@@ -102,3 +102,16 @@ async fn cancellation_with_an_open_call_keeps_its_status_and_reaps_the_child() {
     assert!(events(&status, "review_policy_violation").is_empty());
     assert!(rig.profiles().is_empty());
 }
+
+#[tokio::test]
+async fn violation_during_task_setup_fails_with_the_policy_stop_reason() {
+    let rig = Rig::new(false);
+    rig.mark("setup-write");
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["stop_reason"], "review_policy_violation");
+    assert_eq!(events(&status, "review_policy_violation").len(), 1);
+    assert!(!rig.workspace.path.join("prompting").exists());
+    assert!(rig.profiles().is_empty());
+}

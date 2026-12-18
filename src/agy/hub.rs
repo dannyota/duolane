@@ -586,5 +586,8 @@ mod inventory_tests;
 #[path = "hub_prefix_tests.rs"]
 mod prefix_tests;
 #[cfg(test)]
+#[path = "hub_review_tests.rs"]
+mod review_tests;
+#[cfg(test)]
 #[path = "hub_tests.rs"]
 mod tests;

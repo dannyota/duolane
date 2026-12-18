@@ -6,6 +6,7 @@ use super::{
 #[path = "acp_review.rs"]
 mod review;
 use anyhow::{Result, anyhow, bail};
+use review::ReplayGuard;
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -50,8 +51,8 @@ pub(super) struct Client {
     review: Option<ReviewLaunch>,
     tracker: Option<ReviewTracker>,
     session: Option<String>,
-    replaying: bool,
-    mode_confirmed: bool,
+    replaying: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mode_config: Option<String>,
     request_allowed: bool,
 }
 
@@ -219,8 +220,8 @@ impl Client {
             tracker: matches!(launch, Launch::Review(_)).then(ReviewTracker::default),
             review: launch.into_review(),
             session: None,
-            replaying: false,
-            mode_confirmed: false,
+            replaying: Default::default(),
+            mode_config: None,
             request_allowed: false,
         })
     }
@@ -275,7 +276,7 @@ impl Client {
 
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id();
-        self.replaying = method == "session/load";
+        let _replay = (method == "session/load").then(|| ReplayGuard::start(&self.replaying));
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             self.send(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})).await?;
             loop {
@@ -305,7 +306,6 @@ impl Client {
                 return message.get("result").cloned().ok_or_else(|| anyhow!("invalid ACP response"));
             }
         }).await.map_err(|_| anyhow!("ACP request timed out"));
-        self.replaying = false;
         result?
     }
 
@@ -621,6 +621,23 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"cancelled":%s}}\n' "$result"
             );
             client.stop().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_a_session_load_call_stops_replay_suppression() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("agy");
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(200),
+            client.call("session/load", json!({})),
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert!(!client.replaying.load(std::sync::atomic::Ordering::SeqCst));
+        client.stop_immediately().await.unwrap();
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ fn cli_review_turn_cancels_permission_during_cancel_retry() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&project).unwrap();
     fake_agy(&bin);
+    fs::write(project.join("mode"), "").unwrap();
     fs::write(project.join("cancel-permission"), "").unwrap();
     let _fake = FakeProcess(project.join("fake-pid"));
     let mut bridge = start_bridge(root, &bin, false);

@@ -142,8 +142,9 @@ impl Hub {
                 self.snapshot(&session);
                 Ok::<_, anyhow::Error>((session, applied_effort))
             };
+            let timed_out = std::cell::Cell::new(false);
             let setup_result = tokio::select! {
-                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("session setup timed out")) },
+                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => { timed_out.set(true); Err(anyhow!("project directory is not responding")) }, Err(_) => { timed_out.set(true); Err(anyhow!("session setup timed out")) } },
                 _ = cancelled.wait_for(Option::is_some) => Err(anyhow!("session setup cancelled")),
             };
             let result = match setup_result {
@@ -184,7 +185,8 @@ impl Hub {
                     fields["tool_call_id"] = json!(id);
                 }
                 task.append_event_at("review_policy_violation", fields, std::time::Instant::now());
-                if completed {
+                let setup_failed = result.is_err() && task.cancel.borrow().is_none() && !timed_out.get();
+                if completed || setup_failed {
                     result = Ok(("failed", Some("review_policy_violation".to_owned()), None));
                 }
             }

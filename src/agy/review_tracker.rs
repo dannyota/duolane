@@ -94,12 +94,7 @@ impl Call {
     }
 
     fn acp_kind(&self) -> &'static str {
-        let kind = self.first.kind.as_ref().and_then(Value::as_str);
-        KINDS
-            .iter()
-            .find(|known| Some(**known) == kind)
-            .copied()
-            .unwrap_or("unknown")
+        known_kind(self.first.kind.as_ref().and_then(Value::as_str))
     }
 
     fn record(&mut self, frame: &Value) -> bool {
@@ -225,6 +220,18 @@ fn bounded_id(frame: &Value) -> Option<&str> {
         })
 }
 
+fn known_kind(kind: Option<&str>) -> &'static str {
+    KINDS
+        .iter()
+        .find(|known| Some(**known) == kind)
+        .copied()
+        .unwrap_or("unknown")
+}
+
+fn frame_kind(frame: &Value) -> &'static str {
+    known_kind(frame.get("kind").and_then(Value::as_str))
+}
+
 fn parse_status(frame: &Value) -> Result<Option<Status>, ()> {
     match frame.get("status") {
         None => Ok(None),
@@ -296,14 +303,14 @@ impl ReviewTracker {
 
     pub(super) fn observe_setup_call(&mut self, frame: &Value) {
         self.lost = true;
-        self.latch(bounded_id(frame), "unknown");
+        self.latch(bounded_id(frame), frame_kind(frame));
     }
 
     pub(super) fn observe_unanswerable(&mut self, tool_call: &Value) {
         self.observe(tool_call, true, false);
         match bounded_id(tool_call) {
             Some(id) => self.violate(id),
-            None => self.latch(None, "unknown"),
+            None => self.latch(None, frame_kind(tool_call)),
         }
     }
 
@@ -360,13 +367,13 @@ impl ReviewTracker {
     fn observe(&mut self, frame: &Value, request: bool, lone_capable: bool) {
         let Some(id) = bounded_id(frame).map(str::to_owned) else {
             self.lost = true;
-            self.latch(None, "unknown");
+            self.latch(None, frame_kind(frame));
             return;
         };
         let first_frame = !self.calls.contains_key(&id);
         if first_frame && self.calls.len() >= MAX_CALLS {
             self.lost = true;
-            self.latch(Some(&id), "unknown");
+            self.latch(Some(&id), frame_kind(frame));
             return;
         }
         let shape = Shape {
@@ -385,8 +392,7 @@ impl ReviewTracker {
             .apply(frame, shape, prompt);
         match verdict {
             Verdict::Fine => {}
-            Verdict::Violation => self.violate(&id),
-            Verdict::Unknown => self.latch(Some(&id), "unknown"),
+            Verdict::Violation | Verdict::Unknown => self.violate(&id),
         }
     }
 }

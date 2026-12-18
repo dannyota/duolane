@@ -69,7 +69,7 @@ async fn run_tracked(workspace: &Path, turns: Vec<Value>, mode_confirmed: bool) 
     .tracked();
     client.bind_session("s");
     if mode_confirmed {
-        client.confirm_review_mode();
+        client.confirm_review_mode("permission-mode");
     }
     let task = hub::Task::new_shared(
         "s".into(),
@@ -230,4 +230,30 @@ async fn mode_change_after_confirmation_fails_at_once() {
     .await;
     assert_eq!(run.outcome.status, "completed");
     assert_eq!(run.violation, None);
+}
+
+#[tokio::test]
+async fn config_update_to_the_confirmed_mode_id_without_a_category_is_a_violation() {
+    let (_dir, base, _path) = workspace();
+    let update = |id: &str, value: &str, category: Option<&str>| {
+        let mut option = json!({"id":id,"currentValue":value});
+        if let Some(category) = category {
+            option["category"] = json!(category);
+        }
+        json!({"type":"update","payload":{"sessionUpdate":"config_option_update","configOptions":[option]}})
+    };
+    for (update, kind) in [
+        (update("permission-mode", "auto", None), Some("mode")),
+        (update("other", "auto", Some("mode")), Some("mode")),
+        (update("permission-mode", "default", None), None),
+        (update("other", "auto", None), None),
+    ] {
+        let run = run_tracked(
+            &base,
+            vec![json!({"stopReason":"end_turn","steps":[update]})],
+            true,
+        )
+        .await;
+        assert_eq!(run.violation.map(|violation| violation.kind), kind);
+    }
 }

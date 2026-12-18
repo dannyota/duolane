@@ -610,6 +610,9 @@ done
             ),
             ("agy_send_review", "review"),
         ] {
+            if expected == "review" {
+                fs::write(project.join("mode"), "").unwrap();
+            }
             let task = mcp.ok(tool, json!({"session_id":"other","message":"hello"}));
             let id = task["task_id"].as_str().unwrap();
             mcp.status_until(id, |s| {
@@ -691,6 +694,7 @@ done
             fs::create_dir_all(&bin).unwrap();
             fs::create_dir_all(&project).unwrap();
             fake_agy(&bin);
+            fs::write(project.join("mode"), "").unwrap();
             let _fake = FakeProcess(project.join("fake-pid"));
             let mut bridge = start_bridge(root, &bin, review);
             let mut mcp = adapter(root, &bin, &project, None);

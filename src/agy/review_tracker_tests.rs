@@ -346,7 +346,7 @@ fn symlink_read_reports_the_target_while_asking_and_is_a_conflict() {
 fn unrecognized_status_and_lost_ids_are_unclassifiable() {
     let mut tracker = prompt();
     tracker.observe_update(&first("w", "weird", &read_fields(json!({}))));
-    violated(&tracker, "w", "unknown");
+    violated(&tracker, "w", "read");
     assert!(!tracker.settled());
 
     let mut tracker = prompt();
@@ -357,13 +357,13 @@ fn unrecognized_status_and_lost_ids_are_unclassifiable() {
     violated(&tracker, &format!("id-{MAX_CALLS}"), "unknown");
 
     let mut tracker = prompt();
-    tracker.observe_update(&first("bad\nid", "pending", &json!({})));
+    tracker.observe_update(&first("bad\nid", "pending", &write_fields()));
     assert!(!tracker.settled());
     assert_eq!(
         tracker.violation(),
         Some(&Violation {
             id: None,
-            kind: "unknown"
+            kind: "edit"
         })
     );
 }
@@ -438,6 +438,10 @@ fn finish_latches_the_first_unsettled_call_and_setup_calls_fail() {
 
     let mut tracker = ReviewTracker::default();
     tracker.observe_setup_call(&first("early", "in_progress", &write_fields()));
+    violated(&tracker, "early", "edit");
+
+    let mut tracker = ReviewTracker::default();
+    tracker.observe_setup_call(&first("early", "in_progress", &json!({"kind": "mystery"})));
     violated(&tracker, "early", "unknown");
 }
 

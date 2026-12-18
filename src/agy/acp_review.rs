@@ -2,6 +2,21 @@ use super::*;
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub(super) struct ReplayGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl ReplayGuard {
+    pub(super) fn start(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self(flag.clone())
+    }
+}
+
+impl Drop for ReplayGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Client {
     #[cfg(test)]
     pub(in crate::agy) fn tracked(mut self) -> Self {
@@ -9,12 +24,20 @@ impl Client {
         self
     }
 
+    pub(in crate::agy) fn review_initialize_error(&self, error: anyhow::Error) -> anyhow::Error {
+        if self.review.is_some() && error.downcast_ref::<AcpError>().is_none() {
+            anyhow!("review policy unavailable")
+        } else {
+            error
+        }
+    }
+
     pub(in crate::agy) fn bind_session(&mut self, id: &str) {
         self.session = Some(id.to_owned());
     }
 
-    pub(in crate::agy) fn confirm_review_mode(&mut self) {
-        self.mode_confirmed = true;
+    pub(in crate::agy) fn confirm_review_mode(&mut self, config: &str) {
+        self.mode_config = Some(config.to_owned());
     }
 
     pub(in crate::agy) fn begin_prompt(&mut self) {
@@ -57,12 +80,12 @@ impl Client {
     }
 
     pub(super) fn observe_frame(&mut self, message: &Value) {
-        if self.replaying {
+        if self.replaying.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let stdin_open = self.stdin.is_some();
         let known = self.session.clone();
-        let mode_confirmed = self.mode_confirmed;
+        let mode_config = self.mode_config.clone();
         let Some(tracker) = self.tracker.as_mut() else {
             return;
         };
@@ -85,14 +108,14 @@ impl Client {
                             tracker.observe_setup_call(update);
                         }
                     }
-                    Some("current_mode_update") if mode_confirmed => {
+                    Some("current_mode_update") if mode_config.is_some() => {
                         let mode = update
                             .get("currentModeId")
                             .and_then(Value::as_str)
                             .unwrap_or("unknown");
                         tracker.observe_mode(mode);
                     }
-                    Some("config_option_update") if mode_confirmed => {
+                    Some("config_option_update") if mode_config.is_some() => {
                         for option in update
                             .get("configOptions")
                             .and_then(Value::as_array)
@@ -100,6 +123,8 @@ impl Client {
                             .flatten()
                             .filter(|option| {
                                 option.get("category").and_then(Value::as_str) == Some("mode")
+                                    || option.get("id").and_then(Value::as_str)
+                                        == mode_config.as_deref()
                             })
                         {
                             let mode = option

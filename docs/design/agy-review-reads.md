@@ -84,10 +84,14 @@ identity, and exact bytes. Before spawning and before each prompt, retraverse
 the full path. Compare identities and permissions with the checked handles and
 read back the exact settings bytes. A missing or unsafe path, tampering, a
 rejected launch flag, or failure to confirm `default` mode after resume and
-model/effort selection stops the operation. Report `review policy unavailable`
-in task status or directly for session creation or lookup. Preserve a
-cancellation or timeout that has already won. ACP mode confirmation is
-independent of settings-file loading.
+model/effort selection stops the operation. An `initialize` that fails with no
+JSON-RPC reply (child exit, EOF, or an I/O or decode failure, as a rejected
+launch flag produces) stops it the same way, but a JSON-RPC error reply keeps
+its own error and the sign-in hint. A session that offers no mode option with a
+`default` choice fails the same way. Report `review policy unavailable` in task
+status or directly for session creation or lookup. Preserve a cancellation or
+timeout that has already won. ACP mode confirmation is independent of
+settings-file loading.
 
 The launch owns the profile from creation through child reaping, including after
 an abandoned launch, cancellation or bridge shutdown. Clean up failed setup
@@ -197,7 +201,9 @@ defines. A later different value is a conflict even when the update omits
 An omitted status leaves the call's state intact. An unrecognized status makes
 the call unclassifiable. The programmatic `name` and input shape identify a
 tool, and its ACP `kind` must also match. Once setup confirms `default`, a
-reported mode change away from it fails immediately.
+reported mode change away from it fails immediately, whether it arrives as a
+mode update, as a config update for the confirmed mode option, or for any option
+in the `mode` category.
 [ACP tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls)
 
 Treat `end_turn` as provisional. Use the same tracker for frames interleaved
@@ -211,13 +217,15 @@ quota confirmation only after validating the full stream and reaping the ACP
 child.
 
 On a violation, record `review_policy_violation` with the bounded tool call ID
-when available and the known ACP kind, or `unknown` for an unrecognized kind.
-Use `mode` for a mode change. Omit input, output, and title. Latch the first
-violation, terminate and reap the child, and report `status: failed` and
-`stop_reason: review_policy_violation`. Skip quota confirmation and every
-remaining continuation. Preserve a cancellation or timeout that has already won.
-Tool observations detect reported policy violations, including after an action
-took effect. ACP may omit activity altogether.
+when available and the known ACP kind from the call or the frame, or `unknown`
+for an unrecognized kind. Use `mode` for a mode change. Omit input, output, and
+title. Latch the first violation, terminate and reap the child, and report
+`status: failed` and `stop_reason: review_policy_violation`. Skip quota
+confirmation and every remaining continuation. Preserve a cancellation or
+timeout that has already won; otherwise a violation latched during task setup
+also ends the task with this status and stop reason, whatever setup error
+followed. Tool observations detect reported policy violations, including after
+an action took effect. ACP may omit activity altogether.
 
 ## Rule
 

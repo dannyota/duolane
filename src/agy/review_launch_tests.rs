@@ -16,6 +16,8 @@ if argv[:1] == ['usage']:
 with open('launch', 'w') as f:
     f.write(json.dumps({'args': argv, 'home': home}))
 profile = None
+if '--cli_dir_name' in argv and os.path.exists('reject-profile-flag'):
+    sys.exit(2)
 if '--cli_dir_name' in argv:
     profile = os.path.join(home, '.gemini', 'antigravity-cli', argv[argv.index('--cli_dir_name') + 1])
 def model():
@@ -36,11 +38,18 @@ def read_call(status, kind='tool_call_update'):
     path = os.path.join(os.getcwd(), 'notes.txt')
     return {'sessionUpdate': kind, 'toolCallId': 'r', 'name': 'read_file', 'kind': 'read', 'status': status, 'rawInput': {'Path': path}, 'args': {'Path': path}, 'locations': [{'path': path}]}
 def mode(value):
+    if os.path.exists('no-mode'):
+        return {'id': 'other-setting', 'category': 'other', 'currentValue': 'x', 'options': [{'value': 'x'}]}
+    if os.path.exists('mode-no-default'):
+        return {'id': 'mode', 'category': 'mode', 'currentValue': value, 'options': [{'value': 'other'}, {'value': 'auto'}]}
     return {'id': 'mode', 'category': 'mode', 'currentValue': value, 'options': [{'value': 'other'}, {'value': 'default'}]}
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get('method')
     params = request.get('params', {})
+    if method == 'initialize' and os.path.exists('initialize-auth-error'):
+        print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'x'}}), flush=True)
+        continue
     if method == 'initialize':
         if profile and os.path.exists('tamper'):
             with open(os.path.join(profile, 'settings.json'), 'w') as f: f.write('x')
@@ -53,6 +62,8 @@ for line in sys.stdin:
     elif method == 'session/list':
         result = {'sessions': [{'sessionId': 'one', 'cwd': os.getcwd()}]}
     elif method == 'session/resume':
+        if os.path.exists('setup-write'):
+            emit({'sessionUpdate': 'tool_call', 'status': 'in_progress'})
         result = {'configOptions': [model(), mode('other')]}
     elif method == 'session/new':
         if os.path.exists('setup-tool'):
@@ -298,6 +309,26 @@ async fn profile_is_removed_after_cancellation() {
 }
 
 #[tokio::test]
+async fn profile_is_removed_when_the_bridge_shuts_down_during_a_review() {
+    let rig = Rig::new(false);
+    rig.mark("hang");
+    rig.send(true).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !rig.workspace.path.join("prompting").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rig.profiles().len(), 1);
+    rig.bridge.begin_shutdown();
+    tokio::time::timeout(Duration::from_secs(30), rig.bridge.closed())
+        .await
+        .unwrap();
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
 async fn profile_is_removed_after_failed_spawn() {
     let (home_dir, home) = temp_home();
     let rig = Rig::with_home(
@@ -449,6 +480,71 @@ async fn review_session_mode_failure_is_a_policy_failure() {
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "review policy unavailable");
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
+async fn missing_or_unusable_mode_option_is_a_policy_failure() {
+    for marker in ["no-mode", "mode-no-default"] {
+        let rig = Rig::new(false);
+        rig.mark(marker);
+        for request in [
+            Request::CreateReview,
+            Request::ResumeReview {
+                session_id: "one".into(),
+            },
+        ] {
+            let error = rig.try_call(request).await.unwrap_err();
+            assert_eq!(error.to_string(), "review policy unavailable", "{marker}");
+        }
+        let id = rig.send(true).await;
+        let status = rig.finished(&id).await;
+        assert_eq!(status["status"], "failed", "{marker}");
+        assert_eq!(status["error"], "review policy unavailable", "{marker}");
+        assert!(!rig.workspace.path.join("prompting").exists());
+        assert!(rig.profiles().is_empty(), "{marker}");
+    }
+}
+
+#[tokio::test]
+async fn agent_rejecting_the_profile_flag_is_a_policy_failure() {
+    let rig = Rig::new(false);
+    rig.mark("reject-profile-flag");
+    for request in [
+        Request::CreateReview,
+        Request::ResumeReview {
+            session_id: "one".into(),
+        },
+    ] {
+        let error = rig.try_call(request).await.unwrap_err();
+        assert_eq!(error.to_string(), "review policy unavailable");
+    }
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["error"], "review policy unavailable");
+    assert!(rig.profiles().is_empty());
+    let id = rig.send(false).await;
+    assert_eq!(rig.finished(&id).await["status"], "completed");
+}
+
+#[tokio::test]
+async fn initialize_rpc_error_on_a_review_launch_keeps_the_login_hint() {
+    let rig = Rig::new(false);
+    rig.mark("initialize-auth-error");
+    for request in [
+        Request::CreateReview,
+        Request::ResumeReview {
+            session_id: "one".into(),
+        },
+    ] {
+        let error = rig.try_call(request).await.unwrap_err().to_string();
+        assert!(error.contains("agy acp --login"), "{error}");
+    }
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["error"], "operation failed");
     assert!(rig.profiles().is_empty());
 }
 
