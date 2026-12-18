@@ -312,7 +312,7 @@ fn check_settings(dir: &File) -> Result<Checked> {
     let mut file = File::from(fs::openat(
         dir,
         "settings.json",
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
     let stat = fs::fstat(&file)?;

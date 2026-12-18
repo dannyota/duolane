@@ -162,6 +162,7 @@ impl Task {
             | "session resume unsupported"
             | "workspace changed; restart the service"
             | "project directory is not responding"
+            | "review policy unavailable"
             | "agy process cleanup could not be confirmed; restart the service"
             | "unsupported ACP version" => detail,
             _ => "operation failed".to_owned(),
@@ -536,6 +537,14 @@ mod tests {
         let finished = long.status("task", None).unwrap();
         assert_eq!(finished["result"].as_str().unwrap().len(), 65535);
         assert_eq!(finished["result_truncated"], true);
+    }
+
+    #[test]
+    fn review_policy_error_is_reported_without_details() {
+        assert_eq!(
+            Task::safe_error(&anyhow::anyhow!("review policy unavailable")),
+            "review policy unavailable"
+        );
     }
 
     #[test]

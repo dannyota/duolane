@@ -27,6 +27,19 @@ fn profile_round_trip() {
 }
 
 #[test]
+fn settings_handle_is_read_only() {
+    use std::os::fd::AsRawFd;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    let profile = ReviewProfile::create(&home).unwrap();
+    let flags = unsafe { libc::fcntl(profile.settings.file.as_raw_fd(), libc::F_GETFL) };
+    assert_ne!(flags, -1);
+    assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
+    profile.cleanup().unwrap();
+}
+
+#[test]
 fn unsafe_home_paths_fail() {
     use std::os::unix::fs::symlink;
     assert!(ReviewProfile::create(Path::new("relative")).is_err());
