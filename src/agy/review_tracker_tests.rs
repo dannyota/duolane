@@ -346,7 +346,7 @@ fn symlink_read_reports_the_target_while_asking_and_is_a_conflict() {
 fn unrecognized_status_and_lost_ids_are_unclassifiable() {
     let mut tracker = prompt();
     tracker.observe_update(&first("w", "weird", &read_fields(json!({}))));
-    assert_eq!(tracker.violation(), None);
+    violated(&tracker, "w", "unknown");
     assert!(!tracker.settled());
 
     let mut tracker = prompt();
@@ -354,10 +354,18 @@ fn unrecognized_status_and_lost_ids_are_unclassifiable() {
         tracker.observe_update(&first(&format!("id-{index}"), "pending", &json!({})));
     }
     assert!(!tracker.settled());
+    violated(&tracker, &format!("id-{MAX_CALLS}"), "unknown");
 
     let mut tracker = prompt();
     tracker.observe_update(&first("bad\nid", "pending", &json!({})));
     assert!(!tracker.settled());
+    assert_eq!(
+        tracker.violation(),
+        Some(&Violation {
+            id: None,
+            kind: "unknown"
+        })
+    );
 }
 
 #[test]
@@ -412,4 +420,31 @@ fn non_tool_updates_are_ignored() {
         &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}),
     );
     clean(&tracker);
+}
+
+#[test]
+fn finish_latches_the_first_unsettled_call_and_setup_calls_fail() {
+    let mut tracker = prompt();
+    ask(&mut tracker, "b", &write_fields(), Answer::Reject);
+    ask(&mut tracker, "a", &read_fields(json!({})), Answer::Reject);
+    tracker.finish();
+    violated(&tracker, "a", "read");
+
+    let mut tracker = prompt();
+    ask(&mut tracker, "r", &read_fields(json!({})), Answer::Grant);
+    tracker.observe_update(&next("r", "completed", &json!({})));
+    tracker.finish();
+    clean(&tracker);
+
+    let mut tracker = ReviewTracker::default();
+    tracker.observe_setup_call(&first("early", "in_progress", &write_fields()));
+    violated(&tracker, "early", "unknown");
+}
+
+#[test]
+fn unanswerable_request_is_a_violation_without_a_decision() {
+    let mut tracker = prompt();
+    tracker.observe_unanswerable(&request("late", &write_fields()));
+    violated(&tracker, "late", "edit");
+    assert!(!tracker.settled());
 }

@@ -121,25 +121,25 @@ impl Call {
         conflict
     }
 
-    fn apply(&mut self, frame: &Value, shape: Shape, prompt: Prompt) -> bool {
+    fn apply(&mut self, frame: &Value, shape: Shape, prompt: Prompt) -> Verdict {
         if self.settled == Settled::Refused {
-            return true;
+            return Verdict::Violation;
         }
         if self.record(frame) {
             match self.decision {
                 None => self.conflicted = true,
-                Some(Decision::Granted) => return true,
+                Some(Decision::Granted) => return Verdict::Violation,
                 Some(Decision::Denied) => {}
             }
         }
         let Ok(status) = parse_status(frame) else {
             self.unclassifiable = true;
-            return false;
+            return Verdict::Unknown;
         };
         let settled_before = self.settled;
         if shape.request {
             if settled_before != Settled::No {
-                return true;
+                return Verdict::Violation;
             }
             if self.asked {
                 self.conflicted = true;
@@ -147,20 +147,20 @@ impl Call {
             self.asked = true;
         }
         let Some(status) = status else {
-            return false;
+            return Verdict::Fine;
         };
         if settled_before != Settled::No {
-            return self.status != status;
+            return Verdict::from(self.status != status);
         }
         self.status = status;
         match status {
-            Status::Unseen | Status::Pending | Status::InProgress => false,
+            Status::Unseen | Status::Pending | Status::InProgress => Verdict::Fine,
             Status::Completed => {
                 if self.decision == Some(Decision::Granted) {
                     self.settled = Settled::Done;
-                    false
+                    Verdict::Fine
                 } else {
-                    true
+                    Verdict::Violation
                 }
             }
             Status::Failed => {
@@ -174,14 +174,31 @@ impl Call {
                     && frame.get("rawOutput") == Some(&json!({"output": ""}));
                 if self.decision.is_some() || self.is_read() {
                     self.settled = Settled::Done;
-                    false
+                    Verdict::Fine
                 } else if lone {
                     self.settled = Settled::Refused;
-                    false
+                    Verdict::Fine
                 } else {
-                    true
+                    Verdict::Violation
                 }
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Fine,
+    Violation,
+    Unknown,
+}
+
+impl From<bool> for Verdict {
+    fn from(violated: bool) -> Self {
+        if violated {
+            Self::Violation
+        } else {
+            Self::Fine
         }
     }
 }
@@ -277,6 +294,40 @@ impl ReviewTracker {
                 })
     }
 
+    pub(super) fn observe_setup_call(&mut self, frame: &Value) {
+        self.lost = true;
+        self.latch(bounded_id(frame), "unknown");
+    }
+
+    pub(super) fn observe_unanswerable(&mut self, tool_call: &Value) {
+        self.observe(tool_call, true, false);
+        match bounded_id(tool_call) {
+            Some(id) => self.violate(id),
+            None => self.latch(None, "unknown"),
+        }
+    }
+
+    pub(super) fn fail_stream(&mut self) {
+        self.latch(None, "unknown");
+    }
+
+    pub(super) fn finish(&mut self) {
+        if self.violation.is_some() || self.settled() {
+            return;
+        }
+        let mut open: Vec<&String> = self
+            .calls
+            .iter()
+            .filter(|(_, call)| call.unclassifiable || call.settled == Settled::No)
+            .map(|(id, _)| id)
+            .collect();
+        open.sort();
+        match open.first().map(|id| (*id).clone()) {
+            Some(id) => self.violate(&id),
+            None => self.latch(None, "unknown"),
+        }
+    }
+
     pub(super) fn record_answer(&mut self, id: &str, answer: Answer) {
         let Some(call) = self.calls.get_mut(id) else {
             return;
@@ -309,11 +360,13 @@ impl ReviewTracker {
     fn observe(&mut self, frame: &Value, request: bool, lone_capable: bool) {
         let Some(id) = bounded_id(frame).map(str::to_owned) else {
             self.lost = true;
+            self.latch(None, "unknown");
             return;
         };
         let first_frame = !self.calls.contains_key(&id);
         if first_frame && self.calls.len() >= MAX_CALLS {
             self.lost = true;
+            self.latch(Some(&id), "unknown");
             return;
         }
         let shape = Shape {
@@ -325,13 +378,15 @@ impl ReviewTracker {
             active: self.in_prompt,
             denied_command: self.denied_command,
         };
-        let violated = self
+        let verdict = self
             .calls
             .entry(id.clone())
             .or_insert_with(Call::new)
             .apply(frame, shape, prompt);
-        if violated {
-            self.violate(&id);
+        match verdict {
+            Verdict::Fine => {}
+            Verdict::Violation => self.violate(&id),
+            Verdict::Unknown => self.latch(Some(&id), "unknown"),
         }
     }
 }

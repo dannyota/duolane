@@ -416,7 +416,20 @@ async fn review_read_rejects_invalid_worktree_structures_and_home_root() {
     .await;
     assert_eq!(outcome.stop_reason.as_deref(), Some("no,no,no,yes"));
 
-    for workspace in [&sub, &base] {
+    let nogit = base.join("nogit");
+    std::fs::create_dir_all(&nogit).unwrap();
+    let own_file = nogit.join("own.rs");
+    std::fs::write(&own_file, "x").unwrap();
+    let (outcome, _) = run_fixture(
+        &nogit,
+        json!({"turns":[{"steps":[{"type":"permission","id":1,"call":read_call("c", &own_file)}]}]}),
+        false,
+        true,
+    )
+    .await;
+    assert_eq!(outcome.stop_reason.as_deref(), Some("yes"));
+
+    for workspace in [&sub, &nogit] {
         let (outcome, _) = run_fixture(
             workspace,
             json!({"turns":[{"steps":[{"type":"permission","id":1,"call":read_call("c", &wt_file)}]}]}),

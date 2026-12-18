@@ -1,4 +1,10 @@
-use super::{review_launch::ReviewLaunch, wire};
+use super::{
+    review_launch::ReviewLaunch,
+    review_tracker::{Answer, ReviewTracker, Violation},
+    wire,
+};
+#[path = "acp_review.rs"]
+mod review;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -42,6 +48,11 @@ pub(super) struct Client {
     child_id: u32,
     permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     review: Option<ReviewLaunch>,
+    tracker: Option<ReviewTracker>,
+    session: Option<String>,
+    replaying: bool,
+    mode_confirmed: bool,
+    request_allowed: bool,
 }
 
 pub(super) enum Launch {
@@ -205,7 +216,12 @@ impl Client {
             slot: Some(slot),
             child_id,
             permit,
+            tracker: matches!(launch, Launch::Review(_)).then(ReviewTracker::default),
             review: launch.into_review(),
+            session: None,
+            replaying: false,
+            mode_confirmed: false,
+            request_allowed: false,
         })
     }
 
@@ -253,15 +269,20 @@ impl Client {
             .await?
             .ok_or_else(|| anyhow!("agy closed stdout"))?;
         validate_envelope(&message)?;
+        self.observe_frame(&message);
         Ok(message)
     }
 
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id();
-        tokio::time::timeout(Duration::from_secs(30), async {
+        self.replaying = method == "session/load";
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
             self.send(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})).await?;
             loop {
                 let message = self.next().await?;
+                if self.review_violated() {
+                    return Err(anyhow!("review policy unavailable"));
+                }
                 if let Some(method) = message.get("method").and_then(Value::as_str) {
                     if let Some(request_id) = message.get("id") {
                         let response = if method == "session/request_permission" {
@@ -270,6 +291,9 @@ impl Client {
                             json!({"jsonrpc":"2.0", "id":request_id, "error":{"code":-32601,"message":"Method not found"}})
                         };
                         self.send(&response).await?;
+                        if method == "session/request_permission" {
+                            self.record_answer(message.get("params").and_then(|p| p.get("toolCall")), Answer::Cancelled);
+                        }
                     }
                     continue;
                 }
@@ -280,7 +304,9 @@ impl Client {
                 }
                 return message.get("result").cloned().ok_or_else(|| anyhow!("invalid ACP response"));
             }
-        }).await.map_err(|_| anyhow!("ACP request timed out"))?
+        }).await.map_err(|_| anyhow!("ACP request timed out"));
+        self.replaying = false;
+        result?
     }
 
     pub(super) async fn stop(&mut self) -> Result<()> {
@@ -344,6 +370,10 @@ impl Client {
             let _ = tokio::time::timeout_at(deadline, self.stdout.drain()).await;
             tokio::time::sleep_until(deadline).await;
         }
+        self.kill_and_reap().await
+    }
+
+    async fn kill_and_reap(&mut self) -> Result<()> {
         if self.kill_group().is_err() {
             let _ = self.child.kill();
         }

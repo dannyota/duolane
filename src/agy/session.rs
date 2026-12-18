@@ -356,6 +356,7 @@ impl Connection {
             .await?;
         let id = optional(response.get("sessionId"), 256)
             .ok_or_else(|| anyhow!("invalid session id"))?;
+        self.client.bind_session(&id);
         session(id, &self.cwd, &response)
     }
 
@@ -374,6 +375,7 @@ impl Connection {
             }
             "session/resume"
         };
+        self.client.bind_session(session_id);
         let response = self
             .client
             .call(
@@ -485,6 +487,7 @@ impl Connection {
                 .await?;
             apply_review_mode_response(session, &config, &response)?;
         }
+        self.client.confirm_review_mode();
         Ok(())
     }
 

@@ -134,13 +134,22 @@ impl Hub {
             result = tokio::time::timeout_at(deadline, operation) => match result { Ok(value) => value, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("operation timed out")) },
             _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!(if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) { "project directory is not responding" } else { "service stopping" })),
         };
-        if let Err(error) = conn.client.stop().await {
+        let cleanup = if review {
+            conn.client.stop_review(true).await
+        } else {
+            conn.client.stop().await
+        };
+        if let Err(error) = cleanup {
             self.begin_shutdown();
             conn.client.reap().await;
             conn.client.finish_review().await;
             return Err(error);
         }
-        if !conn.client.finish_review().await && result.is_ok() {
+        let cleaned = conn.client.finish_review().await;
+        if review && result.is_ok() && conn.client.violation().is_some() {
+            bail!("review policy unavailable");
+        }
+        if !cleaned && result.is_ok() {
             bail!("review profile cleanup failed");
         }
         result

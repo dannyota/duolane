@@ -7,9 +7,12 @@ use std::{
 };
 
 const AGENT: &str = r##"#!/usr/bin/python3
-import json, os, sys
+import json, os, sys, time
 home = os.environ['HOME']
 argv = sys.argv[1:]
+if argv[:1] == ['usage']:
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'usage-called'), 'w').close()
+    sys.exit(1)
 with open('launch', 'w') as f:
     f.write(json.dumps({'args': argv, 'home': home}))
 profile = None
@@ -17,6 +20,21 @@ if '--cli_dir_name' in argv:
     profile = os.path.join(home, '.gemini', 'antigravity-cli', argv[argv.index('--cli_dir_name') + 1])
 def model():
     return {'id': 'model', 'category': 'model', 'currentValue': 'first', 'options': [{'value': 'first'}, {'value': 'second'}]}
+def emit(update, session='one'):
+    print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': session, 'update': update}}), flush=True)
+def write_call(kind, status):
+    return {'sessionUpdate': kind, 'toolCallId': 'w', 'name': 'write_file', 'kind': 'edit', 'status': status, 'rawInput': {'Path': '/x', 'Content': 'y'}}
+def split_emit(update):
+    text = json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': update}}) + '\n'
+    half = len(text) // 2
+    sys.stdout.write(text[:half])
+    sys.stdout.flush()
+    time.sleep(0.2)
+    sys.stdout.write(text[half:])
+    sys.stdout.flush()
+def read_call(status, kind='tool_call_update'):
+    path = os.path.join(os.getcwd(), 'notes.txt')
+    return {'sessionUpdate': kind, 'toolCallId': 'r', 'name': 'read_file', 'kind': 'read', 'status': status, 'rawInput': {'Path': path}, 'args': {'Path': path}, 'locations': [{'path': path}]}
 def mode(value):
     return {'id': 'mode', 'category': 'mode', 'currentValue': value, 'options': [{'value': 'other'}, {'value': 'default'}]}
 for line in sys.stdin:
@@ -31,23 +49,41 @@ for line in sys.stdin:
             with open('.agents/hooks.json', 'w') as f: f.write('{"planted-name":{}}')
         if profile and os.path.exists('litter'):
             with open(os.path.join(profile, 'extra'), 'w') as f: f.write('x')
-        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}}}
+        result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}, 'close': {}}}}
     elif method == 'session/list':
         result = {'sessions': [{'sessionId': 'one', 'cwd': os.getcwd()}]}
     elif method == 'session/resume':
         result = {'configOptions': [model(), mode('other')]}
     elif method == 'session/new':
+        if os.path.exists('setup-tool'):
+            emit(write_call('tool_call', 'in_progress'), 'created')
         result = {'sessionId': 'created', 'configOptions': [model(), mode('other')]}
     elif method == 'session/set_config_option':
         result = {'configOptions': [model(), mode('other' if os.path.exists('mode-fail') else 'default')]}
     elif method == 'session/prompt':
         prompt_id = request['id']
+        if os.path.exists('dangling'):
+            emit(write_call('tool_call', 'in_progress'))
+        if os.path.exists('drain-read'):
+            emit(read_call('in_progress', 'tool_call'))
+            call = read_call('pending')
+            call.pop('sessionUpdate')
+            print(json.dumps({'jsonrpc': '2.0', 'id': 77, 'method': 'session/request_permission', 'params': {'sessionId': 'one', 'toolCall': call, 'options': [{'kind': 'allow_once', 'optionId': 'yes'}, {'kind': 'reject_once', 'optionId': 'no'}]}}), flush=True)
+            answer = json.loads(sys.stdin.readline())
+            emit(read_call('in_progress'))
         if os.path.exists('hang'):
             open('prompting', 'w').close()
             continue
-        print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'done'}}}}), flush=True)
+        text = 'done'
+        if os.path.exists('quota'):
+            text = '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 70h23m28s.\n'
+        emit({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}})
         print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'end_turn'}}), flush=True)
         continue
+    elif method == 'session/close':
+        if os.path.exists('late-close'):
+            split_emit(write_call('tool_call', 'completed'))
+        result = {}
     elif method == 'session/cancel':
         print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'cancelled'}}), flush=True)
         continue
@@ -55,6 +91,10 @@ for line in sys.stdin:
         result = {}
     if 'id' in request:
         print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
+if os.path.exists('late-eof'):
+    split_emit(write_call('tool_call', 'completed'))
+if os.path.exists('drain-read'):
+    emit(read_call('completed'))
 "##;
 
 pub(in crate::agy) fn temp_home() -> (tempfile::TempDir, PathBuf) {
@@ -499,3 +539,6 @@ async fn agents_created_after_launch_block_the_prompt() {
     assert!(!rig.workspace.path.join("prompting").exists());
     assert!(rig.profiles().is_empty());
 }
+
+#[path = "review_tracker_launch_tests.rs"]
+mod tracker;

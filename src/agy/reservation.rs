@@ -154,15 +154,19 @@ impl Hub {
                     task.sync_session(&session, turn.effort.as_deref().filter(|requested| Some(*requested) != applied_effort.as_deref()));
                     match turn::run(&mut conn.client, &task, &task.session_id, &turn.message, turn.timeout, self.inner.review, turn.review_turn).await {
                         Ok(outcome) => {
-                            if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
+                            if outcome.status != "cancellation_unconfirmed" && conn.client.violation().is_none() { conn.close(&task.session_id).await; }
                             Ok((outcome.status, outcome.stop_reason, outcome.quota_candidate.map(|(candidate, received, deadline)| (candidate, received, deadline, session.model.clone()))))
                         },
                         Err(error) => Err(error),
                     }
                 }
             };
-            let cleanup = if matches!(&result, Ok(("cancellation_unconfirmed", _, _))) {
+            let mut result = result;
+            let completed = matches!(&result, Ok(("completed", _, _)));
+            let cleanup = if matches!(&result, Ok(("cancellation_unconfirmed", _, _))) || conn.client.violation().is_some() {
                 conn.client.stop_immediately().await
+            } else if turn.review_turn {
+                conn.client.stop_review(completed).await
             } else {
                 conn.client.stop().await
             };
@@ -171,6 +175,18 @@ impl Hub {
                 conn.client.reap().await;
                 conn.client.finish_review().await;
                 return Err(error);
+            }
+            if turn.review_turn
+                && let Some(violation) = conn.client.violation()
+            {
+                let mut fields = json!({"tool_kind": violation.kind});
+                if let Some(id) = &violation.id {
+                    fields["tool_call_id"] = json!(id);
+                }
+                task.append_event_at("review_policy_violation", fields, std::time::Instant::now());
+                if completed {
+                    result = Ok(("failed", Some("review_policy_violation".to_owned()), None));
+                }
             }
             conn.client.finish_review().await;
             result

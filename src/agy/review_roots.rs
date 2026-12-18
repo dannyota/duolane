@@ -370,6 +370,17 @@ pub(super) async fn evaluate_review_read(
     let Some(paths) = extract_read_paths(call) else {
         return ReadDecision::Reject;
     };
+    let resolved = match resolve_paths_async(paths, deadline, cancel).await {
+        ResolveOutcome::Interrupted => return ReadDecision::Interrupted,
+        ResolveOutcome::Failed => return ReadDecision::Reject,
+        ResolveOutcome::Resolved(resolved) => resolved,
+    };
+    if resolved
+        .values()
+        .all(|actual| actual.starts_with(workspace))
+    {
+        return ReadDecision::Allow;
+    }
     if roots_slot.is_none() {
         match load_roots_async(workspace.to_path_buf(), deadline, cancel).await {
             LoadOutcome::Interrupted => return ReadDecision::Interrupted,
@@ -384,19 +395,12 @@ pub(super) async fn evaluate_review_read(
             ReadDecision::Reject
         };
     }
-    match resolve_paths_async(paths, deadline, cancel).await {
-        ResolveOutcome::Interrupted => ReadDecision::Interrupted,
-        ResolveOutcome::Failed => ReadDecision::Reject,
-        ResolveOutcome::Resolved(resolved) => {
-            if resolved
-                .values()
-                .all(|actual| roots.iter().any(|root| actual.starts_with(root)))
-            {
-                ReadDecision::Allow
-            } else {
-                ReadDecision::Reject
-            }
-        }
+    if resolved.values().all(|actual| {
+        actual.starts_with(workspace) || roots.iter().any(|root| actual.starts_with(root))
+    }) {
+        ReadDecision::Allow
+    } else {
+        ReadDecision::Reject
     }
 }
 

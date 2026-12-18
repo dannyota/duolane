@@ -201,6 +201,7 @@ impl Task {
                 "tool_call" | "tool_call_update" => &["title", "status", "tool_call_id"][..],
                 "permission_resolved" => &["outcome", "reason"][..],
                 "review_continue" => &[][..],
+                "review_policy_violation" => &["tool_call_id", "tool_kind"][..],
                 _ => &[][..],
             } {
                 if let Some(Value::String(value)) = fields.get(*key)
