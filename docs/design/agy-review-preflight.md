@@ -191,7 +191,9 @@ status, or directly for session creation or lookup.
   such as `@[label](path)` includes and `rules.json` or `skills.json` entries
   with absolute, `~`, or `..` paths, can put readable files into the model
   context, as they do in every Antigravity session. Antigravity documents no
-  switch that turns discovery off. The preflight does not refuse them.
+  switch that turns discovery off. The preflight does not refuse them: they are
+  the instruction files Claude Code already loads for the same project (owner,
+  2026-12-18).
 - A blocking job stuck on a hung mount keeps its thread after its time runs out.
   The shared resolver's job limit bounds how many such threads exist.
 
