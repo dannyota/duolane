@@ -85,9 +85,9 @@ bypass that sandbox in both modes.
 Review turns use [bridge-owned permissions](agy-review-reads.md#review-policy)
 independent of the owner's CLI settings. The bridge refuses a review if it
 cannot establish that policy before prompting. It approves only verified native
-file reads and searches in the workspace, and file reads in its repository's
-linked worktrees. It refuses other permission requests and fails a review when
-ACP reports a tool running outside that policy.
+file reads in the workspace and in its repository's linked worktrees. It refuses
+other permission requests and fails a review when ACP reports a tool call that
+could have run outside that policy.
 
 Repository hooks can execute before the bridge sees a tool request. Workspace
 MCP servers can run code when they connect. The bridge refuses reviews with

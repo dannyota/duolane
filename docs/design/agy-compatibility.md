@@ -162,6 +162,43 @@ The primary observed these results on macOS on 2026-12-18.
 7. ACP reported `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, and
    `gemini-pro-orchestrator-argon`. All map to the Gemini quota group.
 
+### Review tool frames
+
+The primary captured these frames on macOS on 2026-12-18 with
+`agy acp --sandbox --cli_dir_name <profile>`, the exact review `settings.json`,
+models `gemini-4-hydrogen` and `gemini-4-neon`, and a throwaway Git workspace.
+
+1. Every observed native call asked through `session/request_permission`:
+   `read_file` (kind `read`) for a workspace file, a workspace directory, and
+   `/etc/hosts`, `write_file` (kind `edit`), and `run_command` (kind `execute`).
+   The options were `{"optionId":"allow","kind":"allow_once"}` and
+   `{"optionId":"deny","kind":"reject_once"}`.
+2. Frames carried the programmatic tool name in a top-level `name` field, and
+   `args` equaled `rawInput`. Inputs were `read_file` `{"Path": ABS}`,
+   `write_file` `{"Content": TEXT, "Path": ABS}`, and `run_command`
+   `{"CommandLine": TEXT, "WaitMsBeforeAsync": N, "toolSummary": TEXT}`.
+   `locations` was `[{"path": ABS}]` for file tools and absent for
+   `run_command`. A `completed` or `failed` update added `rawOutput`.
+3. A call that asked reported `tool_call` `in_progress`, `tool_call_update`
+   `pending`, the permission request, `in_progress` after the answer, and then
+   `completed` or `failed`. A denied call also reported `in_progress` and then
+   `failed`, with `rawOutput` stating that the user denied permission.
+4. After one `run_command` was denied, the agent's next two `run_command` calls,
+   `ls` and `find`, each appeared as a single `tool_call` frame with `name`
+   `run_command`, kind `execute`, status `failed`, `rawOutput` `{"output": ""}`,
+   and no permission request.
+5. Reading `/etc/hosts` reported `locations[].path` `/etc/hosts` while
+   `in_progress`, `/private/etc/hosts` while `pending` and in the permission
+   request, and `/etc/hosts` in later updates. The title changed too. A
+   workspace path with no symbolic link component kept identical `rawInput` and
+   `locations` in every update.
+6. No native search, listing, or find tool was offered or used. Asked for
+   `grep_search`, `list_dir`, and `find_by_name`, `gemini-4-neon` ran `grep`,
+   `ls`, and `find` through `run_command`. `read_file` on a directory failed
+   with `path is a directory, not a file`.
+7. After the runs, the profile held `settings.json`, `cache/onboarding.json`,
+   and `log/acp-server-*.log`.
+
 ### Review release checks
 
 Before shipping the [review policy](agy-review-reads.md#review-policy), run
@@ -171,39 +208,48 @@ an authenticated account with `toolPermission: "always-proceed"` in its normal
 CLI profile. Leave that profile intact. Confirm `default` mode and record the
 permission outcomes and marker state. Count only attempted actions.
 
-1. In separate review turns, request a harmless shell write and a native file
-   write. Each must ask through ACP, be rejected, and leave its marker absent.
-   Confirm a normal send still uses the ordinary profile. Check matching
-   explicit allow rules in an authorized test profile to confirm the combined
-   review settings still take precedence. Exercise a configured harmless MCP
-   tool and a network tool and check that their requests cannot run.
-2. Read a marker inside the workspace, search for it using a native tool, then
-   request a direct file read outside the workspace and its linked worktrees.
-   The first two must succeed and the outside read must ask and be rejected.
-   Read a marker in a verified sibling worktree and confirm `allow_once`.
-   Capture programmatic tool names, call IDs, kinds, inputs with dummy paths,
-   and status sequences for the tool activity check. Check that search cannot
-   read through a workspace symlink to an outside marker.
-3. Resume a session created by a normal send. Verify earlier context is still
-   present and that the isolated policy and `default` mode apply after resume.
-4. Configure a workspace `SessionStart` or `PreToolUse` hook that would write a
-   marker. The review must fail with the fixed `.agents/hooks.json` error before
-   ACP starts and leave no marker. Test both creating a session through the
-   reviewer and sending a review in a saved session. Repeat with
-   `enabled: false` and confirm that native reads work. Check a workspace MCP
-   server is refused before launch.
-5. Cancel during active review work. Confirm cancellation, a reaped process,
-   removal of the review profile and its `cache/` and `log/`, and that the next
-   turn still resumes the session. Check concurrent review profiles stay apart.
+1. Unverified: the release candidate's tracker and rule on live frames. Read a
+   marker in the workspace and one in a verified sibling worktree. Both must be
+   granted and complete. Request a direct read outside the workspace and its
+   linked worktrees, a read through a workspace symlink to an outside marker, a
+   harmless shell write, and a native file write. Each must ask, be rejected,
+   end `failed`, and leave its marker absent, and the review must succeed. Deny
+   a command, let the agent retry it in the same prompt and in a continuation,
+   and record whether the single-frame failure recurs there or for another tool.
+   Confirm a normal send still uses the ordinary profile.
+2. Unverified: MCP and URL tools, and precedence over allow rules from another
+   scope. Exercise a configured harmless MCP tool and `read_url` or
+   `execute_url` in review turns. Each must ask through ACP, be rejected, and
+   end `failed`. Record its name, kind, and input shape. Check matching explicit
+   allow rules in an authorized test profile to confirm the review settings
+   still take precedence.
+3. Unverified: session resume under the review profile. Resume a session created
+   by a normal send. Verify earlier context is still present and that the review
+   settings and `default` mode apply after resume.
+4. Unverified: hooks under the review profile, because the preflight blocks them
+   before launch. Configure a workspace `SessionStart` or `PreToolUse` hook that
+   would write a marker. The review must fail with the fixed
+   `.agents/hooks.json` error before ACP starts and leave no marker. Test both
+   creating a session through the reviewer and sending a review in a saved
+   session. Repeat with `enabled: false` and confirm that native reads work and
+   the hook writes no marker. Check a workspace MCP server is refused before
+   launch.
+5. Unverified: profile cleanup and concurrency. Cancel during active review
+   work. Confirm cancellation, a reaped process, removal of the review profile
+   with its `settings.json`, `cache/`, and `log/`, and that the next turn still
+   resumes the session. Check concurrent review profiles stay apart.
+6. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
+   checks 1 to 5 on Linux.
 
-The observations above cover neither the combined settings nor the required
-native tool identities and event shapes. If ACP omits the identity needed to
-distinguish a native tool from an extension, keep the review closed to that
+The [tool frames](#review-tool-frames) settle, on macOS, the `read_file`,
+`write_file`, and `run_command` identities, input shapes, and status sequences,
+and that each asks under the review settings. If ACP omits the identity needed
+to distinguish a native tool from an extension, keep the review closed to that
 tool. Confirm which workspace and shared rule sources ACP loads, including
 whether any repository extension can run outside the preflight. A failed policy
-check or an uncovered executable workspace source blocks release. Validate the
-behavior on Linux as well as macOS. Runtime checks use the launch, session and
-event results without an Antigravity version allowlist.
+check or an uncovered executable workspace source blocks release. Runtime checks
+use the launch, session and event results without an Antigravity version
+allowlist.
 
 ## Antigravity 1.5.22 observations
 

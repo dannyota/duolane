@@ -52,16 +52,16 @@ the plugin are named `duolane`. The plugin holds:
   `Glob`, and the plugin's `agy_create_review_session`,
   `agy_get_review_session`, `agy_send_review`, `agy_get_status`, and
   `agy_cancel`. Use the review session tools to create or open a session, then
-  send with `review_policy: "read_only"`. Its brief directs native workspace
-  reads and searches and verified linked-worktree reads, and forbids shell
-  commands, edits and credential access. If the brief needs filesystem
-  containment, the reviewer stops before sending and explains that global
-  extensions and Antigravity itself operate outside the bridge's tool checks. It
-  picks the model from `model_options` and passes it on every turn. If the brief
-  names an effort, it passes that request; the bridge may lower it to a
-  supported level and reports actual `effort` alongside `requested_effort`. The
-  reviewer reports a downgrade. Otherwise it passes `effort: high` only when the
-  session's `effort_options` include `high` and the turn keeps the session's
+  send with `review_policy: "read_only"`. Its brief directs native file reads by
+  absolute path in the workspace and verified linked worktrees, and forbids
+  searches, shell commands, edits and credential access. If the brief needs
+  filesystem containment, the reviewer stops before sending and explains that
+  global extensions and Antigravity itself operate outside the bridge's tool
+  checks. It picks the model from `model_options` and passes it on every turn.
+  If the brief names an effort, it passes that request; the bridge may lower it
+  to a supported level and reports actual `effort` alongside `requested_effort`.
+  The reviewer reports a downgrade. Otherwise it passes `effort: high` only when
+  the session's `effort_options` include `high` and the turn keeps the session's
   current model, and omits `effort` otherwise. It waits with `wait_secs` and
   `include_events: false`. A truncated result or a terminal status other than
   `completed` is an incomplete review. Report fixed review setup errors and
