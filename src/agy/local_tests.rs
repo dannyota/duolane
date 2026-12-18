@@ -653,9 +653,12 @@ async fn new_adapter_reports_the_restart_message_to_an_old_bridge_without_fallin
                 .unwrap()
                 .unwrap();
             seen.push(frame["request"].clone());
-            wire::write(&mut stream, &json!({"error": "invalid request"}))
-                .await
-                .unwrap();
+            wire::write(
+                &mut stream,
+                &json!({"error": "unsupported request; bridge 0.26.0"}),
+            )
+            .await
+            .unwrap();
         }
         (seen, listener)
     });
@@ -669,7 +672,7 @@ async fn new_adapter_reports_the_restart_message_to_an_old_bridge_without_fallin
         .unwrap();
         assert_eq!(
             reply["result"],
-            json!({"isError":true,"content":[{"type":"text","text":"the running bridge does not understand this request; restart duolane agy serve"}]})
+            json!({"isError":true,"content":[{"type":"text","text":version_mismatch_message("0.26.0", env!("CARGO_PKG_VERSION"))}]})
         );
     }
     let (seen, _listener) = server.await.unwrap();
