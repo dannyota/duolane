@@ -272,9 +272,10 @@ pub(super) struct Site {
 fn system_root(cwd: &Path) -> PathBuf {
     #[cfg(test)]
     if let Ok(temp) = std::fs::canonicalize(std::env::temp_dir())
-        && cwd.starts_with(&temp)
+        && let Ok(below) = cwd.strip_prefix(&temp)
+        && let Some(Component::Normal(first)) = below.components().next()
     {
-        return temp;
+        return temp.join(first);
     }
     let _ = cwd;
     PathBuf::from("/")

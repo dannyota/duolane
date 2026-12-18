@@ -59,5 +59,7 @@ pub(super) fn handles(
     if !meta.is_dir() || meta.dev() != dev || meta.ino() != ino {
         return Err(Failure::WorkspacePath);
     }
+    fs::accessat(last, ".", fs::Access::EXEC_OK, fs::AtFlags::EACCESS)
+        .map_err(|_| Failure::WorkspacePath)?;
     Ok(handles)
 }

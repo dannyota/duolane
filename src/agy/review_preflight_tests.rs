@@ -143,7 +143,7 @@ fn every_folder_name_is_checked() {
 
 #[test]
 fn every_row_is_refused_at_the_workspace_and_above_it() {
-    let rows: [(&str, bool, Option<&'static str>); 9] = [
+    let rows: [(&str, bool, Option<&'static str>); 8] = [
         ("hooks.json", true, Some("hooks.json")),
         ("mcp_config.json", true, Some("mcp_config.json")),
         ("plugins", false, Some("plugins")),
@@ -152,7 +152,6 @@ fn every_row_is_refused_at_the_workspace_and_above_it() {
         ("agents.json", true, Some("agents.json")),
         ("workflows", false, Some("workflows")),
         ("workflows.json", true, Some("workflows.json")),
-        ("hooks.json", true, Some("hooks.json")),
     ];
     for (name, file, entry) in rows {
         for (level, place) in [(0, "r/a/b"), (1, "r/a"), (2, "r")] {
@@ -185,43 +184,50 @@ fn every_row_is_refused_at_the_workspace_and_above_it() {
 }
 
 #[test]
-fn gemini_folder_rows_are_refused() {
-    for (level, place) in [(0, "r/a"), (1, "r")] {
+fn gemini_folder_rows_are_refused_at_every_level() {
+    for (level, place) in [(0, "r/a/b"), (1, "r/a"), (2, "r")] {
         let tree = Tree::new();
-        tree.mkdir("r/a");
+        tree.mkdir("r/a/b");
         tree.write(&format!("{place}/.gemini/config.json"), "{}");
         assert_eq!(
-            tree.walk("r/a"),
+            tree.walk("r/a/b"),
             blocked(".gemini", Some("config.json"), level)
         );
         let other = Tree::new();
-        other.mkdir("r/a");
-        other.mkdir("r/target");
+        other.mkdir("r/a/b");
+        other.mkdir("target");
         other.mkdir(&format!("{place}/.gemini"));
-        assert_eq!(other.walk("r/a"), Ok(()));
+        assert_eq!(other.walk("r/a/b"), Ok(()));
         std::fs::remove_dir(other.path(&format!("{place}/.gemini"))).unwrap();
         symlink(
-            other.path("r/target"),
+            other.path("target"),
             other.path(&format!("{place}/.gemini")),
         )
         .unwrap();
-        assert_eq!(other.walk("r/a"), blocked(".gemini", None, level));
+        assert_eq!(other.walk("r/a/b"), blocked(".gemini", None, level));
         std::fs::remove_file(other.path(&format!("{place}/.gemini"))).unwrap();
         other.write(&format!("{place}/.gemini"), "");
-        assert_eq!(other.walk("r/a"), blocked(".gemini", None, level));
+        assert_eq!(other.walk("r/a/b"), blocked(".gemini", None, level));
     }
 }
 
 #[test]
-fn a_linked_or_non_directory_folder_is_refused_at_its_level() {
-    let tree = Tree::new();
-    tree.mkdir("r/a");
-    tree.mkdir("target");
-    symlink(tree.path("target"), tree.path("r/_agents")).unwrap();
-    assert_eq!(tree.walk("r/a"), blocked("_agents", None, 1));
-    std::fs::remove_file(tree.path("r/_agents")).unwrap();
-    tree.write("r/a/_agent", "");
-    assert_eq!(tree.walk("r/a"), blocked("_agent", None, 0));
+fn a_linked_or_non_directory_agents_folder_is_refused_at_every_level() {
+    for (level, place) in [(0, "r/a/b"), (1, "r/a"), (2, "r")] {
+        let linked = Tree::new();
+        linked.mkdir("r/a/b");
+        linked.mkdir("target");
+        symlink(
+            linked.path("target"),
+            linked.path(&format!("{place}/.agents")),
+        )
+        .unwrap();
+        assert_eq!(linked.walk("r/a/b"), blocked(".agents", None, level));
+        let file = Tree::new();
+        file.mkdir("r/a/b");
+        file.write(&format!("{place}/.agents"), "");
+        assert_eq!(file.walk("r/a/b"), blocked(".agents", None, level));
+    }
 }
 
 #[test]
@@ -270,6 +276,24 @@ fn unopenable_levels_and_a_replaced_project_use_the_workspace_path_error() {
     assert_eq!(
         super::walk(&root, &Tree::components("r/missing"), dev, ino, &|_| true),
         Err(Failure::WorkspacePath)
+    );
+}
+
+#[test]
+fn a_workspace_without_search_permission_uses_the_workspace_path_error() {
+    if is_root() {
+        return;
+    }
+    let tree = Tree::new();
+    tree.mkdir("r/ws");
+    let identity = tree.identity("r/ws");
+    std::fs::set_permissions(tree.path("r/ws"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let outcome = tree.walk_as("r/ws", identity, &|_| true);
+    std::fs::set_permissions(tree.path("r/ws"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(outcome, Err(Failure::WorkspacePath));
+    assert_eq!(
+        outcome.unwrap_err().message(),
+        "review blocked by the workspace path"
     );
 }
 
