@@ -626,3 +626,63 @@ async fn quota_failure_is_an_mcp_tool_error() {
     );
     service.stop().await;
 }
+
+#[tokio::test]
+async fn new_adapter_reports_the_restart_message_to_an_old_bridge_without_falling_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let socket_dir = state_dir().unwrap().join("agy");
+    fs::create_dir_all(&socket_dir).unwrap();
+    let guard = lock_socket_dir(&socket_dir).unwrap();
+    let listener = UnixListener::bind(&guard.path).unwrap();
+    let calls = [
+        ("agy_create_review_session", json!({})),
+        ("agy_get_review_session", json!({"session_id":"s1"})),
+        (
+            "agy_send_review",
+            json!({"session_id":"s1","message":"look"}),
+        ),
+    ];
+    let server = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let frame = wire::Reader::new(&mut stream)
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            seen.push(frame["request"].clone());
+            wire::write(
+                &mut stream,
+                &json!({"error": "unsupported request; bridge 0.26.0"}),
+            )
+            .await
+            .unwrap();
+        }
+        (seen, listener)
+    });
+    for (index, (name, arguments)) in calls.into_iter().enumerate() {
+        let reply = super::super::mcp::dispatch(
+            json!({"jsonrpc":"2.0","id":index,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+            &workspace,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reply["result"],
+            json!({"isError":true,"content":[{"type":"text","text":version_mismatch_message("0.26.0", env!("CARGO_PKG_VERSION"))}]})
+        );
+    }
+    let (seen, _listener) = server.await.unwrap();
+    assert_eq!(
+        seen,
+        [
+            json!({"op":"create_review"}),
+            json!({"op":"resume_review","session_id":"s1"}),
+            json!({"op":"send_review","session_id":"s1","message":"look","model":null,"effort":null,"timeout_secs":null,"review_policy":"read_only"}),
+        ]
+    );
+    drop(guard);
+}

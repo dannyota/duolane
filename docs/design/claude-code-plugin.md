@@ -44,29 +44,36 @@ the plugin are named `duolane`. The plugin holds:
   `duolane:agy-reviewer` subagent, so a long reply stays out of the main
   conversation. It covers which model fits which review, a prompt template, one
   session per parallel review, and checking every finding against the code
-  before acting on it.
+  before acting on it. It describes the
+  [read-only review policy](agy-review-reads.md#review-policy) for model tools
+  and the [limits on enforcement](security.md#antigravity-review-limits).
 - `agents/agy-reviewer.md`: a subagent that runs one review and returns a short
   ranked summary with what it checked. Its tools are exactly `Read`, `Grep`,
-  `Glob`, and the plugin's `agy_create_session`, `agy_get_session`,
-  `agy_send_review`, `agy_get_status`, and `agy_cancel`; it has no
-  `agy_send_message`. The server rejects edit and command permission requests on
-  `agy_send_review`. The skill and subagent explain that saved Antigravity
-  permissions can allow actions without asking. They stop before sending and
-  explain why if the request requires a guarantee that the workspace stays
-  unchanged. It picks the model from `model_options` and passes it on every
-  turn. If the brief names an effort, it passes that request; the bridge may
-  lower it to a supported level and reports actual `effort` alongside
-  `requested_effort`. The reviewer reports a downgrade. Otherwise it passes
-  `effort: high` only when the session's `effort_options` include `high` and the
-  turn keeps the session's current model, and omits `effort` otherwise. It waits
-  with `wait_secs` and `include_events: false`. A truncated result or a terminal
-  status other than `completed` is an incomplete review. On `quota_exhausted`,
-  report the reset when present. On `quota_unconfirmed`, report that the quota
-  warning could not be confirmed. The reviewer never retries or switches models
-  automatically. The subagent relays the brief, spot-checks findings, and
-  summarizes with its own `model: sonnet` default. Antigravity uses the selected
-  review model. `make plugin` checks the subagent model field. The hook skips
-  the reviewer's sends, so its waits stay its own.
+  `Glob`, and the plugin's `agy_create_review_session`,
+  `agy_get_review_session`, `agy_send_review`, `agy_get_status`, and
+  `agy_cancel`. Use the review session tools to create or open a session, then
+  send with `review_policy: "read_only"`. Its brief directs native file reads by
+  absolute path in the workspace and verified linked worktrees, and forbids
+  searches, shell commands, edits and credential access. The reviewer expands
+  any directory in a brief into files with `Glob` and names each file by its
+  absolute resolved path. If the brief needs filesystem containment, the
+  reviewer stops before sending and explains that global extensions and
+  Antigravity itself operate outside the bridge's tool checks. It picks the
+  model from `model_options` and passes it on every turn. If the brief names an
+  effort, it passes that request; the bridge may lower it to a supported level
+  and reports actual `effort` alongside `requested_effort`. The reviewer reports
+  a downgrade. Otherwise it passes `effort: high` only when the session's
+  `effort_options` include `high` and the turn keeps the session's current
+  model, and omits `effort` otherwise. It waits with `wait_secs` and
+  `include_events: false`. A truncated result or a terminal status other than
+  `completed` is an incomplete review. Report fixed review setup errors and
+  `review_policy_violation` as incomplete reviews. On `quota_exhausted`, report
+  the reset when present. On `quota_unconfirmed`, report that the quota warning
+  could not be confirmed. The reviewer never retries or switches models
+  automatically. The subagent spot-checks findings and summarizes with its own
+  `model: sonnet` default. Antigravity uses the selected review model.
+  `make plugin` checks the subagent model field. The hook skips the reviewer's
+  sends, so its waits stay its own.
 
 ```json
 {
@@ -89,15 +96,32 @@ the plugin are named `duolane`. The plugin holds:
 ```
 
 The plugin needs a `duolane` adapter and running bridge on macOS or Linux.
-Review tools first shipped in 0.15.0. The event-free wait and busy session
-metadata need an adapter and bridge of 0.27.0 or later. The hook needs `duolane`
-0.25.0 or later on Claude Code's `PATH` to report. An older binary keeps the
-wait advice and the hook stays silent
+Review tools first shipped in 0.15.0. The read-only policy, event-free wait, and
+busy session metadata need an adapter and bridge of 0.27.0 or later. The hook
+needs `duolane` 0.25.0 or later on Claude Code's `PATH` to report. An older
+binary keeps the wait advice and the hook stays silent
 ([version skew](agy-notify.md#version-skew)). The hook also needs Claude Code
 with `asyncRewake`, observed in 2.1.341. Update the binary separately from the
 plugin and start the bridge separately.
 
 ### Mixed versions
+
+The adapter maps `agy_create_review_session` to wire op `create_review` and
+`agy_get_review_session` to `resume_review`. The two tools use the same inputs
+and return the same metadata as their ordinary session counterparts. The bridge
+uses the [review preflight](agy-review-preflight.md) and
+[profile](agy-review-reads.md#review-process) for both. An older adapter rejects
+the new tool names. An older bridge rejects the new op values before starting
+ACP. The legacy `create` op is a unit variant and can accept extra fields, so
+adding a field cannot protect session creation.
+
+The adapter accepts `review_policy: "read_only"` on `agy_send_review`. The
+adapter and CLI include it in every wire review send. Older adapters and bridges
+reject the unknown field for the `send_review` struct variant. New bridges
+enforce the policy on legacy review sends that omit the field. On any rejection
+due to version skew, tell the user which component to upgrade and restart. The
+skill and reviewer do not fall back to ordinary session tools or retry a send
+without the policy field.
 
 The adapter advertises `agy_get_quota` and describes `include_events: false` for
 a terminal result and `include_prompt: true` for manual takeover. It explains
@@ -143,7 +167,12 @@ version; `.mcp.json` declares exactly the `agy` server with `command` `duolane`,
 and `agy_send_message` and `agy_send_review` are adapter tools; the skill and
 the subagent exist at their default paths with valid front matter; and the
 subagent's `tools` are exactly the set above, each MCP name one of the adapter's
-tools. The release checklist bumps the plugin version with the crate version.
+tools. Test a new plugin against a 0.26.0 adapter and a new adapter against a
+0.26.0 bridge. Assert that they reject protected session creation and lookup
+before any ACP child starts, using a fake `agy` launch marker. Test the send
+field against both old components too. Verify the new pair uses preflight and
+the review profile and that ordinary session creation still works. The release
+checklist bumps the plugin version with the crate version.
 
 ## Unverified
 

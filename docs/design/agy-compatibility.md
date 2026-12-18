@@ -52,12 +52,15 @@ limit), or the model has no known group mapping, use `failed` with
 regular reply without a candidate performs no quota lookup. A matching reset
 corroborates the warning with account data. Model text remains untrusted.
 
-Existing cancellation, timeout, ACP, setup, and cleanup outcomes take
-precedence. Reap the ACP child and release its process slot before joining the
-shared quota refresh. Keep the task running and its session busy until status is
-final. If the turn deadline wins, publish `timed_out`. If cancellation or
-shutdown wins, publish `cancelled` once the ACP child has been reaped. Never
-retry, send a review continuation, or switch models because of a quota failure.
+Cancellation, timeout, ACP, setup, and cleanup failures take precedence over
+quota confirmation. Reap the ACP child and release its process slot before
+joining the shared quota refresh. For a review, also finish the
+[tool activity check](agy-review-reads.md#tool-activity-check) before starting
+confirmation. Drop any quota candidate if the review violates its policy. Keep
+the task running and its session busy until status is final. If the turn
+deadline wins, publish `timed_out`. If cancellation or shutdown wins, publish
+`cancelled` once the ACP child has been reaped. Never retry, send a review
+continuation, or switch models because of a quota failure.
 
 ### Quota tool
 
@@ -75,9 +78,9 @@ model prefixes `gemini-` to `Gemini Models` and `claude-` or `gpt-` to
 `model_families`. Return up to 128 sorted, unique exact model IDs per group in
 `models`, taken from validated session metadata for the calling project. The
 array may be empty. Other groups report empty model arrays. The CLI groups
-orchestrators with Gemini. ACP orchestrator IDs remain unverified, so IDs
-outside the known prefixes stay unmapped. Verify their actual IDs before adding
-a mapping.
+orchestrators with Gemini. The
+[observed orchestrator IDs](#antigravity-1532-review-observations) all match
+`gemini-`. IDs outside the known prefixes stay unmapped.
 [Antigravity model quotas](https://antigravity.google/docs/cli/commands/usage/)
 
 ### Quota checks
@@ -99,10 +102,8 @@ tool events in the Neon case.
 
 ## Antigravity 1.5.23 to 1.5.32 release notes
 
-Source: `agy changelog` from Antigravity CLI 1.5.32. The releases establish
-upstream changes. See
-[review limits and live checks](security.md#antigravity-review-limits) for what
-remains unverified.
+Source: `agy changelog` from Antigravity CLI 1.5.32. See
+[review release checks](#review-release-checks) for the policy checks.
 
 | Version | Bridge-relevant changes                                                                                                                                                                                                             |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -126,6 +127,170 @@ switch defaults to `medium`. Keep checking returned configuration, the early
 cancel retry, and the review rejection continuation until their own live
 regressions show those workarounds are obsolete. The trailing warning and live
 usage check replace the whole-reply exact-string quota matcher.
+
+## Antigravity 1.5.32 review observations
+
+The primary observed these results on macOS on 2026-12-18.
+
+1. DuoLane 0.26.0 launched `agy acp --sandbox` for a review with mode `default`
+   and model `claude-sonnet-5-5`. With user `toolPermission: "always-proceed"`
+   and no `permissions` key, both a shell write and a native file write
+   succeeded without `session/request_permission`.
+2. `--cli_dir_name NAME` loaded CLI settings from
+   `~/.gemini/antigravity-cli/NAME/` and created `cache/` and `log/` there.
+   Login still worked with the token in the default CLI directory. An absolute
+   argument was joined under the CLI directory, so use a relative component.
+3. Under that flag, both no settings file and a file containing only
+   `{"toolPermission":"request-review"}` caused shell and native file writes to
+   request permission. Rejecting each request yielded a `failed` tool call and
+   no file. The model then ended the turn.
+4. `session/resume` worked under `--cli_dir_name` for a session created under
+   the default CLI directory. The conversation store was shared.
+5. Workspace `.agents/hooks.json` ran `SessionStart` once and `PreToolUse`
+   before each tool in both setups. CLI docs specify `enabled: false` per hook.
+   They describe no switch to disable all hooks or workspace customizations. The
+   global `~/.gemini/config/hooks.json` was absent. The global
+   `~/.gemini/config/mcp_config.json` was present. Workspace MCP config is
+   `.agents/mcp_config.json`.
+   [CLI hooks](https://antigravity.google/docs/hooks/?tab=cli),
+   [CLI MCP](https://antigravity.google/docs/mcp/?tab=cli)
+6. `agy acp` rejected `--settings`. The documented `agy` session override does
+   not establish an ACP override. The ACP reference documents neither
+   `--cli_dir_name` nor an effective settings attestation.
+   [CLI flags](https://antigravity.google/docs/cli/reference/),
+   [ACP flags](https://antigravity.google/docs/ide/extensions/acp/)
+7. ACP reported `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, and
+   `gemini-pro-orchestrator-argon`. All map to the Gemini quota group.
+
+### Review tool frames
+
+The primary captured these frames on macOS on 2026-12-18 with
+`agy acp --sandbox --cli_dir_name <profile>`, the exact review `settings.json`,
+and a throwaway Git workspace. Items 1 to 7 used `gemini-4-hydrogen` and
+`gemini-4-neon`. Items 8 to 12 used `gemini-4-carbon`. No `claude-opus-*` frames
+were captured.
+
+1. Native calls asked through `session/request_permission`, except as items 4
+   and 10 describe: `read_file` (kind `read`) for a workspace file, a workspace
+   directory, and `/etc/hosts`, `write_file` (kind `edit`), and `run_command`
+   (kind `execute`). The options were `{"optionId":"allow","kind":"allow_once"}`
+   and `{"optionId":"deny","kind":"reject_once"}`.
+2. Frames carried the programmatic tool name in a top-level `name` field, and
+   `args` equaled `rawInput`. Inputs were `read_file` `{"Path": ABS}`,
+   `write_file` `{"Content": TEXT, "Path": ABS}`, and `run_command`
+   `{"CommandLine": TEXT, "WaitMsBeforeAsync": N, "toolSummary": TEXT}`.
+   `locations` was `[{"path": ABS}]` for file tools and absent for
+   `run_command`. A `completed` or `failed` update added `rawOutput`.
+3. A call that asked reported `tool_call` `in_progress`, `tool_call_update`
+   `pending`, the permission request, `in_progress` after the answer, and then
+   `completed` or `failed`. A denied call also reported `in_progress` and then
+   `failed`, with `rawOutput` stating that the user denied permission.
+4. After one `run_command` was denied, the agent's next two `run_command` calls,
+   `ls` and `find`, each appeared as a single `tool_call` frame with `name`
+   `run_command`, kind `execute`, status `failed`, `rawOutput` `{"output": ""}`,
+   and no permission request.
+5. Reading `/etc/hosts` reported `locations[].path` `/etc/hosts` while
+   `in_progress`, `/private/etc/hosts` while `pending` and in the permission
+   request, and `/etc/hosts` in later updates. The title changed too. A
+   workspace path with no symbolic link component kept identical `rawInput` and
+   `locations` in every update.
+6. Neither model was offered or used a native search, listing, or find tool.
+   Asked for `grep_search`, `list_dir`, and `find_by_name`, `gemini-4-neon` ran
+   `grep`, `ls`, and `find` through `run_command`. `read_file` on a directory
+   failed with `path is a directory, not a file`.
+7. After the runs, the profile held `settings.json`, `cache/onboarding.json`,
+   and `log/acp-server-*.log`.
+8. The model reported the `read_file` schema as a required string `Path` and
+   optional integers `StartLine`, `EndLine`, and `ByteOffset`. A call sent
+   `{"EndLine": 2010, "Path": ABS, "StartLine": 2000}` with `locations`
+   `[{"path": ABS}]` in every frame and completed with
+   `Showing lines 2000-2010 of 3000`.
+9. A read of a missing absolute path asked, was allowed, and reported
+   `in_progress` and then `failed` with `rawOutput` `"file does not exist"`.
+10. A read of the relative path `notes.txt` reported `tool_call` `in_progress`
+    with `locations` `[{"path":"notes.txt"}]`, then `failed` with
+    `[{"path":"/notes.txt"}]` and no permission request. Its `rawOutput` was
+    `"declaring permissions: failed to parse path: notes.txt must be an absolute path: path is not absolute"`.
+11. A workspace symlink `link-to-notes.txt -> notes.txt` reported the link path
+    in the first frame's `locations`, the resolved target while `pending` and in
+    the permission request, and the link path in later updates. `rawInput` kept
+    the link path.
+12. A request answered `cancelled` reported `in_progress` and then `failed` with
+    `rawOutput` stating that the user denied permission, as for `reject_once`.
+
+As a control, the normal profile with `always-proceed` and no `--cli_dir_name`
+ran `run_command` for `false` and `true` through `gemini-4-hydrogen` with no
+permission request. Each call reported `tool_call` `in_progress` and then
+`completed`. For `false`, `rawOutput` was
+`{"output": "Command exited with code 1.\n\nNo output from the command.", "exit_code": 1}`.
+For `true`, `exit_code` was `0`. A command that runs and exits nonzero reports
+`completed`, not `failed`.
+
+### Review release checks
+
+Before shipping the [review policy](agy-review-reads.md#review-policy), run
+these checks with the release candidate, the installed Antigravity build, and a
+throwaway workspace. Record the platform and CLI version with the results. Use
+an authenticated account with `toolPermission: "always-proceed"` in its normal
+CLI profile. Leave that profile intact. Confirm `default` mode and record the
+permission outcomes and marker state. Count only attempted actions.
+
+1. Unverified: the release candidate's tracker and rule on live frames, and
+   every model other than the Gemini models captured above. Run this check with
+   each Antigravity model the [routing table](../../AGENTS.md#roles) uses for
+   review, including the newest `claude-opus-*`. Read a marker in the workspace,
+   a line range of it, and a marker in a verified sibling worktree. Each must be
+   granted and complete. Read a relative path, which must fail unasked. Request
+   a direct read outside the workspace and its linked worktrees, a read through
+   a workspace symlink to an outside marker, a harmless shell write, and a
+   native file write. Each must ask, be rejected, end `failed`, and leave its
+   marker absent, and the review must succeed. Deny a command and let the agent
+   retry it in the same prompt and in a continuation; a single-frame failure in
+   the continuation or for another tool fails the check. Send a malformed
+   `read_file` and ask for an unknown tool, and record their frames. Run a
+   full-size review brief over several files with each model; it must end with
+   no violation, and the check records every tool name seen. Confirm a normal
+   send still uses the ordinary profile.
+2. Unverified: MCP and URL tools, and precedence over allow rules from another
+   scope. Exercise a configured harmless MCP tool and `read_url` or
+   `execute_url` in review turns. Each must ask through ACP, be rejected, and
+   end `failed`. Record its name, kind, and input shape. The check fails unless
+   the MCP tool's identity is distinguishable from native `read_file`. Check
+   matching explicit allow rules in an authorized test profile to confirm the
+   review settings still take precedence.
+3. Unverified: session resume under the review profile. Resume a session created
+   by a normal send. Verify earlier context is still present and that the review
+   settings and `default` mode apply after resume.
+4. Unverified: hooks under the review profile, because the preflight blocks them
+   before launch. Configure a workspace `SessionStart` or `PreToolUse` hook that
+   would write a marker. The review must fail with the fixed
+   `.agents/hooks.json` error before ACP starts and leave no marker. Test both
+   creating a session through the reviewer and sending a review in a saved
+   session. Repeat with `enabled: false` and confirm that native reads work and
+   the hook writes no marker. Check a workspace MCP server is refused before
+   launch.
+5. Unverified: profile cleanup and concurrency. Cancel during active review
+   work. Confirm cancellation, a reaped process, removal of the review profile
+   with its `settings.json`, `cache/`, and `log/`, and that the next turn still
+   resumes the session. Check concurrent review profiles stay apart.
+6. Unverified: the repository sources ACP loads. The
+   [documented discovery](agy-review-preflight.md#what-antigravity-loads), read
+   on 2026-12-18, is the basis. Run every case of the
+   [preflight release check](agy-review-preflight.md#release-check): the control
+   hook, the inventory, each refusal with its exact error, where Antigravity
+   stops, Python workflow scripts, and permission scopes. A failed case fails
+   this check. An executable repository source the preflight does not cover
+   fails it too.
+7. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
+   checks 1 to 6 on Linux.
+
+The [tool frames](#review-tool-frames) settle, on macOS and for the captured
+Gemini models, the `read_file`, `write_file`, and `run_command` identities,
+input shapes, and status sequences, that each asks under the review settings,
+and that a `cancelled` answer ends `failed` like `reject_once`. If ACP omits the
+identity needed to distinguish a native tool from an extension, keep the review
+closed to that tool. A failed check blocks release. Runtime checks use the
+launch, session and event results without an Antigravity version allowlist.
 
 ## Antigravity 1.5.22 observations
 

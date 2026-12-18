@@ -255,13 +255,17 @@ fn safe_error(error: &str) -> &str {
         super::task::INVALID_CURSOR
     } else if error == "unknown task" {
         "task not found in this workspace"
-    } else if matches!(
-        error,
-        "session metadata not ready; try again"
-            | "task not found in this workspace"
-            | "invalid task ID; use a UUID or a prefix of at least 8 characters"
-            | "ambiguous task ID; use a longer prefix"
-    ) {
+    } else if super::review_preflight::is_fixed_error(error)
+        || matches!(
+            error,
+            "session metadata not ready; try again"
+                | "review policy unavailable"
+                | "review profile cleanup failed"
+                | "task not found in this workspace"
+                | "invalid task ID; use a UUID or a prefix of at least 8 characters"
+                | "ambiguous task ID; use a longer prefix"
+        )
+    {
         error
     } else if matches!(
         error,
@@ -550,6 +554,10 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("session metadata not ready; try again") => {
             "session metadata not ready; try again".into()
         }
+        Some(message @ ("review policy unavailable" | "review profile cleanup failed")) => {
+            message.into()
+        }
+        Some(message) if super::review_preflight::is_fixed_error(message) => message.into(),
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
         Some("session not found in this workspace") => "session not found in this workspace".into(),

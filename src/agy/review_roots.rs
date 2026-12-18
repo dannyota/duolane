@@ -12,9 +12,6 @@ use tokio::{sync::watch, time::Instant};
 const MAX_LINK_BYTES: u64 = 4096;
 const MAX_WORKTREE_ENTRIES: usize = 64;
 const MAX_RAW_PATH_BYTES: usize = 4096;
-const MAX_INPUT_DEPTH: usize = 8;
-const MAX_INPUT_VALUES: usize = 256;
-const MAX_INPUT_STRINGS: usize = 16;
 const MAX_LOCATIONS: usize = 16;
 const ROOT_LOAD_TIMEOUT: Duration = Duration::from_secs(2);
 const PATH_RESOLVE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -220,43 +217,27 @@ pub(super) fn valid_raw_path(path: &str) -> bool {
 }
 
 pub(super) fn extract_read_paths(call: &Value) -> Option<Vec<PathBuf>> {
-    if call.get("kind").and_then(Value::as_str) != Some("read") {
+    if call.get("name").and_then(Value::as_str) != Some("read_file")
+        || call.get("kind").and_then(Value::as_str) != Some("read")
+    {
         return None;
     }
     let raw_input = call.get("rawInput").filter(|value| value.is_object())?;
     if call.get("args").is_some_and(|args| args != raw_input) {
         return None;
     }
-    let mut stack = vec![(raw_input, 1usize)];
-    let mut values = 0usize;
-    let mut raw_paths = Vec::new();
-    while let Some((value, depth)) = stack.pop() {
-        values += 1;
-        if depth > MAX_INPUT_DEPTH || values > MAX_INPUT_VALUES {
-            return None;
-        }
-        match value {
-            Value::String(text) => {
-                if raw_paths.len() >= MAX_INPUT_STRINGS {
+    let input = raw_input.as_object()?;
+    let mut raw_paths = vec![input.get("Path")?.as_str()?];
+    for (key, value) in input {
+        match key.as_str() {
+            "Path" => {}
+            "StartLine" | "EndLine" | "ByteOffset" => {
+                if !value.as_i64().is_some_and(|number| number >= 0) {
                     return None;
                 }
-                raw_paths.push(text.as_str());
             }
-            Value::Array(items) => {
-                for item in items {
-                    stack.push((item, depth + 1));
-                }
-            }
-            Value::Object(map) => {
-                for child in map.values() {
-                    stack.push((child, depth + 1));
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            _ => return None,
         }
-    }
-    if raw_paths.is_empty() {
-        return None;
     }
     if let Some(locations) = call.get("locations") {
         let list = locations.as_array()?;
@@ -264,8 +245,7 @@ pub(super) fn extract_read_paths(call: &Value) -> Option<Vec<PathBuf>> {
             return None;
         }
         for item in list {
-            let path = item.as_object()?.get("path")?.as_str()?;
-            raw_paths.push(path);
+            raw_paths.push(item.as_object()?.get("path")?.as_str()?);
         }
     }
     let mut paths = Vec::with_capacity(raw_paths.len());
@@ -390,6 +370,17 @@ pub(super) async fn evaluate_review_read(
     let Some(paths) = extract_read_paths(call) else {
         return ReadDecision::Reject;
     };
+    let resolved = match resolve_paths_async(paths, deadline, cancel).await {
+        ResolveOutcome::Interrupted => return ReadDecision::Interrupted,
+        ResolveOutcome::Failed => return ReadDecision::Reject,
+        ResolveOutcome::Resolved(resolved) => resolved,
+    };
+    if resolved
+        .values()
+        .all(|actual| actual.starts_with(workspace))
+    {
+        return ReadDecision::Allow;
+    }
     if roots_slot.is_none() {
         match load_roots_async(workspace.to_path_buf(), deadline, cancel).await {
             LoadOutcome::Interrupted => return ReadDecision::Interrupted,
@@ -404,19 +395,12 @@ pub(super) async fn evaluate_review_read(
             ReadDecision::Reject
         };
     }
-    match resolve_paths_async(paths, deadline, cancel).await {
-        ResolveOutcome::Interrupted => ReadDecision::Interrupted,
-        ResolveOutcome::Failed => ReadDecision::Reject,
-        ResolveOutcome::Resolved(resolved) => {
-            if resolved
-                .values()
-                .all(|actual| roots.iter().any(|root| actual.starts_with(root)))
-            {
-                ReadDecision::Allow
-            } else {
-                ReadDecision::Reject
-            }
-        }
+    if resolved.values().all(|actual| {
+        actual.starts_with(workspace) || roots.iter().any(|root| actual.starts_with(root))
+    }) {
+        ReadDecision::Allow
+    } else {
+        ReadDecision::Reject
     }
 }
 
@@ -772,33 +756,37 @@ mod tests {
             assert!(!valid_raw_path(bad));
         }
 
-        let ok = json!({"kind":"read","rawInput":{"path":"/a/b","line":1},"args":{"path":"/a/b","line":1},"locations":[{"path":"/a/b","line":1}]});
+        let read = |input: Value| json!({"name":"read_file","kind":"read","rawInput":input});
+        let ok = json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b","StartLine":0,"EndLine":9223372036854775807i64,"ByteOffset":3},"args":{"Path":"/a/b","StartLine":0,"EndLine":9223372036854775807i64,"ByteOffset":3},"locations":[{"path":"/a/b"}]});
         assert_eq!(extract_read_paths(&ok).unwrap().len(), 2);
+        assert_eq!(
+            extract_read_paths(&read(json!({"Path":"/a/b"})))
+                .unwrap()
+                .len(),
+            1
+        );
 
-        let mismatch_args =
-            json!({"kind":"read","rawInput":{"path":"/a/b"},"args":{"path":"/a/c"}});
-        assert!(extract_read_paths(&mismatch_args).is_none());
-
-        let no_strings = json!({"kind":"read","rawInput":{"line":1}});
-        assert!(extract_read_paths(&no_strings).is_none());
-
-        let too_many_strings = json!({"kind":"read","rawInput":{"p":(0..17).map(|i| format!("/a/{i}")).collect::<Vec<_>>()}});
-        assert!(extract_read_paths(&too_many_strings).is_none());
-
-        let mut deep = json!("/a/b");
-        for _ in 0..8 {
-            deep = json!({"n": deep});
+        for call in [
+            json!({"name":"grep_search","kind":"read","rawInput":{"Path":"/a/b"}}),
+            json!({"name":"read_file","kind":"search","rawInput":{"Path":"/a/b"}}),
+            json!({"kind":"read","rawInput":{"Path":"/a/b"}}),
+            json!({"name":"read_file","rawInput":{"Path":"/a/b"}}),
+            read(json!({"path":"/a/b"})),
+            read(json!({"Path":"/a/b","Query":"x"})),
+            read(json!({"Path":7})),
+            read(json!({"StartLine":1})),
+            read(json!({"Path":"/a/b","StartLine":-1})),
+            read(json!({"Path":"/a/b","StartLine":1.5})),
+            read(json!({"Path":"/a/b","EndLine":9223372036854775808u64})),
+            read(json!({"Path":"/a/b","ByteOffset":"1"})),
+            json!({"name":"read_file","kind":"read","rawInput":["/a/b"]}),
+            json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"args":{"Path":"/a/c"}}),
+            json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"locations":(0..17).map(|i| json!({"path":format!("/a/{i}")})).collect::<Vec<_>>()}),
+            json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"locations":[{}]}),
+            json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"locations":[{"path":"/a/../b"}]}),
+            read(json!({"Path":"relative.txt"})),
+        ] {
+            assert!(extract_read_paths(&call).is_none(), "{call}");
         }
-        assert!(extract_read_paths(&json!({"kind":"read","rawInput":deep})).is_none());
-
-        let too_many_values =
-            json!({"kind":"read","rawInput":{"p":"/a/b","nums":(0..255).collect::<Vec<_>>()}});
-        assert!(extract_read_paths(&too_many_values).is_none());
-
-        let too_many_locations = json!({"kind":"read","rawInput":{"path":"/a/b"},"locations":(0..17).map(|i| json!({"path":format!("/a/{i}")})).collect::<Vec<_>>()});
-        assert!(extract_read_paths(&too_many_locations).is_none());
-
-        let bad_location = json!({"kind":"read","rawInput":{"path":"/a/b"},"locations":[{}]});
-        assert!(extract_read_paths(&bad_location).is_none());
     }
 }

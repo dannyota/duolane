@@ -41,6 +41,7 @@ struct State {
 struct Inner {
     program: PathBuf,
     review: bool,
+    review_home: Option<PathBuf>,
     limits: super::limits::Limits,
     interactive: Arc<std::sync::atomic::AtomicBool>,
     processes: Arc<AtomicUsize>,
@@ -94,11 +95,41 @@ impl Bridge {
             super::limits::Limits::default(),
         )
     }
+    #[cfg(test)]
+    pub(crate) fn new_with_home(
+        program: PathBuf,
+        review: bool,
+        interactive: bool,
+        home: Option<PathBuf>,
+    ) -> Self {
+        Self::with_home(
+            program,
+            review,
+            interactive,
+            super::limits::Limits::default(),
+            home,
+        )
+    }
     pub(super) fn with_limits(
         program: PathBuf,
         review: bool,
         interactive: bool,
         limits: super::limits::Limits,
+    ) -> Self {
+        Self::with_home(
+            program,
+            review,
+            interactive,
+            limits,
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+    }
+    fn with_home(
+        program: PathBuf,
+        review: bool,
+        interactive: bool,
+        limits: super::limits::Limits,
+        review_home: Option<PathBuf>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -106,6 +137,7 @@ impl Bridge {
                 started: std::time::Instant::now(),
                 started_wall: std::time::SystemTime::now(),
                 review,
+                review_home,
                 limits,
                 interactive: Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
                 processes: Arc::new(AtomicUsize::new(0)),
@@ -240,6 +272,7 @@ impl Bridge {
                     self.inner.processes.clone(),
                     self.inner.children.clone(),
                     self.inner.permissions.clone(),
+                    self.inner.review_home.clone(),
                 ),
                 self.inner.limits,
             )?;

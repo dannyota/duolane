@@ -52,7 +52,7 @@ fn drawer_shows_review_read_as_allowed_worktree_read() {
     let y = (0..40)
         .find(|&y| {
             let row: String = (0..120).map(|x| buffer[(x, y)].symbol()).collect();
-            row.contains("permission · allowed · worktree read")
+            row.contains("permission · allowed · review read")
         })
         .unwrap();
     assert_eq!(buffer[(2, y)].fg, DIM_WHITE);

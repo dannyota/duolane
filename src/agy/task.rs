@@ -149,6 +149,9 @@ impl Task {
     }
     pub(super) fn safe_error(error: &anyhow::Error) -> String {
         let detail = error.to_string();
+        if super::review_preflight::is_fixed_error(&detail) {
+            return detail;
+        }
         match detail.as_str() {
             "model not advertised"
             | "model configuration unavailable"
@@ -162,6 +165,7 @@ impl Task {
             | "session resume unsupported"
             | "workspace changed; restart the service"
             | "project directory is not responding"
+            | "review policy unavailable"
             | "agy process cleanup could not be confirmed; restart the service"
             | "unsupported ACP version" => detail,
             _ => "operation failed".to_owned(),
@@ -196,6 +200,7 @@ impl Task {
                 "tool_call" | "tool_call_update" => &["title", "status", "tool_call_id"][..],
                 "permission_resolved" => &["outcome", "reason"][..],
                 "review_continue" => &[][..],
+                "review_policy_violation" => &["tool_call_id", "tool_kind"][..],
                 _ => &[][..],
             } {
                 if let Some(Value::String(value)) = fields.get(*key)
@@ -536,6 +541,14 @@ mod tests {
         let finished = long.status("task", None).unwrap();
         assert_eq!(finished["result"].as_str().unwrap().len(), 65535);
         assert_eq!(finished["result_truncated"], true);
+    }
+
+    #[test]
+    fn review_policy_error_is_reported_without_details() {
+        assert_eq!(
+            Task::safe_error(&anyhow::anyhow!("review policy unavailable")),
+            "review policy unavailable"
+        );
     }
 
     #[test]

@@ -100,7 +100,13 @@ impl Hub {
                 _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
             }
             let mut conn = tokio::select! {
-                result = self.start_connection_review(deadline, reservation.permit.clone(), turn.review_turn) => result?,
+                result = async {
+                    if turn.review_turn {
+                        self.start_review_connection(deadline, reservation.permit.clone(), Some(task.clone())).await
+                    } else {
+                        self.start_connection(deadline, reservation.permit.clone()).await
+                    }
+                } => result?,
                 _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
             };
             let mut cancelled = task.cancel_receiver();
@@ -129,15 +135,16 @@ impl Hub {
                     None
                 };
                 if turn.review_turn {
-                    conn.set_review_mode(&mut session).await?;
+                    conn.set_review_mode(&mut session).await.map_err(|_| anyhow!("review policy unavailable"))?;
                 }
                 verify_turn(&session, turn.model.as_deref(), applied_effort.as_deref())?;
                 self.check_workspace().await?;
                 self.snapshot(&session);
                 Ok::<_, anyhow::Error>((session, applied_effort))
             };
+            let timed_out = std::cell::Cell::new(false);
             let setup_result = tokio::select! {
-                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("session setup timed out")) },
+                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => { timed_out.set(true); Err(anyhow!("project directory is not responding")) }, Err(_) => { timed_out.set(true); Err(anyhow!("session setup timed out")) } },
                 _ = cancelled.wait_for(Option::is_some) => Err(anyhow!("session setup cancelled")),
             };
             let result = match setup_result {
@@ -148,23 +155,42 @@ impl Hub {
                     task.sync_session(&session, turn.effort.as_deref().filter(|requested| Some(*requested) != applied_effort.as_deref()));
                     match turn::run(&mut conn.client, &task, &task.session_id, &turn.message, turn.timeout, self.inner.review, turn.review_turn).await {
                         Ok(outcome) => {
-                            if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
+                            if outcome.status != "cancellation_unconfirmed" && conn.client.violation().is_none() { conn.close(&task.session_id).await; }
                             Ok((outcome.status, outcome.stop_reason, outcome.quota_candidate.map(|(candidate, received, deadline)| (candidate, received, deadline, session.model.clone()))))
                         },
                         Err(error) => Err(error),
                     }
                 }
             };
-            let cleanup = if matches!(&result, Ok(("cancellation_unconfirmed", _, _))) {
+            let mut result = result;
+            let completed = matches!(&result, Ok(("completed", _, _)));
+            let cleanup = if matches!(&result, Ok(("cancellation_unconfirmed", _, _))) || conn.client.violation().is_some() {
                 conn.client.stop_immediately().await
+            } else if turn.review_turn {
+                conn.client.stop_review(completed).await
             } else {
                 conn.client.stop().await
             };
             if let Err(error) = cleanup {
                 self.begin_shutdown();
                 conn.client.reap().await;
+                conn.client.finish_review().await;
                 return Err(error);
             }
+            if turn.review_turn
+                && let Some(violation) = conn.client.violation()
+            {
+                let mut fields = json!({"tool_kind": violation.kind});
+                if let Some(id) = &violation.id {
+                    fields["tool_call_id"] = json!(id);
+                }
+                task.append_event_at("review_policy_violation", fields, std::time::Instant::now());
+                let setup_failed = result.is_err() && task.cancel.borrow().is_none() && !timed_out.get();
+                if completed || setup_failed {
+                    result = Ok(("failed", Some("review_policy_violation".to_owned()), None));
+                }
+            }
+            conn.client.finish_review().await;
             result
         }
         .await;

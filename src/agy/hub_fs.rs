@@ -13,13 +13,49 @@ impl Hub {
         deadline: tokio::time::Instant,
         permit: Arc<super::super::children::ProcessPermit>,
     ) -> Result<Connection> {
-        self.start_connection_review(deadline, permit, false).await
+        self.start_launch(deadline, permit, Launch::normal(self.inner.review))
+            .await
     }
-    pub(super) async fn start_connection_review(
+    pub(super) async fn start_review_connection(
         &self,
         deadline: tokio::time::Instant,
         permit: Arc<super::super::children::ProcessPermit>,
-        review_turn: bool,
+        task: Option<Arc<Task>>,
+    ) -> Result<Connection> {
+        let mut stopping = self.inner.stopping.subscribe();
+        tracked(async {
+            tokio::select! {
+                result = tokio::time::timeout_at(deadline, super::super::review_preflight::check_bounded(&self.inner.site)) => match result {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow!("project directory is not responding")),
+                },
+                _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!("project directory is not responding")),
+            }
+        })
+        .await?;
+        let creation = ReviewLaunch::begin(
+            self.inner.review_home.clone(),
+            self.inner.site.clone(),
+            task,
+        )?;
+        let launch = tracked(async {
+            tokio::select! {
+                result = tokio::time::timeout_at(deadline, creation) => match result {
+                    Ok(Ok(result)) => result,
+                    _ => Err(anyhow!("project directory is not responding")),
+                },
+                _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!("project directory is not responding")),
+            }
+        })
+        .await?;
+        self.start_launch(deadline, permit, Launch::Review(launch))
+            .await
+    }
+    async fn start_launch(
+        &self,
+        deadline: tokio::time::Instant,
+        permit: Arc<super::super::children::ProcessPermit>,
+        launch: Launch,
     ) -> Result<Connection> {
         tracked(async {
             let inner = self.inner.clone();
@@ -28,7 +64,7 @@ impl Hub {
             tokio::task::spawn_blocking(move || {
                 #[cfg(test)]
                 if let Some(hook) = inner.spawn_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() { hook(); }
-                let result = Connection::start_shared(&inner.program, &inner.cwd, &inner.workspace, inner.review || review_turn, inner.children.clone(), Some(permit));
+                let result = Connection::start_shared(&inner.program, &inner.cwd, &inner.workspace, launch, inner.children.clone(), Some(permit));
                 if let Err(Ok(connection)) = sender.send(result) { connection.client.abandon(); }
             });
             tokio::select! {
@@ -75,5 +111,15 @@ impl Hub {
             },
             _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!("project directory is not responding")),
         }
+    }
+}
+
+#[cfg(test)]
+impl Hub {
+    pub(super) fn with_review_home(mut self, home: PathBuf) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.review_home = Some(home);
+        }
+        self
     }
 }

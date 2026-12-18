@@ -262,7 +262,10 @@ for line in sys.stdin:
 "##).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let workspace = super::super::super::local::Workspace::resolve(dir.path()).unwrap();
-        let hub = Hub::new(program, workspace, false).unwrap();
+        let (_home, home) = crate::agy::review_launch::tests::temp_home();
+        let hub = Hub::new(program, workspace, false)
+            .unwrap()
+            .with_review_home(home);
         let task = hub
             .request(Request::SendReview {
                 session_id: "one".into(),
@@ -270,6 +273,7 @@ for line in sys.stdin:
                 model: None,
                 effort: None,
                 timeout_secs: None,
+                review_policy: None,
             })
             .await
             .unwrap();

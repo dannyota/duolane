@@ -610,6 +610,7 @@ async fn invalid_effort_is_rejected_as_invalid_request() {
                 model: None,
                 effort: Some(bad),
                 timeout_secs: None,
+                review_policy: None,
             })
             .await
             .unwrap_err()
@@ -632,6 +633,7 @@ async fn timeout_refusal_comes_from_hub_before_session_lookup() {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(super::super::children::Children::new()),
             Arc::new(Mutex::new(super::super::task::PermissionQueue::default())),
+            None,
         ),
         super::super::limits::Limits {
             default: 600,
@@ -652,4 +654,25 @@ async fn timeout_refusal_comes_from_hub_before_session_lookup() {
             .unwrap_err();
         assert!(error.to_string().contains("1800"));
     }
+}
+
+#[test]
+fn send_review_accepts_only_the_read_only_policy_field() {
+    let wire = |policy: Option<&str>| {
+        let mut value = serde_json::json!({"op":"send_review","session_id":"s","message":"m"});
+        if let Some(policy) = policy {
+            value["review_policy"] = policy.into();
+        }
+        serde_json::from_value::<Request>(value)
+    };
+    assert!(wire(None).is_ok());
+    assert!(wire(Some("read_only")).is_ok());
+    assert!(wire(Some("full")).is_err());
+    assert!(wire(Some("")).is_err());
+    assert!(
+        serde_json::from_value::<Request>(
+            serde_json::json!({"op":"send","session_id":"s","message":"m","review_policy":"read_only"})
+        )
+        .is_err()
+    );
 }

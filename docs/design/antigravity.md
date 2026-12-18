@@ -131,12 +131,14 @@ an agent knows which project's Antigravity sessions it is using.
   switch models, select one of the ACP session's advertised model options before
   a turn and let Antigravity validate and apply it. The MCP schema and startup
   instructions point to `model_options` from `agy_create_session` for a new
-  session and `agy_get_session` for a saved session. An idle lookup resumes it.
-  An explicit model selection applies to that turn and is confirmed from the
-  returned `currentValue` of the model option; a response that does not confirm
-  it fails the turn before the prompt as `requested model is unavailable`.
-  Otherwise use the model selected on open. Task status reports the `model` and
-  `effort` Antigravity confirmed before the prompt.
+  session and `agy_get_session` for a saved session. Review callers use
+  [`agy_create_review_session` and `agy_get_review_session`](claude-code-plugin.md#mixed-versions).
+  An idle lookup resumes the session. An explicit model selection applies to
+  that turn and is confirmed from the returned `currentValue` of the model
+  option; a response that does not confirm it fails the turn before the prompt
+  as `requested model is unavailable`. Otherwise use the model selected on open.
+  Task status reports the `model` and `effort` Antigravity confirmed before the
+  prompt.
 - Effort is the ACP session's `thought_level` select option. Sessions report
   `effort` and `effort_options` beside the model. The offered levels depend on
   the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
@@ -217,29 +219,21 @@ none. Hostile text in a repository, a web page, or a tool result can steer those
 actions, so run the bridge only for projects and content the owner trusts. The
 terminal sandbox flag stays on in both modes.
 
-`agy_send_review` and `duolane agy send --review-turn` omit
-`--dangerously-skip-permissions` in both bridge modes and set the advertised
-session `mode` to `default` before prompting. The bridge answers requests with
-`reject_once` or `cancelled`, without showing them for approval (owner,
-2026-11-30). Only [verified worktree reads](agy-review-reads.md) can receive
-`allow_once` (owner, 2026-12-03). Actions Antigravity allows without asking can
-still run. See
-[review limits and live checks](security.md#antigravity-review-limits).
+`agy_send_review` and `duolane agy send --review-turn` run with the
+[read-only review policy](agy-review-reads.md#review-policy) in either bridge
+mode. The policy owns the separate ACP launch, automatic permission decisions,
+and failure handling. Review permission requests never enter the approval queue.
+The [security design](security.md#antigravity-review-limits) defines the scope
+of enforcement.
 
-Antigravity 1.5.22 ends the turn with `end_turn` and no reply as soon as one
-permission request is rejected, even when the prompt asked it to go on. A review
-turn therefore starts its prompt with a fixed notice, worded in
-[review worktree reads](agy-review-reads.md#prompts): reads and searches under
-the workspace and file reads under the repository's other worktrees are
-available. The notice tells the agent to avoid other reads or searches,
-commands, and file changes. The bridge rejects requests for those actions. When
-the turn still ends with `end_turn`, no agent text since the last rejection, and
-at least one `review_turn` rejection, the bridge sends a fixed follow-up prompt
-in the same session saying the request was rejected because this is a review
-turn and asking it to continue with what that notice allows. It does this at
-most twice per task, within the task's deadline; the follow-ups are recorded as
-task events of kind `review_continue`, and `result` is the agent text of the
-whole task.
+Antigravity 1.5.22 can end with `end_turn` and no reply after a rejection. A
+review starts with the [review notice](agy-review-reads.md#prompts). After
+`end_turn`, the bridge may send the fixed follow-up in the same session if it
+recorded a `review_turn` rejection, saw no text since the last rejection, and
+settled every observed tool call under the
+[activity check](agy-review-reads.md#tool-activity-check). It does this at most
+twice within the task's deadline. Each follow-up records `review_continue`.
+`result` contains the agent text of the whole task.
 
 `duolane agy serve --review` asks instead. In that mode the bridge starts
 `agy acp` without that flag, and only the review screen of `duolane agy serve`,

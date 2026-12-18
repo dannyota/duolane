@@ -6,7 +6,7 @@ pub(crate) enum Kind {
     RegularFile,
 }
 
-fn mode_is_safe(
+pub(crate) fn mode_is_safe(
     kind: Kind,
     st_uid: u32,
     st_gid: u32,

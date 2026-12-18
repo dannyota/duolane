@@ -9,6 +9,7 @@ fn cli_review_turn_cancels_permission_during_cancel_retry() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&project).unwrap();
     fake_agy(&bin);
+    fs::write(project.join("mode"), "").unwrap();
     fs::write(project.join("cancel-permission"), "").unwrap();
     let _fake = FakeProcess(project.join("fake-pid"));
     let mut bridge = start_bridge(root, &bin, false);
@@ -21,7 +22,7 @@ fn cli_review_turn_cancels_permission_during_cancel_retry() {
     let id = task["task_id"].as_str().unwrap();
     let mut mcp = adapter(root, &bin, &project, None);
     mcp.status_until(id, |s| s["events"].as_array().is_some_and(|e| !e.is_empty()));
-    assert_eq!(turn_args(root, &project).trim(), "acp --sandbox");
+    assert!(is_review_args(turn_args(root, &project).trim()));
     let answer: Value = serde_json::from_str(&wait_file(&root.join("answer"))).unwrap();
     assert_eq!(answer["result"]["outcome"]["outcome"], "selected");
     assert_eq!(answer["result"]["outcome"]["optionId"], "no");

@@ -82,36 +82,52 @@ bypass that sandbox in both modes.
 
 ### Antigravity review limits
 
-The bridge rejects permission requests during a review turn, except for
-[verified worktree reads](agy-review-reads.md). A review turn provides no
-sandbox guarantee. Since 1.5.30, ACP honors saved `permissions` rules. An
-explicit allow can skip the bridge and a deny can block an action directly. The
-CLI documents that `toolPermission: always-proceed` overrides `auto`, but
-whether ACP honors `toolPermission` is open. ACP documents no per-process or
-per-session settings or permission override. `agy acp` 1.5.32 rejects
-`--settings`; plain `agy acp --sandbox` initializes with `tier`,
-`systemPrompt.append`, `autoReview`, and `turnUsage` in `_meta.antigravity`. ACP
-documents workspace `.agents/hooks.json` and user `~/.gemini/config/hooks.json`
-with no stated trust condition.
-[CLI permissions](https://antigravity.google/docs/permissions/),
-[ACP CLI](https://antigravity.google/docs/cli/acp/),
-[ACP hooks](https://antigravity.google/docs/ide/extensions/acp/#hooks)
+Review turns use [bridge-owned permissions](agy-review-reads.md#review-policy)
+independent of the owner's CLI settings. The bridge refuses a review if it
+cannot establish that policy before prompting. It approves only verified native
+file reads in the workspace and in its repository's linked worktrees. It refuses
+other permission requests and fails a review when ACP reports a tool call that
+could have run outside that policy.
 
-After quota resets, use Antigravity 1.5.32 and a throwaway workspace. Confirm
-the review session is in `default` mode. Check ACP requests and marker files.
-Count only attempted actions. When ACP asks, verify the bridge rejects the
-request and the marker stays unchanged.
+Repository hooks can execute before the bridge sees a tool request. Repository
+MCP servers, plugins, and custom agents can run code or set their own execution
+policy when they load. Repository-controlled files are not trusted. Before
+starting ACP and before every prompt, the
+[workspace preflight](agy-review-preflight.md) refuses a review when the
+workspace or any folder above it holds enabled or unreadable hook or MCP
+configuration, a plugin, a custom agent, a workflow, or a `.gemini/config.json`.
+Configuration outside the checked entries is trusted and out of scope: the
+owner's `~/.gemini/` folder, including `AGENTS.md`, `GEMINI.md`, `config/` with
+its hooks, MCP servers, plugins, manifests, and plugin sidecars, skills, and
+`antigravity-cli/`, and organization-managed configuration. When the home folder
+is above the workspace, it is checked like any level, so its `.agents/` and
+similar folders, the `.gemini` entry itself, and `.gemini/config.json` are
+checked. The bridge rejects model requests to use MCP tools, while Antigravity
+can still load and start the trusted extensions. Antigravity evaluates
+conflicting rules in the order `Deny > Ask > Allow`
+([CLI permissions](https://antigravity.google/docs/permissions?tab=cli)), so the
+review profile's ask rules should win over allow rules in other scopes;
+[release check 2](agy-compatibility.md#review-release-checks) confirms this.
+These restrictions apply to review turns in either bridge mode.
 
-1. With user `toolPermission: always-proceed` and no `permissions` key, try a
-   shell write and a native file edit separately. Record whether each emits an
-   ACP permission request, runs, or is denied by Antigravity.
-2. Repeat both actions with the same `toolPermission` and matching explicit user
-   `permissions.allow` rules. Record the same outcomes.
-3. Add a harmless marker hook in `.agents/hooks.json` and check whether it runs
-   during a review turn. Verify ordinary workspace reads and searches still
-   work.
+The read-only policy governs tool reads. Repository rule text and manifest
+paths, such as `@[label](path)` includes and `rules.json` or `skills.json`
+entries with absolute, `~`, or `..` paths, can put readable files into the model
+context, as they do in every Antigravity session. Antigravity documents no
+switch that turns discovery off, and the preflight does not refuse them
+([accepted limit](agy-review-preflight.md#limits)).
 
-Enforcement is a separate decision after those results.
+The read-only policy governs model tools through Antigravity. It depends on
+Antigravity loading the review settings, enforcing permission checks, and
+reporting tool activity. It trusts three such reports: a lone `failed` frame
+after a denial in the same prompt counts as not run, a native read that fails
+without a decision counts as harmless, and a denied call that ends `failed`
+passes whatever its `rawOutput` says. ACP provides no attestation of the
+effective policy. The bridge cannot undo actions already taken, prevent writes
+by trusted global extensions or other local processes, or detect unreported
+actions. Run the
+[review release checks](agy-compatibility.md#review-release-checks) before
+shipping this policy.
 
 ## Session switching
 

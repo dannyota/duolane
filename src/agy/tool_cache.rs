@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Default)]
 struct FirstFields {
+    name: Option<Value>,
     kind: Option<Value>,
     raw_input: Option<Value>,
     args: Option<Value>,
@@ -176,6 +177,7 @@ impl ToolCache {
         let mut conflict = false;
         let record = self.first.entry(id.to_owned()).or_default();
         for (slot, key) in [
+            (&mut record.name, "name"),
             (&mut record.kind, "kind"),
             (&mut record.raw_input, "rawInput"),
             (&mut record.args, "args"),
@@ -261,7 +263,15 @@ impl ToolCache {
             .find(|item| item["toolCallId"] == id)
             .cloned()
             .unwrap_or_else(|| json!({"toolCallId":id}));
-        for key in ["title", "kind", "rawInput", "args", "locations", "content"] {
+        for key in [
+            "title",
+            "name",
+            "kind",
+            "rawInput",
+            "args",
+            "locations",
+            "content",
+        ] {
             if let Some(field) = value.get(key) {
                 action[key] = field.clone();
             }

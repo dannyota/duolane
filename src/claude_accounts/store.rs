@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
 mod acl;
-pub(crate) use acl::check_acl;
+pub(crate) use acl::{check_acl, snapshot_acl};
 pub(crate) mod safe_mode;
 
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
