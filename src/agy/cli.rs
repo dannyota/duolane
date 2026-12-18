@@ -13,7 +13,7 @@ use clap::Subcommand;
 use serde_json::Value;
 
 use super::{
-    hub::Request,
+    hub::{Request, ReviewPolicy},
     local,
     local::Workspace,
     mcp, notify,
@@ -244,6 +244,7 @@ pub fn run(args: Args) -> Result<()> {
                         model,
                         effort,
                         timeout_secs: timeout,
+                        review_policy: Some(ReviewPolicy::ReadOnly),
                     }
                 } else {
                     Request::Send {

@@ -546,12 +546,12 @@ async fn review_read_rejects_invalid_worktree_structures_and_home_root() {
 
 #[tokio::test]
 async fn review_prompts_and_non_review_turn_stay_accurate() {
-    assert!(REVIEW_NOTICE.contains("repository's other worktrees"));
-    assert!(
-        REVIEW_NOTICE.contains("reads and searches under the workspace")
-            || REVIEW_NOTICE.contains("Reads and searches under the workspace")
+    let notice = "This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.";
+    assert_eq!(REVIEW_NOTICE, format!("{notice}\n\n"));
+    assert_eq!(
+        REVIEW_CONTINUE,
+        format!("The review policy rejected the previous request. {notice}")
     );
-    assert!(REVIEW_CONTINUE.contains("repository's other worktrees"));
 
     let temp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();

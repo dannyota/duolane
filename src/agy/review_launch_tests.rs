@@ -181,6 +181,7 @@ impl Rig {
                 model: None,
                 effort: None,
                 timeout_secs: None,
+                review_policy: None,
             }
         } else {
             Request::Send {

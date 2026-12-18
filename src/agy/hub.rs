@@ -35,6 +35,11 @@ pub(super) async fn tracked<T>(future: impl std::future::Future<Output = T>) -> 
 }
 const TASK_LIMIT: usize = 32;
 pub(super) const RECORD_LIMIT: usize = 1024;
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewPolicy {
+    ReadOnly,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -69,6 +74,8 @@ pub enum Request {
         model: Option<String>,
         effort: Option<String>,
         timeout_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_policy: Option<ReviewPolicy>,
     },
     Status {
         task_id: String,
@@ -358,6 +365,7 @@ impl Hub {
                 model,
                 effort,
                 timeout_secs,
+                ..
             } => {
                 if !valid(&session_id, 256)
                     || message.is_empty()

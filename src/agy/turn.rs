@@ -118,8 +118,10 @@ async fn resolve(
     send(client, &response, grace).await
 }
 
-const REVIEW_NOTICE: &str = "This is a read-only review turn. Reads and searches under the workspace and file reads under the repository's other worktrees are allowed. Every other read or search, every command, and every file change will be rejected.\n\n";
-const REVIEW_CONTINUE: &str = "The previous request was rejected because this is a read-only review turn. Continue the task using only reads and searches under the workspace and file reads under the repository's other worktrees, then give your answer.";
+const REVIEW_NOTICE: &str = "This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.
+
+";
+const REVIEW_CONTINUE: &str = "The review policy rejected the previous request. This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.";
 const MAX_REVIEW_FOLLOWUPS: usize = 2;
 
 struct PromptState {

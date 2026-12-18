@@ -273,6 +273,7 @@ for line in sys.stdin:
                 model: None,
                 effort: None,
                 timeout_secs: None,
+                review_policy: None,
             })
             .await
             .unwrap();

@@ -9,7 +9,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 CHECK = REPO / 'scripts' / 'check-plugin.py'
 HOOKS = {'hooks': {'PostToolUse': [{'matcher': '^mcp__plugin_duolane_agy__agy_send_(message|review)$', 'hooks': [{'type': 'command', 'command': 'duolane agy notify --help >/dev/null 2>&1 || exit 0; exec duolane agy notify --timeout-secs 86340', 'asyncRewake': True, 'timeout': 86400}]}]}}
 SERVER = {'command': 'duolane', 'args': ['agy', 'mcp'], 'env': {'DUOLANE_AGY_TASK_HOOK': '1'}}
-TOOLS = ['Read', 'Grep', 'Glob'] + ['mcp__plugin_duolane_agy__agy_' + name for name in ('create_session', 'get_session', 'send_review', 'get_status', 'cancel')]
+TOOLS = ['Read', 'Grep', 'Glob'] + ['mcp__plugin_duolane_agy__agy_' + name for name in ('create_review_session', 'get_review_session', 'send_review', 'get_status', 'cancel')]
 
 
 class PluginCheck(unittest.TestCase):

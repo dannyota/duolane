@@ -251,6 +251,7 @@ for line in sys.stdin:
                 model: Some("new".into()),
                 effort: None,
                 timeout_secs: None,
+                review_policy: None,
             },
         )
         .await

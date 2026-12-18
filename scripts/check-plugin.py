@@ -6,7 +6,7 @@ import tomllib
 
 ROOT = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
 PREFIX = 'mcp__plugin_duolane_agy__'
-TOOLS = {'Read', 'Grep', 'Glob'} | {PREFIX + 'agy_' + name for name in ('create_session', 'get_session', 'send_review', 'get_status', 'cancel')}
+TOOLS = {'Read', 'Grep', 'Glob'} | {PREFIX + 'agy_' + name for name in ('create_review_session', 'get_review_session', 'send_review', 'get_status', 'cancel')}
 HOOKS = {
     'hooks': {
         'PostToolUse': [
