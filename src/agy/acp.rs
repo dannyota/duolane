@@ -216,12 +216,13 @@ impl Client {
         }
     }
 
-    pub(super) async fn finish_review(&mut self) {
+    pub(super) async fn finish_review(&mut self) -> bool {
         if self.slot.is_some() {
-            return;
+            return false;
         }
-        if let Some(review) = self.review.take() {
-            review.finish().await;
+        match self.review.take() {
+            Some(review) => review.finish().await,
+            None => true,
         }
     }
 

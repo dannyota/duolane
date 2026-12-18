@@ -16,13 +16,13 @@ fn unavailable() -> anyhow::Error {
 
 pub(super) struct ReviewLaunch {
     profile: Option<Arc<ReviewProfile>>,
-    task: Arc<Task>,
+    task: Option<Arc<Task>>,
 }
 
 impl ReviewLaunch {
     pub(super) fn begin(
         home: Option<PathBuf>,
-        task: Arc<Task>,
+        task: Option<Arc<Task>>,
     ) -> Result<oneshot::Receiver<Result<Self>>> {
         let home = home.ok_or_else(unavailable)?;
         spawn_resolver_job(move || {
@@ -60,34 +60,43 @@ impl ReviewLaunch {
         }
     }
 
-    pub(super) async fn finish(self) {
+    pub(super) async fn finish(self) -> bool {
         let cell = Arc::new(Mutex::new(Some(self)));
         let worker = cell.clone();
         let job = spawn_resolver_job(move || {
             let launch = worker.lock().unwrap_or_else(|e| e.into_inner()).take();
-            drop(launch);
+            launch.is_none_or(|mut launch| launch.close())
         });
         match job {
-            Some(job) => {
-                let _ = tokio::time::timeout(JOB_TIMEOUT, job).await;
-            }
+            Some(job) => matches!(tokio::time::timeout(JOB_TIMEOUT, job).await, Ok(Ok(true))),
             None => {
                 let launch = cell.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if let Some(launch) = launch {
-                    launch.leave_remnant();
+                if let Some(mut launch) = launch {
+                    launch.profile.take();
+                    launch.record_failure();
                 }
+                false
             }
         }
     }
 
-    fn leave_remnant(mut self) {
-        self.profile.take();
-        self.record_failure();
+    fn close(&mut self) -> bool {
+        let Some(profile) = self.profile.take() else {
+            return true;
+        };
+        let cleaned = Arc::try_unwrap(profile)
+            .ok()
+            .is_some_and(|profile| profile.cleanup().is_ok());
+        if !cleaned {
+            self.record_failure();
+        }
+        cleaned
     }
 
     fn record_failure(&self) {
-        self.task
-            .append_event_at("review_profile_cleanup_failed", json!({}), Instant::now());
+        if let Some(task) = &self.task {
+            task.append_event_at("review_profile_cleanup_failed", json!({}), Instant::now());
+        }
     }
 }
 
@@ -97,14 +106,6 @@ pub(in crate::agy) mod tests;
 
 impl Drop for ReviewLaunch {
     fn drop(&mut self) {
-        let Some(profile) = self.profile.take() else {
-            return;
-        };
-        let cleaned = Arc::try_unwrap(profile)
-            .ok()
-            .is_some_and(|profile| profile.cleanup().is_ok());
-        if !cleaned {
-            self.record_failure();
-        }
+        self.close();
     }
 }

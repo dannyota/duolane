@@ -39,6 +39,18 @@ const TOOLS: &[Tool] = &[
         schema: session_schema,
     },
     Tool {
+        name: "agy_create_review_session",
+        op: "create_review",
+        description: "Create a workspace session for review turns and return model_options and effort_options; the bridge runs it with the read-only review profile",
+        schema: empty_schema,
+    },
+    Tool {
+        name: "agy_get_review_session",
+        op: "resume_review",
+        description: "Open a saved session of this project for review turns and return its current model, effort, model_options, and effort_options; the bridge runs it with the read-only review profile",
+        schema: session_schema,
+    },
+    Tool {
         name: "agy_send_message",
         op: "send",
         description: "Start a turn in a saved session",
@@ -438,6 +450,8 @@ mod tests {
                 "agy_list_sessions",
                 "agy_create_session",
                 "agy_get_session",
+                "agy_create_review_session",
+                "agy_get_review_session",
                 "agy_send_message",
                 "agy_send_review",
                 "agy_get_status",
@@ -446,6 +460,42 @@ mod tests {
             ]
         );
         assert!(tool_request("send", json!({"session_id":"s", "message":"hello"})).is_err());
+    }
+
+    #[test]
+    fn review_session_tools_map_to_review_ops_with_session_schemas() {
+        let list = tools();
+        let find = |name: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        for (review, ordinary) in [
+            ("agy_create_review_session", "agy_create_session"),
+            ("agy_get_review_session", "agy_get_session"),
+        ] {
+            let (review, ordinary) = (find(review), find(ordinary));
+            assert_eq!(review["inputSchema"], ordinary["inputSchema"]);
+            let description = review["description"].as_str().unwrap();
+            assert!(description.contains("review turns"));
+            assert!(description.contains("read-only review profile"));
+            assert!(description.contains("model_options"));
+        }
+        let request = tool_request("agy_create_review_session", json!({})).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"op":"create_review"})
+        );
+        let request =
+            tool_request("agy_get_review_session", json!({"session_id":"session-1"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"op":"resume_review","session_id":"session-1"})
+        );
+        assert!(tool_request("agy_get_review_session", json!({})).is_err());
     }
 
     #[test]

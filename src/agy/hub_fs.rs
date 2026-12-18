@@ -20,7 +20,7 @@ impl Hub {
         &self,
         deadline: tokio::time::Instant,
         permit: Arc<super::super::children::ProcessPermit>,
-        task: Arc<Task>,
+        task: Option<Arc<Task>>,
     ) -> Result<Connection> {
         let creation = ReviewLaunch::begin(self.inner.review_home.clone(), task)?;
         let mut stopping = self.inner.stopping.subscribe();

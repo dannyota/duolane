@@ -15,6 +15,8 @@ with open('launch', 'w') as f:
 profile = None
 if '--cli_dir_name' in argv:
     profile = os.path.join(home, '.gemini', 'antigravity-cli', argv[argv.index('--cli_dir_name') + 1])
+def model():
+    return {'id': 'model', 'category': 'model', 'currentValue': 'first', 'options': [{'value': 'first'}, {'value': 'second'}]}
 def mode(value):
     return {'id': 'mode', 'category': 'mode', 'currentValue': value, 'options': [{'value': 'other'}, {'value': 'default'}]}
 for line in sys.stdin:
@@ -30,9 +32,11 @@ for line in sys.stdin:
     elif method == 'session/list':
         result = {'sessions': [{'sessionId': 'one', 'cwd': os.getcwd()}]}
     elif method == 'session/resume':
-        result = {'configOptions': [mode('other')]}
+        result = {'configOptions': [model(), mode('other')]}
+    elif method == 'session/new':
+        result = {'sessionId': 'created', 'configOptions': [model(), mode('other')]}
     elif method == 'session/set_config_option':
-        result = {'configOptions': [mode('other' if os.path.exists('mode-fail') else 'default')]}
+        result = {'configOptions': [model(), mode('other' if os.path.exists('mode-fail') else 'default')]}
     elif method == 'session/prompt':
         prompt_id = request['id']
         if os.path.exists('hang'):
@@ -109,7 +113,7 @@ impl Rig {
             .collect()
     }
 
-    async fn call(&self, request: Request) -> Value {
+    async fn try_call(&self, request: Request) -> anyhow::Result<Value> {
         self.bridge
             .request(
                 &self.workspace.path,
@@ -118,7 +122,10 @@ impl Rig {
                 request,
             )
             .await
-            .unwrap()
+    }
+
+    async fn call(&self, request: Request) -> Value {
+        self.try_call(request).await.unwrap()
     }
 
     async fn send(&self, review: bool) -> String {
@@ -316,4 +323,132 @@ async fn missing_or_relative_home_fails_review_sends_only() {
         let id = rig.send(false).await;
         assert_eq!(rig.finished(&id).await["status"], "completed");
     }
+}
+
+fn launch_args(launch: &Value) -> Vec<String> {
+    launch["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn assert_review_launch(rig: &Rig) {
+    let launch = rig.launch();
+    let args = launch_args(&launch);
+    assert_eq!(args[..3], ["acp", "--sandbox", "--cli_dir_name"]);
+    assert_eq!(args.len(), 4);
+    assert!(is_profile_name(&args[3]));
+    assert_eq!(Path::new(launch["home"].as_str().unwrap()), rig.home);
+}
+
+#[tokio::test]
+async fn create_review_uses_the_review_launch_and_returns_options() {
+    for review in [false, true] {
+        let rig = Rig::new(review);
+        let value = rig.call(Request::CreateReview).await;
+        assert_eq!(value["session_id"], "created");
+        assert_eq!(value["model"], "first");
+        assert_eq!(
+            value["model_options"],
+            serde_json::json!(["first", "second"])
+        );
+        assert_review_launch(&rig);
+        assert!(rig.profiles().is_empty());
+        rig.call(Request::Create).await;
+        assert_eq!(
+            launch_args(&rig.launch()),
+            if review {
+                vec!["acp", "--sandbox"]
+            } else {
+                vec!["acp", "--sandbox", "--dangerously-skip-permissions"]
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn resume_review_uses_the_review_launch_while_resume_keeps_normal_arguments() {
+    let rig = Rig::new(true);
+    let value = rig
+        .call(Request::ResumeReview {
+            session_id: "one".into(),
+        })
+        .await;
+    assert_eq!(value["session_id"], "one");
+    assert_eq!(value["busy"], false);
+    assert_eq!(
+        value["model_options"],
+        serde_json::json!(["first", "second"])
+    );
+    assert_review_launch(&rig);
+    assert!(rig.profiles().is_empty());
+    rig.call(Request::Resume {
+        session_id: "one".into(),
+    })
+    .await;
+    assert_eq!(launch_args(&rig.launch()), ["acp", "--sandbox"]);
+}
+
+#[tokio::test]
+async fn review_session_mode_failure_is_a_policy_failure() {
+    let rig = Rig::new(false);
+    rig.mark("mode-fail");
+    let error = rig.try_call(Request::CreateReview).await.unwrap_err();
+    assert_eq!(error.to_string(), "review policy unavailable");
+    assert!(rig.profiles().is_empty());
+    let error = rig
+        .try_call(Request::ResumeReview {
+            session_id: "one".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "review policy unavailable");
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
+async fn review_session_cleanup_only_failure_is_reported() {
+    let rig = Rig::new(false);
+    rig.mark("litter");
+    let error = rig.try_call(Request::CreateReview).await.unwrap_err();
+    assert_eq!(error.to_string(), "review profile cleanup failed");
+    assert_eq!(rig.profiles().len(), 1);
+    rig.mark("mode-fail");
+    let error = rig
+        .try_call(Request::ResumeReview {
+            session_id: "one".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "review policy unavailable");
+}
+
+#[tokio::test]
+async fn busy_resume_review_returns_the_snapshot_without_a_process() {
+    let rig = Rig::new(false);
+    rig.mark("hang");
+    let id = rig.send(true).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !rig.workspace.path.join("prompting").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::remove_file(rig.workspace.path.join("launch")).unwrap();
+    let value = rig
+        .call(Request::ResumeReview {
+            session_id: "one".into(),
+        })
+        .await;
+    assert_eq!(value["busy"], true);
+    assert_eq!(value["session_id"], "one");
+    assert!(!rig.workspace.path.join("launch").exists());
+    rig.call(Request::Cancel {
+        task_id: id.clone(),
+    })
+    .await;
+    assert_eq!(rig.finished(&id).await["status"], "cancelled");
 }

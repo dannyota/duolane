@@ -102,7 +102,7 @@ impl Hub {
             let mut conn = tokio::select! {
                 result = async {
                     if turn.review_turn {
-                        self.start_review_connection(deadline, reservation.permit.clone(), task.clone()).await
+                        self.start_review_connection(deadline, reservation.permit.clone(), Some(task.clone())).await
                     } else {
                         self.start_connection(deadline, reservation.permit.clone()).await
                     }

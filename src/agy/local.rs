@@ -258,6 +258,8 @@ fn safe_error(error: &str) -> &str {
     } else if matches!(
         error,
         "session metadata not ready; try again"
+            | "review policy unavailable"
+            | "review profile cleanup failed"
             | "task not found in this workspace"
             | "invalid task ID; use a UUID or a prefix of at least 8 characters"
             | "ambiguous task ID; use a longer prefix"
@@ -549,6 +551,9 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("session is busy") => "session is busy".into(),
         Some("session metadata not ready; try again") => {
             "session metadata not ready; try again".into()
+        }
+        Some(message @ ("review policy unavailable" | "review profile cleanup failed")) => {
+            message.into()
         }
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),
