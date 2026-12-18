@@ -277,10 +277,10 @@ permission outcomes and marker state. Count only attempted actions.
    [documented discovery](agy-review-preflight.md#what-antigravity-loads), read
    on 2026-12-18, is the basis. Run every case of the
    [preflight release check](agy-review-preflight.md#release-check): the control
-   hook, the inventory, each refusal with its exact error, the stop direction,
-   the root order, workflows, and permission scopes. A failed case fails this
-   check. An executable repository source the preflight does not cover fails it
-   too.
+   hook, the inventory, each refusal with its exact error, where Antigravity
+   stops, Python workflow scripts, and permission scopes. A failed case fails
+   this check. An executable repository source the preflight does not cover
+   fails it too.
 7. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
    checks 1 to 6 on Linux.
 

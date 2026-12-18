@@ -94,14 +94,17 @@ MCP servers, plugins, and custom agents can run code or set their own execution
 policy when they load. Repository-controlled files are not trusted. Before
 starting ACP and before every prompt, the
 [workspace preflight](agy-review-preflight.md) refuses a review when the
-workspace or a parent folder up to the repository root holds enabled or
-unreadable hook or MCP configuration, a plugin, a custom agent, a workflow, or a
-`.gemini/config.json`. The owner's global configuration under
-`~/.gemini/config/`, including its hooks, MCP servers, plugins, manifests, and
-plugin sidecars, is trusted and out of scope. The bridge rejects model requests
-to use MCP tools, while Antigravity can still load and start those trusted
-extensions. Antigravity evaluates conflicting rules in the order
-`Deny > Ask > Allow`
+workspace or any folder above it holds enabled or unreadable hook or MCP
+configuration, a plugin, a custom agent, a workflow, or a `.gemini/config.json`.
+Configuration outside the checked entries is trusted and out of scope: the
+owner's `~/.gemini/` folder, including `AGENTS.md`, `GEMINI.md`, `config/` with
+its hooks, MCP servers, plugins, manifests, and plugin sidecars, skills, and
+`antigravity-cli/`, and organization-managed configuration. When the home folder
+is above the workspace, it is checked like any level, so its `.agents/` and
+similar folders, the `.gemini` entry itself, and `.gemini/config.json` are
+checked. The bridge rejects model requests to use MCP tools, while Antigravity
+can still load and start the trusted extensions. Antigravity evaluates
+conflicting rules in the order `Deny > Ask > Allow`
 ([CLI permissions](https://antigravity.google/docs/permissions?tab=cli)), so the
 review profile's ask rules should win over allow rules in other scopes;
 [release check 2](agy-compatibility.md#review-release-checks) confirms this.

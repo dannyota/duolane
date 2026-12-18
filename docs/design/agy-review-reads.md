@@ -110,7 +110,7 @@ never reuse or scavenge these directories.
 
 Before launching ACP and before every prompt, the
 [workspace preflight](agy-review-preflight.md) refuses executable customizations
-in the workspace and its parent folders up to the repository root.
+in the workspace and every folder above it.
 
 ### Tool activity check
 

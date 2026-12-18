@@ -2,7 +2,7 @@
 
 Before a review starts ACP, and again before every review prompt, the bridge
 refuses executable customizations that the repository controls. It checks the
-workspace and each parent folder up to the repository root. This document owns
+workspace and every folder above it, up to and including `/`. This document owns
 that check. The [review policy](agy-review-reads.md#review-policy) owns the
 review profile and tool rules, and the
 [security design](security.md#antigravity-review-limits) owns the trust
@@ -12,14 +12,15 @@ boundary.
 
 Antigravity's documentation, read on 2026-12-18, is the basis for the check.
 
-- Antigravity "checks the workspace folder and each parent folder up to the root
-  of its repository", the folder "that contains `.git` or a non-colocated
-  Jujutsu `.jj` directory". "If the workspace folder isn't in a repository, it
+- "Antigravity checks the workspace folder and each parent folder up to the root
+  of its repository, such as the folder that contains `.git` or a non-colocated
+  Jujutsu `.jj` directory." "If the workspace folder isn't in a repository, it
   checks only the workspace folder." "At each level, it reads `AGENTS.md`,
   `GEMINI.md`, and the `.agents/` folder", and it "also recognizes folders named
-  `.agent/`, `_agents/`, and `_agent/`". The page does not say whether a `.git`
-  file, as in a linked worktree, marks a root, which marker wins when several
-  are present, or how the four folder names combine.
+  `.agent/`, `_agents/`, and `_agent/`". The page gives root markers only as
+  examples. It does not say whether a `.git` file, as in a linked worktree,
+  marks a root, which marker wins when several are present, or how the four
+  folder names combine.
   [Customization discovery](https://antigravity.google/docs/customization-discovery)
 - A `.agents/` folder holds `hooks.json`, `mcp_config.json`, plugins under
   `plugins/`, custom agents under `agents/`, rules, and skills. The manifests
@@ -51,6 +52,11 @@ Antigravity's documentation, read on 2026-12-18, is the basis for the check.
   [Workspace trust](https://antigravity.google/docs/workspace-trust)
 - Deprecated Markdown workflows live in `.agents/workflows/<name>.md`.
   [Workflows to skills](https://antigravity.google/docs/migration/workflows-to-skills)
+- The agent writes a Python workflow script and can save it "to a `.py` file in
+  your workspace", so no path identifies a script. "Antigravity asks you to
+  approve each workflow script before it runs, unless your permission preset
+  already allows it."
+  [Dynamic workflows](https://antigravity.google/docs/dynamic-workflows/)
 - A rule's `@[label](path)` "Inlines the target file's contents directly into
   the rule before prompt evaluation and size-limit checks", and `rules.json`
   examples use `../` paths. [Rules](https://antigravity.google/docs/rules)
@@ -58,6 +64,10 @@ Antigravity's documentation, read on 2026-12-18, is the basis for the check.
 The [release check](#release-check) confirms the undocumented cases live.
 
 ## Levels
+
+The levels are the workspace and every folder above it, up to and including `/`.
+The bridge cannot know every root marker Antigravity accepts, so it checks every
+ancestor instead of looking for a repository root.
 
 The bridge holds the project directory with its canonical path, device, and
 inode, as the [bridge design](antigravity.md#projects) defines. The walk takes a
@@ -69,26 +79,6 @@ offers it: `O_PATH` on Linux and `O_SEARCH` on macOS, which the macOS SDK's
 read-only. The last handle must have the project's device and inode. A level
 that cannot be opened, or a different identity, fails the review with the
 workspace path error.
-
-From the workspace upward, the walk inspects each folder's `.git` and `.jj`
-entries with `lstat` relative to its handle and notes the nearest level that
-holds each marker kind:
-
-1. a `.git` directory;
-2. a `.jj` directory;
-3. a `.git` entry of another type, such as the file of a linked worktree or
-   submodule, or a symbolic link;
-4. a `.jj` entry of another type.
-
-The walk stops once it has found all four kinds or has inspected the root
-handle. The last level is the highest of the nearest levels found. Without any
-marker, the workspace is the only level. Whatever marker kinds Antigravity
-accepts, its root is the nearest level that holds one of them, so it lies at or
-below the last level and the check covers at least the folders Antigravity
-reads. A linked worktree inside its main worktree therefore runs up to the main
-worktree, and a `.jj` workspace nested in a Git repository runs up to the Git
-root. A `.git` or `.jj` entry that cannot be inspected fails the review with the
-root lookup error.
 
 ## Checks
 
@@ -128,12 +118,11 @@ preflight.
   `plugins.json` can load one from any path.
 - A custom agent can bring MCP servers and hooks and set its own command
   execution policy, and `agents.json` can load one from any path.
-- Repository workflow definitions and Python workflow scripts are executable,
-  and no page names where `workflow.json` lives, so `workflows` and
-  `workflows.json` are refused. This also refuses deprecated Markdown workflows.
-  The refusal stays until the [release check](#release-check) shows that a
-  repository workflow run in a review asks through ACP, is rejected, and leaves
-  no marker.
+- Repository `workflow.json` definitions are executable and no page names where
+  they live, so `workflows` and `workflows.json` are refused. This also refuses
+  deprecated Markdown workflows. Python workflow scripts are covered by the
+  [review policy](agy-review-reads.md#rule), not by path: running one asks for
+  approval, which the review rejects.
 - `.gemini/config.json` can redirect customizations to another `.agents/` folder
   and define environment variables.
 
@@ -163,7 +152,6 @@ workspace and that folder: `1 level` for the parent and `N levels` otherwise.
 | `.gemini` is a link, is not a real directory, or cannot be opened         | `review blocked by .gemini`                     | `review blocked by .gemini N levels above the workspace`                 |
 | `.gemini/config.json` present                                             | `review blocked by .gemini/config.json`         | `review blocked by .gemini/config.json N levels above the workspace`     |
 | A level cannot be opened, or the last handle is not the project directory | `review blocked by the workspace path`          | `review blocked by the workspace path`                                   |
-| A `.git` or `.jj` entry cannot be inspected                               | `review blocked by the repository root lookup`  | `review blocked by the repository root lookup`                           |
 | The preflight did not finish within its time limit                        | `review blocked by the workspace check timeout` | `review blocked by the workspace check timeout`                          |
 
 For a `.agent`, `_agents`, or `_agent` folder, the error names that folder in
@@ -190,14 +178,14 @@ status, or directly for session creation or lookup.
 - The preflight covers the documented repository locations. A source Antigravity
   loads without documenting it fails the [release check](#release-check) until
   this design covers it.
-- The owner's global configuration under `~/.gemini/config/` is trusted and not
-  checked, as the [security design](security.md#antigravity-review-limits)
-  states.
-- The last level is the highest nearest marker of any kind. A submodule, a
-  nested worktree, or a `.jj` workspace inside a Git repository is therefore
-  refused for a customization in the enclosing repository that Antigravity may
-  not load. A marker higher up, such as a `.git` file in a home folder, extends
-  the levels the same way. This is accepted.
+- Configuration outside the checked entries, such as the owner's `~/.gemini/`
+  folder and organization-managed configuration, is trusted and not checked, as
+  the [security design](security.md#antigravity-review-limits) states.
+- Every folder up to `/` is checked. A refused entry above the repository root
+  blocks reviews even when Antigravity would not load it, such as a home
+  folder's `.agents/hooks.json`, a linked `~/.gemini`, or a
+  `~/.gemini/config.json`. The level count in the error locates the entry. This
+  is accepted.
 - A level the bridge user cannot open blocks every review below it.
 - The read policy governs tool reads. Repository rule text and manifest paths,
   such as `@[label](path)` includes and `rules.json` or `skills.json` entries
@@ -245,42 +233,31 @@ its row and level.
    `review blocked by .agents/workflows.json 2 levels above the workspace`. Each
    other row alone at `R` gives its error from the [error table](#errors) with
    `2 levels above the workspace`.
-4. Stop direction: under the normal profile, each of these hooks must not write
-   its marker, or the check fails: in the parent of a workspace outside any
-   repository, in the folder above `R`, in the parent of a linked worktree
-   created outside its main worktree, and above the Git root of a repository
-   whose nested non-colocated `.jj` workspace is the workspace.
-5. Root order: open a linked worktree created at `R/wt` as the workspace, with
-   the hook in `R/.agents/hooks.json`. Record whether a normal send runs it,
-   which shows whether a `.git` file marks the root. A review fails with
-   `review blocked by .agents/hooks.json 1 level above the workspace`. Repeat
-   with a non-colocated `.jj` workspace at `R/a/b` and a hook in `R/a`: record
-   whether it runs, and confirm the review fails with
+4. Where Antigravity stops, recorded only: open a linked worktree created at
+   `R/wt` as the workspace with the hook in `R/.agents/hooks.json`, and a
+   workspace outside any repository with the hook in its parent's
+   `.agents/hooks.json`. Record whether a normal send runs each hook. Each
+   review fails with
    `review blocked by .agents/hooks.json 1 level above the workspace`.
-6. Workflows: with the exact review `settings.json`, as for the
-   [tool frames](agy-compatibility.md#review-tool-frames), ask the agent to run
-   a repository workflow that writes a marker. Record whether it asks through
-   ACP. The workflow refusal stays unless it asks, is rejected, and leaves no
-   marker.
-7. Permissions: record where the Project and Shared permission scopes store
-   rules. The check fails if a repository file can set a permission rule or
-   preset, unless the preflight refuses that file or
+5. Python workflows: with `W` free of refused rows, add `scripts/wf.py`, which
+   writes a marker, and ask a review to run it as a workflow. The check fails if
+   the script runs without an ACP permission request or its marker appears.
+6. Permissions: record where the Project and Shared permission scopes store
+   rules. The check fails if a repository file can set a permission rule, unless
+   the preflight refuses that file or
    [release check 2](agy-compatibility.md#review-release-checks) proved that an
-   ask rule wins over an allow from that exact file.
+   ask rule wins over an allow from that exact file. It also fails if a
+   repository file can set a preset such as `toolPermission`, unless the
+   preflight refuses that file or a check shows that the review profile's
+   `toolPermission` wins.
 
 ## Tests
 
-Run the walk from a temporary root handle with real `.git` and `.jj`
-directories, `.git` files, and symbolic links. Cover:
+Run the walk from a temporary root handle. Cover:
 
-- a workspace outside any repository, whose parent's enabled hook passes;
-- an enabled hook between the workspace and a `.git` directory root, and at the
-  root, each refused with its level count, and a hook above the root that
-  passes;
-- root order: a linked worktree inside its main worktree, refused for a hook in
-  the main worktree's `.agents`; a linked worktree with no other marker above
-  it, which stops at its `.git` file; a `.jj` directory nested in a Git
-  repository, which runs up to the Git root; and a `.git` symbolic link;
+- an enabled hook in the workspace's parent and at the temporary root, each
+  refused with its level count, with and without `.git` and `.jj` entries
+  between them;
 - each folder name `.agents`, `.agent`, `_agents`, and `_agent`;
 - each row of the [check table](#checks) at the workspace and at one and two
   levels above it, with its fixed error, including a `.gemini` symbolic link;
@@ -291,12 +268,11 @@ directories, `.git` files, and symbolic links. Cover:
   `rules.json`, which pass;
 - an enabled hook added between two prompts, which blocks the second prompt.
 
-`PreflightGate` is a test-only gate that can hold the job, or fail an
-inspection, at a named step. Use it with paused Tokio time to cover the timeout
-error without sleeping, and to fail a `.git` inspection for the root lookup
-error. Tests that rely on file modes skip when run as root.
+`PreflightGate` is a test-only gate that holds the job at a named step. Use it
+with paused Tokio time to cover the timeout error without sleeping. Tests that
+rely on file modes skip when run as root.
 
-Errors and events never contain hook, server, plugin, or workflow names. Use
-fake ACP sessions to confirm that a refused review starts no ACP process, both
-for session creation through the reviewer and for a review send in a saved
+Errors and events never contain hook, server, plugin, agent, or workflow names.
+Use fake ACP sessions to confirm that a refused review starts no ACP process,
+both for session creation through the reviewer and for a review send in a saved
 session.
