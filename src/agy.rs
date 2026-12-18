@@ -12,6 +12,8 @@ pub(crate) mod permissions;
 mod printable;
 mod quota;
 mod registry;
+#[allow(dead_code)]
+mod review_profile;
 mod review_roots;
 mod screen;
 mod session;
