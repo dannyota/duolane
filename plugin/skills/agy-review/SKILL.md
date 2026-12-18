@@ -65,11 +65,14 @@ which findings you confirmed and which you could not.
   `duolane --version`, upgrade, and restart `duolane agy serve`.
 - The subagent sends review turns with `review_policy: "read_only"`. A review
   turn reads named files only: the bridge rejects searches, commands, edits and
-  every other request, and refuses to start while the workspace's `.agents`
-  hooks, MCP servers or plugins are enabled. This is not a sandbox: global
-  extensions and Antigravity itself operate outside the bridge's tool checks. If
-  the user needs a guarantee that nothing in the workspace changes, say so and
-  do not start the review.
+  every other request. It refuses to start while the workspace, or a parent
+  folder up to the repository root, holds enabled hooks or MCP servers, plugins,
+  custom agents, workflows, or a `.gemini/config.json`. An error that ends with
+  `1 level above the workspace` or `N levels above the workspace` names an entry
+  in the folder that many levels above the workspace: tell the user to look
+  there. This is not a sandbox: global extensions and Antigravity itself operate
+  outside the bridge's tool checks. If the user needs a guarantee that nothing
+  in the workspace changes, say so and do not start the review.
 - A fixed setup error (`review policy unavailable`,
   `review profile cleanup failed`, or `review blocked by ...`) or `stop_reason`
   `review_policy_violation` means an incomplete review. Report it without

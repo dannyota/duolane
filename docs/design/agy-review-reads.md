@@ -13,8 +13,9 @@ A private CLI settings directory gives each review its own permission rules
 while keeping the same login and conversation store. The default settings allow
 actions without ACP requests, and `agy acp` rejects `--settings` on the
 [observed build](agy-compatibility.md#antigravity-1532-review-observations).
-Refusing executable workspace configuration keeps hooks and server startup out
-of review turns. Owner-installed extensions remain trusted under the
+Refusing executable repository configuration keeps hooks, server startup,
+plugins, custom agents, and workflows out of review turns. Owner-installed
+extensions remain trusted under the
 [security design](security.md#antigravity-review-limits).
 
 The bridge checks Git's link files directly. Invoking Git would load repository
@@ -107,29 +108,9 @@ never reuse or scavenge these directories.
 
 ### Workspace preflight
 
-Before launching ACP, inspect `.agents` through the held workspace directory and
-check it again before every prompt. An absent `.agents` passes. If the bridge
-cannot inspect it as a real directory, fail with `review blocked by .agents`.
-Open each configuration relative to that directory with no symlink following.
-Treat missing files as absent. Require regular files with a 64 KiB read limit
-and valid JSON objects with unique keys. An unreadable, linked, oversized or
-unrecognized file blocks the review, including if a check times out before it
-can determine the file is safe. Use the fixed errors below.
-
-| Path                      | When present                                                                            | Fixed error                                 |
-| ------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------- |
-| `.agents/hooks.json`      | Every named entry must explicitly set `enabled: false`.                                 | `review blocked by .agents/hooks.json`      |
-| `.agents/mcp_config.json` | Require `mcpServers` as the sole top-level key. Every server must set `disabled: true`. | `review blocked by .agents/mcp_config.json` |
-| `.agents/plugins`         | Refuse any entry at this path.                                                          | `review blocked by .agents/plugins`         |
-
-An empty hook map or `mcpServers` map passes. Hook and server names and values
-never enter errors or events. Hooks run at session start and during a turn, so
-checking only at prompt time would be too late. The bridge still sends an empty
-ACP `mcpServers` list. The preflight covers the documented workspace locations
-and relies on the workspace remaining stable while ACP runs.
-[CLI hooks](https://antigravity.google/docs/hooks/?tab=cli),
-[CLI MCP](https://antigravity.google/docs/mcp/?tab=cli),
-[CLI settings](https://antigravity.google/docs/settings/?tab=cli)
+Before launching ACP and before every prompt, the
+[workspace preflight](agy-review-preflight.md) refuses executable customizations
+in the workspace and its parent folders up to the repository root.
 
 ### Tool activity check
 
@@ -366,8 +347,8 @@ outside read that has no linked root.
 
 Use fake ACP sessions and temporary homes to cover profile setup and cleanup,
 refusal of a writable ancestor above an otherwise private `HOME`, tampered
-settings, enabled workspace extensions, and the normal launch arguments. Use
-fake owner IDs for safe root-owned ancestors and the sticky exception.
+settings, and the normal launch arguments. Use fake owner IDs for safe
+root-owned ancestors and the sticky exception.
 
 Replay the [observed frame sequences](agy-compatibility.md#review-tool-frames)
 with their recorded names and input shapes. Each of these reviews succeeds:

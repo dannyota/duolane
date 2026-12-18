@@ -109,10 +109,11 @@ plugin and start the bridge separately.
 The adapter maps `agy_create_review_session` to wire op `create_review` and
 `agy_get_review_session` to `resume_review`. The two tools use the same inputs
 and return the same metadata as their ordinary session counterparts. The bridge
-uses the [review preflight and profile](agy-review-reads.md#review-process) for
-both. An older adapter rejects the new tool names. An older bridge rejects the
-new op values before starting ACP. The legacy `create` op is a unit variant and
-can accept extra fields, so adding a field cannot protect session creation.
+uses the [review preflight](agy-review-preflight.md) and
+[profile](agy-review-reads.md#review-process) for both. An older adapter rejects
+the new tool names. An older bridge rejects the new op values before starting
+ACP. The legacy `create` op is a unit variant and can accept extra fields, so
+adding a field cannot protect session creation.
 
 The adapter accepts `review_policy: "read_only"` on `agy_send_review`. The
 adapter and CLI include it in every wire review send. Older adapters and bridges

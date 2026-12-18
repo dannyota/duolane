@@ -89,13 +89,30 @@ file reads in the workspace and in its repository's linked worktrees. It refuses
 other permission requests and fails a review when ACP reports a tool call that
 could have run outside that policy.
 
-Repository hooks can execute before the bridge sees a tool request. Workspace
-MCP servers can run code when they connect. The bridge refuses reviews with
-enabled or unreadable workspace hook or MCP configuration, and with workspace
-plugins, before starting ACP. Global hooks, MCP servers and installed plugins
-are trusted owner configuration. The bridge rejects model requests to use MCP
-tools, while Antigravity can still load and start those extensions. These
-restrictions apply to review turns in either bridge mode.
+Repository hooks can execute before the bridge sees a tool request. Repository
+MCP servers, plugins, and custom agents can run code or set their own execution
+policy when they load. Repository-controlled files are not trusted. Before
+starting ACP and before every prompt, the
+[workspace preflight](agy-review-preflight.md) refuses a review when the
+workspace or a parent folder up to the repository root holds enabled or
+unreadable hook or MCP configuration, a plugin, a custom agent, a workflow, or a
+`.gemini/config.json`. The owner's global configuration under
+`~/.gemini/config/`, including its hooks, MCP servers, plugins, manifests, and
+plugin sidecars, is trusted and out of scope. The bridge rejects model requests
+to use MCP tools, while Antigravity can still load and start those trusted
+extensions. Antigravity evaluates conflicting rules in the order
+`Deny > Ask > Allow`
+([CLI permissions](https://antigravity.google/docs/permissions?tab=cli)), so the
+review profile's ask rules should win over allow rules in other scopes;
+[release check 2](agy-compatibility.md#review-release-checks) confirms this.
+These restrictions apply to review turns in either bridge mode.
+
+The read-only policy governs tool reads. Repository rule text and manifest
+paths, such as `@[label](path)` includes and `rules.json` or `skills.json`
+entries with absolute, `~`, or `..` paths, can put readable files into the model
+context, as they do in every Antigravity session. Antigravity documents no
+switch that turns discovery off, and the preflight does not refuse them
+([accepted limit](agy-review-preflight.md#limits)).
 
 The read-only policy governs model tools through Antigravity. It depends on
 Antigravity loading the review settings, enforcing permission checks, and

@@ -273,10 +273,14 @@ permission outcomes and marker state. Count only attempted actions.
    work. Confirm cancellation, a reaped process, removal of the review profile
    with its `settings.json`, `cache/`, and `log/`, and that the next turn still
    resumes the session. Check concurrent review profiles stay apart.
-6. Unverified: the rule sources ACP loads. Confirm which workspace and shared
-   rule sources ACP loads under the review profile, and whether any repository
-   extension can run outside the preflight. An uncovered executable workspace
-   source fails the check.
+6. Unverified: the repository sources ACP loads. The
+   [documented discovery](agy-review-preflight.md#what-antigravity-loads), read
+   on 2026-12-18, is the basis. Run every case of the
+   [preflight release check](agy-review-preflight.md#release-check): the control
+   hook, the inventory, each refusal with its exact error, the stop direction,
+   the root order, workflows, and permission scopes. A failed case fails this
+   check. An executable repository source the preflight does not cover fails it
+   too.
 7. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
    checks 1 to 6 on Linux.
 
