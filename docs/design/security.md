@@ -115,7 +115,9 @@ paths, such as `@[label](path)` includes and `rules.json` or `skills.json`
 entries with absolute, `~`, or `..` paths, can put readable files into the model
 context, as they do in every Antigravity session. Antigravity documents no
 switch that turns discovery off, and the preflight does not refuse them
-([accepted limit](agy-review-preflight.md#limits)).
+([accepted limit](agy-review-preflight.md#limits)). The adapter serves the
+Claude Code project, so these are the instruction files Claude Code already
+loads for the same repository (owner, 2026-12-18).
 
 The read-only policy governs model tools through Antigravity. It depends on
 Antigravity loading the review settings, enforcing permission checks, and
