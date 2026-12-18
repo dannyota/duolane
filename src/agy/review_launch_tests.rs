@@ -594,6 +594,23 @@ async fn busy_resume_review_returns_the_snapshot_without_a_process() {
 }
 
 #[tokio::test]
+async fn blocked_agents_fails_a_review_send_without_a_process() {
+    let rig = Rig::new(false);
+    std::fs::create_dir(rig.workspace.path.join("_agents")).unwrap();
+    std::fs::write(
+        rig.workspace.path.join("_agents/hooks.json"),
+        r#"{"hook-name":{}}"#,
+    )
+    .unwrap();
+    let id = rig.send(true).await;
+    let status = rig.finished(&id).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["error"], "review blocked by _agents/hooks.json");
+    assert!(!rig.workspace.path.join("launch").exists());
+    assert!(rig.profiles().is_empty());
+}
+
+#[tokio::test]
 async fn blocked_agents_fails_review_setup_without_a_process() {
     let rig = Rig::new(false);
     std::fs::create_dir(rig.workspace.path.join(".agents")).unwrap();

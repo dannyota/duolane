@@ -149,6 +149,9 @@ impl Task {
     }
     pub(super) fn safe_error(error: &anyhow::Error) -> String {
         let detail = error.to_string();
+        if super::review_preflight::is_fixed_error(&detail) {
+            return detail;
+        }
         match detail.as_str() {
             "model not advertised"
             | "model configuration unavailable"
@@ -163,10 +166,6 @@ impl Task {
             | "workspace changed; restart the service"
             | "project directory is not responding"
             | "review policy unavailable"
-            | "review blocked by .agents"
-            | "review blocked by .agents/hooks.json"
-            | "review blocked by .agents/mcp_config.json"
-            | "review blocked by .agents/plugins"
             | "agy process cleanup could not be confirmed; restart the service"
             | "unsupported ACP version" => detail,
             _ => "operation failed".to_owned(),

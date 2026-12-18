@@ -25,7 +25,7 @@ impl Hub {
         let mut stopping = self.inner.stopping.subscribe();
         tracked(async {
             tokio::select! {
-                result = tokio::time::timeout_at(deadline, super::super::review_preflight::check_bounded(&self.inner.workspace)) => match result {
+                result = tokio::time::timeout_at(deadline, super::super::review_preflight::check_bounded(&self.inner.site)) => match result {
                     Ok(result) => result,
                     Err(_) => Err(anyhow!("project directory is not responding")),
                 },
@@ -33,12 +33,11 @@ impl Hub {
             }
         })
         .await?;
-        let workspace = self
-            .inner
-            .workspace
-            .try_clone()
-            .map_err(|_| anyhow!("review blocked by .agents"))?;
-        let creation = ReviewLaunch::begin(self.inner.review_home.clone(), workspace, task)?;
+        let creation = ReviewLaunch::begin(
+            self.inner.review_home.clone(),
+            self.inner.site.clone(),
+            task,
+        )?;
         let launch = tracked(async {
             tokio::select! {
                 result = tokio::time::timeout_at(deadline, creation) => match result {

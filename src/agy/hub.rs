@@ -105,6 +105,7 @@ pub(super) struct Inner {
     program: PathBuf,
     pub(super) cwd: PathBuf,
     workspace: std::fs::File,
+    site: super::review_preflight::Site,
     workspace_dev: u64,
     workspace_ino: u64,
     pub(super) records: Arc<super::registry::RecordStore>,
@@ -208,6 +209,7 @@ impl Hub {
         Ok(Self {
             inner: Arc::new(Inner {
                 program,
+                site: super::review_preflight::Site::new(&cwd, workspace_dev, workspace_ino),
                 cwd,
                 workspace,
                 workspace_dev,
