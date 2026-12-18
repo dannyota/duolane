@@ -1,7 +1,10 @@
-use super::{review_profile::ReviewProfile, session::spawn_resolver_job, task::Task};
+use super::{
+    review_preflight, review_profile::ReviewProfile, session::spawn_resolver_job, task::Task,
+};
 use anyhow::{Result, anyhow};
 use serde_json::json;
 use std::{
+    fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -16,12 +19,14 @@ fn unavailable() -> anyhow::Error {
 
 pub(super) struct ReviewLaunch {
     profile: Option<Arc<ReviewProfile>>,
+    workspace: File,
     task: Option<Arc<Task>>,
 }
 
 impl ReviewLaunch {
     pub(super) fn begin(
         home: Option<PathBuf>,
+        workspace: File,
         task: Option<Arc<Task>>,
     ) -> Result<oneshot::Receiver<Result<Self>>> {
         let home = home.ok_or_else(unavailable)?;
@@ -29,6 +34,7 @@ impl ReviewLaunch {
             let profile = ReviewProfile::create(&home)?;
             Ok(Self {
                 profile: Some(Arc::new(profile)),
+                workspace,
                 task,
             })
         })
@@ -52,6 +58,7 @@ impl ReviewLaunch {
     }
 
     pub(super) async fn verify_bounded(&self) -> Result<()> {
+        review_preflight::check_bounded(&self.workspace).await?;
         let profile = self.profile()?.clone();
         let job = spawn_resolver_job(move || profile.verify()).ok_or_else(unavailable)?;
         match tokio::time::timeout(JOB_TIMEOUT, job).await {

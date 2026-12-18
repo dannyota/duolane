@@ -13,6 +13,7 @@ mod printable;
 mod quota;
 mod registry;
 mod review_launch;
+mod review_preflight;
 mod review_profile;
 mod review_roots;
 mod screen;

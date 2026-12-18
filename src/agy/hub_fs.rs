@@ -22,8 +22,23 @@ impl Hub {
         permit: Arc<super::super::children::ProcessPermit>,
         task: Option<Arc<Task>>,
     ) -> Result<Connection> {
-        let creation = ReviewLaunch::begin(self.inner.review_home.clone(), task)?;
         let mut stopping = self.inner.stopping.subscribe();
+        tracked(async {
+            tokio::select! {
+                result = tokio::time::timeout_at(deadline, super::super::review_preflight::check_bounded(&self.inner.workspace)) => match result {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow!("project directory is not responding")),
+                },
+                _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!("project directory is not responding")),
+            }
+        })
+        .await?;
+        let workspace = self
+            .inner
+            .workspace
+            .try_clone()
+            .map_err(|_| anyhow!("review blocked by .agents"))?;
+        let creation = ReviewLaunch::begin(self.inner.review_home.clone(), workspace, task)?;
         let launch = tracked(async {
             tokio::select! {
                 result = tokio::time::timeout_at(deadline, creation) => match result {

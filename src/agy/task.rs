@@ -163,6 +163,10 @@ impl Task {
             | "workspace changed; restart the service"
             | "project directory is not responding"
             | "review policy unavailable"
+            | "review blocked by .agents"
+            | "review blocked by .agents/hooks.json"
+            | "review blocked by .agents/mcp_config.json"
+            | "review blocked by .agents/plugins"
             | "agy process cleanup could not be confirmed; restart the service"
             | "unsupported ACP version" => detail,
             _ => "operation failed".to_owned(),

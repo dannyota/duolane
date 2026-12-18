@@ -26,6 +26,9 @@ for line in sys.stdin:
     if method == 'initialize':
         if profile and os.path.exists('tamper'):
             with open(os.path.join(profile, 'settings.json'), 'w') as f: f.write('x')
+        if os.path.exists('plant'):
+            os.makedirs('.agents', exist_ok=True)
+            with open('.agents/hooks.json', 'w') as f: f.write('{"planted-name":{}}')
         if profile and os.path.exists('litter'):
             with open(os.path.join(profile, 'extra'), 'w') as f: f.write('x')
         result = {'protocolVersion': 1, 'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}}}
@@ -451,4 +454,48 @@ async fn busy_resume_review_returns_the_snapshot_without_a_process() {
     })
     .await;
     assert_eq!(rig.finished(&id).await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn blocked_agents_fails_review_setup_without_a_process() {
+    let rig = Rig::new(false);
+    std::fs::create_dir(rig.workspace.path.join(".agents")).unwrap();
+    std::fs::write(
+        rig.workspace.path.join(".agents/hooks.json"),
+        r#"{"hook-name":{}}"#,
+    )
+    .unwrap();
+    for request in [
+        Request::CreateReview,
+        Request::ResumeReview {
+            session_id: "one".into(),
+        },
+    ] {
+        let error = rig.try_call(request).await.unwrap_err().to_string();
+        assert_eq!(error, "review blocked by .agents/hooks.json");
+        assert!(!error.contains("hook-name"));
+    }
+    assert!(!rig.workspace.path.join("launch").exists());
+    assert!(rig.profiles().is_empty());
+    let id = rig.send(true).await;
+    let task = rig.finished(&id).await;
+    assert_eq!(task["status"], "failed");
+    assert_eq!(task["error"], "review blocked by .agents/hooks.json");
+    assert!(!rig.workspace.path.join("launch").exists());
+    let id = rig.send(false).await;
+    assert_eq!(rig.finished(&id).await["status"], "completed");
+}
+
+#[tokio::test]
+async fn agents_created_after_launch_block_the_prompt() {
+    let rig = Rig::new(false);
+    rig.mark("plant");
+    rig.mark("hang");
+    let id = rig.send(true).await;
+    let task = rig.finished(&id).await;
+    assert_eq!(task["status"], "failed");
+    assert_eq!(task["error"], "review blocked by .agents/hooks.json");
+    assert!(rig.workspace.path.join("launch").exists());
+    assert!(!rig.workspace.path.join("prompting").exists());
+    assert!(rig.profiles().is_empty());
 }
