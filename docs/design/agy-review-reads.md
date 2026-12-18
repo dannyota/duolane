@@ -2,9 +2,10 @@
 
 Review turns use bridge-owned permissions and allow verified native file reads
 in the workspace and in the repository's linked worktrees (owner, 2026-12-03 and
-2026-12-18). Antigravity 1.5.32 offered the observed models no native search
-tool, so a review reads named files. This document owns the policy. The
-[bridge design](antigravity.md#permissions-and-limits) owns turn lifecycle.
+2026-12-18). Antigravity 1.5.32 offered `gemini-4-hydrogen` and `gemini-4-neon`
+no native search tool, so a review reads named files. This document owns the
+policy. The [bridge design](antigravity.md#permissions-and-limits) owns turn
+lifecycle.
 
 ## Approaches
 
@@ -141,9 +142,9 @@ ID and its observed action. Keep decision and outcome history across
 continuations. Use the existing 1024-ID tracking limit, and fail if the bridge
 loses information needed to classify a call.
 
-Read a call's `name`, `kind`, `status`, `rawInput`, `args`, and `locations` from
-`params.update` in `session/update` and from `params.toolCall` in
-`session/request_permission`. Compare values as parsed JSON.
+Read a call's `name`, `kind`, `status`, `rawInput`, `args`, `locations`, and
+`rawOutput` from `params.update` in `session/update` and from `params.toolCall`
+in `session/request_permission`. Compare values as parsed JSON.
 
 Antigravity reports `in_progress` before it asks and again after a denial. A
 command that runs reports `completed`, with an `exit_code`, even when it exits
@@ -158,18 +159,18 @@ status settles a call.
   it reports failure, so any other `failed` call without a decision is a
   violation unless one of the two cases below applies.
 
-A native read that passes checks 3 and 4 of the [rule](#rule) and ends `failed`
-without a decision settles as a failed read, whatever its path. A failed read
-returns no content and changes nothing. Antigravity fails a relative `Path` this
-way before asking.
+A call with `name` `read_file` and kind `read` that ends `failed` without a
+decision settles as a failed read, whatever its input. A failed read returns no
+content and changes nothing. Antigravity fails a relative `Path` this way before
+asking.
 
 A call whose first frame is a `tool_call` with status `failed` and that never
 asks settles as refused before it started when all of these hold. Otherwise it
 is a violation.
 
 1. The frame arrives during an active prompt.
-2. Earlier in that prompt, the bridge sent `reject_once` or `cancelled` to a
-   call with the same `name` and `kind`.
+2. Its `name` is `run_command` and its kind `execute`, and earlier in that
+   prompt the bridge sent `reject_once` or `cancelled` to such a call.
 3. Its `rawOutput` equals the JSON value `{"output": ""}`.
 
 The call settles when that frame arrives, so a continuation may follow. A later
@@ -236,9 +237,8 @@ option, and records `permission_resolved` with outcome `allowed` and reason
    is reaped. An evicted ID counts as lost under check 1.
 3. The call is the verified native file read: `name` `read_file`, `kind` `read`,
    and a `rawInput` JSON object with a string `Path`, optional `StartLine`,
-   `EndLine`, and `ByteOffset` as non-negative JSON integers that fit in 64
-   bits, and no other keys. The first observed values apply when a later update
-   omits them.
+   `EndLine`, and `ByteOffset` as JSON integers from 0 to 2^63 - 1, and no other
+   keys. The first observed values apply when a later update omits them.
 4. `args` is absent or equal to `rawInput`. `locations` is absent or a list of
    at most 16 objects, each with a string `path`.
 5. `rawInput.Path` and every `locations[].path` pass the path check. Line and
@@ -337,7 +337,7 @@ incomplete review even if ACP later sends `end_turn`.
 - A read through a symbolic link, even inside the workspace, reports the
   resolved target in its permission request and the link path in its first
   frame, so the bridge rejects it as a conflict. The notice asks for resolved
-  paths.
+  paths. A missing file fails the path check, so the model sees a denial.
 
 ## Tests
 
@@ -365,7 +365,7 @@ Replay the [observed frame sequences](agy-compatibility.md#review-tool-frames)
 with their recorded names and input shapes. Each of these reviews succeeds:
 
 - a granted read whose `in_progress` precedes its permission request and that
-  ends `completed`, and a granted read of a missing file that ends `failed`;
+  ends `completed`, and a denied read of a missing file that ends `failed`;
 - a denied read, `write_file`, and `run_command`, and a read answered
   `cancelled`, each reporting `in_progress` after the answer and then `failed`;
 - a relative-path read whose location changes and that ends `failed` unasked;

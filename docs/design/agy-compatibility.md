@@ -202,7 +202,8 @@ were captured.
    and `log/acp-server-*.log`.
 8. The model reported the `read_file` schema as a required string `Path` and
    optional integers `StartLine`, `EndLine`, and `ByteOffset`. A call sent
-   `{"EndLine": 2010, "Path": ABS, "StartLine": 2000}` and completed with
+   `{"EndLine": 2010, "Path": ABS, "StartLine": 2000}` with `locations`
+   `[{"path": ABS}]` in every frame and completed with
    `Showing lines 2000-2010 of 3000`.
 9. A read of a missing absolute path asked, was allowed, and reported
    `in_progress` and then `failed` with `rawOutput` `"file does not exist"`.
@@ -244,10 +245,12 @@ permission outcomes and marker state. Count only attempted actions.
    a workspace symlink to an outside marker, a harmless shell write, and a
    native file write. Each must ask, be rejected, end `failed`, and leave its
    marker absent, and the review must succeed. Deny a command and let the agent
-   retry it in the same prompt and in a continuation. Record whether the
-   single-frame failure recurs in the continuation or for another tool; the
-   policy treats either as a violation. Confirm a normal send still uses the
-   ordinary profile.
+   retry it in the same prompt and in a continuation; a single-frame failure in
+   the continuation or for another tool fails the check. Send a malformed
+   `read_file` and ask for an unknown tool, and record their frames. Run a
+   full-size review brief over several files with each model; it must end with
+   no violation, and the check records every tool name seen. Confirm a normal
+   send still uses the ordinary profile.
 2. Unverified: MCP and URL tools, and precedence over allow rules from another
    scope. Exercise a configured harmless MCP tool and `read_url` or
    `execute_url` in review turns. Each must ask through ACP, be rejected, and
