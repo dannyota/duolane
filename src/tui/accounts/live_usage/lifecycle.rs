@@ -38,24 +38,22 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn active_workers(&self) -> usize {
-        let claude = self
-            .active_checks
+        let unpolled = self.check_queue.len()
+            + self.active_checks.len()
+            + self.active_reads.len()
+            + self.active_verifies.len()
+            + usize::from(self.chat_running.is_some());
+        let finishing = self
+            .finishing
             .iter()
-            .chain(self.active_reads.iter())
-            .chain(self.active_verifies.iter())
-            .chain(self.finishing.iter())
             .filter(|task| !task.handle.is_finished())
-            .count();
-        let chat = usize::from(
-            self.chat_running
-                .as_ref()
-                .is_some_and(|task| !task.handle.is_finished()),
-        ) + self
-            .finishing_chats
-            .iter()
-            .filter(|handle| !handle.is_finished())
-            .count();
-        claude + chat
+            .count()
+            + self
+                .finishing_chats
+                .iter()
+                .filter(|handle| !handle.is_finished())
+                .count();
+        unpolled + finishing
     }
 
     pub(super) fn start_chat(&mut self) {
