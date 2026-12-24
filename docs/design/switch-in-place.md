@@ -139,7 +139,10 @@ files atomically through checked directory handles.
   [profile identity](claude-accounts.md#profile-identity).
 - `result` is a JSON object with the same `id`, a `status` of `accepted` or
   `refused`, and a bounded terminal-safe `message`.
-- Liveness, registration, and mailbox lock files follow the same file checks.
+- `quota-notice` holds the last [quota hook](claude-accounts.md#quota-hook)
+  notice for the launch.
+- Liveness, registration, mailbox, and quota-notice lock files follow the same
+  file checks.
 
 Only `default` or a registered profile may be the target. Other record fields
 are correlation metadata, never commands or Claude arguments. Reject unknown

@@ -331,3 +331,47 @@ fn verified_totals_omits_no_limits_from_percents_and_fresh_count_only() {
         }
     );
 }
+
+#[test]
+fn state_for_limits_shares_status_and_staleness_with_roster_states() {
+    let now = 1_000_000;
+    let roster = Roster::from_status(&[
+        (
+            "default",
+            r#"{"loggedIn":true,"email":"a@example.com","orgId":"org"}"#,
+        ),
+        (
+            "twin",
+            r#"{"loggedIn":true,"email":"a@example.com","orgId":"org"}"#,
+        ),
+        ("no_email", r#"{"loggedIn":true}"#),
+        (
+            "signed_out",
+            r#"{"loggedIn":false,"email":"o@example.com"}"#,
+        ),
+        ("unchecked", "not-json"),
+    ]);
+    assert!(roster.same_account("default", "twin"));
+    assert!(!roster.same_account("default", "unchecked"));
+    assert!(roster.has_identity("default"));
+    assert!(!roster.has_identity("no_email"));
+    assert!(!roster.has_identity("signed_out"));
+    assert!(!roster.has_identity("unchecked"));
+
+    let near = limits(0.85, 0.2, now);
+    let full = limits(1.0, 0.2, now);
+    let stale_full = limits(1.0, 0.2, now - STALE_SECONDS);
+    let near_state = state_for_limits(Some(&near), now);
+    assert_eq!(near_state.status, "near limit");
+    assert!(!near_state.stale);
+    assert!(!near_state.is_limited());
+    let full_state = state_for_limits(Some(&full), now);
+    assert!(full_state.is_limited());
+    assert!(!full_state.stale);
+    let stale_state = state_for_limits(Some(&stale_full), now);
+    assert!(stale_state.is_limited());
+    assert!(stale_state.stale);
+    let unknown_state = state_for_limits(None, now);
+    assert_eq!(unknown_state.status, "unknown");
+    assert!(!unknown_state.is_limited());
+}
