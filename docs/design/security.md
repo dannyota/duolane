@@ -312,6 +312,8 @@ Linux execution and newer formats remain unverified.
 | Launch session file                 | 64 bytes                  |
 | Other launch control files          | 512 bytes each            |
 | Launches with a remembered session  | 64                        |
+| Quota hook standard input           | 1 MiB, 2 seconds          |
+| Quota hook account checks           | 8 seconds total           |
 
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged

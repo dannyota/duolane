@@ -141,8 +141,15 @@ mod unix {
         store::checked_canonical_dir(&paths::config_dir(), create)
     }
     pub(super) fn profile_dir(name: &str, create: bool) -> Result<Option<(PathBuf, File)>> {
+        profile_dir_in(&paths::config_dir(), name, create)
+    }
+    pub(super) fn profile_dir_in(
+        config_dir: &Path,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<(PathBuf, File)>> {
         ensure!(valid_name(name), "invalid profile name");
-        let Some(root) = config_root(create)? else {
+        let Some(root) = store::checked_canonical_dir(config_dir, create)? else {
             return Ok(None);
         };
         let accounts = root.join("claude-accounts");
@@ -636,6 +643,16 @@ mod unix {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn profile_path_in(
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    unix::profile_dir_in(config_dir, name, false)
+        .ok()
+        .flatten()
+        .map(|(path, _)| path)
+}
 #[cfg(unix)]
 pub(crate) use monitor::{monitor_details, monitor_profile_details, monitor_roster};
 #[cfg(unix)]

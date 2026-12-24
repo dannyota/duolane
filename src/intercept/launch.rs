@@ -7,19 +7,23 @@ mod control;
 #[cfg(unix)]
 mod records;
 
+#[cfg(all(test, unix))]
+pub(crate) use client::live_profile_in;
 #[cfg(unix)]
 pub(crate) use client::{
-    WaitOutcome, live_launches_for_session_in, live_profile, publish_request_in, request_here,
-    wait_for_result_in,
+    LiveProfile, WaitOutcome, live_launches_for_session_in, live_profile, publish_request_in,
+    request_here, wait_for_result_in,
 };
 #[cfg(unix)]
-pub(crate) use control::DeliveryOutcome;
-#[cfg(unix)]
 pub(super) use control::Registration;
-#[cfg(all(test, unix))]
-pub(crate) use control::{test_publish_result_in, test_read_request_in};
 #[cfg(unix)]
-pub(crate) use records::{SwitchRequest, SwitchStatus};
+pub(crate) use control::{DeliveryOutcome, QUOTA_NOTICE, QUOTA_NOTICE_LOCK};
+#[cfg(all(test, unix))]
+pub(crate) use control::{
+    Registration as TestRegistration, test_publish_result_in, test_read_request_in,
+};
+#[cfg(unix)]
+pub(crate) use records::{MAX_CONTROL_FILE, SwitchRequest, SwitchStatus};
 
 #[cfg(not(unix))]
 pub(crate) use non_unix::request_here;
