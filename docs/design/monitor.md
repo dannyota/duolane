@@ -86,14 +86,18 @@ In the in-process Unix monitor, `s` asks to
 only when Overview has Sessions focus, a session row is selected, no overlay is
 open, and no account action is active. Show its hint only under those conditions
 and when `CLAUDE_CONFIG_DIR` does not disable profile controls. The `s` hint is
-not clickable. The attached and demo monitors never show or handle this
-shortcut.
+not clickable. In the same monitor, `o` opens the
+[previous-profile session reminder](monitor-notices.md#sessions-on-the-previous-profile)
+overlay while that reminder is active, and `Esc` on Overview dismisses a visible
+[limit notice or session reminder](monitor-notices.md#placement-and-priority)
+footer banner when nothing on top takes it first. The attached and demo monitors
+never show or handle these shortcuts or notices.
 
 A click on a hint, card, refresh button, or chip is ignored while help, setup,
-shutdown, profile confirmation, or the profile switcher overlay is visible, and
-when the terminal size differs from the frame the targets came from. A hint
-click is also ignored while a banner covers the footer. Only a table row opens a
-detail.
+shutdown, profile confirmation, the profile switcher, or the session reminder
+overlay is visible, and when the terminal size differs from the frame the
+targets came from. A hint click is also ignored while a banner covers the
+footer. Only a table row opens a detail.
 
 Dim text uses a color with a contrast of at least 4.5 to 1 on the background.
 
@@ -336,8 +340,8 @@ session uses the separate
 bypasses `CLAUDE_CONFIG_DIR`, rotates accounts automatically, or changes Codex
 source order. Disable the choice if that variable is set in the monitor's
 environment and explain the override. The attached and demo monitors do not read
-or modify the local account store. They do not receive profile names or
-selection state over HTTP.
+or modify the local account store. They do not receive profile names, launch
+identifiers, or selection state over HTTP.
 
 `r` in Usage reloads the local names and saved choice. Entering Usage also reads
 the local roster. These reads make no provider request. A registered profile is

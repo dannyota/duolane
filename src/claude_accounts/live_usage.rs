@@ -104,10 +104,12 @@ fn window(text: &str, observed: Timestamp, weekly: bool) -> Option<LiveWindow> {
             18_000
         }))
         .ok()?;
+    let observed_secs = u64::try_from(observed.as_second()).unwrap_or(0);
     for _ in 0..=7 {
         if date.is_none_or(|(month, number)| day.month() == month && day.day() == number) {
             let candidate = offset.to_timestamp(day.at(hour, minute, 0, 0)).ok()?;
-            if candidate > observed && candidate <= end {
+            if !super::roster::timestamp_reset_passed(candidate, observed_secs) && candidate <= end
+            {
                 return Some(LiveWindow {
                     used_percent,
                     resets_at: Some(candidate),
@@ -579,17 +581,17 @@ fn refresh_profile_with_backend<B: UsageBackend>(
     };
     confirm_account()?;
     let had_window = !usage.no_limits();
-    let now = Timestamp::now();
-    if usage
-        .five_hour
-        .is_some_and(|w| w.resets_at.is_some_and(|reset| reset <= now))
-    {
+    let now_secs = u64::try_from(Timestamp::now().as_second()).unwrap_or(0);
+    if usage.five_hour.is_some_and(|w| {
+        w.resets_at
+            .is_some_and(|reset| super::roster::timestamp_reset_passed(reset, now_secs))
+    }) {
         usage.five_hour = None;
     }
-    if usage
-        .seven_day
-        .is_some_and(|w| w.resets_at.is_some_and(|reset| reset <= now))
-    {
+    if usage.seven_day.is_some_and(|w| {
+        w.resets_at
+            .is_some_and(|reset| super::roster::timestamp_reset_passed(reset, now_secs))
+    }) {
         usage.seven_day = None;
     }
     if (had_window && usage.no_limits()) || cancel.load(Ordering::Relaxed) {

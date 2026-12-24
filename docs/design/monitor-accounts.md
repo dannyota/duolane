@@ -2,6 +2,8 @@
 
 The Claude profiles in the [Usage view](monitor.md#usage) of the in-process
 monitor: their table, state, account details, and actions.
+[Monitor notices](monitor-notices.md) owns the limit notice and the
+previous-profile session reminder.
 
 ## Profile table
 
@@ -57,7 +59,11 @@ revalidates their profile identity on release.
   left click on a button acts as its key, and the keys work in either case.
 - The last line is the message line. It shows, first of those that apply: the
   running action, the notice that the `%` choice was not saved, the result of
-  the last action in green or red, the result of a selection, the
+  the last action in green or red, the result of a selection, any active
+  [limit notice](monitor-notices.md#limit-notice) or
+  [previous-profile session reminder](monitor-notices.md#sessions-on-the-previous-profile)
+  under their
+  [priority and clearing rules](monitor-notices.md#placement-and-priority), the
   `CLAUDE_CONFIG_DIR` override, and otherwise the focused profile in full with
   its account, login time, and the age of the details.
 - When the pane is too short, the header goes first, then the message line. The
@@ -111,8 +117,13 @@ the next launch; it never starts a launch or changes a running session.
 - `Enter` or a click on a row saves that profile through the checked selector,
   also when it is the one shown as saved, closes the switcher, and reports the
   result on the Usage message line, or the same fixed refusal text the table's
-  `Enter` uses. `Esc` or `q` closes without saving and never asks to stop the
-  monitor. A click outside the switcher does nothing.
+  `Enter` uses. Saving a different profile dismisses active
+  [limit notices](monitor-notices.md#limit-notice) for other accounts and
+  triggers the
+  [previous-profile session reminder](monitor-notices.md#sessions-on-the-previous-profile);
+  saving the same profile again dismisses its own limit notice. `Esc` or `q`
+  closes without saving and never asks to stop the monitor. A click outside the
+  switcher does nothing.
 - The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
   and `A` open Usage and start [sign in](#account-actions) for the focused
   profile or [add](#account-actions); `M` opens Usage.
@@ -143,11 +154,15 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
 - Candidates are registered profiles or `default`, excluding the launch's
   profile in use, a profile known to hold the same account, and signed-out or
   expired profiles. Use the suggested profile only if it qualifies; otherwise
-  start after the launch's profile in table order and wrap. `n` advances through
-  these candidates from the current target, updating both the displayed target
-  and its recorded name and identity for the Enter check. The saved next-launch
-  selection never determines which profile is skipped. With no candidate, refuse
-  before opening a confirmation.
+  start after the launch's profile in table order and wrap. When opened from the
+  [previous-profile session reminder](monitor-notices.md#reminder-lifecycle-overlay-and-keys),
+  verify the launch still uses that previous profile (refusing and re-probing if
+  it moved), and prefer the newly saved selection first if it qualifies before
+  falling back to that order. `n` advances through these candidates from the
+  current target, updating both the displayed target and its recorded name and
+  identity for the Enter check. The saved next-launch selection never determines
+  which profile is skipped. With no candidate, refuse before opening a
+  confirmation.
 - During lookup, or on a refusal before confirmation, use a one-line banner at
   the bottom of Overview in place of the footer. A refusal opens no view or
   overlay. It stays until another session action or view change; a connection

@@ -294,11 +294,23 @@ pub(crate) fn span(seconds: u64) -> String {
     }
 }
 
+pub(crate) fn reset_passed(reset: u64, now: u64) -> bool {
+    reset <= now
+}
+
+pub(crate) fn timestamp_reset_passed(reset: jiff::Timestamp, now: u64) -> bool {
+    u64::try_from(reset.as_second())
+        .ok()
+        .is_none_or(|seconds| reset_passed(seconds, now))
+}
+
 pub(crate) fn percent(window: &Window, observed_at: u64, length: u64, now: u64) -> u64 {
-    if window.resets_at.is_some_and(|reset| reset <= now)
+    if window
+        .resets_at
+        .is_some_and(|reset| reset_passed(reset, now))
         || (window.used >= 1.0
             && window.resets_at.is_none()
-            && observed_at.saturating_add(length) <= now)
+            && reset_passed(observed_at.saturating_add(length), now))
     {
         return 0;
     }
@@ -315,7 +327,7 @@ fn window_cell(window: Option<&Window>, observed_at: u64, length: u64, now: u64)
         return "-".into();
     };
     let used = percent(window, observed_at, length, now);
-    match window.resets_at.filter(|reset| *reset > now) {
+    match window.resets_at.filter(|reset| !reset_passed(*reset, now)) {
         Some(reset) => format!("{used}% {}", span(reset - now)),
         None => format!("{used}%"),
     }
@@ -409,39 +421,42 @@ pub(super) enum Status {
     Unknown,
 }
 
-pub(super) fn status(limits: Option<&Limits>, now: u64) -> Status {
+pub(super) fn status_detail(limits: Option<&Limits>, now: u64) -> (Status, Option<u64>) {
     let Some(limits) = limits else {
-        return Status::Unknown;
+        return (Status::Unknown, None);
     };
     let windows = [
         (limits.five_hour.as_ref(), 18_000),
         (limits.seven_day.as_ref(), 604_800),
     ];
     if windows.iter().all(|(window, _)| window.is_none()) {
-        return Status::Unknown;
+        return (Status::Unknown, None);
     }
-    let limited: Vec<&Window> = windows
+    let limited: Vec<(&Window, u64)> = windows
         .into_iter()
         .filter_map(|(window, length)| {
-            window.filter(|window| {
-                window.used >= 1.0
-                    && window
-                        .resets_at
-                        .unwrap_or_else(|| limits.observed_at.saturating_add(length))
-                        > now
+            window.and_then(|window| {
+                let expiry = window
+                    .resets_at
+                    .unwrap_or_else(|| limits.observed_at.saturating_add(length));
+                (window.used >= 1.0 && !reset_passed(expiry, now)).then_some((window, expiry))
             })
         })
         .collect();
     if limited.is_empty() {
-        return Status::Available;
+        return (Status::Available, None);
     }
-    Status::Limited(
-        limited
-            .iter()
-            .map(|window| window.resets_at)
-            .collect::<Option<Vec<u64>>>()
-            .and_then(|resets| resets.into_iter().max()),
-    )
+    let reset_at = limited
+        .iter()
+        .map(|(window, _)| window.resets_at)
+        .collect::<Option<Vec<u64>>>()
+        .and_then(|resets| resets.into_iter().max());
+    let expiry = limited.iter().map(|(_, expiry)| *expiry).max();
+    (Status::Limited(reset_at), expiry)
+}
+
+pub(super) fn status(limits: Option<&Limits>, now: u64) -> Status {
+    status_detail(limits, now).0
 }
 
 pub(super) fn status_cell(status: Status, now: u64) -> String {

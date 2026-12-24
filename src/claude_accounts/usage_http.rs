@@ -175,7 +175,8 @@ fn window(
         else {
             return Ok(None);
         };
-        if reset <= observed || reset > end {
+        let observed_secs = u64::try_from(observed.as_second()).unwrap_or(0);
+        if super::roster::timestamp_reset_passed(reset, observed_secs) || reset > end {
             return Ok(None);
         }
         Some(reset)
@@ -281,7 +282,8 @@ fn rejected_usage(
                 let end = observed
                     .checked_add(jiff::SignedDuration::from_secs(seconds))
                     .map_err(|_| LiveFailure::NotAvailable)?;
-                if reset <= observed || reset > end {
+                let observed_secs = u64::try_from(observed.as_second()).unwrap_or(0);
+                if super::roster::timestamp_reset_passed(reset, observed_secs) || reset > end {
                     return Err(LiveFailure::NotAvailable);
                 }
                 Ok(reset)
