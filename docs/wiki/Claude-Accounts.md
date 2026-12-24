@@ -110,6 +110,35 @@ another target, Enter to switch, or Esc to cancel. Any prompt or recovery
 command after the stop appears in the session's own terminal. An attached
 `duolane monitor` cannot switch sessions.
 
+### Warn before the limit
+
+On macOS and Linux, a hook can tell you when the session's profile reaches 80%
+of a plan window. Add it to the Claude Code user settings:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "duolane accounts quota-hook",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+It names the command that switches to a profile with room, when it finds one. It
+repeats after 20 minutes, a 5 point rise, or a new limit, and stays silent
+outside a session started by `duolane claude`. It only warns; you run the
+switch. Register it for `UserPromptSubmit` instead to have Claude mention the
+warning too.
+
 ## Resume a session under another account
 
 To switch a session that cannot switch in place, quit Claude Code and switch

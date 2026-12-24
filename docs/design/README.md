@@ -22,6 +22,7 @@ These documents describe the intended product. Where the code differs, the
 | [TUI layout](tui-layout.md)                           | Bands, usage cards, chips, drawer, and collapse on both screens |
 | [TUI text selection](tui-selection.md)                | Pane selection and OSC 52 clipboard requests on both screens    |
 | [Monitor accounts](monitor-accounts.md)               | Claude profiles, account details, and actions in Usage          |
+| [Monitor notices](monitor-notices.md)                 | Limit notices and previous-profile session reminders            |
 | [Live usage](live-usage.md)                           | Asking the providers for current plan usage                     |
 | [Claude usage command](claude-usage-command.md)       | The `/usage` fallback command, its cleanup, and its output      |
 | [Release publishing](release.md)                      | GitHub Release and crates.io publishing gates                   |

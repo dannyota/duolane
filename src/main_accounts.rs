@@ -36,6 +36,8 @@ pub(super) enum AccountsCommand {
     },
     #[command(about = "Show each profile's account, plan, and login")]
     List,
+    #[command(about = "Warn a duolane claude session near its plan limit, as a Claude Code hook")]
+    QuotaHook,
     #[command(about = "Sign out of a named Claude profile and delete it")]
     Remove {
         #[arg(value_name = "NAME")]
@@ -72,6 +74,7 @@ pub(super) fn run(command: AccountsCommand) -> Result<()> {
             here: false,
         } => duolane::claude_accounts::switch(name, next, args, expect),
         AccountsCommand::List => duolane::claude_accounts::list(),
+        AccountsCommand::QuotaHook => duolane::claude_accounts::quota_hook(),
         AccountsCommand::Remove { name, yes, expect } => {
             duolane::claude_accounts::remove(name, yes, expect)
         }

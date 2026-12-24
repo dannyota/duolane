@@ -374,8 +374,10 @@ impl MonitorApp {
                     self.usage_open = false;
                     self.accounts.close();
                     self.accounts.cancel();
-                } else {
+                } else if self.detail.is_some() {
                     self.detail = None;
+                } else {
+                    self.accounts.dismiss_drawn_footer_notice();
                 }
             }
             _ => {}

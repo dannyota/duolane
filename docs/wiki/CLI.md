@@ -1,38 +1,38 @@
 # CLI
 
-| Command                                        | What it does                                                                                                             |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `duolane serve`                                | Start the proxy and its monitor; omit `serve` for the same behavior                                                      |
-| `duolane serve --port <port>`                  | Listen on this port instead of `PORT` or `config.json`                                                                   |
-| `duolane serve --no-monitor`                   | Run without the dashboard, as when output is not a terminal                                                              |
-| `duolane serve --intercept`                    | Also start the local intercept listener                                                                                  |
-| `duolane claude [args]`                        | Pass arguments to Claude Code and route this launch through intercept                                                    |
-| `duolane models`                               | List known model IDs, aliases, and sign-in hints                                                                         |
-| `duolane monitor`                              | Attach a read-only monitor to a running proxy                                                                            |
-| `duolane monitor --url <url>`                  | Attach to the proxy at this URL instead of the local port                                                                |
-| `duolane codex auth status`                    | Check the Codex CLI login, API key, and source order                                                                     |
-| `duolane codex auth login`, `device`, `logout` | Sign-in and sign-out belong to the Codex CLI; these print the `codex` command to run                                     |
-| `duolane codex auth key set`                   | Store an OpenAI API key after verifying it                                                                               |
-| `duolane codex auth key remove`                | Remove the stored OpenAI API key                                                                                         |
-| `duolane codex auth order [source...]`         | Show or save the order of `chatgpt` and `api-key`                                                                        |
-| `duolane accounts login [name]`                | Sign in to `default` or a named Claude Code profile                                                                      |
-| `duolane accounts use [name]`                  | Select the profile for the next `duolane claude` launch                                                                  |
-| `duolane accounts list`                        | Show each profile's account, plan, and usage                                                                             |
-| `duolane accounts remove <name>`               | Sign out of a named profile and delete it                                                                                |
-| `duolane accounts remove <name> --yes`         | Skip the confirmation prompt                                                                                             |
-| `duolane accounts switch [name]`               | Select another profile and resume the latest session under it                                                            |
-| `duolane accounts switch --next`               | Pick the next profile that holds a different account                                                                     |
-| `duolane accounts switch --here <name>`        | On Unix, move the running session to another profile; see [Claude Accounts](Claude-Accounts.md#switch-a-running-session) |
-| `duolane accounts switch --here --next`        | Same, with the next profile that holds a different account                                                               |
-| `duolane agents setup`                         | Install the Codex-family Claude Code subagents                                                                           |
-| `duolane agents setup --force`                 | Also replace agent files you changed                                                                                     |
-| `duolane agents remove`                        | Remove only the unchanged agents installed by setup                                                                      |
-| `duolane agy serve`                            | Run the Antigravity bridge for every project                                                                             |
-| `duolane agy <command>`                        | Work with Antigravity sessions and tasks; see [Antigravity collaboration](#antigravity-collaboration)                    |
-| `duolane intercept setup`                      | Opt in to persistent intercept settings                                                                                  |
-| `duolane intercept cleanup`                    | Remove the settings and files setup installed                                                                            |
-| `duolane intercept renew`                      | Replace the intercept certificate while the proxy is stopped                                                             |
-| `duolane version`                              | Print the version; `duolane --version` does the same                                                                     |
+| Command                                        | What it does                                                                                                                          |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `duolane serve`                                | Start the proxy and its monitor; omit `serve` for the same behavior                                                                   |
+| `duolane serve --port <port>`                  | Listen on this port instead of `PORT` or `config.json`                                                                                |
+| `duolane serve --no-monitor`                   | Run without the dashboard, as when output is not a terminal                                                                           |
+| `duolane serve --intercept`                    | Also start the local intercept listener                                                                                               |
+| `duolane claude [args]`                        | Pass arguments to Claude Code and route this launch through intercept                                                                 |
+| `duolane models`                               | List known model IDs, aliases, and sign-in hints                                                                                      |
+| `duolane monitor`                              | Attach a read-only monitor to a running proxy                                                                                         |
+| `duolane monitor --url <url>`                  | Attach to the proxy at this URL instead of the local port                                                                             |
+| `duolane codex auth status`                    | Check the Codex CLI login, API key, and source order                                                                                  |
+| `duolane codex auth login`, `device`, `logout` | Sign-in and sign-out belong to the Codex CLI; these print the `codex` command to run                                                  |
+| `duolane codex auth key set`                   | Store an OpenAI API key after verifying it                                                                                            |
+| `duolane codex auth key remove`                | Remove the stored OpenAI API key                                                                                                      |
+| `duolane codex auth order [source...]`         | Show or save the order of `chatgpt` and `api-key`                                                                                     |
+| `duolane accounts login [name]`                | Sign in to `default` or a named Claude Code profile                                                                                   |
+| `duolane accounts use [name]`                  | Select the profile for the next `duolane claude` launch                                                                               |
+| `duolane accounts list`                        | Show each profile's account, plan, and usage                                                                                          |
+| `duolane accounts remove <name>`               | Sign out of a named profile and delete it                                                                                             |
+| `duolane accounts remove <name> --yes`         | Skip the confirmation prompt                                                                                                          |
+| `duolane accounts switch [name]`               | Select another profile and resume the latest session under it                                                                         |
+| `duolane accounts switch --next`               | Pick the next profile that holds a different account                                                                                  |
+| `duolane accounts switch --here <name>`        | On Unix, move the running session to another profile, or `--next`; see [Claude Accounts](Claude-Accounts.md#switch-a-running-session) |
+| `duolane accounts quota-hook`                  | Claude Code hook that warns near the plan limit; see [Claude Accounts](Claude-Accounts.md#warn-before-the-limit)                      |
+| `duolane agents setup`                         | Install the Codex-family Claude Code subagents                                                                                        |
+| `duolane agents setup --force`                 | Also replace agent files you changed                                                                                                  |
+| `duolane agents remove`                        | Remove only the unchanged agents installed by setup                                                                                   |
+| `duolane agy serve`                            | Run the Antigravity bridge for every project                                                                                          |
+| `duolane agy <command>`                        | Work with Antigravity sessions and tasks; see [Antigravity collaboration](#antigravity-collaboration)                                 |
+| `duolane intercept setup`                      | Opt in to persistent intercept settings                                                                                               |
+| `duolane intercept cleanup`                    | Remove the settings and files setup installed                                                                                         |
+| `duolane intercept renew`                      | Replace the intercept certificate while the proxy is stopped                                                                          |
+| `duolane version`                              | Print the version; `duolane --version` does the same                                                                                  |
 
 Use `duolane --help` or `duolane serve --help` to see available flags.
 

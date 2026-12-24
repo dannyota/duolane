@@ -29,7 +29,7 @@ pub(in crate::tui) struct Chip {
     pub(in crate::tui) tone: Tone,
 }
 
-fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
+pub(super) fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
     [
         ("5h", state.five_hour.as_ref()),
         ("week", state.seven_day.as_ref()),

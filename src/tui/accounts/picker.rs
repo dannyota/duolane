@@ -116,7 +116,7 @@ fn window(view: Option<&WindowView>, empty: &str, display: UsageDisplay) -> Vec<
 
 impl Accounts {
     pub(super) fn current_states(&self) -> Vec<ProfileState> {
-        self.current_states_at(std::time::SystemTime::now())
+        self.current_states_at(self.clock_now())
     }
 
     pub(super) fn current_states_at(&self, time: std::time::SystemTime) -> Vec<ProfileState> {
@@ -152,6 +152,7 @@ impl Accounts {
         self.display_notice = None;
         self.controls.clear_message();
         self.status = format!("{} no longer exists", crate::text::terminal_text(name));
+        self.plain_selection_status = false;
         self.keep_status = true;
     }
 
@@ -304,9 +305,12 @@ impl Accounts {
         self.keep_status = true;
         if save(name, &self.selected).is_ok() {
             self.status = format!("{name} saved for the next launch");
-            self.selected = name.to_owned();
+            self.plain_selection_status = true;
+            let previous = std::mem::replace(&mut self.selected, name.to_owned());
+            self.on_selection_saved(&previous);
         } else {
             self.status = super::SELECTION_REFUSED.into();
+            self.plain_selection_status = false;
         }
     }
 
