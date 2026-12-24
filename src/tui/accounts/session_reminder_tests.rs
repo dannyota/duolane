@@ -349,8 +349,8 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
     app.show_help = true;
     let (help_buf, _) = draw_frame(&mut app, &snap, 80, 24, T0, None);
     let help_text = buffer_text(&help_buf);
-    assert!(help_text.contains(" o "), "{help_text}");
-    assert!(help_text.contains("Esc"), "{help_text}");
+    assert!(help_text.contains(" o "));
+    assert!(help_text.contains("Esc"));
     app.show_help = false;
 
     app.accounts.use_focused_with("personal", |_, _| Ok(()));

@@ -203,7 +203,7 @@ fn session_switch_reminder_setting_defaults_on_disables_via_config_or_env_and_re
         r#"{"monitor":false}"#,
     ] {
         std::fs::write(&path, bad).unwrap();
-        assert!(crate::config::check_config_file().is_err(), "{bad}");
+        assert!(crate::config::check_config_file().is_err());
     }
 
     std::fs::write(&path, r#"{"monitor":{"sessionSwitchReminder":false}}"#).unwrap();
@@ -320,19 +320,16 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         app.usage_open = false;
         let (ov, _) = draw_frame(&mut app, &snap, width, 24, T0, None);
         let footer = footer_line(&ov);
-        assert!(
-            footer.contains("! 64 sessions still on work"),
-            "{width}: {footer}"
-        );
-        assert!(footer.contains("o switch"), "{width}: {footer}");
+        assert!(footer.contains("! 64 sessions still on work"), "{width}");
+        assert!(footer.contains("o switch"), "{width}");
         assert!(!footer.contains('\x1b') && !footer.contains('\u{202e}'));
         assert!(!footer.contains("secret-work@example.com"));
         if width >= 80 {
-            assert!(footer.contains("api 2m"), "{width}: {footer}");
-            assert!(!footer.contains("spoof"), "{width}: {footer}");
-            assert!(footer.contains("+62"), "{width}: {footer}");
+            assert!(footer.contains("api 2m"), "{width}");
+            assert!(!footer.contains("spoof"), "{width}");
+            assert!(footer.contains("+62"), "{width}");
         } else {
-            assert!(!footer.contains("+62"), "{width}: {footer}");
+            assert!(!footer.contains("+62"), "{width}");
         }
         let y = ov.area.bottom() - 1;
         let bang_x = (0..width)
@@ -350,7 +347,7 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         let usage_text = buffer_text(&usage);
         assert!(
             usage_text.contains("! 64 sessions still on work"),
-            "{width}: {usage_text}"
+            "{width}"
         );
     }
 
@@ -360,16 +357,16 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
     for width in [120u16, 80, 60] {
         let (buf, _) = draw_frame(&mut app, &snap, width, 24, T0, None);
         let text = buffer_text(&buf);
-        assert!(text.contains("Sessions on work"), "{width}: {text}");
-        assert!(text.contains("PROJECT"), "{width}: {text}");
-        assert!(text.contains("SESSION"), "{width}: {text}");
-        assert!(text.contains("AGE"), "{width}: {text}");
-        assert!(text.contains("[S Switch and resume]"), "{width}: {text}");
-        assert!(text.contains("D dismiss"), "{width}: {text}");
-        assert!(text.contains("Esc close"), "{width}: {text}");
+        assert!(text.contains("Sessions on work"), "{width}");
+        assert!(text.contains("PROJECT"), "{width}");
+        assert!(text.contains("SESSION"), "{width}");
+        assert!(text.contains("AGE"), "{width}");
+        assert!(text.contains("[S Switch and resume]"), "{width}");
+        assert!(text.contains("D dismiss"), "{width}");
+        assert!(text.contains("Esc close"), "{width}");
         assert!(!text.contains('\x1b') && !text.contains('\u{202e}'));
-        assert!(!text.contains("spoof"), "{width}: {text}");
-        assert!(text.contains("api"), "{width}: {text}");
+        assert!(!text.contains("spoof"), "{width}");
+        assert!(text.contains("api"), "{width}");
         assert!(!text.contains("secret-work@example.com"));
         assert!(!text.contains("+6 more"));
         let drawn = app.accounts.reminder_drawn_rows();
@@ -422,7 +419,7 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         .unwrap();
     let tiny_text = tiny.to_string();
     assert!(crate::tui::cells::display_width(&tiny_text) <= 18);
-    assert!(tiny_text.contains('…'), "{tiny_text}");
+    assert!(tiny_text.contains('…'));
 
     let (_root2, state_dir2) = temp_state();
     let (_d_csi, _l_csi) = live_launch(&state_dir2, LAUNCH_1, Some("work"), Some(UUID_A));
@@ -450,8 +447,8 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         .lines()
         .find(|line| line.contains("still on work"))
         .expect("usage reminder line");
-    assert!(csi_banner.contains("550e8400 -"), "{csi_banner}");
-    assert!(!csi_banner.contains("csi-poison"), "{csi_banner}");
+    assert!(csi_banner.contains("550e8400 -"));
+    assert!(!csi_banner.contains("csi-poison"));
     let _ = locks;
 }
 

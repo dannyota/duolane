@@ -285,7 +285,7 @@ fn selection_change_starts_reminder_clamps_focus_and_clears_when_done() {
     app.usage_open = true;
     let (usage_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
     let usage_text = buffer_text(&usage_buf);
-    assert!(usage_text.contains("Login failed"), "{usage_text}");
+    assert!(usage_text.contains("Login failed"));
     assert!(!usage_text.contains("sessions still on work"));
 
     app.accounts.controls.clear_message();
@@ -636,10 +636,7 @@ fn stale_reminder_row_refuses_switch_and_reprobes() {
     assert!(app.accounts.overview_banner().is_none());
     let (usage_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
     let usage_text = buffer_text(&usage_buf);
-    assert!(
-        usage_text.contains("api is no longer on work"),
-        "{usage_text}"
-    );
+    assert!(usage_text.contains("api is no longer on work"));
     wait_reminder(&mut app);
     assert!(app.accounts.has_session_reminder());
 
@@ -653,11 +650,7 @@ fn stale_reminder_row_refuses_switch_and_reprobes() {
 
     app.handle_key_sized(key(KeyCode::Enter), &snap, (100, 24), (100, 24));
     wait_switch(&mut app);
-    assert!(
-        app.accounts.status.contains("is no longer on work"),
-        "{}",
-        app.accounts.status
-    );
+    assert!(app.accounts.status.contains("is no longer on work"));
     assert!(
         crate::intercept::test_read_request_in(&state_dir, LAUNCH_3)
             .unwrap()
