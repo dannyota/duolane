@@ -61,6 +61,36 @@ fn d_in_overlay_and_esc_on_overview_dismiss_reminder() {
     app.accounts.use_focused_with("personal", |_, _| Ok(()));
     wait_reminder(&mut app);
     assert!(app.accounts.has_session_reminder());
+    app.handle_key(key(KeyCode::Char('o')), &snap);
+    let (_, targets) = draw_frame(&mut app, &snap, 100, 24, T0, None);
+    let dismiss_rect = app
+        .accounts
+        .reminder_drawn_buttons()
+        .into_iter()
+        .find(|(_, code)| *code == KeyCode::Char('d'))
+        .unwrap()
+        .0;
+    app.handle_mouse_sized(
+        click(dismiss_rect.x + 3, dismiss_rect.y),
+        &snap,
+        &targets,
+        (100, 24),
+    );
+    assert!(!app.accounts.reminder_open());
+    assert!(!app.accounts.has_session_reminder());
+
+    app.accounts.selected = "work".into();
+    app.accounts.use_focused_with("personal", |_, _| Ok(()));
+    wait_reminder(&mut app);
+    assert!(app.accounts.has_session_reminder());
+
+    app.handle_key(key(KeyCode::Char('q')), &snap);
+    assert_eq!(app.phase, MonitorPhase::ConfirmingShutdown);
+    let (shutdown_ov, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
+    assert!(!footer_line(&shutdown_ov).contains("1 session still on work"));
+    app.handle_key(key(KeyCode::Char('n')), &snap);
+    assert_eq!(app.phase, MonitorPhase::Running);
+    assert!(app.accounts.has_session_reminder());
 
     draw_frame(&mut app, &snap, 100, 24, T0, Some("offline"));
     app.handle_key(key(KeyCode::Esc), &snap);
@@ -81,6 +111,13 @@ fn d_in_overlay_and_esc_on_overview_dismiss_reminder() {
     app.accounts
         .notices
         .seed_test_episode(limited_account, T0 + 3600);
+    app.usage_open = true;
+    let (usage_limit, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
+    let usage_limit_text = buffer_text(&usage_limit);
+    assert!(usage_limit_text.contains("! personal limited"));
+    assert!(!usage_limit_text.contains("1 session still on work"));
+    app.usage_open = false;
+
     let (ov_limit, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
     assert!(footer_line(&ov_limit).contains("personal limited"));
     app.handle_key(key(KeyCode::Esc), &snap);
@@ -246,7 +283,7 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         let project = if i == 0 {
             "/home/toy/very-long-\x1b[31mproject\u{202e}name-over-twenty-two".to_owned()
         } else if i == 1 {
-            "/home/toy/api\x07\x1b]0;title\x07".to_owned()
+            "/home/toy/api\x1b]0;evil/spoof\x07".to_owned()
         } else {
             format!("/home/toy/proj-{i:02}")
         };
@@ -291,6 +328,8 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         assert!(!footer.contains('\x1b') && !footer.contains('\u{202e}'));
         assert!(!footer.contains("secret-work@example.com"));
         if width >= 80 {
+            assert!(footer.contains("api 2m"), "{width}: {footer}");
+            assert!(!footer.contains("spoof"), "{width}: {footer}");
             assert!(footer.contains("+62"), "{width}: {footer}");
         } else {
             assert!(!footer.contains("+62"), "{width}: {footer}");
@@ -329,6 +368,8 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
         assert!(text.contains("D dismiss"), "{width}: {text}");
         assert!(text.contains("Esc close"), "{width}: {text}");
         assert!(!text.contains('\x1b') && !text.contains('\u{202e}'));
+        assert!(!text.contains("spoof"), "{width}: {text}");
+        assert!(text.contains("api"), "{width}: {text}");
         assert!(!text.contains("secret-work@example.com"));
         assert!(!text.contains("+6 more"));
         let drawn = app.accounts.reminder_drawn_rows();
@@ -347,6 +388,19 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
     let (scrolled, _) = draw_frame(&mut app, &snap, 80, 24, T0, None);
     assert!(buffer_text(&scrolled).contains("proj-63"));
     assert!(!buffer_text(&scrolled).contains("proj-64"));
+
+    let mut pushed_entries = snap_entries.clone();
+    pushed_entries[64].2 = T0 - 1;
+    let pushed_snap = snapshot_sessions(&pushed_entries);
+    app.handle_key(key(KeyCode::Char('s')), &pushed_snap);
+    assert!(app.accounts.reminder_open());
+    assert!(!app.accounts.action_busy());
+    assert!(!app.accounts.switching_in_place());
+    app.handle_key(key(KeyCode::Up), &pushed_snap);
+    assert_eq!(
+        app.accounts.reminder_focused_uuid(),
+        Some(owned_uuids[62].as_str())
+    );
 
     let (min_ok, _) = draw_frame(&mut app, &snap, 47, 6, T0, None);
     assert!(app.accounts.reminder_open());
@@ -369,6 +423,35 @@ fn reminder_overlay_and_banner_sanitize_text_bound_rows_and_fit_120_80_and_60_co
     let tiny_text = tiny.to_string();
     assert!(crate::tui::cells::display_width(&tiny_text) <= 18);
     assert!(tiny_text.contains('…'), "{tiny_text}");
+
+    let (_root2, state_dir2) = temp_state();
+    let (_d_csi, _l_csi) = live_launch(&state_dir2, LAUNCH_1, Some("work"), Some(UUID_A));
+    let roster2 = Arc::new(Mutex::new(make_roster(
+        &["work", "personal"],
+        "personal",
+        false,
+    )));
+    let mut csi_app = build_app(&["work", "personal"], "work", &state_dir2, roster2);
+    csi_app.accounts.use_focused_with("personal", |_, _| Ok(()));
+    wait_reminder(&mut csi_app);
+    let csi_snap = snapshot_sessions(&[(
+        Some("550e8400-\x1b[31me29b-41d4-a716-446655440001"),
+        Some("/home/toy/csi-poison"),
+        T0 - 30,
+    )]);
+    csi_app.usage_open = false;
+    let (csi_ov, _) = draw_frame(&mut csi_app, &csi_snap, 100, 24, T0, None);
+    assert!(footer_line(&csi_ov).contains("550e8400 -"));
+    assert!(!footer_line(&csi_ov).contains("csi-poison"));
+    csi_app.usage_open = true;
+    let (csi_usage, _) = draw_frame(&mut csi_app, &csi_snap, 100, 24, T0, None);
+    let csi_usage_text = buffer_text(&csi_usage);
+    let csi_banner = csi_usage_text
+        .lines()
+        .find(|line| line.contains("still on work"))
+        .expect("usage reminder line");
+    assert!(csi_banner.contains("550e8400 -"), "{csi_banner}");
+    assert!(!csi_banner.contains("csi-poison"), "{csi_banner}");
     let _ = locks;
 }
 

@@ -312,22 +312,36 @@ impl Accounts {
         let _ = name;
     }
 
+    #[cfg(unix)]
+    fn selection_changed(&self, previous: &str) -> bool {
+        if self.selected.is_empty() {
+            return false;
+        }
+        let prior = if !previous.is_empty() {
+            Some(previous)
+        } else {
+            self.notices.last_selected.as_deref()
+        };
+        prior.is_some_and(|old| old != self.selected)
+    }
+
     pub(super) fn on_selection_saved(&mut self, previous: &str) {
         #[cfg(unix)]
         {
             if !self.local || self.selected.is_empty() {
                 return;
             }
+            let changed = self.selection_changed(previous);
             let current = self.profile_live_account(&self.selected);
             if previous == self.selected {
                 if let Some(account) = current {
                     self.notices.dismiss_account(&account);
                 }
-            } else {
+            } else if changed {
                 self.notices.dismiss_all_except(current.as_ref());
             }
             self.notices.last_selected = Some(self.selected.clone());
-            self.on_session_reminder_selection_changed(previous);
+            self.on_session_reminder_selection_changed(previous, changed);
         }
         #[cfg(not(unix))]
         let _ = previous;
@@ -339,19 +353,15 @@ impl Accounts {
             if !self.local {
                 return;
             }
+            let changed = self.selection_changed(previous);
             if !self.selected.is_empty() {
-                let prior = if !previous.is_empty() {
-                    Some(previous)
-                } else {
-                    self.notices.last_selected.as_deref()
-                };
-                if prior.is_some_and(|old| old != self.selected) {
+                if changed {
                     let current = self.profile_live_account(&self.selected);
                     self.notices.dismiss_all_except(current.as_ref());
                 }
                 self.notices.last_selected = Some(self.selected.clone());
             }
-            self.on_session_reminder_selection_changed(previous);
+            self.on_session_reminder_selection_changed(previous, changed);
         }
         #[cfg(not(unix))]
         let _ = previous;

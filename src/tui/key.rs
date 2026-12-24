@@ -268,7 +268,7 @@ impl MonitorApp {
                     && !self.accounts.confirming()
                     && !self.accounts.action_busy() =>
             {
-                self.accounts.open_session_reminder(state);
+                self.accounts.open_session_reminder();
             }
             KeyCode::Char('q') => self.request_shutdown_confirmation(),
             KeyCode::Char('?') => self.show_help = !self.show_help,

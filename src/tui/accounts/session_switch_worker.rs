@@ -17,8 +17,15 @@ pub(super) fn clean_field(text: &str) -> String {
 
 pub(in crate::tui::accounts) fn label(project: Option<&str>, session: &str) -> String {
     let name = project
-        .and_then(|project| project.rsplit('/').find(|part| !part.is_empty()))
-        .map(clean_field)
+        .map(crate::text::filter_terminal_text)
+        .and_then(|cleaned| {
+            cleaned
+                .rsplit('/')
+                .find(|part| !part.is_empty())
+                .map(|part| {
+                    crate::text::truncate_at_char_boundary(part, MONITOR_FIELD_LIMIT).to_owned()
+                })
+        })
         .filter(|name| !name.is_empty());
     name.unwrap_or_else(|| clean_field(&session.chars().take(8).collect::<String>()))
 }

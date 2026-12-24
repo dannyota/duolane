@@ -17,11 +17,24 @@ impl Accounts {
         );
     }
 
+    #[cfg(test)]
     pub(in crate::tui) fn render_at(
         &mut self,
         frame: &mut ratatui::Frame<'_>,
         area: ratatui::layout::Rect,
         snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        now: std::time::SystemTime,
+        zone: jiff::tz::TimeZone,
+    ) {
+        self.render_at_with_raw(frame, area, snapshot, snapshot, now, zone);
+    }
+
+    pub(in crate::tui) fn render_at_with_raw(
+        &mut self,
+        frame: &mut ratatui::Frame<'_>,
+        area: ratatui::layout::Rect,
+        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        raw_snapshot: &crate::monitor::snapshot::MonitorSnapshot,
         now: std::time::SystemTime,
         zone: jiff::tz::TimeZone,
     ) {
@@ -176,7 +189,7 @@ impl Accounts {
                 usize::from(inner.width),
                 now,
                 &zone,
-                Some(snapshot),
+                Some(raw_snapshot),
             );
             if message {
                 self.keep_status = false;

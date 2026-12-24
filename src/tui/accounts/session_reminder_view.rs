@@ -30,11 +30,12 @@ const OVERLAY_FOOTER: [FooterButton; 3] = [
 pub(super) struct ActiveReminder {
     pub(super) profile: String,
     pub(super) sessions: Vec<String>,
-    pub(super) order: Vec<String>,
     pub(super) focused_uuid: Option<String>,
     pub(super) focused_index: usize,
     pub(super) first: usize,
     pub(super) overlay_open: bool,
+    pub(super) drawn_order: Vec<String>,
+    pub(super) drawn_focused_uuid: Option<String>,
     pub(super) drawn_rows: Vec<(Rect, String)>,
     pub(super) drawn_buttons: Vec<(Rect, KeyCode)>,
     pub(super) drawn_size: (u16, u16),
@@ -42,15 +43,15 @@ pub(super) struct ActiveReminder {
 
 impl ActiveReminder {
     pub(super) fn new(profile: String, sessions: Vec<String>) -> Self {
-        let focused_uuid = sessions.first().cloned();
         Self {
             profile,
-            order: sessions.clone(),
             sessions,
-            focused_uuid,
+            focused_uuid: None,
             focused_index: 0,
             first: 0,
             overlay_open: false,
+            drawn_order: Vec::new(),
+            drawn_focused_uuid: None,
             drawn_rows: Vec::new(),
             drawn_buttons: Vec::new(),
             drawn_size: (0, 0),
@@ -58,42 +59,18 @@ impl ActiveReminder {
     }
 
     pub(super) fn update_sessions(&mut self, new_sessions: Vec<String>) {
-        let mut retained: Vec<String> = self
-            .order
-            .iter()
-            .filter(|uuid| new_sessions.contains(uuid))
-            .cloned()
-            .collect();
-        for uuid in &new_sessions {
-            if !retained.contains(uuid) {
-                retained.push(uuid.clone());
-            }
-        }
         self.sessions = new_sessions;
-        self.order = retained;
-        if let Some(pos) = self
+        if self
             .focused_uuid
             .as_deref()
-            .and_then(|uuid| self.order.iter().position(|item| item == uuid))
+            .is_some_and(|uuid| !self.sessions.iter().any(|item| item == uuid))
         {
-            self.focused_index = pos;
-        } else if !self.order.is_empty() {
-            let clamped = self.focused_index.min(self.order.len() - 1);
-            self.focused_index = clamped;
-            self.focused_uuid = Some(self.order[clamped].clone());
-        } else {
             self.focused_uuid = None;
-            self.focused_index = 0;
         }
     }
 
-    pub(super) fn reconcile_rows(
-        &mut self,
-        snapshot: &MonitorSnapshot,
-        now: SystemTime,
-    ) -> Vec<ReminderRow> {
+    fn reconcile_rows(&mut self, snapshot: &MonitorSnapshot, now: SystemTime) -> Vec<ReminderRow> {
         let rows = build_rows(&self.sessions, snapshot, now);
-        self.order = rows.iter().map(|row| row.session.clone()).collect();
         if rows.is_empty() {
             self.focused_uuid = None;
             self.focused_index = 0;
@@ -113,10 +90,85 @@ impl ActiveReminder {
         rows
     }
 
-    pub(super) fn close_overlay(&mut self) {
-        self.overlay_open = false;
+    fn clear_drawn(&mut self) {
+        self.drawn_order.clear();
+        self.drawn_focused_uuid = None;
         self.drawn_rows.clear();
         self.drawn_buttons.clear();
+        self.drawn_size = (0, 0);
+    }
+
+    pub(super) fn open_overlay(&mut self) {
+        self.overlay_open = true;
+        self.clear_drawn();
+    }
+
+    pub(super) fn close_overlay(&mut self) {
+        self.overlay_open = false;
+        self.clear_drawn();
+    }
+
+    pub(super) fn step_focus(
+        &mut self,
+        forward: bool,
+        snapshot: &MonitorSnapshot,
+        now: SystemTime,
+    ) {
+        let Some(anchor_uuid) = self.drawn_focused_uuid.as_deref() else {
+            return;
+        };
+        let Some(anchor) = self.drawn_order.iter().position(|uuid| uuid == anchor_uuid) else {
+            return;
+        };
+        let rows = build_rows(&self.sessions, snapshot, now);
+        let candidate = if forward {
+            self.drawn_order[anchor + 1..].iter().find_map(|uuid| {
+                rows.iter()
+                    .position(|row| row.session == *uuid)
+                    .map(|pos| (pos, uuid.clone()))
+            })
+        } else {
+            self.drawn_order[..anchor].iter().rev().find_map(|uuid| {
+                rows.iter()
+                    .position(|row| row.session == *uuid)
+                    .map(|pos| (pos, uuid.clone()))
+            })
+        };
+        if let Some((pos, uuid)) = candidate {
+            self.focused_index = pos;
+            self.focused_uuid = Some(uuid.clone());
+            self.drawn_focused_uuid = Some(uuid);
+        }
+    }
+
+    pub(super) fn focus_drawn_row(
+        &mut self,
+        uuid: &str,
+        snapshot: &MonitorSnapshot,
+        now: SystemTime,
+    ) {
+        if !self.drawn_order.iter().any(|item| item == uuid) {
+            return;
+        }
+        let rows = build_rows(&self.sessions, snapshot, now);
+        if let Some(pos) = rows.iter().position(|row| row.session == uuid) {
+            self.focused_index = pos;
+            self.focused_uuid = Some(uuid.to_owned());
+            self.drawn_focused_uuid = Some(uuid.to_owned());
+        }
+    }
+
+    pub(super) fn take_switch_target(
+        &mut self,
+        snapshot: &MonitorSnapshot,
+        now: SystemTime,
+    ) -> Option<(String, Option<String>, String)> {
+        let focused = self.drawn_focused_uuid.as_deref()?;
+        let rows = build_rows(&self.sessions, snapshot, now);
+        let row = rows.into_iter().find(|row| row.session == focused)?;
+        let profile = self.profile.clone();
+        self.close_overlay();
+        Some((row.session, row.raw_project, profile))
     }
 }
 
@@ -321,6 +373,8 @@ pub(super) fn render_overlay(
     let drawn_buttons =
         render_overlay_footer(frame, chrome.inner, chrome.footer_y, &OVERLAY_FOOTER);
     active.first = first;
+    active.drawn_order = rows.iter().map(|row| row.session.clone()).collect();
+    active.drawn_focused_uuid = active.focused_uuid.clone();
     active.drawn_rows = drawn_rows;
     active.drawn_buttons = drawn_buttons;
     active.drawn_size = (area.width, area.height);

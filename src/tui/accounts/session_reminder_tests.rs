@@ -11,12 +11,61 @@ use crate::tui::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use jiff::tz::{TimeZone, offset};
 use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+impl Accounts {
+    pub(super) fn reminder_enabled(&self) -> bool {
+        self.session_reminder.enabled
+    }
+
+    pub(super) fn set_test_reminder_enabled(&mut self, enabled: bool) {
+        self.session_reminder.enabled = enabled;
+    }
+
+    pub(super) fn reminder_profile(&self) -> Option<&str> {
+        self.session_reminder
+            .active
+            .as_ref()
+            .map(|active| active.profile.as_str())
+    }
+
+    pub(super) fn reminder_focused_uuid(&self) -> Option<&str> {
+        self.session_reminder
+            .active
+            .as_ref()
+            .and_then(|active| active.focused_uuid.as_deref())
+    }
+
+    pub(super) fn reminder_probe_busy(&self) -> bool {
+        self.session_reminder.worker.is_some()
+    }
+
+    pub(super) fn reminder_probe_starts(&self) -> usize {
+        self.session_reminder.probe_starts.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn reminder_drawn_rows(&self) -> Vec<(Rect, String)> {
+        self.session_reminder
+            .active
+            .as_ref()
+            .map(|active| active.drawn_rows.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn reminder_drawn_buttons(&self) -> Vec<(Rect, KeyCode)> {
+        self.session_reminder
+            .active
+            .as_ref()
+            .map(|active| active.drawn_buttons.clone())
+            .unwrap_or_default()
+    }
+}
 
 #[path = "session_reminder_probe_tests.rs"]
 mod probe;
@@ -225,195 +274,10 @@ pub(super) fn draw_frame(
 }
 
 #[test]
-fn selection_change_starts_reminder_clamps_focus_and_clears_when_done() {
-    let (_root, state_dir) = temp_state();
-    let (_d1, lock1) = live_launch(&state_dir, LAUNCH_1, Some("work"), Some(UUID_A));
-    let (_d2, lock2) = live_launch(&state_dir, LAUNCH_2, Some("work"), Some(UUID_B));
-    let (_d3, lock3) = live_launch(&state_dir, LAUNCH_3, Some("work"), Some(UUID_C));
-    let snap = snapshot_sessions(&[
-        (Some(UUID_A), Some("/p/alpha"), T0 - 60),
-        (Some(UUID_B), Some("/p/beta"), T0 - 120),
-        (Some(UUID_C), Some("/p/gamma"), T0 - 180),
-    ]);
-
-    let roster = Arc::new(Mutex::new(make_roster(
-        &["work", "personal", "backup"],
-        "work",
-        false,
-    )));
-    let mut app = build_app(
-        &["work", "personal", "backup"],
-        "",
-        &state_dir,
-        roster.clone(),
-    );
-
-    app.accounts.load_roster_with(false, || {
-        Ok(make_roster(&["work", "personal", "backup"], "work", false))
-    });
-    wait_reminder(&mut app);
-    assert!(!app.accounts.has_session_reminder());
-    assert_eq!(app.accounts.reminder_probe_starts(), 0);
-
-    app.accounts.use_focused_with("work", |_, _| Ok(()));
-    wait_reminder(&mut app);
-    assert!(!app.accounts.has_session_reminder());
-
-    app.accounts
-        .load_roster_with(false, || Err(anyhow::anyhow!("boom")));
-    app.accounts.load_roster_with(false, || {
-        Ok(make_roster(
-            &["work", "personal", "backup"],
-            "personal",
-            false,
-        ))
-    });
-    wait_reminder(&mut app);
-    assert!(!app.accounts.has_session_reminder());
-
-    app.accounts.selected = "work".into();
-    app.accounts.use_focused_with("personal", |_, _| Ok(()));
-    assert_eq!(app.accounts.status, "personal saved for the next launch");
-    wait_reminder(&mut app);
-    assert!(app.accounts.has_session_reminder());
-    assert_eq!(app.accounts.reminder_profile(), Some("work"));
-    assert!(app.accounts.status.is_empty());
-
-    app.accounts.selected = "work".into();
-    app.accounts.say(
-        crate::claude_accounts::profile_state::Tone::Bad,
-        "Login failed".into(),
-    );
-    app.accounts.load_roster_with(false, || {
-        Ok(make_roster(
-            &["work", "personal", "backup"],
-            "personal",
-            false,
-        ))
-    });
-    wait_reminder(&mut app);
-    assert!(app.accounts.has_session_reminder());
-    app.usage_open = true;
-    let (usage_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
-    let usage_text = buffer_text(&usage_buf);
-    assert!(usage_text.contains("Login failed"), "{usage_text}");
-    assert!(!usage_text.contains("sessions still on work"));
-
-    app.accounts.controls.clear_message();
-    app.accounts.status = "Selection not saved; reload and retry".into();
-    app.accounts.plain_selection_status = false;
-    let (usage_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
-    let usage_text = buffer_text(&usage_buf);
-    assert!(usage_text.contains("Selection not saved; reload and retry"));
-    assert!(!usage_text.contains("sessions still on work"));
-
-    app.accounts.status.clear();
-    let (usage_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
-    let usage_text = buffer_text(&usage_buf);
-    assert!(usage_text.contains("! 3 sessions still on work"));
-
-    app.usage_open = false;
-    app.active_resize
-        .selection
-        .set_notice("Copy sent to terminal");
-    let (copy_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
-    assert!(footer_line(&copy_buf).contains("Copy sent to terminal"));
-
-    app.handle_key(key(KeyCode::Char('o')), &snap);
-    assert!(app.accounts.reminder_open());
-    wait_reminder(&mut app);
-    let (overlay_buf, _) = draw_frame(&mut app, &snap, 100, 24, T0, None);
-    assert!(!footer_line(&overlay_buf).contains("Copy sent to terminal"));
-    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_A));
-    app.handle_key(key(KeyCode::Down), &snap);
-    app.handle_key(key(KeyCode::Down), &snap);
-    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_C));
-
-    let reordered = snapshot_sessions(&[
-        (Some(UUID_C), Some("/p/gamma"), T0 - 10),
-        (Some(UUID_A), Some("/p/alpha"), T0 - 60),
-        (Some(UUID_B), Some("/p/beta"), T0 - 120),
-    ]);
-    draw_frame(&mut app, &reordered, 100, 24, T0, None);
-    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_C));
-
-    draw_frame(&mut app, &snap, 100, 24, T0, None);
-    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_C));
-    drop(lock3);
-
-    let probes_before = app.accounts.reminder_probe_starts();
-    app.accounts.test_now = Some(time_at(T0 + 1));
-    app.poll_accounts();
-    assert_eq!(app.accounts.reminder_probe_starts(), probes_before);
-
-    app.accounts.test_now = Some(time_at(T0 + 2));
-    wait_reminder(&mut app);
-    assert!(app.accounts.reminder_probe_starts() > probes_before);
-    draw_frame(&mut app, &snap, 100, 24, T0 + 2, None);
-    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_B));
-
-    let probes_before_r = app.accounts.reminder_probe_starts();
-    app.handle_key(key(KeyCode::Esc), &snap);
-    app.handle_key(key(KeyCode::Char('r')), &snap);
-    wait_reminder(&mut app);
-    assert!(app.accounts.reminder_probe_starts() > probes_before_r);
-    app.handle_key(key(KeyCode::Char('o')), &snap);
-    assert!(app.accounts.reminder_open());
-
-    drop(lock1);
-    drop(lock2);
-    app.accounts.test_now = Some(time_at(T0 + 4));
-    wait_reminder(&mut app);
-    assert!(!app.accounts.has_session_reminder());
-    assert!(!app.accounts.reminder_open());
-
-    let (_d4, _lock4) = live_launch(&state_dir, LAUNCH_4, Some("personal"), Some(UUID_D));
-    app.accounts.focus = 2;
-    app.accounts.confirm_with(|_, _| Ok(()));
-    draw_frame(&mut app, &snap, 100, 24, T0 + 4, None);
-    app.accounts.confirmation_visible = true;
-    app.accounts.confirm_with(|_, _| Ok(()));
-    wait_reminder(&mut app);
-    assert!(app.accounts.has_session_reminder());
-    assert_eq!(app.accounts.reminder_profile(), Some("personal"));
-    assert!(app.accounts.status.is_empty());
-    app.handle_key(key(KeyCode::Char('o')), &snap);
-    assert!(app.accounts.reminder_open());
-
-    app.accounts.selected = "personal".into();
-    let gate = Arc::new(AtomicBool::new(false));
-    let entered = Arc::new(AtomicBool::new(false));
-    let cancelled_seen = Arc::new(AtomicBool::new(false));
-    let (g, e, c) = (gate.clone(), entered.clone(), cancelled_seen.clone());
-    app.accounts.session_reminder.test_probe = Some(Arc::new(move |_profile, cancel| {
-        e.store(true, Ordering::SeqCst);
-        while !g.load(Ordering::SeqCst) {
-            if cancel.load(Ordering::Acquire) {
-                c.store(true, Ordering::SeqCst);
-                return Ok(None);
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Ok(Some(vec![UUID_D.to_owned()]))
-    }));
-    app.accounts.use_focused_with("backup", |_, _| Ok(()));
-    assert!(!app.accounts.reminder_open());
-    let deadline = Instant::now() + WATCHDOG;
-    while !entered.load(Ordering::SeqCst) && Instant::now() < deadline {
-        app.poll_accounts();
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(entered.load(Ordering::SeqCst));
-    app.begin_shutdown();
-    assert!(cancelled_seen.load(Ordering::SeqCst));
-    assert!(!app.accounts.reminder_probe_busy());
-}
-
-#[test]
 fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selection() {
     let (_root, state_dir) = temp_state();
     let (_d1, _l1) = live_launch(&state_dir, LAUNCH_1, Some("work"), Some(UUID_A));
-    let (_d2, _l2) = live_launch(&state_dir, LAUNCH_2, Some("work"), Some(UUID_B));
+    let (_d2, l2) = live_launch(&state_dir, LAUNCH_2, Some("work"), Some(UUID_B));
     let snap = snapshot_sessions(&[
         (Some(UUID_A), Some("/p/duolane"), T0 - 120),
         (Some(UUID_B), Some("/p/api"), T0 - 900),
@@ -519,6 +383,10 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
         app.mouse_layer(),
         crate::tui::monitor_selection::MonitorLayer::Blocked
     );
+    app.handle_key(key(KeyCode::Char('s')), &snap);
+    assert!(app.accounts.reminder_open());
+    assert!(!app.accounts.action_busy());
+    assert!(!app.accounts.switching_in_place());
 
     let (_, targets) = draw_frame(&mut app, &snap, 100, 24, T0, None);
     let rows = app.accounts.reminder_drawn_rows();
@@ -573,6 +441,10 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
 
     app.handle_key(key(KeyCode::Char('o')), &snap);
     assert!(app.accounts.reminder_open());
+    app.handle_key(key(KeyCode::Char('s')), &snap);
+    assert!(app.accounts.reminder_open());
+    assert!(!app.accounts.action_busy());
+    assert!(!app.accounts.switching_in_place());
     draw_frame(&mut app, &snap, 100, 24, T0, None);
     let gate = Arc::new(AtomicBool::new(false));
     let gate_clone = gate.clone();
@@ -672,4 +544,40 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
     wait_switch(&mut app);
     assert!(!app.accounts.confirming());
     app.show_help = false;
+
+    app.accounts.session_switch.roster_loader =
+        Some(Arc::new(move || Ok(roster.lock().unwrap().clone())));
+    app.handle_key(key(KeyCode::Char('o')), &snap);
+    wait_reminder(&mut app);
+    let (_, targets) = draw_frame(&mut app, &snap, 100, 24, T0, None);
+    let stale_switch_rect = app
+        .accounts
+        .reminder_drawn_buttons()
+        .into_iter()
+        .find(|(_, code)| *code == KeyCode::Char('s'))
+        .unwrap()
+        .0;
+    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_B));
+    drop(l2);
+    app.accounts.test_now = Some(time_at(T0 + 2));
+    wait_reminder(&mut app);
+    app.handle_key(key(KeyCode::Char('s')), &snap);
+    assert!(app.accounts.reminder_open());
+    assert!(!app.accounts.action_busy());
+    assert!(!app.accounts.switching_in_place());
+    app.handle_mouse_sized(
+        click(stale_switch_rect.x + 1, stale_switch_rect.y),
+        &snap,
+        &targets,
+        (100, 24),
+    );
+    assert!(app.accounts.reminder_open());
+    assert!(!app.accounts.action_busy());
+    assert!(!app.accounts.switching_in_place());
+    draw_frame(&mut app, &snap, 100, 24, T0 + 2, None);
+    assert_eq!(app.accounts.reminder_focused_uuid(), Some(UUID_A));
+    app.handle_key(key(KeyCode::Char('s')), &snap);
+    assert!(!app.accounts.reminder_open());
+    wait_switch(&mut app);
+    assert!(app.accounts.switching_in_place());
 }

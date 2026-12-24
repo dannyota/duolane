@@ -1,10 +1,6 @@
 use super::Accounts;
-#[cfg(all(test, unix))]
-use crossterm::event::KeyCode;
 #[cfg(unix)]
 use ratatui::layout::Position;
-#[cfg(all(test, unix))]
-use ratatui::layout::Rect;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(all(test, unix))]
@@ -40,6 +36,7 @@ struct ProbeMessage {
 
 #[cfg(unix)]
 struct ProbeWorker {
+    profile: String,
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<ProbeMessage>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -127,6 +124,19 @@ impl SessionReminder {
             let _ = local;
             Self {}
         }
+    }
+
+    #[cfg(unix)]
+    fn pending_probe_profile(&self) -> Option<&str> {
+        self.queued_profile
+            .as_ref()
+            .map(|(profile, _)| profile.as_str())
+            .or_else(|| {
+                self.worker
+                    .as_ref()
+                    .filter(|worker| !worker.cancel.load(Ordering::Acquire))
+                    .map(|worker| worker.profile.as_str())
+            })
     }
 }
 
@@ -238,6 +248,7 @@ impl Accounts {
             });
         if let Ok(thread) = spawned {
             self.session_reminder.worker = Some(ProbeWorker {
+                profile,
                 cancel,
                 rx,
                 thread: Some(thread),
@@ -265,27 +276,33 @@ impl Accounts {
         self.spawn_probe_worker(profile.to_owned(), now);
     }
 
-    pub(super) fn on_session_reminder_selection_changed(&mut self, previous: &str) {
+    #[cfg(unix)]
+    fn reminder_targets_selected(&self) -> bool {
+        !self.selected.is_empty()
+            && (self
+                .session_reminder
+                .active
+                .as_ref()
+                .is_some_and(|active| active.profile == self.selected)
+                || self.session_reminder.pending_probe_profile() == Some(self.selected.as_str()))
+    }
+
+    pub(super) fn on_session_reminder_selection_changed(&mut self, previous: &str, changed: bool) {
         #[cfg(unix)]
         {
             if !self.local || !self.session_reminder.enabled || self.overridden {
                 self.clear_session_reminder();
                 return;
             }
-            if !previous.is_empty() && !self.selected.is_empty() && previous != self.selected {
+            if changed && !previous.is_empty() {
                 let now = self.clock_now();
                 self.start_probe_for(previous, true, now);
-            } else if self
-                .session_reminder
-                .active
-                .as_ref()
-                .is_some_and(|active| active.profile == self.selected)
-            {
+            } else if changed || self.reminder_targets_selected() {
                 self.clear_session_reminder();
             }
         }
         #[cfg(not(unix))]
-        let _ = previous;
+        let _ = (previous, changed);
     }
 
     pub(super) fn clear_session_reminder(&mut self) {
@@ -328,7 +345,7 @@ impl Accounts {
         let Some(msg) = result else {
             return;
         };
-        if msg.generation != self.session_reminder.generation {
+        if msg.generation != self.session_reminder.generation || msg.profile == self.selected {
             return;
         }
         self.session_reminder.last_probe_at = Some(now);
@@ -400,6 +417,9 @@ impl Accounts {
                 return;
             }
             self.finish_probe_worker(now);
+            if self.reminder_targets_selected() {
+                self.clear_session_reminder();
+            }
             if self.session_reminder.worker.is_none() {
                 if let Some((profile, clear_plain)) = self.session_reminder.queued_profile.take() {
                     self.session_reminder.clear_plain_on_activate = clear_plain;
@@ -447,10 +467,7 @@ impl Accounts {
         }
     }
 
-    pub(in crate::tui) fn open_session_reminder(
-        &mut self,
-        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
-    ) {
+    pub(in crate::tui) fn open_session_reminder(&mut self) {
         #[cfg(unix)]
         {
             if !self.has_session_reminder()
@@ -461,21 +478,17 @@ impl Accounts {
             {
                 return;
             }
-            let now = self.clock_now();
-            if let Some(active) = &mut self.session_reminder.active {
-                let rows = active.reconcile_rows(snapshot, now);
-                if rows.is_empty() {
-                    self.session_reminder.active = None;
-                    return;
-                }
-                active.overlay_open = true;
-                active.drawn_rows.clear();
-                active.drawn_buttons.clear();
-            }
             self.reprobe_session_reminder_now();
+            let Some(active) = self.session_reminder.active.as_mut() else {
+                return;
+            };
+            if active.sessions.is_empty() {
+                self.session_reminder.active = None;
+                self.clear_drawn_footer_session_reminder();
+                return;
+            }
+            active.open_overlay();
         }
-        #[cfg(not(unix))]
-        let _ = snapshot;
     }
 
     pub(in crate::tui) fn reminder_up(
@@ -486,11 +499,7 @@ impl Accounts {
         {
             let now = self.clock_now();
             if let Some(active) = &mut self.session_reminder.active {
-                let rows = active.reconcile_rows(snapshot, now);
-                if !rows.is_empty() {
-                    active.focused_index = active.focused_index.saturating_sub(1);
-                    active.focused_uuid = Some(rows[active.focused_index].session.clone());
-                }
+                active.step_focus(false, snapshot, now);
             }
         }
         #[cfg(not(unix))]
@@ -505,11 +514,7 @@ impl Accounts {
         {
             let now = self.clock_now();
             if let Some(active) = &mut self.session_reminder.active {
-                let rows = active.reconcile_rows(snapshot, now);
-                if !rows.is_empty() {
-                    active.focused_index = (active.focused_index + 1).min(rows.len() - 1);
-                    active.focused_uuid = Some(rows[active.focused_index].session.clone());
-                }
+                active.step_focus(true, snapshot, now);
             }
         }
         #[cfg(not(unix))]
@@ -524,14 +529,11 @@ impl Accounts {
         #[cfg(unix)]
         {
             let now = self.clock_now();
-            let target = self.session_reminder.active.as_mut().and_then(|active| {
-                let focused = active.focused_uuid.clone()?;
-                let rows = active.reconcile_rows(snapshot, now);
-                let row = rows.into_iter().find(|row| row.session == focused)?;
-                let profile = active.profile.clone();
-                active.close_overlay();
-                Some((row.session, row.raw_project, profile))
-            });
+            let target = self
+                .session_reminder
+                .active
+                .as_mut()
+                .and_then(|active| active.take_switch_target(snapshot, now));
             if let Some((session, raw_project, profile)) = target {
                 self.switch_session_from_reminder(
                     &session,
@@ -566,11 +568,7 @@ impl Accounts {
                 .find(|(rect, _)| rect.contains(at))
                 .cloned()
             {
-                let rows = active.reconcile_rows(snapshot, now);
-                if let Some(pos) = rows.iter().position(|row| row.session == uuid) {
-                    active.focused_index = pos;
-                    active.focused_uuid = Some(uuid);
-                }
+                active.focus_drawn_row(&uuid, snapshot, now);
                 return None;
             }
             active
@@ -610,60 +608,6 @@ impl Accounts {
         }
         #[cfg(not(unix))]
         let _ = (frame, area, snapshot, now);
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_enabled(&self) -> bool {
-        self.session_reminder.enabled
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn set_test_reminder_enabled(&mut self, enabled: bool) {
-        self.session_reminder.enabled = enabled;
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_profile(&self) -> Option<&str> {
-        self.session_reminder
-            .active
-            .as_ref()
-            .map(|active| active.profile.as_str())
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_focused_uuid(&self) -> Option<&str> {
-        self.session_reminder
-            .active
-            .as_ref()
-            .and_then(|active| active.focused_uuid.as_deref())
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_probe_busy(&self) -> bool {
-        self.session_reminder.worker.is_some()
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_probe_starts(&self) -> usize {
-        self.session_reminder.probe_starts.load(Ordering::SeqCst)
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_drawn_rows(&self) -> Vec<(Rect, String)> {
-        self.session_reminder
-            .active
-            .as_ref()
-            .map(|active| active.drawn_rows.clone())
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reminder_drawn_buttons(&self) -> Vec<(Rect, KeyCode)> {
-        self.session_reminder
-            .active
-            .as_ref()
-            .map(|active| active.drawn_buttons.clone())
-            .unwrap_or_default()
     }
 }
 
