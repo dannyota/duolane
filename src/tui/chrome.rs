@@ -153,6 +153,7 @@ pub(super) fn render_chrome_footer(
         && !app.show_setup
         && !app.accounts.confirming()
         && !app.accounts.picker_open()
+        && !app.accounts.reminder_open()
         && !app.accounts.suppress_copy_notice()
         && let Some(notice) = app.active_resize.selection.notice()
     {
@@ -170,6 +171,20 @@ pub(super) fn render_chrome_footer(
                 .render_limit_notice(usize::from(area.width), now, zone)
     {
         app.accounts.record_drawn_footer_limit(account);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
+            area,
+        );
+        return;
+    }
+    #[cfg(unix)]
+    if !app.usage_open
+        && app.phase == MonitorPhase::Running
+        && let Some(line) =
+            app.accounts
+                .render_session_reminder_banner(state, usize::from(area.width), now)
+    {
+        app.accounts.record_drawn_footer_session_reminder();
         frame.render_widget(
             Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
             area,

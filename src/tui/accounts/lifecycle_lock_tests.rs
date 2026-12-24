@@ -218,6 +218,7 @@ fn account_action_and_session_switch_join_running_usage_before_locking() {
         launch: "0123456789abcdef0123456789abcdef".into(),
         session: "550e8400-e29b-41d4-a716-446655440000".into(),
         launch_profile: "default".into(),
+        expected_profile: None,
         label: "proj".into(),
         target_identity: app.accounts.identities.get("backup").cloned(),
     };

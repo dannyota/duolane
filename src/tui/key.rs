@@ -98,22 +98,26 @@ impl MonitorApp {
             && !self.show_setup
             && self.detail.is_none()
             && !self.accounts.picker_open()
+            && !self.accounts.reminder_open()
             && !self.accounts.confirming()
             && self.phase == MonitorPhase::Running
             && !self.accounts.action_busy()
     }
 
     pub(super) fn poll_accounts(&mut self) {
-        if self.accounts.refresh_if_due() {
-            if !self.usage_open
-                && self.phase == MonitorPhase::Running
-                && !self.show_help
-                && !self.show_setup
-                && !self.accounts.picker_open()
-            {
+        if let Some(origin) = self.accounts.refresh_if_due() {
+            let blocked = self.phase != MonitorPhase::Running
+                || self.show_help
+                || self.show_setup
+                || self.accounts.picker_open()
+                || self.accounts.reminder_open();
+            if blocked {
+                self.accounts.cancel();
+            } else if !self.usage_open && origin == accounts::SwitchOrigin::Overview {
                 self.usage_open = true;
                 self.detail = None;
                 self.accounts.open_for_session_switch();
+            } else if self.usage_open && origin == accounts::SwitchOrigin::Usage {
             } else {
                 self.accounts.cancel();
             }
@@ -223,6 +227,23 @@ impl MonitorApp {
                     }
                 }
             }
+            _ if self.accounts.reminder_open() && !self.show_help && !self.show_setup => {
+                match key.code {
+                    KeyCode::Char('?') => self.show_help = true,
+                    KeyCode::Char('b') => self.show_setup = true,
+                    KeyCode::Down | KeyCode::Char('j') => self.accounts.reminder_down(state),
+                    KeyCode::Up | KeyCode::Char('k') => self.accounts.reminder_up(state),
+                    KeyCode::Char('s' | 'S') => {
+                        self.accounts
+                            .reminder_switch_focused(state, self.usage_open);
+                    }
+                    KeyCode::Char('d' | 'D') => self.accounts.dismiss_session_reminder(),
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.accounts.close_session_reminder_overlay();
+                    }
+                    _ => {}
+                }
+            }
             _ if self.usage_open
                 && !self.show_help
                 && !self.show_setup
@@ -234,9 +255,20 @@ impl MonitorApp {
                 if !self.show_help
                     && !self.show_setup
                     && !self.accounts.picker_open()
+                    && !self.accounts.reminder_open()
                     && !self.accounts.confirming() =>
             {
                 self.accounts.toggle_display();
+            }
+            KeyCode::Char('o' | 'O')
+                if self.accounts.has_session_reminder()
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.picker_open()
+                    && !self.accounts.confirming()
+                    && !self.accounts.action_busy() =>
+            {
+                self.accounts.open_session_reminder(state);
             }
             KeyCode::Char('q') => self.request_shutdown_confirmation(),
             KeyCode::Char('?') => self.show_help = !self.show_help,
@@ -321,7 +353,9 @@ impl MonitorApp {
             {
                 self.accounts.up()
             }
-            _ if (self.usage_open || self.accounts.picker_open())
+            _ if (self.usage_open
+                || self.accounts.picker_open()
+                || self.accounts.reminder_open())
                 && !matches!(key.code, KeyCode::Esc) => {}
             KeyCode::Char('s' | 'S') if self.can_switch_session(state) => {
                 let session = state.sessions.get(self.selected);

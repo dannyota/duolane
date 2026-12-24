@@ -9,7 +9,8 @@ mod records;
 
 #[cfg(unix)]
 pub(crate) use client::{
-    WaitOutcome, live_launches_for_session_in, publish_request_in, request_here, wait_for_result_in,
+    WaitOutcome, live_launches_for_session_in, publish_request_in, request_here,
+    unique_live_sessions_on_profile_in, wait_for_result_in,
 };
 #[cfg(unix)]
 pub(crate) use control::DeliveryOutcome;

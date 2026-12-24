@@ -6,34 +6,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::Accounts;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
-const MONITOR_FIELD_LIMIT: usize = 1024;
-
-fn clean_field(text: &str) -> String {
-    let cleaned = crate::text::filter_terminal_text(text);
-    crate::text::truncate_at_char_boundary(&cleaned, MONITOR_FIELD_LIMIT).to_owned()
-}
-
-pub(super) fn label(project: Option<&str>, session: &str) -> String {
-    let name = project
-        .and_then(|project| project.rsplit('/').find(|part| !part.is_empty()))
-        .map(clean_field)
-        .filter(|name| !name.is_empty());
-    name.unwrap_or_else(|| clean_field(&session.chars().take(8).collect::<String>()))
-}
-
-pub(super) struct InPlace {
-    pub(super) launch: String,
-    pub(super) session: String,
-    pub(super) launch_profile: String,
-    pub(super) label: String,
-    pub(super) target_identity: Option<String>,
-}
 
 #[path = "session_switch_worker.rs"]
 mod worker;
-pub(super) use worker::SessionSwitch;
+pub(in crate::tui) use worker::SwitchOrigin;
+pub(super) use worker::{InPlace, SessionSwitch, label};
 #[cfg(unix)]
-use worker::{LoadedRoster, SubmitOutcome, Worker, WorkerKind, WorkerResult};
+use worker::{
+    LoadedRoster, SubmitOutcome, Worker, WorkerKind, WorkerResult, clean_field, load_local_roster,
+    run_lookup,
+};
 
 #[cfg(all(test, unix))]
 impl Accounts {
@@ -52,6 +34,7 @@ impl Accounts {
         let (tx, rx) = mpsc::channel();
         self.session_switch.worker = Some(Worker {
             kind: WorkerKind::Submit,
+            origin: SwitchOrigin::Usage,
             label: label.to_owned(),
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
@@ -59,31 +42,6 @@ impl Accounts {
         });
         Some(Box::new(tx))
     }
-}
-
-#[cfg(unix)]
-fn load_local_roster(
-    #[cfg(test)] loader: Option<&Arc<dyn Fn() -> super::quick::RosterResult + Send + Sync>>,
-) -> Result<LoadedRoster, String> {
-    #[cfg(test)]
-    if let Some(loader) = loader {
-        let (names, identities, selected, overridden) =
-            loader().map_err(|_| "Unable to load local profiles".to_owned())?;
-        return Ok(LoadedRoster {
-            names,
-            identities,
-            selected,
-            overridden,
-        });
-    }
-    let roster = crate::claude_accounts::monitor_roster()
-        .map_err(|_| "Unable to load local profiles".to_owned())?;
-    Ok(LoadedRoster {
-        names: roster.names,
-        identities: roster.identities,
-        selected: roster.selected,
-        overridden: roster.overridden,
-    })
 }
 
 impl Accounts {
@@ -135,7 +93,7 @@ impl Accounts {
     }
 
     #[cfg(unix)]
-    fn state_dir(&self) -> PathBuf {
+    pub(super) fn state_dir(&self) -> PathBuf {
         #[cfg(test)]
         if let Some(dir) = &self.session_switch.state_dir {
             return dir.clone();
@@ -171,30 +129,98 @@ impl Accounts {
         self.on_roster_selection_changed(&previous_selected);
     }
 
+    #[cfg(unix)]
+    fn report_switch_refusal(
+        &mut self,
+        origin: SwitchOrigin,
+        tone: crate::claude_accounts::profile_state::Tone,
+        message: &str,
+    ) {
+        match origin {
+            SwitchOrigin::Overview => {
+                self.session_switch.overview_banner = Some(clean_field(message));
+            }
+            SwitchOrigin::Usage => {
+                self.session_switch.overview_banner = None;
+                self.say(tone, clean_field(message));
+            }
+        }
+    }
+
     pub(in crate::tui) fn switch_session(&mut self, session: Option<&str>, project: Option<&str>) {
+        if self.reminder_open() {
+            return;
+        }
+        self.switch_session_with(session, project, SwitchOrigin::Overview, None, false);
+    }
+
+    #[cfg(unix)]
+    pub(super) fn switch_session_from_reminder(
+        &mut self,
+        session: &str,
+        project: Option<&str>,
+        expected_profile: &str,
+        from_usage: bool,
+    ) {
+        let origin = if from_usage {
+            SwitchOrigin::Usage
+        } else {
+            SwitchOrigin::Overview
+        };
+        self.switch_session_with(
+            Some(session),
+            project,
+            origin,
+            Some(expected_profile.to_owned()),
+            true,
+        );
+    }
+
+    fn switch_session_with(
+        &mut self,
+        session: Option<&str>,
+        project: Option<&str>,
+        origin: SwitchOrigin,
+        expected_profile: Option<String>,
+        prefer_selected: bool,
+    ) {
         if !self.local || self.action_busy() || self.confirming() || self.picker_open() {
             return;
         }
         #[cfg(unix)]
         {
+            use crate::claude_accounts::profile_state::Tone;
             if self.overridden {
-                self.session_switch.overview_banner =
-                    Some(clean_field("CLAUDE_CONFIG_DIR overrides selection"));
+                self.report_switch_refusal(
+                    origin,
+                    Tone::Warn,
+                    "CLAUDE_CONFIG_DIR overrides selection",
+                );
                 return;
             }
             let Some(raw_session) = session else {
-                self.session_switch.overview_banner = Some(clean_field(
+                self.report_switch_refusal(
+                    origin,
+                    Tone::Warn,
                     "Selected session has no Claude Code session UUID",
-                ));
+                );
                 return;
             };
             let Some(canonical) = crate::intercept::canonical_session(raw_session) else {
-                self.session_switch.overview_banner =
-                    Some(clean_field("Selected session is not a valid UUID"));
+                self.report_switch_refusal(
+                    origin,
+                    Tone::Warn,
+                    "Selected session is not a valid UUID",
+                );
                 return;
             };
             let label = label(project, &canonical);
-            self.session_switch.overview_banner = Some(clean_field(&format!("Checking {label}…")));
+            if origin == SwitchOrigin::Overview {
+                self.session_switch.overview_banner =
+                    Some(clean_field(&format!("Checking {label}…")));
+            } else {
+                self.session_switch.overview_banner = None;
+            }
             let state_dir = self.state_dir();
             #[cfg(test)]
             let roster_loader = self.session_switch.roster_loader.clone();
@@ -203,47 +229,23 @@ impl Accounts {
             let (tx, rx) = mpsc::channel();
             let worker_label = label.clone();
             let worker_session = canonical.clone();
+            let worker_expected = expected_profile.clone();
             let spawned = std::thread::Builder::new()
                 .name("session-switch".into())
                 .spawn(move || {
-                    let outcome = (|| -> Result<(String, String, LoadedRoster), String> {
-                        if worker_cancel.load(Ordering::Acquire) {
-                            return Err("Switch cancelled".into());
-                        }
-                        let matches = crate::intercept::live_launches_for_session_in(
-                            &state_dir,
-                            &worker_session,
-                        )
-                        .map_err(|error| format!("Cannot inspect live launches: {error:#}"))?;
-                        if matches.is_empty() {
-                            return Err(
-                                "This session was not started by duolane claude, so it cannot switch in place"
-                                    .into(),
-                            );
-                        }
-                        if matches.len() > 1 {
-                            return Err(
-                                "Multiple live launches match this session; switch it from its terminal"
-                                    .into(),
-                            );
-                        }
-                        let live = matches.into_iter().next().unwrap();
-                        let launch_profile = live
-                            .profile
-                            .ok_or_else(|| "Launch profile metadata is unavailable".to_owned())?;
-                        if worker_cancel.load(Ordering::Acquire) {
-                            return Err("Switch cancelled".into());
-                        }
-                        let roster = load_local_roster(
-                            #[cfg(test)]
-                            roster_loader.as_ref(),
-                        )?;
-                        if roster.overridden {
-                            return Err("CLAUDE_CONFIG_DIR overrides selection".into());
-                        }
-                        Ok((live.id, launch_profile, roster))
-                    })();
+                    let outcome = run_lookup(
+                        &state_dir,
+                        &worker_session,
+                        &worker_label,
+                        worker_expected.as_deref(),
+                        &worker_cancel,
+                        #[cfg(test)]
+                        roster_loader.as_ref(),
+                    );
                     let _ = tx.send(WorkerResult::Lookup {
+                        origin,
+                        expected_profile: worker_expected,
+                        prefer_selected,
                         label: worker_label,
                         session: worker_session,
                         outcome,
@@ -253,20 +255,20 @@ impl Accounts {
                 Ok(thread) => {
                     self.session_switch.worker = Some(Worker {
                         kind: WorkerKind::Lookup,
-                        label: format!("Switch {label}"),
+                        origin,
+                        label: format!("Checking {label}"),
                         cancel,
                         rx,
                         thread: Some(thread),
                     });
                 }
                 Err(_) => {
-                    self.session_switch.overview_banner =
-                        Some(clean_field("Could not start session lookup"));
+                    self.report_switch_refusal(origin, Tone::Bad, "Could not start session lookup");
                 }
             }
         }
         #[cfg(not(unix))]
-        let _ = (session, project);
+        let _ = (session, project, origin, expected_profile, prefer_selected);
     }
 
     pub(in crate::tui) fn next_in_place(&mut self) {
@@ -373,6 +375,11 @@ impl Accounts {
                                 "launch profile metadata is unavailable".into(),
                             );
                         };
+                        if let Some(expected) = &in_place.expected_profile
+                            && launch_profile != *expected
+                        {
+                            return SubmitOutcome::Refused(format!("is no longer on {expected}"));
+                        }
                         let roster = match load_local_roster(
                             #[cfg(test)]
                             roster_loader.as_ref(),
@@ -480,6 +487,7 @@ impl Accounts {
                 Ok(thread) => {
                     self.session_switch.worker = Some(Worker {
                         kind: WorkerKind::Submit,
+                        origin: SwitchOrigin::Usage,
                         label: format!("Switching {status_label} to {target_name}"),
                         cancel,
                         rx,
@@ -497,37 +505,56 @@ impl Accounts {
         let _ = (target, in_place);
     }
 
-    pub(super) fn poll_in_place(&mut self) -> bool {
+    pub(super) fn poll_in_place(&mut self) -> Option<SwitchOrigin> {
         #[cfg(unix)]
         {
-            let Some(result) = self
+            use crate::claude_accounts::profile_state::Tone;
+            let result = self
                 .session_switch
                 .worker
                 .as_mut()
-                .and_then(Worker::try_finish)
-            else {
-                return false;
-            };
+                .and_then(Worker::try_finish)?;
             self.session_switch.worker = None;
             match result {
                 WorkerResult::Lookup {
+                    origin,
+                    expected_profile,
+                    prefer_selected,
                     label,
                     session,
                     outcome: Ok((launch, launch_profile, roster)),
                 } => {
                     self.apply_loaded_roster(roster);
                     if self.overridden {
-                        self.session_switch.overview_banner =
-                            Some(clean_field("CLAUDE_CONFIG_DIR overrides selection"));
-                        return false;
+                        self.report_switch_refusal(
+                            origin,
+                            Tone::Warn,
+                            "CLAUDE_CONFIG_DIR overrides selection",
+                        );
+                        return None;
                     }
                     let states = self.current_states();
-                    let Some(index) =
+                    let preferred = prefer_selected
+                        .then(|| {
+                            super::quick::is_candidate(
+                                &self.names,
+                                &states,
+                                &launch_profile,
+                                &self.selected,
+                            )
+                            .then(|| self.names.iter().position(|name| name == &self.selected))
+                            .flatten()
+                        })
+                        .flatten();
+                    let Some(index) = preferred.or_else(|| {
                         super::quick::target(&self.names, &states, &launch_profile, None)
-                    else {
-                        self.session_switch.overview_banner =
-                            Some(clean_field("No other profile to switch to"));
-                        return false;
+                    }) else {
+                        self.report_switch_refusal(
+                            origin,
+                            Tone::Warn,
+                            "No other profile to switch to",
+                        );
+                        return None;
                     };
                     let target_name = self.names[index].clone();
                     let target_identity = self.identities.get(&target_name).cloned();
@@ -542,18 +569,24 @@ impl Accounts {
                         launch,
                         session,
                         launch_profile: launch_profile.clone(),
+                        expected_profile,
                         label,
                         target_identity,
                     });
                     self.pending = Some((target_name, launch_profile));
-                    true
+                    Some(origin)
                 }
                 WorkerResult::Lookup {
+                    origin,
+                    expected_profile,
                     outcome: Err(reason),
                     ..
                 } => {
-                    self.session_switch.overview_banner = Some(clean_field(&reason));
-                    false
+                    self.report_switch_refusal(origin, Tone::Warn, &reason);
+                    if expected_profile.is_some() {
+                        self.reprobe_session_reminder_now();
+                    }
+                    None
                 }
                 WorkerResult::Submit {
                     label,
@@ -587,19 +620,23 @@ impl Accounts {
                         }
                         SubmitOutcome::Cancelled => format!("{label} switch cancelled"),
                     });
-                    false
+                    self.reprobe_session_reminder_now();
+                    None
                 }
-                WorkerResult::Disconnected => {
+                WorkerResult::Disconnected { origin } => {
                     self.set_live_blocked_profile(None);
-                    self.session_switch.overview_banner =
-                        Some(clean_field("Session switch failed unexpectedly"));
-                    false
+                    self.report_switch_refusal(
+                        origin,
+                        Tone::Bad,
+                        "Session switch failed unexpectedly",
+                    );
+                    None
                 }
             }
         }
         #[cfg(not(unix))]
         {
-            false
+            None
         }
     }
 }

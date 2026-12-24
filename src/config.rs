@@ -1,3 +1,5 @@
+mod auto_review;
+pub use auto_review::{auto_review_effort, auto_review_model};
 mod codex_access_program;
 pub use codex_access_program::{CodexAccessProgram, codex_access_program};
 mod codex_base_instructions;
@@ -16,6 +18,8 @@ pub use codex_transport::{
     CodexTransport, codex_auto_ws_max_bytes, codex_header_timeout_ms, codex_request_compression,
     codex_transport,
 };
+mod monitor;
+pub use monitor::monitor_session_switch_reminder;
 
 use crate::paths;
 use serde::Deserialize;
@@ -60,6 +64,7 @@ struct FileConfig {
     #[serde(rename = "autoReviewEffort")]
     pub auto_review_effort: Option<serde_json::Value>,
     pub log: Option<FileLog>,
+    pub monitor: Option<monitor::MonitorConfig>,
     pub codex: Option<CodexConfig>,
     #[serde(rename = "authToken")]
     pub auth_token: Option<String>,
@@ -311,7 +316,7 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
     }
     if env
         .get("DUOLANE_AUTO_REVIEW_EFFORT")
-        .is_some_and(|v| valid_auto_review_effort(v))
+        .is_some_and(|v| auto_review::valid_auto_review_effort(v))
     {
         out.push("DUOLANE_AUTO_REVIEW_EFFORT (env)".to_string());
     }
@@ -326,12 +331,20 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
     ) {
         out.push(line);
     }
+    if let Some(line) = monitor::summary_line(
+        &env,
+        file.as_ref()
+            .and_then(|f| f.monitor.as_ref())
+            .and_then(|m| m.session_switch_reminder),
+    ) {
+        out.push(line);
+    }
     if let Some(file_cfg) = file {
         if file_cfg
             .auto_review_effort
             .as_ref()
             .and_then(serde_json::Value::as_str)
-            .is_some_and(valid_auto_review_effort)
+            .is_some_and(auto_review::valid_auto_review_effort)
         {
             out.push("autoReviewEffort (config)".to_string());
         }
@@ -666,45 +679,15 @@ pub fn codex_model() -> Option<String> {
     None
 }
 
-pub fn auto_review_model() -> Option<String> {
-    let env: HashMap<_, _> = crate::paths::environment_snapshot();
-    if let Some(raw) = env
-        .get("DUOLANE_AUTO_REVIEW_MODEL")
-        .filter(|raw| !raw.is_empty())
-    {
-        return Some(raw.clone());
-    }
-    read_file_config(&paths::config_dir())
-        .and_then(|file| file.auto_review_model)
-        .filter(|model| !model.is_empty())
-}
-
-fn valid_auto_review_effort(value: &str) -> bool {
-    matches!(value, "none" | "low" | "medium" | "high" | "xhigh" | "max")
-}
-
-pub fn auto_review_effort() -> Option<String> {
-    std::env::var("DUOLANE_AUTO_REVIEW_EFFORT")
-        .ok()
-        .filter(|value| valid_auto_review_effort(value))
-        .or_else(|| {
-            read_file_config(&paths::config_dir())?
-                .auto_review_effort?
-                .as_str()
-                .filter(|value| valid_auto_review_effort(value))
-                .map(str::to_owned)
-        })
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use once_cell::sync::Lazy;
     use std::sync::Mutex;
 
-    pub(super) static ENV_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    pub(crate) static ENV_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
-    pub(super) fn isolated_env(config: &tempfile::TempDir) -> Vec<EnvGuard> {
+    pub(crate) fn isolated_env(config: &tempfile::TempDir) -> Vec<EnvGuard> {
         let mut guards = vec![
             EnvGuard::unset("DUOLANE_BIND_ADDRESS"),
             EnvGuard::unset("DUOLANE_CODEX_TRANSPORT"),
@@ -726,6 +709,7 @@ mod tests {
             EnvGuard::unset("DUOLANE_CODEX_HEADER_TIMEOUT_MS"),
             EnvGuard::unset("DUOLANE_AUTO_REVIEW_MODEL"),
             EnvGuard::unset("DUOLANE_AUTO_REVIEW_EFFORT"),
+            EnvGuard::unset("DUOLANE_MONITOR_SESSION_SWITCH_REMINDER"),
         ];
         guards.push(EnvGuard::set("DUOLANE_CONFIG_DIR", config.path()));
         guards
@@ -761,13 +745,13 @@ mod tests {
         assert_eq!(load_config_for_env(&env).bind_address, "0.0.0.0");
     }
 
-    pub(super) struct EnvGuard {
+    pub(crate) struct EnvGuard {
         key: &'static str,
         previous: Option<std::ffi::OsString>,
     }
 
     impl EnvGuard {
-        pub(super) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
             let previous = std::env::var_os(key);
             unsafe {
                 std::env::set_var(key, value);
@@ -775,7 +759,7 @@ mod tests {
             Self { key, previous }
         }
 
-        fn unset(key: &'static str) -> Self {
+        pub(crate) fn unset(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
             unsafe {
                 std::env::remove_var(key);

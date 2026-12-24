@@ -551,6 +551,8 @@ fn render_at(
         app.accounts.render_confirmation(frame, area);
         app.accounts.render_action(frame, area);
         app.accounts.render_picker(frame, area);
+        app.accounts
+            .render_session_reminder(frame, area, state, now);
         if app.show_setup {
             render_setup_overlay(frame, area, &app.setup_text);
         }
@@ -632,16 +634,10 @@ fn render_at(
         &mut targets.filter_chips,
     );
     drawer::render(frame, root[4], app, state, terminal_state, &mut targets);
-    chrome::render_chrome_footer(
-        frame,
-        root[5],
-        app,
-        terminal_state,
-        &mut targets,
-        now,
-        &zone,
-    );
+    chrome::render_chrome_footer(frame, root[5], app, state, &mut targets, now, &zone);
     app.accounts.render_picker(frame, area);
+    app.accounts
+        .render_session_reminder(frame, area, state, now);
     if app.show_setup {
         render_setup_overlay(frame, area, &app.setup_text);
     }

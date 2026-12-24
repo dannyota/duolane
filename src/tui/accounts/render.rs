@@ -171,8 +171,13 @@ impl Accounts {
                 .map(|row| columns.line(row, self.display))
                 .collect();
             frame.render_widget(Paragraph::new(lines), self.rows);
-            let note =
-                self.note_line_at(rows.get(self.focus), usize::from(inner.width), now, &zone);
+            let note = self.note_line_at(
+                rows.get(self.focus),
+                usize::from(inner.width),
+                now,
+                &zone,
+                Some(snapshot),
+            );
             if message {
                 self.keep_status = false;
                 self.selection_message = line(inner.bottom() - 1);
