@@ -327,10 +327,10 @@ current model's options from `agy_create_session` for a new session or
 `wait_secs` to wait for progress, and read `result` when the task finishes.
 `agy_cancel` takes the task ID returned by `agy_send_message`.
 `agy_send_review`, and `duolane agy send --review-turn` in a terminal, send a
-review turn: Antigravity cannot change files or run commands through a
-permission request in that turn, but it is not a sandbox, and actions your
-Antigravity settings allow without asking still run. Switching Claude Code
-models keeps the same tools and Antigravity session ID.
+review turn. It cannot change files or run commands through a permission
+request, whatever approval mode you use. It is not a sandbox: a tool Antigravity
+runs without asking, such as a web search, can run before the bridge ends the
+review. Switching Claude Code models keeps the same tools and session ID.
 
 ### Working with Antigravity from Claude Code
 
@@ -376,11 +376,12 @@ Antigravity applies its own permission rules, sandbox availability, and
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and
 Gemini Enterprise; Claude models need a paid Google AI Pro, Ultra, or Enterprise
-plan. Model availability, rate limits, and overage credits follow the
-Antigravity account and CLI settings. The bridge reuses Antigravity's cached
-login and passes Google ADC settings for configured enterprise accounts. API
-keys in the parent environment are excluded. Google documents ACP for editors
-and [limits third-party service access](https://antigravity.google/terms/). Use
+plan. Gemini Helium (`gemini-helium`) is available on every plan. Model
+availability, rate limits, and overage credits follow the Antigravity account
+and CLI settings. The bridge reuses Antigravity's cached login and passes Google
+ADC settings for configured enterprise accounts. API keys in the parent
+environment are excluded. Google documents ACP for editors and
+[limits third-party service access](https://antigravity.google/terms/). Use
 DuoLane only where your account terms permit this integration. Enterprise
 accounts follow their administrator's terms. Windows does not include the
 bridge.

@@ -17,6 +17,15 @@ use std::{
 };
 use tokio::process::{ChildStdin, ChildStdout};
 
+#[cfg(test)]
+type ReapGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+#[cfg(test)]
+pub(in crate::agy) static REAP_GATE: std::sync::Mutex<Option<ReapGate>> =
+    std::sync::Mutex::new(None);
+
 #[derive(Debug)]
 pub(super) struct AcpError {
     pub(super) id: u64,
@@ -264,12 +273,18 @@ impl Client {
     }
 
     pub(super) async fn next(&mut self) -> Result<Value> {
-        let message = self
-            .stdout
-            .next()
-            .await?
-            .ok_or_else(|| anyhow!("agy closed stdout"))?;
-        validate_envelope(&message)?;
+        let message = match self.stdout.next().await {
+            Ok(Some(message)) => message,
+            Ok(None) => bail!("agy closed stdout"),
+            Err(error) => {
+                self.fail_review_stream();
+                return Err(error);
+            }
+        };
+        if let Err(error) = validate_envelope(&message) {
+            self.fail_review_stream();
+            return Err(error);
+        }
         self.observe_frame(&message);
         Ok(message)
     }
@@ -291,9 +306,14 @@ impl Client {
                         } else {
                             json!({"jsonrpc":"2.0", "id":request_id, "error":{"code":-32601,"message":"Method not found"}})
                         };
-                        self.send(&response).await?;
+                        if let Err(error) = self.send(&response).await {
+                            if method == "session/request_permission" {
+                                self.observe_unanswerable(&message);
+                            }
+                            return Err(error);
+                        }
                         if method == "session/request_permission" {
-                            self.record_answer(message.get("params").and_then(|p| p.get("toolCall")), Answer::Cancelled);
+                            self.record_cancelled(&message);
                         }
                     }
                     continue;
@@ -376,6 +396,14 @@ impl Client {
     async fn kill_and_reap(&mut self) -> Result<()> {
         if self.kill_group().is_err() {
             let _ = self.child.kill();
+        }
+        #[cfg(test)]
+        {
+            let gate = REAP_GATE.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
         }
         for _ in 0..2 {
             if self.wait_reaped(Duration::from_secs(2)).await {

@@ -30,7 +30,8 @@ message; each uses its own Antigravity session.
 - `gemini-4-carbon`: deep design and code review; slower, often 5 to 10 minutes.
 - `gemini-4-neon`: the hardest reasoning, UI and UX, readable reviews; a few
   minutes.
-- `gemini-4-hydrogen`: quick checks.
+- `gemini-helium`: quick checks and small, focused reviews; offered on every
+  plan. `gemini-4-hydrogen` is the older alternative.
 - `claude-opus-5-5` or `claude-sonnet-5-5`: an opinion from another model
   family; needs a paid Google AI Pro, Ultra, or Enterprise plan.
 

@@ -61,6 +61,9 @@ impl Hub {
             .any(|task| task.decide_permission_checked(id, true, Some(generation)))
     }
     pub fn begin_shutdown(&self) {
+        self.inner
+            .shutdown_at
+            .get_or_init(tokio::time::Instant::now);
         self.inner.stopping.send_replace(true);
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         state.stopping = true;

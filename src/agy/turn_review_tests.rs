@@ -180,12 +180,12 @@ for i in range(2):
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("prompts.json")).unwrap())
             .unwrap();
     assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[0], format!("{REVIEW_NOTICE}check files"));
+    assert_eq!(prompts[0], review_prompt("check files"));
     assert_eq!(
         task.status_options("id", None, false, true).unwrap()["prompt"],
         prompts[0]
     );
-    assert_eq!(prompts[1], REVIEW_CONTINUE);
+    assert_eq!(prompts[1], review_continue());
 }
 
 #[tokio::test]
@@ -345,7 +345,7 @@ for line in sys.stdin:
     let prompts: Vec<String> =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("prompts.json")).unwrap())
             .unwrap();
-    assert_eq!(prompts, [format!("{REVIEW_NOTICE}hello")]);
+    assert_eq!(prompts, [review_prompt("hello")]);
 }
 
 #[tokio::test]

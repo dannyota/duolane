@@ -546,10 +546,10 @@ async fn review_read_rejects_invalid_worktree_structures_and_home_root() {
 
 #[tokio::test]
 async fn review_prompts_and_non_review_turn_stay_accurate() {
-    let notice = "This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.";
-    assert_eq!(REVIEW_NOTICE, format!("{notice}\n\n"));
+    let notice = "This is a read-only review turn. Call only the native read_file tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. Do not run commands, search the workspace or the web, edit files, ask questions, or use subagents, workflows, tasks, timers, or MCP tools: any other tool call is denied or ends the review without a result. Base your answer on the files you can read.";
+    assert_eq!(review_prompt("brief"), format!("{notice}\n\nbrief"));
     assert_eq!(
-        REVIEW_CONTINUE,
+        review_continue(),
         format!("The review policy rejected the previous request. {notice}")
     );
 
@@ -577,4 +577,64 @@ async fn review_prompts_and_non_review_turn_stay_accurate() {
             vec![(expected_outcome.into(), expected_reason.into())]
         );
     }
+}
+
+#[tokio::test]
+async fn review_continue_keeps_tool_cache_state_and_allows_fresh_reads_after_32_calls() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let ok_file = repo.join("ok.rs");
+    let outside = base.join("outside.rs");
+    std::fs::write(&ok_file, "ok").unwrap();
+    std::fs::write(&outside, "outside").unwrap();
+    let ok_s = ok_file.to_str().unwrap();
+    let out_s = outside.to_str().unwrap();
+
+    let mut turn1 = vec![
+        json!({"type":"update","payload":{"toolCallId":"evicted","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+    ];
+    for i in 0..32 {
+        turn1.push(json!({"type":"update","payload":{"toolCallId":format!("pad-{i}"),"name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}));
+    }
+    turn1.push(json!({"type":"permission","id":1,"call":{"toolCallId":"rej","name":"read_file","kind":"read","rawInput":{"Path":out_s}}}));
+    turn1.push(json!({"type":"permission","id":2,"call":{"toolCallId":"bypass","name":"read_file","kind":"read","rawInput":{"Path":ok_s,"BypassSandbox":true}}}));
+
+    let turn2 = vec![
+        json!({"type":"permission","id":3,"call":read_call("rej", &ok_file)}),
+        json!({"type":"permission","id":4,"call":read_call("evicted", &ok_file)}),
+        json!({"type":"permission","id":5,"call":read_call("bypass", &ok_file)}),
+        json!({"type":"permission","id":6,"call":read_call("fresh", &ok_file)}),
+        json!({"type":"text","text":"done"}),
+    ];
+
+    let (outcome, status) = run_fixture(
+        &repo,
+        json!({"turns":[{"stopReason":"end_turn","steps":turn1},{"steps":turn2}]}),
+        false,
+        true,
+    )
+    .await;
+    assert_eq!(outcome.stop_reason.as_deref(), Some("no,no,no,yes"));
+    assert_eq!(
+        status["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "review_continue")
+            .count(),
+        1
+    );
+    assert_eq!(
+        permission_events(&status),
+        vec![
+            ("rejected".into(), "review_turn".into()),
+            ("rejected".into(), "review_turn".into()),
+            ("rejected".into(), "review_turn".into()),
+            ("rejected".into(), "review_turn".into()),
+            ("rejected".into(), "review_turn".into()),
+            ("allowed".into(), "review_read".into()),
+        ]
+    );
 }

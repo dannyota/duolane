@@ -5,6 +5,7 @@ impl Hub {
         &self,
         request: Request,
         permit: Arc<super::super::children::ProcessPermit>,
+        bridge: Option<super::super::Bridge>,
     ) -> Result<Value> {
         let deadline = self.operation_deadline();
         tokio::time::timeout_at(deadline, self.check_workspace())
@@ -129,25 +130,60 @@ impl Hub {
                 _ => bail!("invalid operation"),
             }
         };
+        let fs_waiting = || FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false);
         let result = tokio::select! {
             biased;
-            result = tokio::time::timeout_at(deadline, operation) => match result { Ok(value) => value, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("operation timed out")) },
-            _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!(if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) { "project directory is not responding" } else { "service stopping" })),
+            result = tokio::time::timeout_at(deadline, operation) => result.unwrap_or_else(|_| Err(anyhow!(if fs_waiting() { "project directory is not responding" } else { "operation timed out" }))),
+            _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!(if fs_waiting() { "project directory is not responding" } else { "service stopping" })),
         };
-        let cleanup = if review {
-            conn.client.stop_review(true).await
-        } else {
+        let operation_timed_out = super::super::review_outcome::expired_at(Some(deadline));
+        let operation_fs = fs_waiting();
+        let shutdown_at = || {
+            [
+                bridge.as_ref().and_then(super::super::Bridge::shutdown_at),
+                self.inner.shutdown_at.get().copied(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+        };
+        let cleanup = if !review {
             conn.client.stop().await
+        } else if conn.client.violation().is_some()
+            || *stopping.borrow()
+            || operation_timed_out.is_some()
+        {
+            conn.client.stop_immediately().await
+        } else {
+            conn.client
+                .stop_review(result.is_ok(), async {
+                    let _ = stopping.wait_for(|stopped| *stopped).await;
+                })
+                .await
         };
-        if let Err(error) = cleanup {
+        let (result, cleaned, final_shutdown) = if let Err(error) = cleanup {
+            let before_shutdown = shutdown_at();
             self.begin_shutdown();
             conn.client.reap().await;
             conn.client.finish_review().await;
-            return Err(error);
-        }
-        let cleaned = conn.client.finish_review().await;
-        if review && result.is_ok() && conn.client.violation().is_some() {
-            bail!("review policy unavailable");
+            (Err(error), false, before_shutdown)
+        } else {
+            let cleaned = conn.client.finish_review().await;
+            (result, cleaned, shutdown_at())
+        };
+        if review
+            && let Some(message) = super::super::review_outcome::resolve_lifecycle(
+                super::super::review_outcome::ReviewFacts {
+                    violation: conn.client.violation().map(|v| v.at),
+                    cancelled: final_shutdown,
+                    turn_timed_out: None,
+                    setup_timed_out: operation_timed_out,
+                },
+                result.is_ok(),
+                operation_fs,
+            )
+        {
+            bail!(message);
         }
         if !cleaned && result.is_ok() {
             bail!("review profile cleanup failed");

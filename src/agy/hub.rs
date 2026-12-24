@@ -125,6 +125,7 @@ pub(super) struct Inner {
     #[cfg(test)]
     deadline_ms: AtomicUsize,
     pub(super) stopping: watch::Sender<bool>,
+    pub(super) shutdown_at: std::sync::OnceLock<tokio::time::Instant>,
 }
 #[derive(Clone)]
 pub struct Hub {
@@ -239,6 +240,7 @@ impl Hub {
                 #[cfg(test)]
                 deadline_ms: AtomicUsize::new(30_000),
                 stopping: watch::channel(false).0,
+                shutdown_at: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -470,7 +472,7 @@ impl Hub {
                     FS_WAITING
                         .scope(
                             std::cell::Cell::new(false),
-                            hub.lifecycle(other, _reservation.permit.clone()),
+                            hub.lifecycle(other, _reservation.permit.clone(), bridge),
                         )
                         .await
                 })
