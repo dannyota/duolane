@@ -238,6 +238,58 @@ pub(crate) fn live_launches_for_session_in(
     Ok(matches)
 }
 
+pub(crate) fn unique_live_sessions_on_profile_in(
+    state_dir: &Path,
+    profile: &str,
+    mut stop: impl FnMut() -> bool,
+) -> Result<Option<Vec<String>>> {
+    if stop() {
+        return Ok(None);
+    }
+    if !crate::claude_accounts::valid_profile_tag(profile) {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(launches_dir) = open_launches_in(state_dir, false)? else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut by_session: std::collections::HashMap<String, (usize, Option<String>)> =
+        std::collections::HashMap::new();
+    for id in dir_entry_names(&launches_dir)? {
+        if stop() {
+            return Ok(None);
+        }
+        if !valid_id(&id) {
+            continue;
+        }
+        let Ok(Some(dir)) = store::checked_private_child(&launches_dir, &id, false) else {
+            continue;
+        };
+        if probe_liveness(&dir) != Liveness::Live {
+            continue;
+        }
+        let Ok(Some(session)) = read_session(&dir) else {
+            continue;
+        };
+        let recorded_profile = read_profile(&dir).ok().flatten();
+        let entry = by_session.entry(session).or_insert((0, None));
+        entry.0 += 1;
+        if entry.0 == 1 {
+            entry.1 = recorded_profile;
+        }
+    }
+    if stop() {
+        return Ok(None);
+    }
+    let mut sessions: Vec<String> = by_session
+        .into_iter()
+        .filter_map(|(session, (count, recorded_profile))| {
+            (count == 1 && recorded_profile.as_deref() == Some(profile)).then_some(session)
+        })
+        .collect();
+    sessions.sort();
+    Ok(Some(sessions))
+}
+
 pub(crate) fn request_here(name: Option<String>, next: bool) -> Result<()> {
     ensure!(
         matches!((&name, next), (Some(_), false) | (None, true)),

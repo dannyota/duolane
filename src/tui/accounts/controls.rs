@@ -214,7 +214,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn action_key(&mut self, key: char) {
-        if !self.local || self.confirming() {
+        if !self.local || self.confirming() || self.reminder_open() {
             return;
         }
         if let Some(label) = self.busy_label() {
@@ -423,6 +423,7 @@ impl Accounts {
             usize::MAX,
             self.clock_now(),
             &jiff::tz::TimeZone::system(),
+            None,
         )
     }
 
@@ -432,6 +433,7 @@ impl Accounts {
         width: usize,
         now: std::time::SystemTime,
         zone: &jiff::tz::TimeZone,
+        snapshot: Option<&crate::monitor::snapshot::MonitorSnapshot>,
     ) -> ratatui::text::Line<'static> {
         use ratatui::style::Style;
         use ratatui::text::Line;
@@ -467,6 +469,14 @@ impl Accounts {
         if let Some((_, line)) = self.render_limit_notice(width, now, zone) {
             return line;
         }
+        #[cfg(unix)]
+        if let Some(snapshot) = snapshot
+            && let Some(line) = self.render_session_reminder_banner(snapshot, width, now)
+        {
+            return line;
+        }
+        #[cfg(not(unix))]
+        let _ = snapshot;
         if self.overridden {
             return Line::from(" ! CLAUDE_CONFIG_DIR overrides selection")
                 .style(Style::default().fg(crate::tui::YELLOW));

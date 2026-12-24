@@ -27,7 +27,7 @@ mod wrapper;
 pub(crate) use launch::{
     LiveProfile, MAX_CONTROL_FILE, QUOTA_NOTICE, QUOTA_NOTICE_LOCK, SwitchStatus, WaitOutcome,
     canonical_session, live_launches_for_session_in, live_profile, publish_request_in,
-    wait_for_result_in,
+    unique_live_sessions_on_profile_in, wait_for_result_in,
 };
 #[cfg(all(test, unix))]
 pub(crate) use launch::{

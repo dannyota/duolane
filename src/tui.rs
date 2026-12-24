@@ -536,21 +536,15 @@ fn render_at(
         );
         let panes = usage_stats::layout(body, state, &app.accounts, now, zone.clone());
         app.accounts
-            .render_at(frame, panes[0], terminal_state, now, zone.clone());
+            .render_at_with_raw(frame, panes[0], terminal_state, state, now, zone.clone());
         monitor_selection::register_usage(app, &mut targets);
         usage_stats::render(frame, panes[1], panes[2], terminal_state, &state.recent);
-        chrome::render_chrome_footer(
-            frame,
-            root[5],
-            app,
-            terminal_state,
-            &mut targets,
-            now,
-            &zone,
-        );
+        chrome::render_chrome_footer(frame, root[5], app, state, &mut targets, now, &zone);
         app.accounts.render_confirmation(frame, area);
         app.accounts.render_action(frame, area);
         app.accounts.render_picker(frame, area);
+        app.accounts
+            .render_session_reminder(frame, area, state, now);
         if app.show_setup {
             render_setup_overlay(frame, area, &app.setup_text);
         }
@@ -632,16 +626,10 @@ fn render_at(
         &mut targets.filter_chips,
     );
     drawer::render(frame, root[4], app, state, terminal_state, &mut targets);
-    chrome::render_chrome_footer(
-        frame,
-        root[5],
-        app,
-        terminal_state,
-        &mut targets,
-        now,
-        &zone,
-    );
+    chrome::render_chrome_footer(frame, root[5], app, state, &mut targets, now, &zone);
     app.accounts.render_picker(frame, area);
+    app.accounts
+        .render_session_reminder(frame, area, state, now);
     if app.show_setup {
         render_setup_overlay(frame, area, &app.setup_text);
     }

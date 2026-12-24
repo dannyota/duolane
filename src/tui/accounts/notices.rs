@@ -38,6 +38,8 @@ pub(in crate::tui) enum FooterNotice {
     None,
     #[cfg(unix)]
     Limit(LiveAccount),
+    #[cfg(unix)]
+    SessionReminder,
 }
 
 #[derive(Default)]
@@ -50,17 +52,43 @@ pub(super) struct Notices {
 }
 
 #[cfg(unix)]
-fn clean_field(text: &str) -> String {
+pub(super) fn clean_field(text: &str) -> String {
     let cleaned = crate::text::filter_terminal_text(text);
     crate::text::truncate_at_char_boundary(&cleaned, MONITOR_FIELD_LIMIT).to_owned()
 }
 
 #[cfg(unix)]
-fn spans_width(spans: &[Span<'_>]) -> usize {
+pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
     spans
         .iter()
         .map(|span| cells::display_width(&span.content))
         .sum()
+}
+
+#[cfg(unix)]
+pub(super) fn fit_notice_forms(
+    forms: Vec<Vec<Span<'static>>>,
+    more: Option<&str>,
+    fallback: Line<'static>,
+    width: usize,
+) -> Line<'static> {
+    let budget = width.saturating_sub(1);
+    let muted = Style::default().fg(DIM);
+    for mut form in forms {
+        let form_width = spans_width(&form);
+        if let Some(more_text) = more
+            && form_width + cells::display_width(more_text) <= budget
+        {
+            form.push(Span::styled(more_text.to_owned(), muted));
+            form.insert(0, Span::raw(" "));
+            return Line::from(form);
+        }
+        if form_width <= budget {
+            form.insert(0, Span::raw(" "));
+            return Line::from(form);
+        }
+    }
+    fallback
 }
 
 #[cfg(unix)]
@@ -101,7 +129,6 @@ fn format_limit_line(
     let red = Style::default().fg(RED);
     let teal = Style::default().fg(TEAL);
     let text = Style::default().fg(DIM_WHITE);
-    let muted = Style::default().fg(DIM);
     let head = format!("! {profile} limited");
     let reset_part = reset_text.map(|time| format!(", resets {time}"));
     let more_part = (more > 0).then(|| format!(" (+{more} more)"));
@@ -127,24 +154,16 @@ fn format_limit_line(
     }
 
     let minimal = vec![Span::styled(head.clone(), red)];
-
-    for mut form in [full, compact, minimal] {
-        let form_width = spans_width(&form);
-        if let Some(more_text) = &more_part
-            && form_width + cells::display_width(more_text) <= budget
-        {
-            form.push(Span::styled(more_text.clone(), muted));
-            form.insert(0, Span::raw(" "));
-            return Line::from(form);
-        }
-        if form_width <= budget {
-            form.insert(0, Span::raw(" "));
-            return Line::from(form);
-        }
-    }
-
-    let clipped = cells::ellipsize(&head, budget);
-    Line::from(vec![Span::raw(" "), Span::styled(clipped, red)])
+    let fallback = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(cells::ellipsize(&head, budget), red),
+    ]);
+    fit_notice_forms(
+        vec![full, compact, minimal],
+        more_part.as_deref(),
+        fallback,
+        width,
+    )
 }
 
 #[cfg(unix)]
@@ -293,21 +312,36 @@ impl Accounts {
         let _ = name;
     }
 
+    #[cfg(unix)]
+    fn selection_changed(&self, previous: &str) -> bool {
+        if self.selected.is_empty() {
+            return false;
+        }
+        let prior = if !previous.is_empty() {
+            Some(previous)
+        } else {
+            self.notices.last_selected.as_deref()
+        };
+        prior.is_some_and(|old| old != self.selected)
+    }
+
     pub(super) fn on_selection_saved(&mut self, previous: &str) {
         #[cfg(unix)]
         {
             if !self.local || self.selected.is_empty() {
                 return;
             }
+            let changed = self.selection_changed(previous);
             let current = self.profile_live_account(&self.selected);
             if previous == self.selected {
                 if let Some(account) = current {
                     self.notices.dismiss_account(&account);
                 }
-            } else {
+            } else if changed {
                 self.notices.dismiss_all_except(current.as_ref());
             }
             self.notices.last_selected = Some(self.selected.clone());
+            self.on_session_reminder_selection_changed(previous, changed);
         }
         #[cfg(not(unix))]
         let _ = previous;
@@ -316,19 +350,18 @@ impl Accounts {
     pub(super) fn on_roster_selection_changed(&mut self, previous: &str) {
         #[cfg(unix)]
         {
-            if !self.local || self.selected.is_empty() {
+            if !self.local {
                 return;
             }
-            let prior = if !previous.is_empty() {
-                Some(previous)
-            } else {
-                self.notices.last_selected.as_deref()
-            };
-            if prior.is_some_and(|old| old != self.selected) {
-                let current = self.profile_live_account(&self.selected);
-                self.notices.dismiss_all_except(current.as_ref());
+            let changed = self.selection_changed(previous);
+            if !self.selected.is_empty() {
+                if changed {
+                    let current = self.profile_live_account(&self.selected);
+                    self.notices.dismiss_all_except(current.as_ref());
+                }
+                self.notices.last_selected = Some(self.selected.clone());
             }
-            self.notices.last_selected = Some(self.selected.clone());
+            self.on_session_reminder_selection_changed(previous, changed);
         }
         #[cfg(not(unix))]
         let _ = previous;
@@ -343,11 +376,25 @@ impl Accounts {
         self.notices.drawn_footer = FooterNotice::Limit(account);
     }
 
+    #[cfg(unix)]
+    pub(in crate::tui) fn record_drawn_footer_session_reminder(&mut self) {
+        self.notices.drawn_footer = FooterNotice::SessionReminder;
+    }
+
+    #[cfg(unix)]
+    pub(super) fn clear_drawn_footer_session_reminder(&mut self) {
+        if self.notices.drawn_footer == FooterNotice::SessionReminder {
+            self.notices.drawn_footer = FooterNotice::None;
+        }
+    }
+
     pub(in crate::tui) fn dismiss_drawn_footer_notice(&mut self) {
         match std::mem::take(&mut self.notices.drawn_footer) {
             FooterNotice::None => {}
             #[cfg(unix)]
             FooterNotice::Limit(account) => self.notices.dismiss_account(&account),
+            #[cfg(unix)]
+            FooterNotice::SessionReminder => self.dismiss_session_reminder(),
         }
     }
 

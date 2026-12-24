@@ -1,29 +1,33 @@
 use super::Accounts;
 use crate::claude_accounts::profile_state::{NO_LIMITS_STATUS, ProfileState, Tone, WindowView};
 use crate::tui::{
-    BG, DIM, DIM_WHITE, PURPLE, RED, SELECTED_BG, TEAL, WHITE, YELLOW, cells,
+    DIM, DIM_WHITE, PURPLE, RED, SELECTED_BG, TEAL, WHITE, YELLOW, cells,
     usage_limits::display::UsageDisplay,
 };
 use crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
+
+#[path = "picker_chrome.rs"]
+mod chrome;
+pub(super) use chrome::{FooterButton, pad, render_overlay_footer, render_overlay_frame};
 
 const BAR: usize = 6;
 const WINDOW: usize = BAR + 5;
 const NAME_MAX: usize = 16;
 const ACCOUNT_MAX: usize = 28;
-const FOOTER: [(&str, &str, KeyCode); 5] = [
-    ("Enter", " use  ", KeyCode::Enter),
-    ("L", " sign in  ", KeyCode::Char('l')),
-    ("A", " add  ", KeyCode::Char('a')),
-    ("M", " manage  ", KeyCode::Char('m')),
-    ("Esc", " close", KeyCode::Esc),
+const FOOTER: [FooterButton; 5] = [
+    FooterButton::plain("Enter", " use  ", KeyCode::Enter),
+    FooterButton::plain("L", " sign in  ", KeyCode::Char('l')),
+    FooterButton::plain("A", " add  ", KeyCode::Char('a')),
+    FooterButton::plain("M", " manage  ", KeyCode::Char('m')),
+    FooterButton::plain("Esc", " close", KeyCode::Esc),
 ];
-const ALONE_FOOTER: [(&str, &str, KeyCode); 2] = [
-    ("A", " add  ", KeyCode::Char('a')),
-    ("Esc", " close", KeyCode::Esc),
+const ALONE_FOOTER: [FooterButton; 2] = [
+    FooterButton::plain("A", " add  ", KeyCode::Char('a')),
+    FooterButton::plain("Esc", " close", KeyCode::Esc),
 ];
 const ALONE_TEXT: &str = " Only one profile. Press A to add another.";
 
@@ -101,12 +105,6 @@ fn name_color(saved: bool, state: Option<&ProfileState>) -> Color {
     }
 }
 
-fn pad(text: &str, width: usize) -> String {
-    let text = cells::ellipsize(text, width);
-    let fill = width.saturating_sub(cells::display_width(&text));
-    format!("{text}{}", " ".repeat(fill))
-}
-
 fn window(view: Option<&WindowView>, empty: &str, display: UsageDisplay) -> Vec<Span<'static>> {
     match view {
         Some(view) => bar(view.percent, BAR, display, false),
@@ -180,7 +178,12 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn open_picker(&mut self) {
-        if !self.local || self.controls.active() || self.action_busy() || self.overridden {
+        if !self.local
+            || self.controls.active()
+            || self.action_busy()
+            || self.overridden
+            || self.reminder_open()
+        {
             return;
         }
         let ok = self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
@@ -356,11 +359,8 @@ impl Accounts {
             return;
         };
         let alone = self.names.len() <= 1;
-        let footer: &[(&str, &str, KeyCode)] = if alone { &ALONE_FOOTER } else { &FOOTER };
-        let footer_width = footer
-            .iter()
-            .map(|(key, label, _)| key.len() + label.len())
-            .sum::<usize>();
+        let footer: &[FooterButton] = if alone { &ALONE_FOOTER } else { &FOOTER };
+        let footer_width = footer.iter().map(|item| item.width()).sum::<usize>();
         let min_width = (footer_width.max(ALONE_TEXT.len()) + 3) as u16;
         if area.width < min_width || area.height < MIN_HEIGHT {
             self.picker = None;
@@ -428,37 +428,10 @@ impl Accounts {
             order.len() + usize::from(out > 0)
         };
         let height = (wanted as u16).min(area.height);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(width) / 2,
-            area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height,
-        );
-        let inner = Rect::new(
-            popup.x + 1,
-            popup.y + 1,
-            popup.width.saturating_sub(2),
-            popup.height.saturating_sub(2),
-        );
-        frame.render_widget(Clear, popup);
-        frame.render_widget(
-            Block::default()
-                .title(Span::styled(" Claude profile ", Style::default().fg(TEAL)))
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(TEAL))
-                .style(Style::default().bg(BG)),
-            popup,
-        );
+        let chrome = render_overlay_frame(frame, area, width, height, " Claude profile ");
+        let inner = chrome.inner;
+        let body = chrome.body;
         let dim = Style::default().fg(DIM);
-        let footer_y = inner.bottom().saturating_sub(1);
-        let separator_y = footer_y.saturating_sub(1);
-        let body = Rect::new(
-            inner.x,
-            inner.y,
-            inner.width,
-            separator_y.saturating_sub(inner.y),
-        );
         let mut lines = Vec::new();
         let mut rows = Vec::new();
         let mut first = self.picker.as_ref().map_or(0, |picker| picker.first);
@@ -610,33 +583,7 @@ impl Accounts {
             }
         }
         frame.render_widget(Paragraph::new(lines), body);
-        frame.render_widget(
-            Paragraph::new(format!("├{}┤", "─".repeat(usize::from(inner.width))))
-                .style(Style::default().fg(TEAL)),
-            Rect::new(popup.x, separator_y, popup.width, 1),
-        );
-        let mut buttons = Vec::new();
-        let mut x = inner.x + 1;
-        for &(key, label, code) in footer {
-            let key_width = (key.len() as u16).min(inner.right().saturating_sub(x));
-            if key_width > 0 {
-                let rect = Rect::new(x, footer_y, key_width, 1);
-                frame.render_widget(
-                    Paragraph::new(key).style(Style::default().fg(TEAL).bg(SELECTED_BG)),
-                    rect,
-                );
-                buttons.push((rect, code));
-                x = x.saturating_add(key_width);
-            }
-            let label_width = (label.len() as u16).min(inner.right().saturating_sub(x));
-            if label_width > 0 {
-                frame.render_widget(
-                    Paragraph::new(label).style(dim),
-                    Rect::new(x, footer_y, label_width, 1),
-                );
-                x = x.saturating_add(label_width);
-            }
-        }
+        let buttons = render_overlay_footer(frame, inner, chrome.footer_y, footer);
         if let Some(picker) = &mut self.picker {
             picker.first = first;
             picker.rows = rows;

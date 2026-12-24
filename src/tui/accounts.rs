@@ -8,9 +8,11 @@ mod picker;
 mod quick;
 mod render;
 mod selection;
+mod session_reminder;
 mod session_switch;
 
 pub(super) use picker::PickerAction;
+pub(super) use session_switch::SwitchOrigin;
 
 const SELECTION_REFUSED: &str = "Selection not saved; reload and retry";
 
@@ -62,6 +64,7 @@ pub(super) struct Accounts {
     overridden: bool,
     pending: Option<(String, String)>,
     picker: Option<picker::Picker>,
+    session_reminder: session_reminder::SessionReminder,
     session_switch: session_switch::SessionSwitch,
     confirmation_visible: bool,
     status: String,
@@ -131,6 +134,7 @@ impl Accounts {
             overridden: false,
             pending: None,
             picker: None,
+            session_reminder: session_reminder::SessionReminder::new(local && cfg!(unix)),
             session_switch: Default::default(),
             confirmation_visible: false,
             status: String::new(),
@@ -274,6 +278,7 @@ impl Accounts {
         }
         if self.local {
             self.request_open_view_details();
+            self.reprobe_session_reminder_now();
         }
     }
 
@@ -285,11 +290,11 @@ impl Accounts {
         std::time::SystemTime::now()
     }
 
-    pub(super) fn refresh_if_due(&mut self) -> bool {
+    pub(super) fn refresh_if_due(&mut self) -> Option<SwitchOrigin> {
         self.refresh_if_due_at(self.clock_now())
     }
 
-    pub(super) fn refresh_if_due_at(&mut self, now: std::time::SystemTime) -> bool {
+    pub(super) fn refresh_if_due_at(&mut self, now: std::time::SystemTime) -> Option<SwitchOrigin> {
         self.details.poll();
         self.refresh_used();
         #[cfg(unix)]
@@ -314,6 +319,7 @@ impl Accounts {
         let _ = now;
         self.poll_action();
         let open_usage = self.poll_in_place();
+        self.poll_session_reminder_at(now);
         self.sync_limit_notices_at(now);
         if self.local
             && self
@@ -338,6 +344,7 @@ impl Accounts {
 
     pub(super) fn shutdown(&mut self) {
         self.stop_session_switch();
+        self.shutdown_session_reminder();
         self.details.cancel();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
@@ -390,6 +397,7 @@ impl Accounts {
                 self.request_overview_profile_details(name, true);
             }
         }
+        self.reprobe_session_reminder_now();
     }
 
     pub(super) fn stop_live_usage_for_profile(&mut self, name: &str) {
@@ -598,6 +606,9 @@ impl Accounts {
                     self.focus = self.focus.min(self.max_focus());
                 }
                 self.picker = None;
+                if self.overridden {
+                    self.clear_session_reminder();
+                }
                 self.status = "Unable to load local profiles".into();
                 self.plain_selection_status = false;
                 self.keep_status = false;

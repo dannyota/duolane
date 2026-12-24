@@ -17,11 +17,24 @@ impl Accounts {
         );
     }
 
+    #[cfg(test)]
     pub(in crate::tui) fn render_at(
         &mut self,
         frame: &mut ratatui::Frame<'_>,
         area: ratatui::layout::Rect,
         snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        now: std::time::SystemTime,
+        zone: jiff::tz::TimeZone,
+    ) {
+        self.render_at_with_raw(frame, area, snapshot, snapshot, now, zone);
+    }
+
+    pub(in crate::tui) fn render_at_with_raw(
+        &mut self,
+        frame: &mut ratatui::Frame<'_>,
+        area: ratatui::layout::Rect,
+        snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        raw_snapshot: &crate::monitor::snapshot::MonitorSnapshot,
         now: std::time::SystemTime,
         zone: jiff::tz::TimeZone,
     ) {
@@ -171,8 +184,13 @@ impl Accounts {
                 .map(|row| columns.line(row, self.display))
                 .collect();
             frame.render_widget(Paragraph::new(lines), self.rows);
-            let note =
-                self.note_line_at(rows.get(self.focus), usize::from(inner.width), now, &zone);
+            let note = self.note_line_at(
+                rows.get(self.focus),
+                usize::from(inner.width),
+                now,
+                &zone,
+                Some(raw_snapshot),
+            );
             if message {
                 self.keep_status = false;
                 self.selection_message = line(inner.bottom() - 1);

@@ -196,6 +196,7 @@ impl super::MonitorApp {
             || self.accounts.confirming()
             || self.accounts.typing()
             || self.accounts.picker_open()
+            || self.accounts.reminder_open()
             || self.phase != MonitorPhase::Running
         {
             MonitorLayer::Blocked
@@ -236,6 +237,7 @@ impl super::MonitorApp {
             && !self.accounts.confirming()
             && !self.accounts.typing()
             && !self.accounts.picker_open()
+            && !self.accounts.reminder_open()
             && self.phase == MonitorPhase::Running
             && !self.usage_open;
         let resize = available
@@ -453,6 +455,25 @@ impl super::MonitorApp {
                 MouseEventKind::Down(MouseButton::Left) => self
                     .accounts
                     .picker_click(mouse.column, mouse.row)
+                    .and_then(|code| {
+                        self.handle_key(
+                            crossterm::event::KeyEvent::new(code, KeyModifiers::NONE),
+                            state,
+                        )
+                    }),
+                _ => None,
+            };
+        }
+        if self.accounts.reminder_open()
+            && !self.show_help
+            && !self.show_setup
+            && self.phase == MonitorPhase::Running
+        {
+            self.active_resize.dragging = false;
+            return match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => self
+                    .accounts
+                    .reminder_click(mouse.column, mouse.row, state, targets.size)
                     .and_then(|code| {
                         self.handle_key(
                             crossterm::event::KeyEvent::new(code, KeyModifiers::NONE),

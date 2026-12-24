@@ -149,12 +149,9 @@ card profile on startup and for all profiles when Usage opens, and kept for 5
 minutes. The pane shows when they were last checked.
 
 Press `n` in either view to pick another profile for the next launch without
-moving the focus yourself. It proposes the suggested profile first; press `n`
-again for the next one, Enter to save, or Esc to cancel. A chip in the header
-shows the saved profile; clicking it does the same as `n`.
-
-Press `%` to show plan usage as percent left instead of percent used. The choice
-is saved in `monitor-usage-display` in the state directory.
+moving focus: it proposes the suggested profile first, `n` cycles, `Enter`
+saves, `Esc` cancels, and clicking the header chip does the same. Press `%` to
+toggle percent used and left (saved in `monitor-usage-display` in state dir).
 
 Below the table, a line of buttons shows every action for the focused profile.
 Click a button or press its key. The line under the buttons shows the result.
@@ -171,7 +168,10 @@ command. Sign-in and switch take over the terminal until they end, then return
 to the dashboard; the proxy keeps serving. `default` cannot be removed here.
 
 In Overview, `s` on a selected session row switches that running session to
-another profile in place; it is a different action from `s` in this table. See
+another profile in place; it is a different action from `s` in this table. After
+the saved profile changes, if switchable sessions remain on the previous
+profile, press `o` in either view to list them (`S` switches one in place, `D`
+dismisses the reminder, `Esc` or `q` closes). See
 [Claude Accounts](Claude-Accounts.md#switch-a-running-session).
 
 An attached monitor stays read-only. It does not show local profile names,

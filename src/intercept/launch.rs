@@ -12,7 +12,7 @@ pub(crate) use client::live_profile_in;
 #[cfg(unix)]
 pub(crate) use client::{
     LiveProfile, WaitOutcome, live_launches_for_session_in, live_profile, publish_request_in,
-    request_here, wait_for_result_in,
+    request_here, unique_live_sessions_on_profile_in, wait_for_result_in,
 };
 #[cfg(unix)]
 pub(super) use control::Registration;
