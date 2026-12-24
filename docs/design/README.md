@@ -27,8 +27,10 @@ These documents describe the intended product. Where the code differs, the
 | [Release publishing](release.md)                      | GitHub Release and crates.io publishing gates                   |
 | [Antigravity collaboration](antigravity.md)           | The Antigravity bridge, its MCP tools, and approvals            |
 | [Antigravity compatibility](agy-compatibility.md)     | Quota notice classification and observed ACP behavior           |
+| [Review release checks](agy-release-checks.md)        | Live checks before a release, and their results                 |
 | [Antigravity bridge screen](agy-screen.md)            | What `duolane agy serve` shows and which keys act               |
 | [Review worktree reads](agy-review-reads.md)          | Which reads of the repository's worktrees a review turn allows  |
+| [Review read roots](agy-review-roots.md)              | Which folders a review turn may read, and how paths are checked |
 | [Review workspace preflight](agy-review-preflight.md) | Which repository customizations block a review before it starts |
 | [Waiting for an Antigravity task](agy-wait.md)        | `duolane agy wait` and the bridge version error                 |
 | [Reporting the end of a task](agy-notify.md)          | `duolane agy notify`, its plugin hook, and the hook text        |

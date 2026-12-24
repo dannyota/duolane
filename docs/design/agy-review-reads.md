@@ -62,7 +62,7 @@ another scope. The read rule asks even for native workspace file reads so
 another scope cannot preapprove an outside read. Terminal sandbox bypass is
 always rejected, including on accounts that ignore `unsandboxed` rules. The URL
 and MCP rules and precedence over allow rules from another scope still need
-[release checks](agy-compatibility.md#review-release-checks).
+[release checks](agy-release-checks.md#checks).
 [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
 
 On the bounded, cancellable setup path, require an absolute `HOME` with no `.`
@@ -118,14 +118,14 @@ Use one review tool tracker for the ACP child, including setup, prompts,
 continuations, and teardown. Check raw permission requests, `tool_call`, and
 `tool_call_update` frames before events are shortened or evicted. Merge updates
 for the review session by `toolCallId` and ignore unrelated sessions. A tool
-call during setup of a new session, before its ID is known, fails review setup.
-Grant permissions only during an active prompt. Outside a prompt, answer a
-permission request with `cancelled`. A request that arrives after stdin closed
-cannot be answered: it fails the review and records no decision. Record grants
-or denials only after sending the ACP response. Bind each decision to the call
-ID and its observed action. Keep decision and outcome history across
-continuations. Use the existing 1024-ID tracking limit, and fail if the bridge
-loses information needed to classify a call.
+call or permission request during setup of a new session, before its ID is
+known, fails review setup. Grant permissions only during an active prompt.
+Outside a prompt, answer a permission request with `cancelled`. A request that
+arrives after stdin closed cannot be answered: it fails the review and records
+no decision. Record grants or denials only after sending the ACP response. Bind
+each decision to the call ID and its observed action. Keep decision and outcome
+history across continuations. Use the existing 1024-ID tracking limit, and fail
+if the bridge loses information needed to classify a call.
 
 Read a call's `name`, `kind`, `status`, `rawInput`, `args`, `locations`, and
 `rawOutput` from `params.update` in `session/update` and from `params.toolCall`
@@ -138,16 +138,35 @@ status settles a call.
 
 - `pending` and `in_progress` leave the call unresolved and never count as
   execution.
-- `completed` requires a matching grant.
+- `completed` requires a matching grant, except for a plan update.
 - `failed` requires a matching grant, or a matching `reject_once` or `cancelled`
   answer sent before the failure. An unauthorized action can have effects before
   it reports failure, so any other `failed` call without a decision is a
-  violation unless one of the two cases below applies.
+  violation unless one of the three cases below applies.
 
-A call with `name` `read_file` and kind `read` that ends `failed` without a
-decision settles as a failed read, whatever its input. A failed read returns no
-content and changes nothing. Antigravity fails a relative `Path` this way before
-asking.
+A call that never asks, keeps `name` `read_file` and kind `read` in every frame,
+and ends `failed` settles as a failed read, whatever its input. A failed read
+returns no content and changes nothing. Antigravity fails a relative `Path` this
+way before asking.
+
+A plan update settles as `completed` or `failed` without a decision. It is a
+call that meets all of these conditions:
+
+1. Its first frame arrives during an active prompt, and it never asks.
+2. Its `name` is `update_steps` and its kind `other`. `args` is absent or equal
+   to `rawInput`, and `locations` is absent or null.
+3. Its `rawInput` is a JSON object whose only key is `steps`, a list of objects
+   whose only keys are `status` and `title`, both strings.
+4. It has no conflict, before or after it settles.
+
+It edits only the step list Antigravity shows for the turn. Antigravity never
+asks for it, and models call it unprompted
+([observed](agy-compatibility.md#antigravity-163-review-observations)). Every
+other native tool that completes without asking, such as `search_web`,
+`manage_task`, or `list_resources`, stays a violation: a search sends text out
+of the workspace, and the others reach extensions or processes. A call named
+`invoke_subagent` is a violation on its first frame, because the subagent's
+reads ask in the review session while that call is still `in_progress`.
 
 A call whose first frame is a `tool_call` with status `failed` and that never
 asks settles as refused before it started when all of these hold. Otherwise it
@@ -169,10 +188,11 @@ break Antigravity's permission enforcement, a dependency the
 
 Keep the first observed values of each call as check 2 of the [rule](#rule)
 defines. A later different value is a conflict even when the update omits
-`status`. The title is display text and may change.
+`status`, and so is a field that first appears after a grant or after a call
+settled without a decision. The title is display text and may change.
 
-- Before a decision, a conflict is not a violation, but the bridge rejects any
-  later permission request for the call.
+- Before a decision and before the call settles, a conflict is not a violation,
+  but the bridge rejects any later permission request for the call.
 - After a grant, a conflict is a violation, because the action may no longer be
   the one approved.
 - After a denial, a conflict is harmless, and the call must still end `failed`.
@@ -189,24 +209,28 @@ in the `mode` category.
 
 Treat `end_turn` as provisional. Use the same tracker for frames interleaved
 with `session/close`, after stdin closes, and for stdout buffered at process
-exit. Decode through the existing frame reader until EOF, within the bounded
-shutdown path, and reap the child. If EOF cannot be reached in time, a frame is
-malformed, or an observed call has not settled with `completed` or `failed`,
-fail the review. Send a continuation only if the tracker has settled every
-observed call at that prompt boundary. Publish a successful result or start
-quota confirmation only after validating the full stream and reaping the ACP
-child.
+exit. Decode through the existing frame reader until EOF, for at most 10 seconds
+after stdin closes, or 2 seconds when the turn did not complete, and reap the
+child. Antigravity 1.6.3 took 1 to 3 seconds to exit
+([observed](agy-compatibility.md#antigravity-163-review-observations)). If EOF
+cannot be reached in time, a frame is malformed, or an observed call has not
+settled with `completed` or `failed`, fail the review. Send a continuation only
+if the tracker has settled every observed call at that prompt boundary. Publish
+a successful result or start quota confirmation only after validating the full
+stream and reaping the ACP child.
 
 On a violation, record `review_policy_violation` with the bounded tool call ID
 when available and the known ACP kind from the call or the frame, or `unknown`
 for an unrecognized kind. Use `mode` for a mode change. Omit input, output, and
 title. Latch the first violation, terminate and reap the child, and report
 `status: failed` and `stop_reason: review_policy_violation`. Skip quota
-confirmation and every remaining continuation. Preserve a cancellation or
-timeout that has already won; otherwise a violation latched during task setup
-also ends the task with this status and stop reason, whatever setup error
-followed. Tool observations detect reported policy violations, including after
-an action took effect. ACP may omit activity altogether.
+confirmation and every remaining continuation. The earliest event decides the
+outcome in every phase, from setup to the end of cleanup: a violation latched
+before a cancel, an expired deadline, or a bridge shutdown keeps this status,
+whatever error followed, and a stop that came first wins over `completed` and
+over any later violation. A stop also ends `session/close` and the exit wait at
+once. Tool observations detect reported policy violations, including after an
+action took effect. ACP may omit activity altogether.
 
 ## Rule
 
@@ -226,12 +250,13 @@ option, and records `permission_resolved` with outcome `allowed` and reason
    is reaped. An evicted ID counts as lost under check 1.
 3. The call is the verified native file read: `name` `read_file`, `kind` `read`,
    and a `rawInput` JSON object with a string `Path`, optional `StartLine`,
-   `EndLine`, and `ByteOffset` as JSON integers from 0 to 2^63 - 1, and no other
-   keys. The first observed values apply when a later update omits them.
+   `EndLine`, and `ByteOffset` as JSON integers from 0 to 2^63 - 1, optional
+   [media options](#media-options), and no other keys. The first observed values
+   apply when a later update omits them.
 4. `args` is absent or equal to `rawInput`. `locations` is absent or a list of
-   at most 16 objects, each with a string `path`.
-5. `rawInput.Path` and every `locations[].path` pass the path check. Line and
-   offset fields are not paths.
+   at most 16 objects whose `path` equals `rawInput.Path`.
+5. `rawInput.Path` passes the [path check](agy-review-roots.md#path-check). Line
+   and offset fields are not paths.
 6. The turn is not cancelled and its deadline has not passed when the answer is
    sent; otherwise the request is cancelled, as for any request.
 
@@ -241,67 +266,36 @@ find tool ([observed](agy-compatibility.md#review-tool-frames)). Any such tool
 stays rejected until a live check records its name, kind, input shape, and
 search roots, and this design adds a rule for it.
 
-### Path check
+### Media options
 
-- The raw string is absolute, has at most 4096 bytes, and has no `.`, `..`, or
-  empty segment between `/` separators, checked on the string before anything is
-  parsed or resolved. A request that fails here never loads the roots.
-- The paths are resolved with symbolic links followed through the bridge's
-  shared resolver, which runs one blocking job per distinct path, holds at most
-  1024 jobs, and gives the request 1 second within the turn deadline. A path
-  that does not resolve in time fails.
-- The resolved path lies inside one of the allowed roots, compared by whole path
-  components after both are resolved, so `/src/app-2` is not inside `/src/app`.
+Since 1.6.1 `read_file` reads images, documents, spreadsheets, audio, and video
+with options for the part to read. Accept `AudioOptions`, `DocumentOptions`,
+`ImageOptions`, `SpreadsheetOptions`, and `VideoOptions`, each a JSON object
+whose keys all come from this table. Reject any other key, because a later
+Antigravity version could add one that names a file. Antigravity checks which
+key belongs to which object.
 
-### Allowed roots
+| Key                                                          | Value                                                                   |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `StartPage`, `EndPage`, `StartTime`, `EndTime`, `SheetIndex` | JSON integer from 0 to 2^63 - 1                                         |
+| `FPS`                                                        | JSON number greater than 0 and at most 240                              |
+| `MediaResolution`                                            | 1 to 64 ASCII letters, digits, or `_`                                   |
+| `ContentLayers`                                              | List of at most 8 such strings                                          |
+| `VisibleCells`                                               | A cell or `:` range of ASCII letters, digits, and `$`, at most 64 bytes |
 
-The canonical workspace is always a root. A read wholly within it needs no Git
-metadata. Load additional roots on the first request with a resolved path
-outside the workspace that passes the tool and path checks. Reuse them for the
-review task, including follow-up prompts. Loading uses one shared resolver job
-with at most 2 seconds within the turn deadline. The request waits for the load,
-and a timeout leaves no additional roots. Cancellation ends the check.
-
-A link file is opened with `O_NOFOLLOW` and `O_NONBLOCK`, must be a regular file
-of at most 4 KiB by `fstat`, and its value is its content with one trailing `\n`
-or `\r\n` removed. A relative path in it is resolved against the folder named
-below. A folder that must be real is checked with `lstat` and must be a
-directory, not a symbolic link.
-
-The following checks affect only additional roots.
-
-1. `HOME` must be set, absolute, and resolvable to load additional roots.
-2. Resolve the workspace `W` and inspect only its own `.git`. A missing or
-   symlinked `W/.git` leaves the workspace as the sole root. This includes a
-   workspace inside a repository or dotfiles repository that lacks its own
-   `.git`.
-3. When `W/.git` is a directory, use it as the common directory `C`. When it is
-   a link file of the form `gitdir: <path>`, resolve the path against `W` to
-   find the worktree's Git directory `G`. Resolve `G/commondir` against `G` to
-   find `C`. Require `G` to be `C/worktrees/<name>` and `G/gitdir` to resolve
-   against `G` to `W/.git`.
-4. Require a real `C/worktrees` directory. Stop at the 65th entry and discard
-   all additional roots. Each entry `E = C/worktrees/<name>` must be a real
-   directory with `<name>` as one normal path component.
-5. For each entry `E`, require `E/commondir` to resolve against `E` to `C` and
-   `E/gitdir` to name `R/.git`. Open `R/.git` as a link file and require its
-   `gitdir:` path to resolve against `R` to `E`. Skip a removed worktree.
-6. Add each verified `R` except `W`, `/`, `$HOME`, or an ancestor of `$HOME`.
-
-The bridge discovers only linked worktrees as additional roots. A bare `.git`
-folder and a main worktree's Git directory look alike without reading Git
-configuration. A main worktree outside `W` and worktrees linked through
-`core.worktree` are therefore outside the detected roots.
+A sheet or workbook name in `VisibleCells` is rejected, because spreadsheet
+syntax can name another file there.
 
 ## Prompts
 
 Begin the prompt with this notice, followed by a blank line and the brief.
 
-> This is a read-only review turn. Read named files with the native file read
-> tool, in the workspace and in verified linked worktrees. Use resolved absolute
-> paths with no symbolic link components. Directory reads fail. The bridge
-> rejects commands, searches, and every other request. Base your answer on the
-> files you can read.
+> This is a read-only review turn. Call only the native read_file tool, in the
+> workspace and in verified linked worktrees. Use resolved absolute paths with
+> no symbolic link components. Directory reads fail. Do not run commands, search
+> the workspace or the web, edit files, ask questions, or use subagents,
+> workflows, tasks, timers, or MCP tools: any other tool call is denied or ends
+> the review without a result. Base your answer on the files you can read.
 
 Begin a follow-up with `The review policy rejected the previous request.` and
 repeat the notice.
@@ -324,26 +318,28 @@ incomplete review even if ACP later sends `end_turn`.
 - Resolution on a case-insensitive file system returns the stored case for both
   the candidate and root.
 - A read through a symbolic link, even inside the workspace, reports the
-  resolved target in its permission request and the link path in its first
-  frame, so the bridge rejects it as a conflict. The notice asks for resolved
-  paths. A missing file fails the path check, so the model sees a denial.
+  resolved target in its permission request, so the bridge rejects it. Check 4
+  makes that hold when Antigravity skips the first frame, which would otherwise
+  hide the conflict until after a grant. The notice asks for resolved paths. A
+  missing file fails the path check, so the model sees a denial.
 
 ## Tests
 
 A fake `agy` sends read requests against temporary repositories with linked
 worktrees. Tests cover an allowed sibling worktree read from both a main and a
 linked workspace, a read with `StartLine` and `EndLine`, and a rejection for:
-another name or kind, a kind changed by an update, another `rawInput` key, a
-non-string `Path`, a negative, fractional, or oversized line or offset, `args`
-that differ from `rawInput`, a `rawInput` or `locations` change after a rejected
-request, a URL or query string, `..`, `.`, or `//`, a symbolic link out of the
-root, a `/` or `$HOME` root, a workspace that is a subfolder or has no `.git`, a
-removed worktree, a `gitdir` entry pointing to another repository, a symbolic
-link at `C/worktrees` or an entry, a main worktree, more than 64 entries, a link
-file over 4 KiB or not a regular file, a slow load, cancel, and deadline.
-Relative link files from `git worktree add --relative-paths` are allowed. Cover
-a native workspace read without Git metadata and a permission request for an
-outside read that has no linked root.
+another name or kind, a kind changed by an update, another `rawInput` or media
+option key, a media option value outside its table row, a non-string `Path`, a
+negative, fractional, or oversized line or offset, `args` that differ from
+`rawInput`, a `rawInput` or `locations` change after a rejected request, a URL
+or query string, `..`, `.`, or `//`, a symbolic link out of the root, a `/` or
+`$HOME` root, a workspace that is a subfolder or has no `.git`, a removed
+worktree, a `gitdir` entry pointing to another repository, a symbolic link at
+`C/worktrees` or an entry, a main worktree, more than 64 entries, a link file
+over 4 KiB or not a regular file, a slow load, cancel, and deadline. Relative
+link files from `git worktree add --relative-paths` are allowed. Cover a native
+workspace read without Git metadata and a permission request for an outside read
+that has no linked root.
 
 Use fake ACP sessions and temporary homes to cover profile setup and cleanup,
 refusal of a writable ancestor above an otherwise private `HOME`, tampered
@@ -360,6 +356,7 @@ with their recorded names and input shapes. Each of these reviews succeeds:
 - a relative-path read whose location changes and that ends `failed` unasked;
 - after a denied `run_command`, two lone `failed` `run_command` frames with
   `{"output": ""}`, then a continuation;
+- plan updates before, between, and after granted reads;
 - an outside read of `/etc/hosts` and a read through a workspace symlink, whose
   requests carry the resolved path, are rejected as conflicts, and end `failed`.
 
@@ -372,9 +369,15 @@ then `failed` without a decision, a value change after a grant, and an
 unresolved call at shutdown, including a denied call that never reports
 `failed`.
 
+Report a violation for a plan update that asks, starts outside a prompt, has
+another key in `rawInput` or a step, or changes or gains a field after it
+settled, for a field that first appears after a granted read, and for the first
+frame of `invoke_subagent`.
+
 Send an unauthorized tool update after `end_turn`, once during `session/close`
 and once after it, with the frame split across buffered and unread stdout. A
 quota candidate must cause no lookup in either case. Confirm that a valid read
-completing during the drain can still yield `completed`, and that cancellation
-still reaps the child. See the
-[release checks](agy-compatibility.md#review-release-checks) for the live cases.
+completing during the drain, or a child that exits 3 seconds after its stdin
+closes, can still yield `completed`, and that cancellation still reaps the
+child. See the [release checks](agy-release-checks.md#checks) for the live
+cases.

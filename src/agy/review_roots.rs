@@ -13,6 +13,9 @@ const MAX_LINK_BYTES: u64 = 4096;
 const MAX_WORKTREE_ENTRIES: usize = 64;
 const MAX_RAW_PATH_BYTES: usize = 4096;
 const MAX_LOCATIONS: usize = 16;
+const MAX_MEDIA_TOKEN_BYTES: usize = 64;
+const MAX_CONTENT_LAYERS: usize = 8;
+const MAX_FPS: f64 = 240.0;
 const ROOT_LOAD_TIMEOUT: Duration = Duration::from_secs(2);
 const PATH_RESOLVE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -216,6 +219,60 @@ pub(super) fn valid_raw_path(path: &str) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
+fn valid_non_negative_int(value: &Value) -> bool {
+    value.as_i64().is_some_and(|number| number >= 0)
+}
+
+fn valid_media_token(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        !text.is_empty()
+            && text.len() <= MAX_MEDIA_TOKEN_BYTES
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
+}
+
+fn valid_cell_part(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'$')
+}
+
+fn valid_visible_cells(value: &Value) -> bool {
+    let Some(text) = value.as_str() else {
+        return false;
+    };
+    if text.is_empty() || text.len() > MAX_MEDIA_TOKEN_BYTES {
+        return false;
+    }
+    match text.split_once(':') {
+        Some((start, end)) => valid_cell_part(start) && valid_cell_part(end),
+        None => valid_cell_part(text),
+    }
+}
+
+fn valid_media_options(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.iter().all(|(key, value)| match key.as_str() {
+        "StartPage" | "EndPage" | "StartTime" | "EndTime" | "SheetIndex" => {
+            valid_non_negative_int(value)
+        }
+        "FPS" => value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && number > 0.0 && number <= MAX_FPS),
+        "MediaResolution" => valid_media_token(value),
+        "VisibleCells" => valid_visible_cells(value),
+        "ContentLayers" => value.as_array().is_some_and(|items| {
+            items.len() <= MAX_CONTENT_LAYERS && items.iter().all(valid_media_token)
+        }),
+        _ => false,
+    })
+}
+
 pub(super) fn extract_read_paths(call: &Value) -> Option<Vec<PathBuf>> {
     if call.get("name").and_then(Value::as_str) != Some("read_file")
         || call.get("kind").and_then(Value::as_str) != Some("read")
@@ -227,12 +284,18 @@ pub(super) fn extract_read_paths(call: &Value) -> Option<Vec<PathBuf>> {
         return None;
     }
     let input = raw_input.as_object()?;
-    let mut raw_paths = vec![input.get("Path")?.as_str()?];
+    let path = input.get("Path")?.as_str()?;
     for (key, value) in input {
         match key.as_str() {
             "Path" => {}
             "StartLine" | "EndLine" | "ByteOffset" => {
-                if !value.as_i64().is_some_and(|number| number >= 0) {
+                if !valid_non_negative_int(value) {
+                    return None;
+                }
+            }
+            "AudioOptions" | "DocumentOptions" | "ImageOptions" | "SpreadsheetOptions"
+            | "VideoOptions" => {
+                if !valid_media_options(value) {
                     return None;
                 }
             }
@@ -241,21 +304,15 @@ pub(super) fn extract_read_paths(call: &Value) -> Option<Vec<PathBuf>> {
     }
     if let Some(locations) = call.get("locations") {
         let list = locations.as_array()?;
-        if list.len() > MAX_LOCATIONS {
+        if list.len() > MAX_LOCATIONS
+            || list
+                .iter()
+                .any(|item| item.get("path").and_then(Value::as_str) != Some(path))
+        {
             return None;
         }
-        for item in list {
-            raw_paths.push(item.as_object()?.get("path")?.as_str()?);
-        }
     }
-    let mut paths = Vec::with_capacity(raw_paths.len());
-    for raw in raw_paths {
-        if !valid_raw_path(raw) {
-            return None;
-        }
-        paths.push(PathBuf::from(raw));
-    }
-    Some(paths)
+    valid_raw_path(path).then(|| vec![PathBuf::from(path)])
 }
 
 async fn load_roots_async(
@@ -758,7 +815,7 @@ mod tests {
 
         let read = |input: Value| json!({"name":"read_file","kind":"read","rawInput":input});
         let ok = json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b","StartLine":0,"EndLine":9223372036854775807i64,"ByteOffset":3},"args":{"Path":"/a/b","StartLine":0,"EndLine":9223372036854775807i64,"ByteOffset":3},"locations":[{"path":"/a/b"}]});
-        assert_eq!(extract_read_paths(&ok).unwrap().len(), 2);
+        assert_eq!(extract_read_paths(&ok).unwrap().len(), 1);
         assert_eq!(
             extract_read_paths(&read(json!({"Path":"/a/b"})))
                 .unwrap()
@@ -784,9 +841,112 @@ mod tests {
             json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"locations":(0..17).map(|i| json!({"path":format!("/a/{i}")})).collect::<Vec<_>>()}),
             json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"locations":[{}]}),
             json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/b"},"locations":[{"path":"/a/../b"}]}),
+            json!({"name":"read_file","kind":"read","rawInput":{"Path":"/a/link"},"locations":[{"path":"/a/target"}]}),
             read(json!({"Path":"relative.txt"})),
         ] {
             assert!(extract_read_paths(&call).is_none(), "{call}");
+        }
+    }
+
+    #[test]
+    fn media_options_accept_documented_shapes_and_reject_hostile_values() {
+        let read = |input: Value| {
+            json!({
+                "name": "read_file",
+                "kind": "read",
+                "rawInput": input,
+                "args": input,
+            })
+        };
+        let image = read(json!({
+            "Path": "/a/photo.png",
+            "ImageOptions": {"MediaResolution": "low"},
+        }));
+        assert_eq!(
+            extract_read_paths(&image),
+            Some(vec![PathBuf::from("/a/photo.png")])
+        );
+
+        let document = read(json!({
+            "Path": "/a/spec.pdf",
+            "DocumentOptions": {
+                "StartPage": 1,
+                "EndPage": 10,
+                "MediaResolution": "medium",
+                "ContentLayers": ["page_image", "page_text"],
+            },
+        }));
+        assert_eq!(
+            extract_read_paths(&document),
+            Some(vec![PathBuf::from("/a/spec.pdf")])
+        );
+
+        let sheet = read(json!({
+            "Path": "/a/sheet.xlsx",
+            "SpreadsheetOptions": {
+                "SheetIndex": 1,
+                "VisibleCells": "$A$1:$D$10",
+            },
+        }));
+        assert_eq!(
+            extract_read_paths(&sheet),
+            Some(vec![PathBuf::from("/a/sheet.xlsx")])
+        );
+
+        let single_cell = read(json!({
+            "Path": "/a/sheet.xlsx",
+            "SpreadsheetOptions": {"VisibleCells": "A1"},
+        }));
+        assert_eq!(
+            extract_read_paths(&single_cell),
+            Some(vec![PathBuf::from("/a/sheet.xlsx")])
+        );
+
+        let audio = read(json!({
+            "Path": "/a/clip.mp3",
+            "AudioOptions": {"StartTime": 0, "EndTime": 5_000},
+        }));
+        assert_eq!(
+            extract_read_paths(&audio),
+            Some(vec![PathBuf::from("/a/clip.mp3")])
+        );
+
+        let video = read(json!({
+            "Path": "/a/clip.mp4",
+            "VideoOptions": {
+                "StartTime": 0,
+                "EndTime": 60_000,
+                "FPS": 0.2,
+                "MediaResolution": "low",
+                "ContentLayers": ["frames"],
+            },
+        }));
+        assert_eq!(
+            extract_read_paths(&video),
+            Some(vec![PathBuf::from("/a/clip.mp4")])
+        );
+
+        let long_token = "a".repeat(65);
+        for input in [
+            json!({"Path": "/a/photo.png", "ImageOptions": {"Path": "/etc/hosts"}}),
+            json!({"Path": "/a/photo.png", "ImageOptions": "low"}),
+            json!({"Path": "/a/spec.pdf", "DocumentOptions": {"StartPage": -1}}),
+            json!({"Path": "/a/photo.png", "ImageOptions": {"MediaResolution": ""}}),
+            json!({"Path": "/a/photo.png", "ImageOptions": {"MediaResolution": long_token}}),
+            json!({"Path": "/a/photo.png", "ImageOptions": {"MediaResolution": "low-res"}}),
+            json!({"Path": "/a/sheet.xlsx", "SpreadsheetOptions": {"VisibleCells": "Sheet1!A1:D10"}}),
+            json!({"Path": "/a/sheet.xlsx", "SpreadsheetOptions": {"VisibleCells": "[other.xlsx]Sheet1!A1"}}),
+            json!({"Path": "/a/sheet.xlsx", "SpreadsheetOptions": {"VisibleCells": "A1:B2:C3"}}),
+            json!({"Path": "/a/sheet.xlsx", "SpreadsheetOptions": {"VisibleCells": long_token}}),
+            json!({"Path": "/a/clip.mp4", "VideoOptions": {"FPS": 0}}),
+            json!({"Path": "/a/clip.mp4", "VideoOptions": {"FPS": 241}}),
+            json!({"Path": "/a/spec.pdf", "DocumentOptions": {"ContentLayers": ["a", "b", "c", "d", "e", "f", "g", "h", "i"]}}),
+            json!({"Path": "/a/spec.pdf", "DocumentOptions": {"ContentLayers": ["page-image"]}}),
+        ] {
+            assert!(
+                extract_read_paths(&read(input.clone())).is_none(),
+                "{input}"
+            );
         }
     }
 }

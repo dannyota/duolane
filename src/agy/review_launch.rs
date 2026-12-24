@@ -15,6 +15,11 @@ use tokio::sync::oneshot;
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
+type VerifyGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+#[cfg(test)]
+pub(in crate::agy) static VERIFY_GATE: Mutex<Option<VerifyGate>> = Mutex::new(None);
+
 fn unavailable() -> anyhow::Error {
     anyhow!("review policy unavailable")
 }
@@ -60,6 +65,14 @@ impl ReviewLaunch {
     }
 
     pub(super) async fn verify_bounded(&self) -> Result<()> {
+        #[cfg(test)]
+        {
+            let gate = VERIFY_GATE.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
         review_preflight::check_bounded(&self.site).await?;
         let profile = self.profile()?.clone();
         let job = spawn_resolver_job(move || profile.verify()).ok_or_else(unavailable)?;
