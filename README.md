@@ -86,6 +86,7 @@ reports the applied level. Recognized quota notices fail the task.
 | `duolane accounts remove <name>`          | Sign out of a named Claude profile and delete it              |
 | `duolane accounts switch [name]`          | Select another Claude login and resume the last session       |
 | `! duolane accounts switch --here --next` | Inside a session that ran out, resume it under the next login |
+| `duolane accounts quota-hook`             | Claude Code hook that warns a session near its plan limit     |
 | `duolane --help`                          | Discover commands and options                                 |
 
 Overview starts with Claude, Codex, and Connections cards that collapse to one
