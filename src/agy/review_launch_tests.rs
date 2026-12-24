@@ -14,7 +14,7 @@ if argv[:1] == ['usage']:
     open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'usage-called'), 'w').close()
     sys.exit(1)
 with open('launch', 'w') as f:
-    f.write(json.dumps({'args': argv, 'home': home}))
+    f.write(json.dumps({'args': argv, 'home': home, 'pid': os.getpid()}))
 profile = None
 if '--cli_dir_name' in argv and os.path.exists('reject-profile-flag'):
     sys.exit(2)
@@ -26,8 +26,8 @@ def emit(update, session='one'):
     print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': session, 'update': update}}), flush=True)
 def write_call(kind, status):
     return {'sessionUpdate': kind, 'toolCallId': 'w', 'name': 'write_file', 'kind': 'edit', 'status': status, 'rawInput': {'Path': '/x', 'Content': 'y'}}
-def split_emit(update):
-    text = json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'one', 'update': update}}) + '\n'
+def split_emit(update, session='one'):
+    text = json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': session, 'update': update}}) + '\n'
     half = len(text) // 2
     sys.stdout.write(text[:half])
     sys.stdout.flush()
@@ -51,6 +51,8 @@ for line in sys.stdin:
         print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'x'}}), flush=True)
         continue
     if method == 'initialize':
+        if os.path.exists('init-corrupt'):
+            print('not-json', flush=True); sys.exit(2)
         if profile and os.path.exists('tamper'):
             with open(os.path.join(profile, 'settings.json'), 'w') as f: f.write('x')
         if os.path.exists('plant'):
@@ -66,10 +68,18 @@ for line in sys.stdin:
             emit({'sessionUpdate': 'tool_call', 'status': 'in_progress'})
         result = {'configOptions': [model(), mode('other')]}
     elif method == 'session/new':
+        if os.path.exists('hang-create'):
+            open('creating', 'w').close(); time.sleep(30)
         if os.path.exists('setup-tool'):
             emit(write_call('tool_call', 'in_progress'), 'created')
+        if os.path.exists('setup-request'):
+            call = read_call('pending'); call.pop('sessionUpdate')
+            print(json.dumps({'jsonrpc': '2.0', 'id': 79, 'method': 'session/request_permission', 'params': {'sessionId': 'created', 'toolCall': call, 'options': [{'kind': 'allow_once', 'optionId': 'yes'}, {'kind': 'reject_once', 'optionId': 'no'}]}}), flush=True)
+            sys.stdin.readline()
         result = {'sessionId': 'created', 'configOptions': [model(), mode('other')]}
     elif method == 'session/set_config_option':
+        if os.path.exists('setup-request'):
+            emit(read_call('failed'), 'created')
         result = {'configOptions': [model(), mode('other' if os.path.exists('mode-fail') else 'default')]}
     elif method == 'session/prompt':
         prompt_id = request['id']
@@ -92,16 +102,34 @@ for line in sys.stdin:
         print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'end_turn'}}), flush=True)
         continue
     elif method == 'session/close':
+        if os.path.exists('close-corrupt'):
+            print('corrupt', flush=True); sys.exit(0)
+        if os.path.exists('close-bad-envelope'):
+            print('{"bad": 1}', flush=True); sys.exit(0)
+        if os.path.exists('close-eof'):
+            sys.exit(0)
+        if os.path.exists('close-unanswerable'):
+            call = read_call('pending'); call.pop('sessionUpdate'); os.close(0)
+            print(json.dumps({'jsonrpc': '2.0', 'id': 78, 'method': 'session/request_permission', 'params': {'sessionId': 'one', 'toolCall': call, 'options': [{'kind': 'allow_once', 'optionId': 'yes'}, {'kind': 'reject_once', 'optionId': 'no'}]}}), flush=True)
+            sys.exit(0)
+        if os.path.exists('close-other-session'):
+            print(json.dumps({'jsonrpc': '2.0', 'id': 77, 'method': 'session/request_permission', 'params': {'sessionId': 'other', 'toolCall': {'toolCallId': 'w'}, 'options': []}}), flush=True)
+            sys.stdin.readline()
+            emit(write_call('tool_call_update', 'failed'))
         if os.path.exists('late-close'):
-            split_emit(write_call('tool_call', 'completed'))
+            split_emit(write_call('tool_call', 'completed'), params.get('sessionId', 'one'))
         result = {}
     elif method == 'session/cancel':
-        print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'cancelled'}}), flush=True)
+        print(json.dumps({'jsonrpc': '2.0', 'id': prompt_id, 'result': {'stopReason': 'end_turn' if os.path.exists('cancel-end-turn') else 'cancelled'}}), flush=True)
         continue
     else:
         result = {}
     if 'id' in request:
         print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
+if os.path.exists('slow-exit-hang'):
+    open('exiting', 'w').close(); time.sleep(30)
+if os.path.exists('slow-exit'):
+    time.sleep(3)
 if os.path.exists('late-eof'):
     split_emit(write_call('tool_call', 'completed'))
 if os.path.exists('drain-read'):

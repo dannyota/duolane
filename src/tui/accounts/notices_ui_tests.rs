@@ -588,7 +588,7 @@ fn limit_notice_sanitizes_text_and_fits_120_80_and_60_columns() {
         .unwrap();
     let tiny_text = tiny_line.to_string();
     assert!(crate::tui::cells::display_width(&tiny_text) <= 12);
-    assert!(tiny_text.contains('…'), "{tiny_text}");
+    assert!(tiny_text.contains('…'));
     assert!(super::super::clean_field(&"a".repeat(2048)).len() <= 1024);
 }
 

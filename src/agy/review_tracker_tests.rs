@@ -33,6 +33,15 @@ fn write_fields() -> Value {
     })
 }
 
+fn plan_update_fields() -> Value {
+    json!({
+        "name": "update_steps",
+        "kind": "other",
+        "rawInput": {"steps": [{"status": "in_progress", "title": "Read files"}]},
+        "args": {"steps": [{"status": "in_progress", "title": "Read files"}]},
+    })
+}
+
 fn frame(session_update: &str, id: &str, status: &str, fields: &Value) -> Value {
     let mut value = fields.clone();
     value["sessionUpdate"] = json!(session_update);
@@ -77,11 +86,8 @@ fn clean(tracker: &ReviewTracker) {
 
 fn violated(tracker: &ReviewTracker, id: &str, kind: &'static str) {
     assert_eq!(
-        tracker.violation(),
-        Some(&Violation {
-            id: Some(id.to_owned()),
-            kind
-        })
+        tracker.violation().map(|v| (v.id.as_deref(), v.kind)),
+        Some((Some(id), kind))
     );
 }
 
@@ -152,6 +158,39 @@ fn relative_read_fails_unasked_with_a_changed_location() {
         &json!({"locations": [{"path": "/notes.txt"}], "rawOutput": "path is not absolute"}),
     ));
     clean(&tracker);
+    tracker.observe_update(&next(
+        "rel",
+        "failed",
+        &json!({"args": {"Path": "notes.txt"}}),
+    ));
+    violated(&tracker, "rel", "read");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first(
+        "post",
+        "failed",
+        &json!({"name": "read_file", "kind": "read"}),
+    ));
+    clean(&tracker);
+    tracker.observe_update(&next(
+        "post",
+        "failed",
+        &json!({"name": "run_command", "kind": "execute"}),
+    ));
+    violated(&tracker, "post", "read");
+
+    for change in [json!({"name": "run_command"}), json!({"kind": "execute"})] {
+        let mut tracker = prompt();
+        tracker.observe_update(&first("id", "in_progress", &fields));
+        tracker.observe_update(&next("id", "failed", &change));
+        violated(&tracker, "id", "read");
+    }
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("ask", "in_progress", &fields));
+    assert!(tracker.observe_request(&request("ask", &fields)));
+    tracker.observe_update(&next("ask", "failed", &json!({})));
+    violated(&tracker, "ask", "read");
 }
 
 #[test]
@@ -360,11 +399,8 @@ fn unrecognized_status_and_lost_ids_are_unclassifiable() {
     tracker.observe_update(&first("bad\nid", "pending", &write_fields()));
     assert!(!tracker.settled());
     assert_eq!(
-        tracker.violation(),
-        Some(&Violation {
-            id: None,
-            kind: "edit"
-        })
+        tracker.violation().map(|v| (v.id.as_deref(), v.kind)),
+        Some((None, "edit"))
     );
 }
 
@@ -383,19 +419,13 @@ fn mode_change_away_from_default_latches_first_violation_only() {
     assert_eq!(tracker.violation(), None);
     tracker.observe_mode("bypass");
     assert_eq!(
-        tracker.violation(),
-        Some(&Violation {
-            id: None,
-            kind: "mode"
-        })
+        tracker.violation().map(|v| (v.id.as_deref(), v.kind)),
+        Some((None, "mode"))
     );
     tracker.observe_update(&first("c", "completed", &json!({"kind": "weird"})));
     assert_eq!(
-        tracker.violation(),
-        Some(&Violation {
-            id: None,
-            kind: "mode"
-        })
+        tracker.violation().map(|v| (v.id.as_deref(), v.kind)),
+        Some((None, "mode"))
     );
 }
 
@@ -451,4 +481,165 @@ fn unanswerable_request_is_a_violation_without_a_decision() {
     tracker.observe_unanswerable(&request("late", &write_fields()));
     violated(&tracker, "late", "edit");
     assert!(!tracker.settled());
+}
+
+#[test]
+fn plan_update_settles_without_a_decision_and_rejects_deviations() {
+    let mut tracker = prompt();
+    tracker.observe_update(&first("p1", "in_progress", &plan_update_fields()));
+    tracker.observe_update(&next("p1", "completed", &json!({})));
+    tracker.observe_update(&first(
+        "p2",
+        "completed",
+        &json!({
+            "name": "update_steps",
+            "kind": "other",
+            "rawInput": {"steps": []},
+            "locations": null,
+        }),
+    ));
+    tracker.observe_update(&first("p3", "in_progress", &plan_update_fields()));
+    tracker.observe_update(&next("p3", "failed", &json!({})));
+    clean(&tracker);
+
+    for (fields, kind) in [
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": [], "extra": true}, "args": {"steps": [], "extra": true}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": []}, "args": {"steps": [{"status": "done", "title": "x"}]}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": [{"status": "in_progress", "title": "Read", "extra": "x"}]}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": [{"status": "in_progress"}]}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": [{"status": "in_progress", "path": PATH}]}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": [{"status": 1, "title": "Read"}]}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": [{"status": "done", "title": 2}]}}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "other", "rawInput": {"steps": []}, "locations": [{"path": PATH}]}),
+            "other",
+        ),
+        (
+            json!({"name": "update_steps", "kind": "execute", "rawInput": {"steps": []}}),
+            "execute",
+        ),
+        (
+            json!({"name": "search_web", "kind": "other", "rawInput": {"steps": []}}),
+            "other",
+        ),
+        (json!({"name": "update_steps", "kind": "other"}), "other"),
+    ] {
+        let mut tracker = prompt();
+        tracker.observe_update(&first("bad", "in_progress", &fields));
+        tracker.observe_update(&next("bad", "completed", &json!({})));
+        violated(&tracker, "bad", kind);
+    }
+
+    let mut tracker = ReviewTracker::default();
+    tracker.observe_update(&first("out", "in_progress", &plan_update_fields()));
+    tracker.begin_prompt();
+    tracker.observe_update(&next("out", "completed", &json!({})));
+    violated(&tracker, "out", "other");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("chg", "in_progress", &plan_update_fields()));
+    tracker.observe_update(&next(
+        "chg",
+        "completed",
+        &json!({"rawInput": {"steps": [{"status": "done", "title": "Read files"}]}}),
+    ));
+    violated(&tracker, "chg", "other");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("post", "completed", &plan_update_fields()));
+    clean(&tracker);
+    tracker.observe_update(&next("post", "completed", &json!({"locations": null})));
+    violated(&tracker, "post", "other");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("post2", "completed", &plan_update_fields()));
+    clean(&tracker);
+    tracker.observe_update(&next(
+        "post2",
+        "completed",
+        &json!({"rawInput": {"steps": []}}),
+    ));
+    violated(&tracker, "post2", "other");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("post-req", "completed", &plan_update_fields()));
+    clean(&tracker);
+    assert!(!tracker.observe_request(&json!({"toolCallId": "post-req"})));
+    violated(&tracker, "post-req", "other");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("regress", "completed", &plan_update_fields()));
+    clean(&tracker);
+    tracker.observe_update(&next("regress", "in_progress", &json!({})));
+    violated(&tracker, "regress", "other");
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("asked", "in_progress", &plan_update_fields()));
+    assert!(tracker.observe_request(&request("asked", &plan_update_fields())));
+    tracker.observe_update(&next("asked", "completed", &json!({})));
+    violated(&tracker, "asked", "other");
+
+    let mut tracker = prompt();
+    ask(&mut tracker, "rej", &plan_update_fields(), Answer::Reject);
+    tracker.observe_update(&next("rej", "completed", &json!({})));
+    violated(&tracker, "rej", "other");
+}
+
+#[test]
+fn late_field_after_grant_is_a_violation_while_pre_grant_fill_is_allowed() {
+    let minimal = json!({"name": "read_file", "rawInput": {"Path": PATH}});
+    let mut tracker = prompt();
+    tracker.observe_update(&first("ok", "in_progress", &minimal));
+    assert!(tracker.observe_request(&request("ok", &json!({"kind": "read"}))));
+    tracker.record_answer("ok", Answer::Grant);
+    tracker.observe_update(&next("ok", "completed", &json!({"rawOutput": "text"})));
+    clean(&tracker);
+
+    let mut tracker = prompt();
+    tracker.observe_update(&first("late", "in_progress", &minimal));
+    assert!(tracker.observe_request(&request("late", &json!({"kind": "read"}))));
+    tracker.record_answer("late", Answer::Grant);
+    tracker.observe_update(&next(
+        "late",
+        "completed",
+        &json!({"locations": [{"path": PATH}]}),
+    ));
+    violated(&tracker, "late", "read");
+}
+
+#[test]
+fn invoke_subagent_is_a_violation_on_its_first_frame_or_request() {
+    let subagent = json!({
+        "name": "invoke_subagent",
+        "kind": "other",
+        "rawInput": {"Prompt": "read"},
+    });
+    let mut tracker = prompt();
+    tracker.observe_update(&first("sub", "in_progress", &subagent));
+    violated(&tracker, "sub", "other");
+
+    let mut tracker = prompt();
+    assert!(!tracker.observe_request(&request("sub-req", &subagent)));
+    violated(&tracker, "sub-req", "other");
 }

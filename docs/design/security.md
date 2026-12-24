@@ -107,8 +107,8 @@ can still load and start the trusted extensions. Antigravity evaluates
 conflicting rules in the order `Deny > Ask > Allow`
 ([CLI permissions](https://antigravity.google/docs/permissions?tab=cli)), so the
 review profile's ask rules should win over allow rules in other scopes;
-[release check 2](agy-compatibility.md#review-release-checks) confirms this.
-These restrictions apply to review turns in either bridge mode.
+[release check 2](agy-release-checks.md#checks) confirms this. These
+restrictions apply to review turns in either bridge mode.
 
 The read-only policy governs tool reads. Repository rule text and manifest
 paths, such as `@[label](path)` includes and `rules.json` or `skills.json`
@@ -121,15 +121,16 @@ loads for the same repository (owner, 2026-12-18).
 
 The read-only policy governs model tools through Antigravity. It depends on
 Antigravity loading the review settings, enforcing permission checks, and
-reporting tool activity. It trusts three such reports: a lone `failed` frame
+reporting tool activity. It trusts four such reports: a lone `failed` frame
 after a denial in the same prompt counts as not run, a native read that fails
-without a decision counts as harmless, and a denied call that ends `failed`
-passes whatever its `rawOutput` says. ACP provides no attestation of the
-effective policy. The bridge cannot undo actions already taken, prevent writes
-by trusted global extensions or other local processes, or detect unreported
-actions. Run the
-[review release checks](agy-compatibility.md#review-release-checks) before
-shipping this policy.
+without a decision counts as harmless, a native plan update that completes or
+fails without a decision counts as harmless, and a denied call that ends
+`failed` passes whatever its `rawOutput` says. ACP provides no attestation of
+the effective policy. The bridge cannot undo actions already taken, prevent
+writes by trusted global extensions or other local processes, or detect
+unreported actions. Run the
+[review release checks](agy-release-checks.md#checks) before shipping this
+policy.
 
 ## Session switching
 
@@ -312,6 +313,8 @@ Linux execution and newer formats remain unverified.
 | Launch session file                 | 64 bytes                  |
 | Other launch control files          | 512 bytes each            |
 | Launches with a remembered session  | 64                        |
+| Quota hook standard input           | 1 MiB, 2 seconds          |
+| Quota hook account checks           | 8 seconds total           |
 
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged

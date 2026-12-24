@@ -20,13 +20,15 @@ const FIELD_CHARS: usize = 64;
 const PARALLEL_QUERIES: usize = 8;
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
 static SIGNAL_LOCK: Mutex<()> = Mutex::new(());
 
 extern "C" fn cancel_signal(_: libc::c_int) {
+    SIGNALLED.store(true, Ordering::Relaxed);
     CANCELLED.store(true, Ordering::Relaxed);
 }
 
-struct Signals {
+pub(super) struct Signals {
     _lock: MutexGuard<'static, ()>,
     interrupt: libc::sigaction,
     terminate: libc::sigaction,
@@ -35,10 +37,11 @@ struct Signals {
 }
 
 impl Signals {
-    fn install() -> anyhow::Result<Self> {
+    pub(super) fn install() -> anyhow::Result<Self> {
         let lock = SIGNAL_LOCK
             .lock()
             .map_err(|_| anyhow::anyhow!("signal lock poisoned"))?;
+        SIGNALLED.store(false, Ordering::Relaxed);
         CANCELLED.store(false, Ordering::Relaxed);
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -71,7 +74,15 @@ impl Signals {
         }
     }
 
-    fn restore(&mut self) {
+    pub(super) fn cancel_flag(&self) -> &'static AtomicBool {
+        &CANCELLED
+    }
+
+    pub(super) fn signalled(&self) -> bool {
+        SIGNALLED.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn restore(&mut self) {
         if self.active {
             unsafe {
                 libc::sigaction(libc::SIGINT, &self.interrupt, std::ptr::null_mut());
@@ -224,12 +235,10 @@ pub(super) fn mark_duplicates(entries: &mut [Entry]) {
 
 pub(super) fn entries(profiles: &[(String, PathBuf)]) -> anyhow::Result<Vec<Entry>> {
     let mut signals = Signals::install()?;
-    let entries = collect(profiles, &CANCELLED);
+    let entries = collect(profiles, signals.cancel_flag());
+    let signalled = signals.signalled();
     signals.restore();
-    anyhow::ensure!(
-        !CANCELLED.load(Ordering::Relaxed),
-        "account status interrupted"
-    );
+    anyhow::ensure!(!signalled, "account status interrupted");
     Ok(entries)
 }
 

@@ -41,6 +41,18 @@ pub(crate) struct ProfileState {
     pub(crate) suggested: bool,
 }
 
+impl ProfileState {
+    #[cfg(unix)]
+    pub(crate) fn is_limited(&self) -> bool {
+        self.status == "limited" || self.status.starts_with("limited ")
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn state_for_limits(limits: Option<&Limits>, now: u64) -> ProfileState {
+    unix::state_for_limits(limits, now)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
     pub(crate) five_hour: Option<u64>,
@@ -192,7 +204,46 @@ mod unix {
         .max()
     }
 
+    pub(super) fn state_for_limits(limits: Option<&Limits>, now: u64) -> ProfileState {
+        let (status, limited_expiry) = roster::status_detail(limits, now);
+        let limited_reset_at = match status {
+            Status::Limited(reset) => reset,
+            _ => None,
+        };
+        let (status, status_tone) = status_view(status, limits, now);
+        ProfileState {
+            five_hour: window_view(limits, |l| l.five_hour.as_ref(), 18_000, now),
+            seven_day: window_view(limits, |l| l.seven_day.as_ref(), 604_800, now),
+            status,
+            status_tone,
+            limited_reset_at,
+            limited_expiry,
+            seen: limits.map(|limits| roster::seen_cell(limits, now)),
+            stale: limits
+                .is_some_and(|limits| now.saturating_sub(limits.observed_at) >= STALE_SECONDS),
+            limits: limits.copied(),
+            ..Default::default()
+        }
+    }
+
     impl Roster {
+        pub(crate) fn name(&self, index: usize) -> Option<&str> {
+            self.entries.get(index).map(|entry| entry.name.as_str())
+        }
+
+        pub(crate) fn same_account(&self, a: &str, b: &str) -> bool {
+            roster::same_account(&self.entries, a, b)
+        }
+
+        pub(crate) fn has_identity(&self, name: &str) -> bool {
+            self.entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .and_then(|entry| entry.account.as_ref())
+                .and_then(roster::identity)
+                .is_some()
+        }
+
         pub(crate) fn unknown(names: &[String]) -> Self {
             Self {
                 entries: names
@@ -380,11 +431,6 @@ mod unix {
                 .iter()
                 .map(|entry| {
                     let usage = roster::usage(&self.entries, entry, limits);
-                    let (status, limited_expiry) = roster::status_detail(usage, now);
-                    let limited_reset_at = match status {
-                        Status::Limited(reset) => reset,
-                        _ => None,
-                    };
                     let mut email = None;
                     let mut plan = None;
                     let (account, login) = match &entry.account {
@@ -425,26 +471,13 @@ mod unix {
                             )
                         }
                     };
-                    let (status, status_tone) = status_view(status, usage, now);
-                    ProfileState {
-                        five_hour: window_view(usage, |l| l.five_hour.as_ref(), 18_000, now),
-                        seven_day: window_view(usage, |l| l.seven_day.as_ref(), 604_800, now),
-                        email,
-                        plan,
-                        status,
-                        status_tone,
-                        limited_reset_at,
-                        limited_expiry,
-                        seen: usage.map(|limits| roster::seen_cell(limits, now)),
-                        stale: usage.is_some_and(|limits| {
-                            now.saturating_sub(limits.observed_at) >= STALE_SECONDS
-                        }),
-                        limits: usage.copied(),
-                        account,
-                        login,
-                        same_as: entry.same_as.clone(),
-                        suggested: false,
-                    }
+                    let mut state = state_for_limits(usage, now);
+                    state.email = email;
+                    state.plan = plan;
+                    state.account = account;
+                    state.login = login;
+                    state.same_as = entry.same_as.clone();
+                    state
                 })
                 .collect();
             mark_suggested(&self.entries, &mut states, now);

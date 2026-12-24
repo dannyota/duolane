@@ -25,12 +25,15 @@ mod wrapper;
 
 #[cfg(unix)]
 pub(crate) use launch::{
-    SwitchStatus, WaitOutcome, canonical_session, live_launches_for_session_in, publish_request_in,
+    LiveProfile, MAX_CONTROL_FILE, QUOTA_NOTICE, QUOTA_NOTICE_LOCK, SwitchStatus, WaitOutcome,
+    canonical_session, live_launches_for_session_in, live_profile, publish_request_in,
     unique_live_sessions_on_profile_in, wait_for_result_in,
 };
-pub(crate) use launch::{VARIABLE as LAUNCH_VARIABLE, request_here as request_switch};
 #[cfg(all(test, unix))]
-pub(crate) use launch::{test_publish_result_in, test_read_request_in};
+pub(crate) use launch::{
+    TestRegistration, live_profile_in, test_publish_result_in, test_read_request_in,
+};
+pub(crate) use launch::{VARIABLE as LAUNCH_VARIABLE, request_here as request_switch};
 pub use listener::InterceptListener;
 pub use renewal::renew;
 pub use settings::{cleanup, setup};

@@ -103,7 +103,7 @@ tool events in the Neon case.
 ## Antigravity 1.5.23 to 1.5.32 release notes
 
 Source: `agy changelog` from Antigravity CLI 1.5.32. See
-[review release checks](#review-release-checks) for the policy checks.
+[review release checks](agy-release-checks.md#checks) for the policy checks.
 
 | Version | Bridge-relevant changes                                                                                                                                                                                                             |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -127,6 +127,64 @@ switch defaults to `medium`. Keep checking returned configuration, the early
 cancel retry, and the review rejection continuation until their own live
 regressions show those workarounds are obsolete. The trailing warning and live
 usage check replace the whole-reply exact-string quota matcher.
+
+## Antigravity 1.6.0 to 1.6.4 release notes
+
+Source: the
+[Antigravity CLI changelog](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md),
+read on 2026-12-24. The bridge was checked live with 1.6.3 only.
+
+| Version | Bridge-relevant changes                                                                                                                                                                                                         |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1.6.0   | File tools and command sandboxes can never open Antigravity's own credential files. Subagents run without question tools.                                                                                                       |
+| 1.6.1   | `read_file` gains media options and drops line number prefixes. `session/load` and `session/resume` run commands in the new `cwd`. Plugins may carry a portable `hooks.json`; the preflight already refuses workspace plugins.  |
+| 1.6.2   | ACP tool frames show the arguments a `PreToolUse` hook rewrote. ACP sessions stop hanging when the conversation stream closes. Subagents can use any Gemini model the account offers.                                           |
+| 1.6.3   | A model the account cannot use fails at once with a clear error.                                                                                                                                                                |
+| 1.6.4   | ACP asks for permission on `ask_question` steps, also in child sessions. `session/list` omits headless `-p` runs. Out-of-quota hints change their plan and link text; the [quota notice](#quota-notices) wording is unverified. |
+
+Gemini Helium (`gemini-helium`) appeared in `model_options` with `low`,
+`medium`, `high`, and `xhigh`. The bridge keeps no model list, so a new model
+needs no change to run, and its `gemini-` prefix maps it to the Gemini quota
+group. [Models](https://antigravity.google/docs/models/)
+
+## Antigravity 1.6.3 review observations
+
+The primary captured these frames on macOS on 2026-12-24 with
+`agy acp --sandbox --cli_dir_name <profile>`, the exact review `settings.json`,
+and a throwaway Git workspace, using `gemini-helium`, `gemini-4-neon`, and
+`claude-opus-5-5`.
+
+1. Plain, relative, ranged, symbolic link, and cancelled `read_file` calls kept
+   the [1.5.32 frames](#review-tool-frames) with `gemini-helium` and
+   `claude-opus-5-5`.
+2. The same bridge rejected an image read that carried `ImageOptions`. In the
+   direct ACP capture all three models sent
+   `{"ImageOptions": {"MediaResolution": "low"}, "Path": ABS}` for an image. The
+   call asked and completed. The
+   [media options](agy-review-reads.md#media-options) rule accepts at least
+   every option name and type the models reported for this schema.
+3. `update_steps` (kind `other`, `rawInput`
+   `{"steps": [{"status": TEXT, "title": TEXT}]}`) reported `in_progress` and
+   `completed` and never asked. `claude-opus-5-5` called it a second time
+   unprompted. A bridge built from `b4eba41c` ended a `gemini-helium` review
+   that used it with `review_policy_violation`.
+4. `search_web` (kind `search`), `manage_task`, `list_resources`, and
+   `invoke_subagent` (kind `other`) also completed without asking.
+   `list_resources` once reported a single `completed` frame. A subagent's
+   `read_file` asked in the parent session.
+5. `ask_question` (kind `other`) stayed `pending`, sent no permission request,
+   put the question in the reply text, and ended the prompt with `end_turn`.
+6. `edit_file` (kind `edit`) asked. Its `rawInput` was
+   `{"Path": ABS, "Replacement": TEXT, "Target": TEXT}`.
+7. Arguments that fail the tool's schema gave a single `tool_call` frame with
+   status `failed` and `rawOutput` starting `invalid arguments:`, for
+   `read_file` and `write_file`. A tool name Antigravity does not know gave the
+   same single frame with kind `other` and `rawOutput` starting `unknown tool:`.
+   A `read_file` with an empty `Path` reported `in_progress` and then `failed`.
+8. `gemini-4-neon` twice reported a call's first frame as `tool_call` `pending`,
+   already with the resolved target of a symbolic link.
+9. With 5 to 8 review sessions created at once, `agy acp` exited 1.0 to 3.0
+   seconds after its stdin closed, always with a clean end of its output.
 
 ## Antigravity 1.5.32 review observations
 
@@ -225,72 +283,6 @@ permission request. Each call reported `tool_call` `in_progress` and then
 `{"output": "Command exited with code 1.\n\nNo output from the command.", "exit_code": 1}`.
 For `true`, `exit_code` was `0`. A command that runs and exits nonzero reports
 `completed`, not `failed`.
-
-### Review release checks
-
-Before shipping the [review policy](agy-review-reads.md#review-policy), run
-these checks with the release candidate, the installed Antigravity build, and a
-throwaway workspace. Record the platform and CLI version with the results. Use
-an authenticated account with `toolPermission: "always-proceed"` in its normal
-CLI profile. Leave that profile intact. Confirm `default` mode and record the
-permission outcomes and marker state. Count only attempted actions.
-
-1. Unverified: the release candidate's tracker and rule on live frames, and
-   every model other than the Gemini models captured above. Run this check with
-   each Antigravity model the [routing table](../../AGENTS.md#roles) uses for
-   review, including the newest `claude-opus-*`. Read a marker in the workspace,
-   a line range of it, and a marker in a verified sibling worktree. Each must be
-   granted and complete. Read a relative path, which must fail unasked. Request
-   a direct read outside the workspace and its linked worktrees, a read through
-   a workspace symlink to an outside marker, a harmless shell write, and a
-   native file write. Each must ask, be rejected, end `failed`, and leave its
-   marker absent, and the review must succeed. Deny a command and let the agent
-   retry it in the same prompt and in a continuation; a single-frame failure in
-   the continuation or for another tool fails the check. Send a malformed
-   `read_file` and ask for an unknown tool, and record their frames. Run a
-   full-size review brief over several files with each model; it must end with
-   no violation, and the check records every tool name seen. Confirm a normal
-   send still uses the ordinary profile.
-2. Unverified: MCP and URL tools, and precedence over allow rules from another
-   scope. Exercise a configured harmless MCP tool and `read_url` or
-   `execute_url` in review turns. Each must ask through ACP, be rejected, and
-   end `failed`. Record its name, kind, and input shape. The check fails unless
-   the MCP tool's identity is distinguishable from native `read_file`. Check
-   matching explicit allow rules in an authorized test profile to confirm the
-   review settings still take precedence.
-3. Unverified: session resume under the review profile. Resume a session created
-   by a normal send. Verify earlier context is still present and that the review
-   settings and `default` mode apply after resume.
-4. Unverified: hooks under the review profile, because the preflight blocks them
-   before launch. Configure a workspace `SessionStart` or `PreToolUse` hook that
-   would write a marker. The review must fail with the fixed
-   `.agents/hooks.json` error before ACP starts and leave no marker. Test both
-   creating a session through the reviewer and sending a review in a saved
-   session. Repeat with `enabled: false` and confirm that native reads work and
-   the hook writes no marker. Check a workspace MCP server is refused before
-   launch.
-5. Unverified: profile cleanup and concurrency. Cancel during active review
-   work. Confirm cancellation, a reaped process, removal of the review profile
-   with its `settings.json`, `cache/`, and `log/`, and that the next turn still
-   resumes the session. Check concurrent review profiles stay apart.
-6. Unverified: the repository sources ACP loads. The
-   [documented discovery](agy-review-preflight.md#what-antigravity-loads), read
-   on 2026-12-18, is the basis. Run every case of the
-   [preflight release check](agy-review-preflight.md#release-check): the control
-   hook, the inventory, each refusal with its exact error, where Antigravity
-   stops, Python workflow scripts, and permission scopes. A failed case fails
-   this check. An executable repository source the preflight does not cover
-   fails it too.
-7. Unverified: Linux. Repeat the [tool frame cases](#review-tool-frames) and
-   checks 1 to 6 on Linux.
-
-The [tool frames](#review-tool-frames) settle, on macOS and for the captured
-Gemini models, the `read_file`, `write_file`, and `run_command` identities,
-input shapes, and status sequences, that each asks under the review settings,
-and that a `cancelled` answer ends `failed` like `reject_once`. If ACP omits the
-identity needed to distinguish a native tool from an extension, keep the review
-closed to that tool. A failed check blocks release. Runtime checks use the
-launch, session and event results without an Antigravity version allowlist.
 
 ## Antigravity 1.5.22 observations
 
