@@ -309,7 +309,7 @@ fn hidden_drawer_does_not_request_events() {
 }
 
 #[test]
-fn footer_dims_cancel_for_finished_task_and_shows_both_quit_keys() {
+fn footer_dims_cancel_for_finished_task_and_shows_quit_hint() {
     let mut screen = empty_screen();
     screen
         .tasks
@@ -324,7 +324,7 @@ fn footer_dims_cancel_for_finished_task_and_shows_both_quit_keys() {
     let offset = row.find("c cancel").unwrap();
     let c = row[..offset].chars().count() as u16;
     assert_eq!(buffer[(c, 39)].fg, DIM);
-    assert!(row.contains("q / Ctrl+C"));
+    assert!(row.contains("q quit"));
 }
 
 #[test]

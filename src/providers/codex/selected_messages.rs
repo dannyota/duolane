@@ -84,11 +84,20 @@ pub(crate) async fn handle(
                 {
                     return None;
                 }
-                let resolved = super::translate::model_allowlist::resolve_model_request_for_request(
-                    requested,
-                    configured_model.as_deref(),
-                    &pins,
-                );
+                let mut resolved =
+                    super::translate::model_allowlist::resolve_model_request_for_request(
+                        requested,
+                        configured_model.as_deref(),
+                        &pins,
+                    );
+                resolved.assert_allowed().ok()?;
+                if !standalone_search {
+                    super::request_state::apply_model_lane_for_request(
+                        &mut resolved,
+                        body,
+                        crate::config::codex_full_lane().unwrap_or(true),
+                    );
+                }
                 resolved.assert_allowed().ok().map(|()| resolved)
             }
             AuthSource::ApiKey => {

@@ -41,11 +41,14 @@ struct State {
 struct Inner {
     program: PathBuf,
     review: bool,
+    review_home: Option<PathBuf>,
     limits: super::limits::Limits,
     interactive: Arc<std::sync::atomic::AtomicBool>,
     processes: Arc<AtomicUsize>,
     children: Arc<super::children::Children>,
-    shutdown_begun: std::sync::atomic::AtomicBool,
+    shutdown_begun: Arc<std::sync::atomic::AtomicBool>,
+    shutdown_at: std::sync::OnceLock<tokio::time::Instant>,
+    quota: super::quota::Coordinator,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
     state: Mutex<State>,
     limit: usize,
@@ -92,11 +95,41 @@ impl Bridge {
             super::limits::Limits::default(),
         )
     }
+    #[cfg(test)]
+    pub(crate) fn new_with_home(
+        program: PathBuf,
+        review: bool,
+        interactive: bool,
+        home: Option<PathBuf>,
+    ) -> Self {
+        Self::with_home(
+            program,
+            review,
+            interactive,
+            super::limits::Limits::default(),
+            home,
+        )
+    }
     pub(super) fn with_limits(
         program: PathBuf,
         review: bool,
         interactive: bool,
         limits: super::limits::Limits,
+    ) -> Self {
+        Self::with_home(
+            program,
+            review,
+            interactive,
+            limits,
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+    }
+    fn with_home(
+        program: PathBuf,
+        review: bool,
+        interactive: bool,
+        limits: super::limits::Limits,
+        review_home: Option<PathBuf>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -104,11 +137,14 @@ impl Bridge {
                 started: std::time::Instant::now(),
                 started_wall: std::time::SystemTime::now(),
                 review,
+                review_home,
                 limits,
                 interactive: Arc::new(std::sync::atomic::AtomicBool::new(interactive)),
                 processes: Arc::new(AtomicUsize::new(0)),
                 children: Arc::new(super::children::Children::new()),
-                shutdown_begun: std::sync::atomic::AtomicBool::new(false),
+                shutdown_begun: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                shutdown_at: std::sync::OnceLock::new(),
+                quota: super::quota::Coordinator::default(),
                 permissions: Arc::new(Mutex::new(super::task::PermissionQueue::default())),
                 state: Mutex::new(State {
                     stopping: false,
@@ -236,6 +272,7 @@ impl Bridge {
                     self.inner.processes.clone(),
                     self.inner.children.clone(),
                     self.inner.permissions.clone(),
+                    self.inner.review_home.clone(),
                 ),
                 self.inner.limits,
             )?;
@@ -287,7 +324,19 @@ impl Bridge {
                 bail!("project directory is not responding");
             }
         };
-        hub.request_with_operation(request, Some(_operation)).await
+        if matches!(request, Request::Quota {}) {
+            let models = hub.quota_models();
+            let waiter = self
+                .quota_start(true, super::children::PROCESS_LIMIT)
+                .map_err(|error| anyhow!(error.reason()))?;
+            let snapshot = waiter
+                .wait_async()
+                .await
+                .map_err(|error| anyhow!(error.reason()))?;
+            return super::quota::response(&snapshot, &models);
+        }
+        hub.request_with_operation(request, Some(_operation), Some(self.clone()))
+            .await
     }
     pub fn screen(&self, selected: Option<Uuid>) -> super::Screen {
         let (pending_count, pending, pending_generation) = {
@@ -340,12 +389,34 @@ impl Bridge {
     pub(crate) fn program(&self) -> &Path {
         &self.inner.program
     }
+    pub(crate) fn children(&self) -> Arc<super::children::Children> {
+        self.inner.children.clone()
+    }
+    pub(crate) fn shutdown_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.inner.shutdown_begun.clone()
+    }
+    pub(crate) fn quota_start(
+        &self,
+        cached: bool,
+        limit: usize,
+    ) -> Result<super::quota::QuotaWaiter, super::live_usage::LiveAgyFailure> {
+        self.inner.quota.start(self.clone(), cached, limit)
+    }
+    pub(crate) fn wait_for_quota_shutdown(&self) {
+        if self.shutdown_begun() {
+            self.inner.quota.wait_for_shutdown();
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn usage_permit(&self) -> Option<super::ProcessPermit> {
+        self.usage_permit_below(super::children::PROCESS_LIMIT)
+    }
+    pub(crate) fn usage_permit_below(&self, limit: usize) -> Option<super::ProcessPermit> {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.stopping || self.inner.shutdown_begun.load(Ordering::Acquire) {
             return None;
         }
-        if !super::children::try_acquire(&self.inner.processes) {
+        if !super::children::try_acquire_below(&self.inner.processes, limit) {
             return None;
         }
         Some(super::ProcessPermit {
@@ -436,7 +507,13 @@ impl Bridge {
     pub(super) fn shutdown_begun(&self) -> bool {
         self.inner.shutdown_begun.load(Ordering::Acquire)
     }
+    pub(super) fn shutdown_at(&self) -> Option<tokio::time::Instant> {
+        self.inner.shutdown_at.get().copied()
+    }
     pub fn begin_shutdown(&self) {
+        self.inner
+            .shutdown_at
+            .get_or_init(tokio::time::Instant::now);
         self.inner.shutdown_begun.store(true, Ordering::Release);
         self.inner.stopping.send_replace(true);
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());

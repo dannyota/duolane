@@ -258,7 +258,7 @@ impl Connection {
             program,
             cwd,
             workspace,
-            review,
+            acp::Launch::normal(review),
             std::sync::Arc::new(super::children::Children::new()),
             None,
         )
@@ -267,14 +267,14 @@ impl Connection {
         program: &Path,
         cwd: &Path,
         workspace: &std::fs::File,
-        review: bool,
+        launch: acp::Launch,
         children: std::sync::Arc<super::children::Children>,
         permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     ) -> Result<Self> {
         if cwd.to_str().is_none() {
             bail!("workspace must be UTF-8");
         }
-        let client = acp::Client::start_shared(program, workspace, review, children, permit)?;
+        let client = acp::Client::start_shared(program, workspace, launch, children, permit)?;
         Ok(Self {
             client,
             cwd: cwd.to_path_buf(),
@@ -295,13 +295,17 @@ impl Connection {
         if self.cwd.to_str().is_none() {
             bail!("workspace must be UTF-8");
         }
-        let initialized = self
+        let initialized = match self
             .client
             .call(
                 "initialize",
                 json!({"protocolVersion": 1, "clientCapabilities": {}}),
             )
-            .await?;
+            .await
+        {
+            Ok(initialized) => initialized,
+            Err(error) => return Err(self.client.review_initialize_error(error)),
+        };
         if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
             bail!("unsupported ACP version");
         }
@@ -356,6 +360,7 @@ impl Connection {
             .await?;
         let id = optional(response.get("sessionId"), 256)
             .ok_or_else(|| anyhow!("invalid session id"))?;
+        self.client.bind_session(&id);
         session(id, &self.cwd, &response)
     }
 
@@ -374,6 +379,7 @@ impl Connection {
             }
             "session/resume"
         };
+        self.client.bind_session(session_id);
         let response = self
             .client
             .call(
@@ -475,16 +481,18 @@ impl Connection {
         if session.mode_config_invalid {
             bail!("invalid mode configuration");
         }
-        if let Some(config) = session.mode_config_id.clone() {
-            let response = self
-                .client
-                .call(
-                    "session/set_config_option",
-                    json!({"sessionId":session.session_id,"configId":config,"value":"default"}),
-                )
-                .await?;
-            apply_review_mode_response(session, &config, &response)?;
-        }
+        let Some(config) = session.mode_config_id.clone() else {
+            bail!("review mode unavailable");
+        };
+        let response = self
+            .client
+            .call(
+                "session/set_config_option",
+                json!({"sessionId":session.session_id,"configId":config,"value":"default"}),
+            )
+            .await?;
+        apply_review_mode_response(session, &config, &response)?;
+        self.client.confirm_review_mode(&config);
         Ok(())
     }
 

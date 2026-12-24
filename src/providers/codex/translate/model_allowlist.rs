@@ -8,8 +8,15 @@ use once_cell::sync::Lazy;
 
 use crate::config::{self, PinSet, PinVersion, codex_auth::AuthSource};
 
-use super::model_catalog::{CatalogModel, catalog_model, catalog_models};
+use super::model_catalog::{CatalogModel, catalog_model, catalog_models, valid_slug};
+use super::model_tiers::tier_model_variants_in;
 use super::request::ServiceTier;
+
+pub(crate) use super::model_tiers::split_tier_suffix_with;
+pub use super::model_tiers::{
+    ULTRAFAST_MODELS, service_tier_for_model, split_tier_suffix, supports_ultrafast_in,
+    tier_model_variants,
+};
 
 pub const ALLOWED_MODELS: &[&str] = &[
     "gpt-5.2",
@@ -175,7 +182,7 @@ pub(in crate::providers::codex) fn resolve_family(model: &str) -> Option<Resolve
 fn resolve_family_with_pin(model: &str, pins: &PinSet) -> Option<ResolvedModel> {
     let family = canonical_family(model)?;
     let pin = pins.for_family(family);
-    let (mut resolved, used_fallback) = resolve_family_candidates(family, &catalog_models(), pin)?;
+    let (mut resolved, used_fallback) = resolve_family_candidates(family, &catalog_models(), pins)?;
     if used_fallback && let Some(pin) = pin {
         resolved.pin_fallbacks.push(PendingPinFallback {
             source: AuthSource::ChatGpt,
@@ -198,8 +205,17 @@ pub(crate) fn resolve_family_in_with_pin(
     pins: &PinSet,
 ) -> Option<ResolvedModel> {
     let family = model.strip_prefix("claude-").unwrap_or(model);
-    resolve_family_candidates(family, catalog, pins.for_family(family))
-        .map(|(resolved, _)| resolved)
+    resolve_family_candidates(family, catalog, pins).and_then(|(mut resolved, fallback)| {
+        if fallback && let Some(pin) = pins.for_family(family) {
+            resolved.pin_fallbacks.push(PendingPinFallback {
+                source: AuthSource::ChatGpt,
+                family: canonical_family(family)?,
+                pin: pin.clone(),
+                selected: resolved.model.clone(),
+            });
+        }
+        Some(resolved)
+    })
 }
 
 fn select_family_candidate(
@@ -221,8 +237,9 @@ fn select_family_candidate(
 fn resolve_family_candidates(
     family: &str,
     catalog: &[CatalogModel],
-    pin: Option<&PinVersion>,
+    pins: &PinSet,
 ) -> Option<(ResolvedModel, bool)> {
+    let pin = pins.for_family(family);
     let catalog_candidates: Vec<_> = catalog
         .iter()
         .filter(|entry| entry.listed && entry.supported_in_api)
@@ -251,6 +268,18 @@ fn resolve_family_candidates(
             .collect();
         if !matching_builtin.is_empty() {
             return select_family_candidate(matching_builtin).map(|resolved| (resolved, false));
+        }
+        if let Some(pin) = pins.own_pin(family) {
+            return Some((
+                ResolvedModel {
+                    model: format!("gpt-{pin}-{family}"),
+                    service_tier: None,
+                    family_catalog_lite: None,
+                    pins: PinSet::default(),
+                    pin_fallbacks: Vec::new(),
+                },
+                false,
+            ));
         }
         let unpinned = if catalog_candidates.is_empty() {
             builtin_candidates()
@@ -348,16 +377,34 @@ impl ResolvedModel {
     }
 }
 
-pub fn is_allowed_model(model: &str) -> bool {
+fn is_unlisted_family_id(model: &str) -> bool {
+    valid_slug(model) && model_family(model).is_some()
+}
+
+pub fn is_allowed_model_in(model: &str, catalog: &[CatalogModel]) -> bool {
     ALLOWED_MODELS.contains(&model)
-        || catalog_model(model).is_some_and(|entry| entry.supported_in_api)
+        || catalog
+            .iter()
+            .find(|entry| entry.slug == model)
+            .map_or_else(
+                || is_unlisted_family_id(model),
+                |entry| entry.supported_in_api,
+            )
+}
+
+pub fn is_allowed_model(model: &str) -> bool {
+    is_allowed_model_in(model, &catalog_models())
 }
 
 pub fn allowed_models() -> Vec<String> {
+    allowed_models_in(&catalog_models())
+}
+
+fn allowed_models_in(catalog: &[CatalogModel]) -> Vec<String> {
     let mut set: BTreeSet<String> = ALLOWED_MODELS.iter().map(|m| (*m).to_string()).collect();
-    for entry in catalog_models() {
+    for entry in catalog {
         if entry.supported_in_api && entry.listed {
-            set.insert(entry.slug);
+            set.insert(entry.slug.clone());
         }
     }
     set.into_iter().collect()
@@ -376,10 +423,11 @@ pub fn allowed_models_display() -> String {
 }
 
 pub fn listed_models() -> Vec<String> {
-    let mut models: Vec<String> = allowed_models()
+    let catalog = catalog_models();
+    let mut models: Vec<String> = allowed_models_in(&catalog)
         .into_iter()
         .flat_map(|m| {
-            let variants = tier_model_variants(&m);
+            let variants = tier_model_variants_in(&m, &catalog);
             std::iter::once(m).chain(variants)
         })
         .collect();
@@ -391,42 +439,6 @@ pub fn listed_models() -> Vec<String> {
     }
     models.sort_unstable();
     models
-}
-
-pub const ULTRAFAST_MODELS: &[&str] = &["gpt-6-astra", "gpt-6.1-sol"];
-
-const FAST_SUFFIX: &str = "-fast";
-const ULTRAFAST_SUFFIX: &str = "-ultrafast";
-
-pub fn split_tier_suffix(model: &str) -> Option<(&str, ServiceTier)> {
-    split_tier_suffix_with(model, is_allowed_model)
-}
-
-pub(crate) fn split_tier_suffix_with(
-    model: &str,
-    is_allowed: impl FnOnce(&str) -> bool,
-) -> Option<(&str, ServiceTier)> {
-    if let Some(base) = model.strip_suffix(ULTRAFAST_SUFFIX) {
-        return (is_family_alias(base) || ULTRAFAST_MODELS.contains(&base))
-            .then_some((base, ServiceTier::Ultrafast));
-    }
-    let base = model.strip_suffix(FAST_SUFFIX)?;
-    (is_family_alias(base) || is_allowed(base)).then_some((base, ServiceTier::Priority))
-}
-
-pub fn tier_model_variants(model: &str) -> Vec<String> {
-    let mut variants = vec![format!("{model}{FAST_SUFFIX}")];
-    if ULTRAFAST_MODELS.contains(&model) {
-        variants.push(format!("{model}{ULTRAFAST_SUFFIX}"));
-    }
-    variants
-}
-
-pub fn service_tier_for_model(model: &str, tier: ServiceTier) -> ServiceTier {
-    match tier {
-        ServiceTier::Ultrafast if !ULTRAFAST_MODELS.contains(&model) => ServiceTier::Priority,
-        tier => tier,
-    }
 }
 
 pub(in crate::providers::codex) fn resolve_tier_model_alias(model: &str) -> ResolvedModel {
@@ -561,8 +573,10 @@ pub fn uses_responses_lite(model: &str) -> bool {
             | "gpt-6.1-sol"
             | "gpt-6.1-terra"
     ) || (!ALLOWED_MODELS.contains(&model)
-        && catalog_model(model)
-            .is_some_and(|entry| entry.supported_in_api && entry.use_responses_lite))
+        && catalog_model(model).map_or_else(
+            || is_unlisted_family_id(model),
+            |entry| entry.supported_in_api && entry.use_responses_lite,
+        ))
 }
 
 pub fn uses_responses_lite_with_full_lane(model: &str, full_lane: bool) -> bool {
@@ -579,7 +593,10 @@ pub fn full_lane_web_search_model(resolved: &ResolvedModel) -> Cow<'_, str> {
 pub(in crate::providers::codex) fn apply_full_lane_web_search_model(resolved: &mut ResolvedModel) {
     let (model, fallback) = full_lane_web_search_model_in(resolved, catalog_models, &resolved.pins);
     let next = model.into_owned();
-    resolved.model = next;
+    if resolved.model != next {
+        resolved.family_catalog_lite = None;
+        resolved.model = next;
+    }
     if let Some(fallback) = fallback {
         resolved.pin_fallbacks.push(fallback);
     }
@@ -594,17 +611,20 @@ fn full_lane_web_search_model_in<'a>(
     match model {
         "gpt-5.6-luna" => (Cow::Borrowed("gpt-5.6-sol"), None),
         "gpt-6-luna" => (Cow::Borrowed("gpt-6-sol"), None),
-        _ if version(model, "luna").is_some() && resolved.uses_responses_lite(false) => {
+        _ if version(model, "luna").is_some() => {
             let sibling = format!("{}-sol", model.strip_suffix("-luna").unwrap_or(model));
-            let catalog: Vec<_> = catalog()
-                .into_iter()
+            let full_catalog = catalog();
+            let catalog: Vec<_> = full_catalog
+                .iter()
                 .filter(|entry| {
                     !entry.use_responses_lite
                         || ALLOWED_MODELS.contains(&entry.slug.as_str())
                         || FULL_LANE_MODELS.contains(&entry.slug.as_str())
                 })
+                .cloned()
                 .collect();
             if ALLOWED_MODELS.contains(&sibling.as_str())
+                || FULL_LANE_MODELS.contains(&sibling.as_str())
                 || catalog
                     .iter()
                     .any(|entry| entry.slug == sibling && entry.listed && entry.supported_in_api)
@@ -612,7 +632,23 @@ fn full_lane_web_search_model_in<'a>(
                 (Cow::Owned(sibling), None)
             } else {
                 let sol_pin = pins.for_family("sol");
-                resolve_family_candidates("sol", &catalog, sol_pin)
+                resolve_family_candidates("sol", &catalog, pins)
+                    .and_then(|(resolved, used_fallback)| {
+                        let excluded_own_pin = pins.own_pin("sol").is_some_and(|pin| {
+                            resolved.model == format!("gpt-{pin}-sol")
+                                && !ALLOWED_MODELS.contains(&resolved.model.as_str())
+                                && full_catalog
+                                    .iter()
+                                    .any(|entry| entry.slug == resolved.model)
+                                && !catalog.iter().any(|entry| entry.slug == resolved.model)
+                        });
+                        if excluded_own_pin {
+                            resolve_family_candidates("sol", &catalog, &PinSet::default())
+                                .map(|(resolved, _)| (resolved, true))
+                        } else {
+                            Some((resolved, used_fallback))
+                        }
+                    })
                     .map(|(resolved, used_fallback)| {
                         let fallback =
                             used_fallback
@@ -648,13 +684,107 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_luna_moves_on_search() {
+        let catalog = vec![
+            catalog_entry("gpt-6.3-luna", false),
+            catalog_entry("gpt-6.2-sol", false),
+        ];
+        let luna = resolve_family_in_with_pin("luna", &catalog, &PinSet::default()).unwrap();
+        assert_eq!(
+            full_lane_web_search_model_in(&luna, || catalog, &PinSet::default()).0,
+            "gpt-6.2-sol"
+        );
+    }
+
+    #[test]
+    fn pinned_lite_only_sol_falls_back_on_search() {
+        let luna = resolve_family_in_with_pin(
+            "luna",
+            &[catalog_entry("gpt-99-luna", true)],
+            &PinSet::default(),
+        )
+        .unwrap();
+        let pins = pins("sol=6.3");
+        let catalog = vec![
+            catalog_entry("gpt-6.3-sol", true),
+            catalog_entry("gpt-6.2-sol", false),
+        ];
+        assert_eq!(
+            full_lane_web_search_model_in(&luna, || catalog.clone(), &pins),
+            (
+                Cow::Owned("gpt-6.2-sol".to_string()),
+                Some(PendingPinFallback {
+                    source: AuthSource::ChatGpt,
+                    family: "sol",
+                    pin: pin("6.3"),
+                    selected: "gpt-6.2-sol".to_string()
+                })
+            )
+        );
+        assert_eq!(
+            full_lane_web_search_model_in(&luna, || vec![catalog[1].clone()], &pins),
+            (Cow::Owned("gpt-6.3-sol".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn unlisted_family_id_is_allowed() {
+        for id in ["gpt-6.3-astra", "gpt-7-luna"] {
+            assert!(is_allowed_model_in(id, &[]));
+        }
+        for id in [
+            "gpt-6.1.2.3-luna",
+            "gpt-6.3-astro",
+            "gpt-.3-sol",
+            &format!("gpt-{}-sol", "1".repeat(129)),
+        ] {
+            assert!(!is_allowed_model_in(id, &[]));
+        }
+    }
+
+    #[test]
+    fn catalog_entry_not_in_api_excludes_unlisted_id() {
+        let entry = CatalogModel {
+            slug: "gpt-6.3-astra".to_string(),
+            use_responses_lite: false,
+            supported_in_api: false,
+            listed: true,
+            priority: None,
+            display_name: None,
+            ultrafast: None,
+            available_cyber_access_programs: None,
+        };
+        assert!(!is_allowed_model_in(
+            &entry.slug,
+            std::slice::from_ref(&entry)
+        ));
+        let builtin = CatalogModel {
+            slug: "gpt-6.1-terra".to_string(),
+            ..entry
+        };
+        assert!(is_allowed_model_in(
+            &builtin.slug,
+            std::slice::from_ref(&builtin)
+        ));
+    }
+
+    #[test]
+    fn unlisted_family_id_uses_lite_unless_full_lane_known() {
+        assert!(uses_responses_lite_with_full_lane("gpt-6.3-astra", false));
+        assert!(uses_responses_lite_with_full_lane("gpt-6.3-astra", true));
+        assert!(uses_responses_lite_with_full_lane("gpt-6.2-astra", false));
+        assert!(!uses_responses_lite_with_full_lane("gpt-6.2-astra", true));
+    }
+
+    #[test]
     fn selected_family_model_remains_valid_after_catalog_removal() {
         let id = "gpt-99.1-sol";
-        assert!(!is_allowed_model(id));
+        assert!(is_allowed_model(id));
         for lite in [true, false] {
             let resolved = resolve_family_in(
                 "claude-sol",
                 &[CatalogModel {
+                    ultrafast: None,
                     available_cyber_access_programs: None,
                     slug: id.to_string(),
                     use_responses_lite: lite,
@@ -672,10 +802,33 @@ mod tests {
     }
 
     #[test]
+    fn unlisted_luna_search_moves_to_known_full_lane_sol() {
+        let resolved = resolve_model_request_for_request("gpt-6.2-luna", None, &PinSet::default());
+        assert_eq!(
+            full_lane_web_search_model_in(&resolved, Vec::new, &PinSet::default()).0,
+            "gpt-6.2-sol"
+        );
+    }
+
+    #[test]
+    fn unlisted_luna_search_never_invents_sol() {
+        let resolved = resolve_model_request_for_request("gpt-6.9-luna", None, &PinSet::default());
+        assert_eq!(
+            full_lane_web_search_model_in(&resolved, Vec::new, &PinSet::default()).0,
+            "gpt-6.1-sol"
+        );
+        assert_eq!(
+            full_lane_web_search_model_in(&resolved, Vec::new, &pins("sol=6.3")).0,
+            "gpt-6.3-sol"
+        );
+    }
+
+    #[test]
     fn lite_luna_maps_to_sol_after_catalog_removal() {
         let resolved = resolve_family_in(
             "luna",
             &[CatalogModel {
+                ultrafast: None,
                 available_cyber_access_programs: None,
                 slug: "gpt-99-luna".to_string(),
                 use_responses_lite: true,
@@ -697,6 +850,7 @@ mod tests {
         let catalog: Vec<_> = ["gpt-6.2-luna", "gpt-6.2-sol"]
             .into_iter()
             .map(|slug| CatalogModel {
+                ultrafast: None,
                 available_cyber_access_programs: None,
                 slug: slug.to_string(),
                 use_responses_lite: true,
@@ -717,6 +871,7 @@ mod tests {
     fn full_lane_overrides_catalog_for_known_family_models() {
         for (family, id) in [("sol", "gpt-6.2-sol"), ("astra", "gpt-6.2-astra")] {
             let catalog = [CatalogModel {
+                ultrafast: None,
                 available_cyber_access_programs: None,
                 slug: id.to_string(),
                 use_responses_lite: true,
@@ -920,55 +1075,6 @@ mod tests {
     }
 
     #[test]
-    fn service_tier_narrows_to_what_the_model_offers() {
-        for (model, tier, expected) in [
-            (
-                "gpt-6-astra",
-                ServiceTier::Ultrafast,
-                ServiceTier::Ultrafast,
-            ),
-            ("gpt-6-astra", ServiceTier::Priority, ServiceTier::Priority),
-            ("gpt-6-astra", ServiceTier::Flex, ServiceTier::Flex),
-            (
-                "gpt-6.1-sol",
-                ServiceTier::Ultrafast,
-                ServiceTier::Ultrafast,
-            ),
-            ("gpt-6-sol", ServiceTier::Ultrafast, ServiceTier::Priority),
-            ("gpt-6-luna", ServiceTier::Ultrafast, ServiceTier::Priority),
-            ("gpt-6-sol", ServiceTier::Priority, ServiceTier::Priority),
-            ("gpt-6-sol", ServiceTier::Flex, ServiceTier::Flex),
-        ] {
-            assert_eq!(
-                service_tier_for_model(model, tier.clone()),
-                expected,
-                "{model} {tier:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn tier_suffix_is_stripped_once() {
-        assert_eq!(
-            split_tier_suffix("gpt-6-astra-fast"),
-            Some(("gpt-6-astra", ServiceTier::Priority))
-        );
-        assert_eq!(split_tier_suffix("gpt-6-astra-fast-fast"), None);
-        assert_eq!(split_tier_suffix("gpt-6-astra-ultrafast-fast"), None);
-        assert_eq!(split_tier_suffix("gpt-6-astra"), None);
-        assert_eq!(split_tier_suffix("-fast"), None);
-    }
-
-    #[test]
-    fn tier_model_variants_lists_supported_suffixes() {
-        assert_eq!(
-            tier_model_variants("gpt-6-astra"),
-            ["gpt-6-astra-fast", "gpt-6-astra-ultrafast"]
-        );
-        assert_eq!(tier_model_variants("gpt-6-sol"), ["gpt-6-sol-fast"]);
-    }
-
-    #[test]
     fn family_override_resolves_and_preserves_tier_precedence() {
         for (requested, configured, expected_model, expected_tier) in [
             (
@@ -1086,6 +1192,7 @@ mod tests {
 
     fn catalog_entry(slug: &str, lite: bool) -> CatalogModel {
         CatalogModel {
+            ultrafast: None,
             available_cyber_access_programs: None,
             slug: slug.to_string(),
             use_responses_lite: lite,
@@ -1102,6 +1209,30 @@ mod tests {
 
     fn pins(raw: &str) -> PinSet {
         PinSet::parse_env(raw).unwrap()
+    }
+
+    #[test]
+    fn own_pin_miss_selects_exact_unlisted_id() {
+        let catalog = [catalog_entry("gpt-6.2-astra", true)];
+        let own = resolve_family_in_with_pin("astra", &catalog, &pins("astra=06.3")).unwrap();
+        assert_eq!(own.model, "gpt-6.3-astra");
+        assert!(own.pin_fallbacks.is_empty());
+        assert_eq!(own.family_catalog_lite, None);
+        let wildcard = resolve_family_in_with_pin("astra", &catalog, &pins("6.9")).unwrap();
+        assert_eq!(wildcard.model, "gpt-6.2-astra");
+        assert_eq!(wildcard.pin_fallbacks.len(), 1);
+    }
+
+    #[test]
+    fn own_pin_exact_id_obeys_eligibility() {
+        let long_pin = format!("astra={}", "1".repeat(130));
+        let resolved = resolve_family_in_with_pin("astra", &[], &pins(&long_pin)).unwrap();
+        assert!(resolved.assert_allowed().is_err());
+        let mut denied = catalog_entry("gpt-6.3-astra", false);
+        denied.supported_in_api = false;
+        let resolved =
+            resolve_family_in_with_pin("astra", &[denied.clone()], &pins("astra=6.3")).unwrap();
+        assert!(!is_allowed_model_in(&resolved.model, &[denied]));
     }
 
     #[test]
@@ -1251,15 +1382,7 @@ mod tests {
                 || search_catalog,
                 &pins("luna=6.1, sol=6.5"),
             ),
-            (
-                Cow::Owned("gpt-6.2-sol".to_string()),
-                Some(PendingPinFallback {
-                    source: AuthSource::ChatGpt,
-                    family: "sol",
-                    pin: pin("6.5"),
-                    selected: "gpt-6.2-sol".to_string(),
-                })
-            )
+            (Cow::Owned("gpt-6.5-sol".to_string()), None)
         );
     }
 

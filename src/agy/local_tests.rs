@@ -131,7 +131,11 @@ async fn frame_requires_matching_workspace_identity() {
             workspace.ino.wrapping_add(1),
             "workspace mismatch",
         ),
-        (workspace.path.clone(), workspace.ino, "agy request failed"),
+        (
+            workspace.path.clone(),
+            workspace.ino,
+            "invalid task ID; use a UUID or a prefix of at least 8 characters",
+        ),
     ] {
         let (mut client, server) = UnixStream::pair().unwrap();
         let task = tokio::spawn(handle(server, bridge.clone(), false));
@@ -143,6 +147,8 @@ async fn frame_requires_matching_workspace_identity() {
                 task_id: "invalid".into(),
                 cursor: None,
                 wait_secs: None,
+                include_events: None,
+                include_prompt: None,
             },
         };
         wire::write(&mut client, &serde_json::to_value(frame).unwrap())
@@ -176,7 +182,7 @@ async fn reserved_connection_serves_cancel_and_rejects_list() {
             Request::Cancel {
                 task_id: "missing".into(),
             },
-            "agy request failed",
+            "invalid task ID; use a UUID or a prefix of at least 8 characters",
         ),
         (Request::List { cursor: None }, "bridge is busy"),
     ] {
@@ -278,6 +284,8 @@ async fn reserved_status_rejects_wait_over_limit() {
                 task_id: id.clone(),
                 cursor: None,
                 wait_secs: Some(wait),
+                include_events: None,
+                include_prompt: None,
             },
         };
         wire::write(&mut client, &serde_json::to_value(frame).unwrap())
@@ -359,11 +367,25 @@ async fn bridge_distinguishes_unsupported_json_invalid_input_and_bad_peer() {
     task.await.unwrap();
 }
 
+async fn hold_paused_clock() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = held.recv();
+    });
+    ready.await.unwrap();
+    (release, handle)
+}
+
 #[tokio::test(start_paused = true)]
 async fn bridge_replies_invalid_request_on_read_timeout() {
+    let (clock_release, clock_handle) = hold_paused_clock().await;
     let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     let (mut client, server) = UnixStream::pair().unwrap();
     let task = tokio::spawn(handle(server, bridge, false));
+    tokio::task::yield_now().await;
+    tokio::time::advance(IO_TIMEOUT).await;
     let reply = wire::Reader::new(&mut client)
         .next()
         .await
@@ -371,6 +393,8 @@ async fn bridge_replies_invalid_request_on_read_timeout() {
         .unwrap();
     assert_eq!(reply, json!({"error":"invalid request"}));
     task.await.unwrap();
+    drop(clock_release);
+    clock_handle.await.unwrap();
 }
 
 #[tokio::test]
@@ -539,4 +563,126 @@ async fn socket_reports_configured_timeout_ceiling() {
         "turn timeout exceeds ceiling of 1800 seconds"
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn quota_wire_returns_fixed_failure_without_child_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("fake-agy");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf secret-child-output\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let bridge = Bridge::new(executable, false, false);
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle(server, bridge, false));
+    wire::write(
+        &mut client,
+        &serde_json::to_value(Frame {
+            workspace: workspace.path.clone(),
+            dev: workspace.dev,
+            ino: workspace.ino,
+            request: Request::Quota {},
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let reply = wire::Reader::new(&mut client)
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!({"error":"failed"}));
+    assert_eq!(map_reply_error(reply["error"].as_str(), "0.26.0"), "failed");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn quota_failure_is_an_mcp_tool_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("fake-agy");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf secret-child-output\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let socket_dir = state_dir().unwrap().join("agy");
+    fs::create_dir_all(&socket_dir).unwrap();
+    let guard = lock_socket_dir(&socket_dir).unwrap();
+    let listener = UnixListener::bind(&guard.path).unwrap();
+    let service = Service::start(Bridge::new(executable, false, false), listener, guard);
+    let reply = super::super::mcp::dispatch(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"agy_get_quota","arguments":{}}}), &workspace, false).await.unwrap();
+    assert_eq!(
+        reply["result"],
+        json!({"isError":true,"content":[{"type":"text","text":"failed"}]})
+    );
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn new_adapter_reports_the_restart_message_to_an_old_bridge_without_falling_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::resolve(dir.path()).unwrap();
+    let socket_dir = state_dir().unwrap().join("agy");
+    fs::create_dir_all(&socket_dir).unwrap();
+    let guard = lock_socket_dir(&socket_dir).unwrap();
+    let listener = UnixListener::bind(&guard.path).unwrap();
+    let calls = [
+        ("agy_create_review_session", json!({})),
+        ("agy_get_review_session", json!({"session_id":"s1"})),
+        (
+            "agy_send_review",
+            json!({"session_id":"s1","message":"look"}),
+        ),
+    ];
+    let server = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let frame = wire::Reader::new(&mut stream)
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            seen.push(frame["request"].clone());
+            wire::write(
+                &mut stream,
+                &json!({"error": "unsupported request; bridge 0.26.0"}),
+            )
+            .await
+            .unwrap();
+        }
+        (seen, listener)
+    });
+    for (index, (name, arguments)) in calls.into_iter().enumerate() {
+        let reply = super::super::mcp::dispatch(
+            json!({"jsonrpc":"2.0","id":index,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+            &workspace,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reply["result"],
+            json!({"isError":true,"content":[{"type":"text","text":version_mismatch_message("0.26.0", env!("CARGO_PKG_VERSION"))}]})
+        );
+    }
+    let (seen, _listener) = server.await.unwrap();
+    assert_eq!(
+        seen,
+        [
+            json!({"op":"create_review"}),
+            json!({"op":"resume_review","session_id":"s1"}),
+            json!({"op":"send_review","session_id":"s1","message":"look","model":null,"effort":null,"timeout_secs":null,"review_policy":"read_only"}),
+        ]
+    );
+    drop(guard);
 }

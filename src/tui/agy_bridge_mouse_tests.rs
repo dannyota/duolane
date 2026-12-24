@@ -13,6 +13,10 @@ use rig::{
 #[path = "agy_bridge_focus_tests.rs"]
 mod focus_tests;
 
+#[cfg(test)]
+#[path = "agy_bridge_cards_tests.rs"]
+mod cards_tests;
+
 #[test]
 fn mouse_events_do_not_change_or_decide_permission() {
     let state = Shared::new();
@@ -55,7 +59,7 @@ fn mouse_never_answers_prompt_or_enters_permission_handling() {
     rig.add_project("/proj-a", 1, 0);
     rig.add_task("/proj-a", "Alpha", "running", 1);
     rig.run(vec![
-        click_text("q / Ctrl+C quit"),
+        click_text("q quit"),
         snap(),
         click_at(5, 29),
         snap(),
@@ -132,7 +136,7 @@ fn mouse_requires_fresh_no_pending_matching_layer_and_size() {
             ))
         }),
         Box::new(move |rig, _| {
-            let (x, y) = rig.find("q / Ctrl+C quit");
+            let (x, y) = rig.find("q quit");
             Some((
                 mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
                 dialog_quit.get(),
@@ -275,11 +279,11 @@ fn footer_cancel_and_quit_clicks_check_fresh_running_tasks() {
         }),
         snap(),
         send_key(KeyCode::Esc),
-        click_text("q / Ctrl+C quit"),
+        click_text("q quit"),
         snap(),
         send_key(KeyCode::Esc),
         Box::new(|rig, now| {
-            let (x, y) = rig.find("q / Ctrl+C quit");
+            let (x, y) = rig.find("q quit");
             rig.0.tasks.borrow_mut().clear();
             Some((
                 mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
@@ -552,11 +556,11 @@ fn drawer_drag_resizes_within_bounds_and_persists_across_toggle_and_resize() {
         vec![
             Some(7),
             Some(7),
-            Some(26),
+            Some(25),
             Some(3),
             Some(22),
             Some(22),
-            Some(20),
+            Some(19),
             None,
             Some(22),
         ]
@@ -594,7 +598,7 @@ fn stale_click_after_resize_is_ignored() {
             ))
         }),
         Box::new(move |rig, _| {
-            let (x, y) = rig.find("q / Ctrl+C quit");
+            let (x, y) = rig.find("q quit");
             Some((
                 mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
                 stale_quit.get(),

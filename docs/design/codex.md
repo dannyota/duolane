@@ -16,29 +16,37 @@ reasoning, [Security](security.md) owns credentials and limits, and
 - A catalog entry is skipped when it is malformed, or when its id could be
   mistaken for a Claude or Codex family alias, a tier suffix, or provider
   syntax.
+- A non-built-in entry needs `supported_in_api: true`. A hidden one
+  (`visibility` other than `list`) works by exact id and is not advertised.
+  ChatGPT also accepts an unlisted family id, absent from both lists:
+  `gpt-<version>-<family>` up to 128 bytes, one to three nonempty groups of
+  ASCII digits joined by `.`, and `terra`, `sol`, `astra` or `luna`, unless the
+  cache marks it `supported_in_api: false` ([sources](openai-api-key.md)).
+- Messages, token counting, Chat Completions, native Responses, `codex.model`
+  and `autoReviewModel` accept unlisted ids. They have no base template and no
+  row in discovery or `/model`; [`[1m]`](intercept.md#model-picker) uses
+  documented windows only.
 - Each Claude alias has an ordered list of Codex targets. The first one the
   account's catalog lists wins, and the first entry applies without a catalog.
 - A Codex family alias selects the highest numeric version of that family among
-  listed, API-capable entries (`gpt-<version>-<family>`, one to three numeric
-  components, missing ones zero; ties pick the id that sorts first), or its
-  highest built-in version if none exist. Selection happens once per request and
-  holds across retries; model overrides keep their precedence, and a
-  [tier suffix](codex-service-tiers.md) applies to the selected model. A
-  [version pin](codex-pin-version.md) restricts selection to matching versions.
+  listed, API-capable entries or, failing that, built-ins. Missing components
+  count as zero. Ties pick the id that sorts first. Selection holds across
+  retries. Overrides keep precedence. [Pins](codex-pin-version.md) can select
+  unlisted ids. [Tier suffixes](codex-service-tiers.md) apply after selection.
 
 ## Lanes
 
 Codex serves two lanes: the full Responses API and Responses Lite.
 
-- A built-in list says which built-in models use Lite. For any other id, the
-  catalog entry's Lite field decides, and it defaults to false.
-- The full lane setting moves the built-in Lite models known to exist on the
-  full lane off Lite, because only the full lane accepts parallel tool calls:
-  GPT-6 Sol, Terra, and Astra up to 6.2. On 2026-11-26 a request asking for two
-  tool calls got both on the full lane from `gpt-6.2-sol`, `gpt-6.2-astra`, and
-  `gpt-6.1-terra`, and one on Lite. The setting never overrides the catalog for
-  other ids. A family alias moves when the model it selects is listed; `haiku`
-  stays on Lite through Luna.
+- A built-in list says which built-in models use Lite. Unlisted family ids
+  default to Lite. Other ids follow the catalog's Lite field (default false).
+- `codex.fullLane` moves only models known to support the full lane off Lite,
+  even when unlisted. That set includes GPT-6 Sol, Terra and Astra through 6.2.
+  Only the full lane accepts parallel tool calls. On 2026-11-26 a request asking
+  for two tool calls got both on the full lane from `gpt-6.2-sol`,
+  `gpt-6.2-astra`, and `gpt-6.1-terra`, and one on Lite. The setting never
+  overrides the catalog for other ids. A family alias moves when the model it
+  selects is in that set. `haiku` stays on Lite through Luna.
 - `codex.fullLane` is a JSON boolean; `DUOLANE_CODEX_FULL_LANE` overrides it
   with `1`, `true`, `yes`, or `on`, and `0`, `false`, `no`, or `off`, and any
   other value falls through. When neither sets it, `/v1/messages` and its token
@@ -49,9 +57,9 @@ Codex serves two lanes: the full Responses API and Responses Lite.
 - On the full lane a deferred tool that a `tool_reference` loads changes the
   `tools` field, so that request sends full context instead of continuing.
 - Requests with hosted `web_search` use the full lane, because Lite accepts only
-  function and custom tools.
-- The Luna family exists only on Lite. A hosted search request for a Luna model
-  moves to its nearest full-lane model.
+  function and custom tools. This includes unlisted ids.
+- The Luna family exists only on Lite. Hosted search moves any Luna to a known
+  full-lane Sol of the same version if available, otherwise to the `sol` alias.
 - Lite rejects `parallel_tool_calls: true`, so duolane sends `false` there.
 
 Standalone search uses the validated conversation identity for its owner. Main

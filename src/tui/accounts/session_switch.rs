@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -30,146 +29,11 @@ pub(super) struct InPlace {
     pub(super) target_identity: Option<String>,
 }
 
+#[path = "session_switch_worker.rs"]
+mod worker;
+pub(super) use worker::SessionSwitch;
 #[cfg(unix)]
-struct LoadedRoster {
-    names: Vec<String>,
-    identities: BTreeMap<String, String>,
-    selected: String,
-    overridden: bool,
-}
-
-#[cfg(unix)]
-enum SubmitOutcome {
-    Accepted,
-    Refused(String),
-    SessionEnded,
-    Unavailable,
-    TimedOut,
-    Cancelled,
-}
-
-#[cfg(unix)]
-enum WorkerResult {
-    Lookup {
-        label: String,
-        session: String,
-        outcome: Result<(String, String, LoadedRoster), String>,
-    },
-    Submit {
-        label: String,
-        target: String,
-        roster: Option<LoadedRoster>,
-        outcome: SubmitOutcome,
-    },
-    Disconnected,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WorkerKind {
-    Lookup,
-    Submit,
-}
-
-#[cfg(unix)]
-struct Worker {
-    kind: WorkerKind,
-    label: String,
-    cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<WorkerResult>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-#[cfg(unix)]
-impl Worker {
-    fn stop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-
-    fn try_finish(&mut self) -> Option<WorkerResult> {
-        match self.rx.try_recv() {
-            Ok(result) => {
-                if let Some(thread) = self.thread.take() {
-                    let _ = thread.join();
-                }
-                Some(result)
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                if let Some(thread) = self.thread.take() {
-                    let _ = thread.join();
-                }
-                Some(WorkerResult::Disconnected)
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-#[derive(Default)]
-pub(super) struct SessionSwitch {
-    pub(super) in_place: Option<InPlace>,
-    overview_banner: Option<String>,
-    #[cfg(unix)]
-    worker: Option<Worker>,
-    #[cfg(all(test, unix))]
-    pub(super) state_dir: Option<PathBuf>,
-    #[cfg(all(test, unix))]
-    pub(super) answer_wait: Option<Duration>,
-    #[cfg(all(test, unix))]
-    pub(super) roster_loader: Option<Arc<dyn Fn() -> super::quick::RosterResult + Send + Sync>>,
-    #[cfg(all(test, unix))]
-    pub(super) on_published: Option<mpsc::Sender<()>>,
-}
-
-#[cfg(unix)]
-impl SessionSwitch {
-    pub(super) fn busy(&self) -> bool {
-        self.worker.is_some()
-    }
-
-    pub(super) fn busy_label(&self) -> Option<String> {
-        self.worker.as_ref().map(|worker| worker.label.clone())
-    }
-
-    pub(super) fn stop(&mut self) {
-        if let Some(mut worker) = self.worker.take() {
-            worker.stop();
-        }
-    }
-
-    pub(super) fn stop_lookup(&mut self) {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.kind == WorkerKind::Lookup)
-            && let Some(mut worker) = self.worker.take()
-        {
-            worker.stop();
-        }
-    }
-}
-
-#[cfg(not(unix))]
-impl SessionSwitch {
-    pub(super) fn busy(&self) -> bool {
-        false
-    }
-    pub(super) fn busy_label(&self) -> Option<String> {
-        None
-    }
-    pub(super) fn stop(&mut self) {}
-    pub(super) fn stop_lookup(&mut self) {}
-}
+use worker::{LoadedRoster, SubmitOutcome, Worker, WorkerKind, WorkerResult};
 
 #[cfg(unix)]
 fn load_local_roster(
@@ -222,12 +86,17 @@ impl Accounts {
 
     pub(in crate::tui) fn stop_session_switch(&mut self) {
         self.session_switch.stop();
+        self.set_live_blocked_profile(None);
     }
 
     pub(in crate::tui) fn open_for_session_switch(&mut self) {
         #[cfg(unix)]
-        if let Some(live) = &mut self.live {
-            live.open(&self.names, &self.identities, SystemTime::now());
+        {
+            let overview = self.summary_profile();
+            if let Some(live) = &mut self.live {
+                live.sync_overview_profile(overview.as_deref());
+                live.open(&self.names, &self.identities, SystemTime::now());
+            }
         }
         self.focus = self.focus.min(self.max_focus());
         if self.local {
@@ -412,6 +281,8 @@ impl Accounts {
             }
             let target_name = target.to_owned();
             let status_label = in_place.label.clone();
+            self.stop_live_usage_for_profile(&target_name);
+            self.set_live_blocked_profile(Some(&target_name));
             self.status = clean_field(&format!("Switching {status_label} to {target_name}…"));
             let state_dir = self.state_dir();
             let wait = self.answer_wait();
@@ -580,6 +451,7 @@ impl Accounts {
                     });
                 }
                 Err(_) => {
+                    self.set_live_blocked_profile(None);
                     self.status = clean_field(&format!("{status_label} could not start switch"));
                 }
             }
@@ -651,6 +523,7 @@ impl Accounts {
                     roster,
                     outcome,
                 } => {
+                    self.set_live_blocked_profile(None);
                     if let Some(roster) = roster {
                         self.apply_loaded_roster(roster);
                     }
@@ -678,6 +551,7 @@ impl Accounts {
                     false
                 }
                 WorkerResult::Disconnected => {
+                    self.set_live_blocked_profile(None);
                     self.session_switch.overview_banner =
                         Some(clean_field("Session switch failed unexpectedly"));
                     false

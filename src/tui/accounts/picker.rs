@@ -1,5 +1,5 @@
 use super::Accounts;
-use crate::claude_accounts::profile_state::{ProfileState, Tone, WindowView};
+use crate::claude_accounts::profile_state::{NO_LIMITS_STATUS, ProfileState, Tone, WindowView};
 use crate::tui::{
     BG, DIM, DIM_WHITE, PURPLE, RED, SELECTED_BG, TEAL, WHITE, YELLOW, cells,
     usage_limits::display::UsageDisplay,
@@ -387,8 +387,27 @@ impl Accounts {
             .unwrap_or(7)
             .min(ACCOUNT_MAX);
         let room = usize::from(area.width.saturating_sub(4));
-        let base = 4 + name_width + 2 + WINDOW + 2 + WINDOW;
-        let account = base + 2 + account_width <= room;
+        let min_slot = WINDOW + 2 + WINDOW;
+        let account = 4 + name_width + 2 + min_slot + 2 + account_width <= room;
+        let max_slot = if account {
+            room - (4 + name_width + 2 + 2 + account_width)
+        } else {
+            min_slot
+        };
+        let slot = order
+            .iter()
+            .filter_map(|&index| {
+                let state = states.get(index);
+                let no_windows = state
+                    .is_none_or(|state| state.five_hour.is_none() && state.seven_day.is_none());
+                (!signed_out(state) && !expired(state) && no_windows)
+                    .then(|| labels.get(&self.names[index]))
+                    .flatten()
+                    .map(|label| cells::display_width(&label.text))
+            })
+            .fold(min_slot, usize::max)
+            .min(max_slot);
+        let base = 4 + name_width + 2 + slot;
         let content = if alone {
             ALONE_TEXT.len() + 1
         } else {
@@ -465,7 +484,6 @@ impl Accounts {
             }
             let mut entries: Vec<(Option<String>, Line<'static>)> = Vec::new();
             let mut focused_entry = None;
-            let slot = WINDOW + 2 + WINDOW;
             for (position, index) in order.iter().enumerate() {
                 let state = states.get(*index);
                 if signed_out(state)
@@ -542,6 +560,9 @@ impl Accounts {
                         .map(|seen| format!("stale {}", seen.trim_end_matches(" ago")))
                         .unwrap_or_else(|| "stale".into());
                     spans.push(Span::styled(pad(&text, slot), Style::default().fg(YELLOW)));
+                } else if no_windows && state.is_some_and(|state| state.status == NO_LIMITS_STATUS)
+                {
+                    spans.push(Span::styled(pad(NO_LIMITS_STATUS, slot), dim));
                 } else {
                     let unread = label.is_none()
                         && state.is_some_and(|state| {

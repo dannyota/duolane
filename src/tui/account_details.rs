@@ -11,7 +11,22 @@ pub(super) fn next_sequence() -> u64 {
     SEQUENCE.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JobKind {
+    All,
+    #[cfg(unix)]
+    Profile(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pending {
+    All,
+    #[cfg(unix)]
+    Profile(String),
+}
+
 struct Job {
+    kind: JobKind,
     receiver: mpsc::Receiver<Option<Roster>>,
     sequence: u64,
     cancelled: Arc<AtomicBool>,
@@ -21,18 +36,51 @@ struct Job {
 #[derive(Default)]
 pub(super) struct Details {
     checked: Option<(Roster, Instant, u64)>,
+    full_checked_at: Option<Instant>,
     #[cfg(unix)]
     account_sequences: std::collections::BTreeMap<String, u64>,
     job: Option<Job>,
-    again: bool,
+    pending: Option<Pending>,
+    #[cfg(all(test, unix))]
+    use_real: bool,
 }
 
 impl Details {
     pub(super) fn request(&mut self, force: bool) {
         #[cfg(all(unix, not(test)))]
         self.request_with(force, crate::claude_accounts::monitor_details);
-        #[cfg(any(not(unix), test))]
+        #[cfg(all(unix, test))]
+        if self.use_real {
+            self.request_with(force, crate::claude_accounts::monitor_details);
+        }
+        #[cfg(not(unix))]
         let _ = force;
+    }
+
+    #[cfg(unix)]
+    pub(super) fn request_profile(&mut self, name: &str, force: bool) -> bool {
+        #[cfg(not(test))]
+        {
+            let target = name.to_owned();
+            self.request_profile_with(name, force, move |cancelled| {
+                crate::claude_accounts::monitor_profile_details(&target, cancelled)
+            })
+        }
+        #[cfg(test)]
+        if self.use_real {
+            let target = name.to_owned();
+            self.request_profile_with(name, force, move |cancelled| {
+                crate::claude_accounts::monitor_profile_details(&target, cancelled)
+            })
+        } else {
+            let _ = (name, force);
+            false
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn use_real_runner(&mut self) {
+        self.use_real = true;
     }
 
     pub(super) fn request_with(
@@ -40,17 +88,48 @@ impl Details {
         force: bool,
         check: impl FnOnce(&AtomicBool) -> Option<Roster> + Send + 'static,
     ) {
-        let fresh = self
-            .checked
-            .as_ref()
-            .is_some_and(|(_, at, _)| at.elapsed() < REUSE);
-        if self.job.is_some() {
-            self.again |= force;
+        let fresh = self.full_checked_at.is_some_and(|at| at.elapsed() < REUSE);
+        if let Some(job) = &self.job {
+            if force || (!fresh && job.kind != JobKind::All) {
+                self.pending = Some(Pending::All);
+            }
             return;
         }
         if fresh && !force {
             return;
         }
+        self.spawn_job(JobKind::All, check);
+    }
+
+    #[cfg(unix)]
+    pub(super) fn request_profile_with(
+        &mut self,
+        name: &str,
+        force: bool,
+        check: impl FnOnce(&AtomicBool) -> Option<Roster> + Send + 'static,
+    ) -> bool {
+        if let Some(job) = &self.job {
+            if self.pending == Some(Pending::All) {
+                return false;
+            }
+            if force {
+                self.pending = Some(Pending::Profile(name.to_owned()));
+                return true;
+            }
+            if matches!(&job.kind, JobKind::Profile(running) if running != name) {
+                self.pending = Some(Pending::Profile(name.to_owned()));
+                return true;
+            }
+            return false;
+        }
+        self.spawn_job(JobKind::Profile(name.to_owned()), check)
+    }
+
+    fn spawn_job(
+        &mut self,
+        kind: JobKind,
+        check: impl FnOnce(&AtomicBool) -> Option<Roster> + Send + 'static,
+    ) -> bool {
         let sequence = next_sequence();
         let (sender, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -62,11 +141,15 @@ impl Details {
             });
         if let Ok(handle) = spawned {
             self.job = Some(Job {
+                kind,
                 receiver,
                 sequence,
                 cancelled,
                 handle,
             });
+            true
+        } else {
+            false
         }
     }
 
@@ -82,24 +165,58 @@ impl Details {
         let Some(job) = self.job.take() else { return };
         let _ = job.handle.join();
         if let Some(roster) = result {
-            #[cfg(unix)]
-            for name in roster.live_accounts().keys() {
-                self.account_sequences.insert(name.clone(), job.sequence);
-            }
-            #[cfg(unix)]
-            let roster = {
-                let mut roster = roster;
-                roster.retain_failed(
-                    self.checked
+            let now = Instant::now();
+            match job.kind {
+                JobKind::All => {
+                    #[cfg(unix)]
+                    for name in roster.live_accounts().keys() {
+                        self.account_sequences.insert(name.clone(), job.sequence);
+                    }
+                    #[cfg(unix)]
+                    let roster = {
+                        let mut roster = roster;
+                        roster.retain_failed(
+                            self.checked
+                                .as_ref()
+                                .map_or(&Roster::default(), |(previous, _, _)| previous),
+                        );
+                        roster
+                    };
+                    self.checked = Some((roster, now, job.sequence));
+                    self.full_checked_at = Some(now);
+                }
+                #[cfg(unix)]
+                JobKind::Profile(target) => {
+                    for name in roster.live_accounts().keys() {
+                        self.account_sequences.insert(name.clone(), job.sequence);
+                    }
+                    let previous = self
+                        .checked
                         .as_ref()
-                        .map_or(&Roster::default(), |(previous, _, _)| previous),
-                );
-                roster
-            };
-            self.checked = Some((roster, Instant::now(), job.sequence));
+                        .map_or_else(Roster::default, |(previous, _, _)| previous.clone());
+                    let mut update = roster;
+                    update.retain_failed(&previous);
+                    let mut merged = previous;
+                    merged.merge_profile(&target, update);
+                    self.checked = Some((merged, now, job.sequence));
+                }
+            }
         }
-        if std::mem::take(&mut self.again) {
-            self.request(true);
+        match self.pending.take() {
+            Some(Pending::All) => self.request(true),
+            #[cfg(unix)]
+            Some(Pending::Profile(name)) => {
+                self.request_profile(&name, true);
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.pending = None;
+        if let Some(job) = self.job.take() {
+            job.cancelled.store(true, Ordering::Relaxed);
+            let _ = job.handle.join();
         }
     }
 
@@ -114,7 +231,9 @@ impl Details {
 
     #[cfg(test)]
     pub(super) fn set_checked(&mut self, roster: Roster) {
-        self.checked = Some((roster, Instant::now(), next_sequence()));
+        let now = Instant::now();
+        self.checked = Some((roster, now, next_sequence()));
+        self.full_checked_at = Some(now);
     }
 
     pub(super) fn roster(
@@ -160,10 +279,7 @@ impl Details {
 
 impl Drop for Details {
     fn drop(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.cancelled.store(true, Ordering::Relaxed);
-            let _ = job.handle.join();
-        }
+        self.cancel();
     }
 }
 
@@ -194,12 +310,12 @@ mod tests {
         });
         assert_eq!(details.summary(), "Accounts checking");
         details.request_with(false, |_| panic!("second check started during a check"));
-        assert!(!details.again);
+        assert!(details.pending.is_none());
         details.request_with(true, |_| panic!("second check started during a check"));
-        assert!(details.again);
+        assert_eq!(details.pending, Some(Pending::All));
         release.send(()).unwrap();
         wait(&mut details);
-        assert!(!details.again);
+        assert!(details.pending.is_none());
         assert!(details.summary().starts_with("Accounts checked "));
         details.request_with(false, |_| panic!("fresh result was not reused"));
         assert!(!details.checking());

@@ -45,6 +45,16 @@ impl CodexProvider {
             &body,
             config::codex_full_lane().unwrap_or(true),
         );
+        if let Err(e) = resolved.assert_allowed() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!(
+                    "Model \"{model}\" resolves to unsupported model \"{}\"",
+                    e.model
+                ),
+            );
+        }
         if let Some(monitor) = ctx.monitor.as_ref() {
             monitor.model_resolved(&ctx.req_id, &resolved.model);
         }

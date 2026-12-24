@@ -348,10 +348,12 @@ mod tests {
             five_hour: Some(WindowView {
                 percent: 23,
                 reset: None,
+                reset_in: None,
             }),
             seven_day: Some(WindowView {
                 percent: 41,
                 reset: None,
+                reset_in: None,
             }),
             ..Default::default()
         };

@@ -1,5 +1,12 @@
-use super::wire;
+use super::{
+    review_launch::ReviewLaunch,
+    review_tracker::{Answer, ReviewTracker, Violation},
+    wire,
+};
+#[path = "acp_review.rs"]
+mod review;
 use anyhow::{Result, anyhow, bail};
+use review::ReplayGuard;
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -41,13 +48,47 @@ pub(super) struct Client {
     slot: Option<usize>,
     child_id: u32,
     permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
+    review: Option<ReviewLaunch>,
+    tracker: Option<ReviewTracker>,
+    session: Option<String>,
+    replaying: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mode_config: Option<String>,
+    request_allowed: bool,
 }
 
-fn arguments(review: bool) -> &'static [&'static str] {
-    if review {
-        &["acp", "--sandbox"]
-    } else {
-        &["acp", "--sandbox", "--dangerously-skip-permissions"]
+pub(super) enum Launch {
+    Bypass,
+    Interactive,
+    Review(ReviewLaunch),
+}
+
+impl Launch {
+    pub(super) fn normal(review: bool) -> Self {
+        if review {
+            Self::Interactive
+        } else {
+            Self::Bypass
+        }
+    }
+
+    fn arguments(&self) -> Result<Vec<String>> {
+        let mut arguments = vec!["acp".to_owned(), "--sandbox".to_owned()];
+        match self {
+            Self::Bypass => arguments.push("--dangerously-skip-permissions".to_owned()),
+            Self::Interactive => {}
+            Self::Review(review) => {
+                arguments.push("--cli_dir_name".to_owned());
+                arguments.push(review.name()?.to_owned());
+            }
+        }
+        Ok(arguments)
+    }
+
+    fn into_review(self) -> Option<ReviewLaunch> {
+        match self {
+            Self::Review(review) => Some(review),
+            _ => None,
+        }
     }
 }
 
@@ -94,7 +135,7 @@ impl Client {
         Self::start_shared(
             program,
             cwd,
-            review,
+            Launch::normal(review),
             std::sync::Arc::new(super::children::Children::new()),
             None,
         )
@@ -102,7 +143,7 @@ impl Client {
     pub(super) fn start_shared(
         program: &Path,
         cwd: &File,
-        review: bool,
+        launch: Launch,
         children: std::sync::Arc<super::children::Children>,
         permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     ) -> Result<Self> {
@@ -117,12 +158,19 @@ impl Client {
             command.pre_exec(move || rustix::process::fchdir(&cwd).map_err(Into::into));
         }
         apply_child_env(&mut command);
+        let arguments = launch.arguments()?;
+        if let Launch::Review(review) = &launch {
+            command.env("HOME", review.home()?);
+        }
         command
-            .args(arguments(review))
+            .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
+        if let Launch::Review(review) = &launch {
+            review.verify()?;
+        }
         let mut child = command
             .spawn()
             .map_err(|_| anyhow!("failed to start agy"))?;
@@ -169,7 +217,30 @@ impl Client {
             slot: Some(slot),
             child_id,
             permit,
+            tracker: matches!(launch, Launch::Review(_)).then(ReviewTracker::default),
+            review: launch.into_review(),
+            session: None,
+            replaying: Default::default(),
+            mode_config: None,
+            request_allowed: false,
         })
+    }
+
+    pub(super) async fn verify_review(&self) -> Result<()> {
+        match &self.review {
+            Some(review) => review.verify_bounded().await,
+            None => Ok(()),
+        }
+    }
+
+    pub(super) async fn finish_review(&mut self) -> bool {
+        if self.slot.is_some() {
+            return false;
+        }
+        match self.review.take() {
+            Some(review) => review.finish().await,
+            None => true,
+        }
     }
 
     pub(super) fn next_id(&mut self) -> u64 {
@@ -199,15 +270,20 @@ impl Client {
             .await?
             .ok_or_else(|| anyhow!("agy closed stdout"))?;
         validate_envelope(&message)?;
+        self.observe_frame(&message);
         Ok(message)
     }
 
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id();
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let _replay = (method == "session/load").then(|| ReplayGuard::start(&self.replaying));
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
             self.send(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})).await?;
             loop {
                 let message = self.next().await?;
+                if self.review_violated() {
+                    return Err(anyhow!("review policy unavailable"));
+                }
                 if let Some(method) = message.get("method").and_then(Value::as_str) {
                     if let Some(request_id) = message.get("id") {
                         let response = if method == "session/request_permission" {
@@ -216,6 +292,9 @@ impl Client {
                             json!({"jsonrpc":"2.0", "id":request_id, "error":{"code":-32601,"message":"Method not found"}})
                         };
                         self.send(&response).await?;
+                        if method == "session/request_permission" {
+                            self.record_answer(message.get("params").and_then(|p| p.get("toolCall")), Answer::Cancelled);
+                        }
                     }
                     continue;
                 }
@@ -226,7 +305,8 @@ impl Client {
                 }
                 return message.get("result").cloned().ok_or_else(|| anyhow!("invalid ACP response"));
             }
-        }).await.map_err(|_| anyhow!("ACP request timed out"))?
+        }).await.map_err(|_| anyhow!("ACP request timed out"));
+        result?
     }
 
     pub(super) async fn stop(&mut self) -> Result<()> {
@@ -290,6 +370,10 @@ impl Client {
             let _ = tokio::time::timeout_at(deadline, self.stdout.drain()).await;
             tokio::time::sleep_until(deadline).await;
         }
+        self.kill_and_reap().await
+    }
+
+    async fn kill_and_reap(&mut self) -> Result<()> {
         if self.kill_group().is_err() {
             let _ = self.child.kill();
         }
@@ -349,11 +433,13 @@ impl Drop for Client {
         if self.kill_group().is_err() {
             let _ = self.child.kill();
         }
+        let review = std::sync::Arc::new(std::sync::Mutex::new(self.review.take()));
         if let Some(slot) = self.slot.take() {
             let children = self.children.clone();
             let id = self.child_id;
             let permit = self.permit.take();
             let worker_permit = permit.clone();
+            let worker_review = review.clone();
             children.remove(slot, id);
             let wait = move || {
                 let mut status = 0;
@@ -370,12 +456,21 @@ impl Drop for Client {
                 .spawn(move || {
                     let _permit = worker_permit;
                     wait();
+                    drop(
+                        worker_review
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take(),
+                    );
                 })
                 .is_err()
             {
                 wait();
+                drop(review.lock().unwrap_or_else(|e| e.into_inner()).take());
             }
             drop(permit);
+        } else {
+            drop(review.lock().unwrap_or_else(|e| e.into_inner()).take());
         }
     }
 }
@@ -389,10 +484,13 @@ mod tests {
     #[test]
     fn bypass_adds_skip_permissions_argument() {
         assert_eq!(
-            arguments(false),
+            Launch::Bypass.arguments().unwrap(),
             ["acp", "--sandbox", "--dangerously-skip-permissions"]
         );
-        assert_eq!(arguments(true), ["acp", "--sandbox"]);
+        assert_eq!(
+            Launch::Interactive.arguments().unwrap(),
+            ["acp", "--sandbox"]
+        );
     }
 
     #[tokio::test]
@@ -523,6 +621,23 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"cancelled":%s}}\n' "$result"
             );
             client.stop().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_a_session_load_call_stops_replay_suppression() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("agy");
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(200),
+            client.call("session/load", json!({})),
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert!(!client.replaying.load(std::sync::atomic::Ordering::SeqCst));
+        client.stop_immediately().await.unwrap();
     }
 
     #[tokio::test]

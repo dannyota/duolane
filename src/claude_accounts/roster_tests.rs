@@ -180,3 +180,37 @@ fn claude_accounts_roster_reports_login_time_left() {
     assert_eq!(left("2026-01-10T00:10:00Z"), "<1h left");
     assert_eq!(left("2026-01-09T00:00:00Z"), "expired");
 }
+
+#[test]
+fn claude_accounts_roster_uses_plan_tier_only_when_it_refines_subscription_type() {
+    assert_eq!(
+        parse(br#"{"loggedIn":true,"subscriptionType":"max","planTier":"max_20x"}"#)
+            .and_then(|account| account.plan)
+            .as_deref(),
+        Some("max_20x")
+    );
+    assert_eq!(
+        parse(br#"{"loggedIn":true,"subscriptionType":"team","planTier":"other"}"#)
+            .and_then(|account| account.plan)
+            .as_deref(),
+        Some("team")
+    );
+    for json in [
+        br#"{"loggedIn":true,"subscriptionType":"max","planTier":"maxx"}"#.as_slice(),
+        br#"{"loggedIn":true,"subscriptionType":"max","planTier":""}"#.as_slice(),
+        br#"{"loggedIn":true,"subscriptionType":"max","planTier":20}"#.as_slice(),
+        br#"{"loggedIn":true,"subscriptionType":"max","planTier":{"tier":"max_20x"}}"#.as_slice(),
+        br#"{"loggedIn":true,"subscriptionType":"max","planTier":null}"#.as_slice(),
+    ] {
+        assert_eq!(
+            parse(json).and_then(|account| account.plan).as_deref(),
+            Some("max")
+        );
+    }
+    for json in [
+        br#"{"loggedIn":true,"planTier":"max_20x"}"#.as_slice(),
+        br#"{"loggedIn":true,"subscriptionType":"","planTier":"max_20x"}"#.as_slice(),
+    ] {
+        assert_eq!(parse(json).and_then(|account| account.plan), None);
+    }
+}

@@ -5,15 +5,17 @@ automatically on every named launch by directory link, with no confirmation
 prompt. [ADR 0007](../adr/0007-share-session-data.md) records the decision and
 accepted risks. [Shared configuration](shared-claude-config.md) owns user
 configuration, [Claude accounts](claude-accounts.md) owns selection and launch
-restrictions, [live usage](live-usage.md#claude-profiles) owns fallback usage
-probe cleanup, and [security](security.md#credentials) owns what stays private.
+restrictions, the
+[usage command](claude-usage-command.md#project-folder-cleanup) owns fallback
+usage probe cleanup, and [security](security.md#credentials) owns what stays
+private.
 
 ## Shared items
 
 Prepare these five items before each named launch, including a switch-in-place
 replacement. Path terms shared with
 [shared configuration](shared-claude-config.md#checked-paths-and-migration) and
-[live usage](live-usage.md#claude-profiles):
+the [usage command](claude-usage-command.md#project-folder-cleanup):
 
 - `<canonical-home>`: the checked canonical `HOME` path (aliases resolved
   through checked traversal).

@@ -8,6 +8,75 @@ use ratatui::{
 use super::clipboard::MAX_COPY_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct Armed<L, T> {
+    target: T,
+    cell: Position,
+    layer: L,
+    size: (u16, u16),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ArmedPress<L, T> {
+    armed: Option<Armed<L, T>>,
+}
+
+impl<L, T> Default for ArmedPress<L, T> {
+    fn default() -> Self {
+        Self { armed: None }
+    }
+}
+
+impl<L: PartialEq, T: PartialEq> ArmedPress<L, T> {
+    pub fn arm(&mut self, target: T, cell: Position, layer: L, size: (u16, u16)) {
+        self.armed = Some(Armed {
+            target,
+            cell,
+            layer,
+            size,
+        });
+    }
+
+    pub fn cancel(&mut self) {
+        self.armed = None;
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    pub fn drag(&mut self, cell: Position) {
+        if self.armed.as_ref().is_some_and(|armed| armed.cell != cell) {
+            self.armed = None;
+        }
+    }
+
+    pub fn retain(&mut self, layer: &L, size: (u16, u16)) {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|armed| armed.layer != *layer || armed.size != size)
+        {
+            self.armed = None;
+        }
+    }
+
+    pub fn release(
+        &mut self,
+        cell: Position,
+        layer: &L,
+        size: (u16, u16),
+        current_target: Option<&T>,
+    ) -> Option<T> {
+        let armed = self.armed.take()?;
+        (armed.cell == cell
+            && armed.layer == *layer
+            && armed.size == size
+            && current_target == Some(&armed.target))
+        .then_some(armed.target)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Region<I> {
     pub id: I,
     pub area: Rect,

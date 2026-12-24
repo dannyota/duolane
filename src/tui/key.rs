@@ -1,6 +1,94 @@
 use super::*;
 
 impl MonitorApp {
+    pub(super) fn filtered_recent_indices(&self, state: &MonitorSnapshot) -> Vec<usize> {
+        request_filter::filtered_indices(&state.recent, self.request_filter)
+    }
+
+    pub(super) fn filtered_recent_count(&self, state: &MonitorSnapshot) -> usize {
+        self.filtered_recent_indices(state).len()
+    }
+
+    pub(super) fn selected_recent_raw_index(&self, state: &MonitorSnapshot) -> Option<usize> {
+        let filtered = self.filtered_recent_indices(state);
+        filtered
+            .get(self.recent_selected.min(filtered.len().saturating_sub(1)))
+            .copied()
+    }
+
+    pub(super) fn selected_recent_snapshot_index(&self, state: &MonitorSnapshot) -> usize {
+        self.selected_recent_raw_index(state)
+            .unwrap_or(state.recent.len())
+    }
+
+    pub(super) fn selected_recent_request<'a>(
+        &self,
+        state: &'a MonitorSnapshot,
+    ) -> Option<&'a crate::monitor::snapshot::CompletedSnapshot> {
+        self.selected_recent_raw_index(state)
+            .and_then(|idx| state.recent.get(idx))
+    }
+
+    pub(super) fn set_request_filter(
+        &mut self,
+        filter: request_filter::RequestFilter,
+        state: &MonitorSnapshot,
+    ) {
+        self.active_resize.selection.clear();
+        if filter == self.request_filter {
+            return;
+        }
+        let current_idx = self.selected_recent_raw_index(state);
+        self.request_filter = filter;
+        let next_filtered = self.filtered_recent_indices(state);
+        self.recent_selected = current_idx
+            .and_then(|raw_idx| next_filtered.iter().position(|&idx| idx == raw_idx))
+            .unwrap_or(0);
+    }
+
+    pub(super) fn cycle_request_filter(&mut self, state: &MonitorSnapshot) {
+        self.set_request_filter(self.request_filter.next(), state);
+    }
+
+    pub(super) fn move_down(&mut self, sessions: usize, recent: usize, switch_panes: bool) {
+        match self.focus {
+            FocusPane::Sessions => {
+                if switch_panes && self.selected >= sessions.saturating_sub(1) && recent > 0 {
+                    self.focus = FocusPane::Recent;
+                    self.recent_selected = 0;
+                } else {
+                    self.selected = self
+                        .selected
+                        .saturating_add(1)
+                        .min(sessions.saturating_sub(1));
+                }
+            }
+            FocusPane::Recent => {
+                self.recent_selected = self
+                    .recent_selected
+                    .saturating_add(1)
+                    .min(recent.saturating_sub(1));
+            }
+        }
+    }
+
+    pub(super) fn move_up(&mut self, sessions: usize, recent: usize, switch_panes: bool) {
+        match self.focus {
+            FocusPane::Sessions => self.selected = self.selected.saturating_sub(1),
+            FocusPane::Recent => {
+                if switch_panes && self.recent_selected == 0 && sessions > 0 {
+                    self.focus = FocusPane::Sessions;
+                    self.selected = sessions.saturating_sub(1);
+                } else {
+                    self.recent_selected = self
+                        .recent_selected
+                        .saturating_sub(1)
+                        .min(recent.saturating_sub(1));
+                }
+            }
+        }
+    }
+
     pub(super) fn can_switch_session(&self, state: &MonitorSnapshot) -> bool {
         self.accounts.local
             && !self.usage_open
@@ -47,6 +135,7 @@ impl MonitorApp {
             && self.accounts.confirmation_visible()
         {
             self.active_resize.selection.clear();
+            self.active_resize.armed.cancel();
             return Ok(match size() {
                 Ok(size) => self.handle_key_sized(key, state, size, frame_size),
                 Err(_) => None,
@@ -79,6 +168,7 @@ impl MonitorApp {
     ) -> Option<MonitorExit> {
         let had_selection = self.active_resize.selection.selection.region().is_some();
         self.active_resize.selection.clear();
+        self.active_resize.armed.cancel();
         if had_selection && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
             return None;
         }
@@ -151,16 +241,13 @@ impl MonitorApp {
             KeyCode::Char('q') => self.request_shutdown_confirmation(),
             KeyCode::Char('?') => self.show_help = !self.show_help,
             KeyCode::Char('b') => self.show_setup = !self.show_setup,
-            KeyCode::Char('1') => {
-                self.accounts.clear_overview_banner();
-                self.usage_open = false;
-                self.accounts.close();
-                self.accounts.cancel();
-            }
-            KeyCode::Char('2') => {
-                self.accounts.clear_overview_banner();
-                self.usage_open = true;
-                self.accounts.open();
+            KeyCode::Char('u')
+                if !self.usage_open
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.confirming() =>
+            {
+                self.open_usage();
             }
             KeyCode::Char('n' | 'N')
                 if self.usage_open
@@ -177,6 +264,30 @@ impl MonitorApp {
             }
             KeyCode::Char('r' | 'R') if self.usage_open && !self.show_help && !self.show_setup => {
                 self.accounts.reload();
+            }
+            KeyCode::Char('r' | 'R')
+                if !self.usage_open
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.confirming() =>
+            {
+                self.accounts.reload_overview();
+            }
+            KeyCode::Char('f' | 'F')
+                if !self.usage_open
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.confirming() =>
+            {
+                self.cycle_request_filter(state);
+            }
+            KeyCode::Char('l' | 'L')
+                if !self.usage_open
+                    && !self.show_help
+                    && !self.show_setup
+                    && !self.accounts.confirming() =>
+            {
+                self.drawer_open = !self.drawer_open;
             }
             KeyCode::Esc
                 if self.usage_open
@@ -220,29 +331,49 @@ impl MonitorApp {
                 );
             }
             KeyCode::Tab => self.focus = self.focus.next(),
-            KeyCode::Down => self.move_down(state.sessions.len(), state.recent.len(), true),
-            KeyCode::Char('j') => self.move_down(state.sessions.len(), state.recent.len(), false),
-            KeyCode::Up => self.move_up(state.sessions.len(), state.recent.len(), true),
-            KeyCode::Char('k') => self.move_up(state.sessions.len(), state.recent.len(), false),
+            KeyCode::Down => self.move_down(
+                state.sessions.len(),
+                self.filtered_recent_count(state),
+                true,
+            ),
+            KeyCode::Char('j') => self.move_down(
+                state.sessions.len(),
+                self.filtered_recent_count(state),
+                false,
+            ),
+            KeyCode::Up => self.move_up(
+                state.sessions.len(),
+                self.filtered_recent_count(state),
+                true,
+            ),
+            KeyCode::Char('k') => self.move_up(
+                state.sessions.len(),
+                self.filtered_recent_count(state),
+                false,
+            ),
             KeyCode::Right => self.focus = FocusPane::Recent,
             KeyCode::Left => self.focus = FocusPane::Sessions,
             KeyCode::Enter => {
                 self.accounts.clear_overview_banner();
                 self.detail = match self.focus {
-                    FocusPane::Sessions if !state.sessions.is_empty() => {
-                        Some(DetailView::Session(DetailSelection::Keyboard))
-                    }
-                    FocusPane::Recent if !state.recent.is_empty() => {
-                        Some(DetailView::Request(DetailSelection::Keyboard))
-                    }
-                    _ => None,
-                }
+                    FocusPane::Sessions => state.sessions.get(self.selected).map(|session| {
+                        DetailView::Session(DetailSelection::Pinned(session.session_id.clone()))
+                    }),
+                    FocusPane::Recent => self.selected_recent_request(state).map(|request| {
+                        DetailView::Request(DetailSelection::Pinned(request.request_id.clone()))
+                    }),
+                };
             }
             KeyCode::Esc => {
                 if self.show_help {
                     self.show_help = false;
                 } else if self.show_setup {
                     self.show_setup = false;
+                } else if self.usage_open {
+                    self.accounts.clear_overview_banner();
+                    self.usage_open = false;
+                    self.accounts.close();
+                    self.accounts.cancel();
                 } else {
                     self.detail = None;
                 }

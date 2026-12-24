@@ -64,9 +64,6 @@ pub(crate) fn resolve_api_model_with_pin(
             .filter(|id| valid_id(id))
             .filter_map(|id| version(id, family).map(|v| (id, v)))
             .collect();
-        if models.is_empty() {
-            return None;
-        }
         if let Some(pin) = pins.for_family(family) {
             let mut matching: Vec<_> = models
                 .iter()
@@ -76,9 +73,15 @@ pub(crate) fn resolve_api_model_with_pin(
             if !matching.is_empty() {
                 matching.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
                 matching[0].0.to_string()
+            } else if let Some(pin) = pins.own_pin(family) {
+                let id = format!("gpt-{pin}-{family}");
+                if !valid_id(&id) || catalog.is_some_and(|ids| !ids.contains(&id)) {
+                    return None;
+                }
+                id
             } else {
                 models.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
-                let selected = models[0].0.to_string();
+                let selected = models.first()?.0.to_string();
                 pin_fallback = Some(PendingPinFallback {
                     source: AuthSource::ApiKey,
                     family,
@@ -89,7 +92,7 @@ pub(crate) fn resolve_api_model_with_pin(
             }
         } else {
             models.sort_by(|a, b| compare_family_versions((a.0, &a.1), (b.0, &b.1)));
-            models[0].0.to_string()
+            models.first()?.0.to_string()
         }
     } else if let Some((_, targets)) = MODEL_ALIASES.iter().find(|(alias, _)| *alias == base) {
         targets
@@ -138,6 +141,7 @@ pub fn source_model_union(
     order: &[AuthSource],
     chatgpt: Option<&[String]>,
     api: Option<Option<&[String]>>,
+    pins: &PinSet,
 ) -> Vec<String> {
     let mut ids = BTreeSet::new();
     if order.contains(&AuthSource::ChatGpt)
@@ -155,9 +159,8 @@ pub fn source_model_union(
             ids.insert(format!("{id}-fast"));
             ids.insert(format!("{id}-ultrafast"));
         }
-        let no_pins = PinSet::default();
         for family in FAMILY_ALIASES {
-            if resolve_api_model_with_pin(family, Some(catalog), &no_pins).is_some() {
+            if resolve_api_model_with_pin(family, api, pins).is_some() {
                 ids.insert((*family).to_string());
                 ids.insert(format!("claude-{family}"));
                 ids.insert(format!("{family}-fast"));
@@ -173,6 +176,23 @@ mod tests {
     use super::*;
     use crate::config::codex_auth::AuthSource;
     use crate::providers::codex::translate::request::ServiceTier;
+
+    #[test]
+    fn api_key_own_pin_miss_skips_source_without_id() {
+        let pins = PinSet::parse_env("astra=6.3").unwrap();
+        let missing = vec!["gpt-6.2-astra".to_string()];
+        assert!(resolve_api_model_with_pin("astra", Some(&missing), &pins).is_none());
+        let no_list = resolve_api_model_with_pin("astra", None, &pins).unwrap();
+        assert_eq!(no_list.model, "gpt-6.3-astra");
+        assert!(no_list.pin_fallback.is_none());
+        let found = vec!["gpt-6.3-astra".to_string()];
+        assert_eq!(
+            resolve_api_model_with_pin("astra", Some(&found), &pins)
+                .unwrap()
+                .model,
+            "gpt-6.3-astra"
+        );
+    }
 
     #[test]
     fn override_resolves_in_api_catalog_and_preserves_requested_tier() {
@@ -272,7 +292,12 @@ mod tests {
                 resolve_api_model(&format!("gpt-99-sol-{suffix}"), Some(&catalog)).unwrap();
             assert_eq!(resolved.service_tier, Some(ServiceTier::Priority));
         }
-        let ids = source_model_union(&[AuthSource::ApiKey], None, Some(Some(&catalog)));
+        let ids = source_model_union(
+            &[AuthSource::ApiKey],
+            None,
+            Some(Some(&catalog)),
+            &PinSet::default(),
+        );
         assert!(ids.contains(&"sol".to_string()));
         assert!(ids.contains(&"gpt-99-sol-fast".to_string()));
         assert!(ids.contains(&"sol-fast".to_string()));
@@ -282,17 +307,55 @@ mod tests {
     }
 
     #[test]
+    fn api_discovery_before_first_list_keeps_pinned_alias() {
+        let pins = PinSet::parse_env("astra=6.3").unwrap();
+        let ids = source_model_union(&[AuthSource::ApiKey], None, Some(None), &pins);
+        assert!(ids.contains(&"astra".to_string()));
+    }
+
+    #[test]
+    fn api_discovery_hides_alias_its_pin_cannot_serve() {
+        let catalog = vec!["gpt-6.2-astra".to_string()];
+        let pinned = PinSet::parse_env("astra=6.3").unwrap();
+        let ids = source_model_union(&[AuthSource::ApiKey], None, Some(Some(&catalog)), &pinned);
+        assert!(!ids.contains(&"astra".to_string()));
+        let ids = source_model_union(
+            &[AuthSource::ApiKey],
+            None,
+            Some(Some(&catalog)),
+            &PinSet::default(),
+        );
+        assert!(ids.contains(&"astra".to_string()));
+    }
+
+    #[test]
     fn discovery_uses_only_enabled_credential_catalogs() {
         let api = vec!["gpt-99-sol".into()];
         let chat = vec!["gpt-88-luna".into()];
-        let ids = source_model_union(&[AuthSource::ApiKey], Some(&chat), Some(Some(&api)));
+        let ids = source_model_union(
+            &[AuthSource::ApiKey],
+            Some(&chat),
+            Some(Some(&api)),
+            &PinSet::default(),
+        );
         assert!(ids.contains(&"gpt-99-sol".to_string()));
         assert!(ids.contains(&"sol".to_string()));
         assert!(!ids.contains(&"gpt-88-luna".to_string()));
-        assert!(source_model_union(&[AuthSource::ApiKey], Some(&chat), None).is_empty());
-        assert!(source_model_union(&[AuthSource::ApiKey], None, Some(Some(&[]))).is_empty());
         assert!(
-            source_model_union(&[AuthSource::ApiKey], None, Some(None))
+            source_model_union(&[AuthSource::ApiKey], Some(&chat), None, &PinSet::default())
+                .is_empty()
+        );
+        assert!(
+            source_model_union(
+                &[AuthSource::ApiKey],
+                None,
+                Some(Some(&[])),
+                &PinSet::default()
+            )
+            .is_empty()
+        );
+        assert!(
+            source_model_union(&[AuthSource::ApiKey], None, Some(None), &PinSet::default())
                 .contains(&"gpt-5.5".to_string())
         );
     }

@@ -57,8 +57,20 @@ async fn review_read_reuses_roots_across_followups() {
     );
 }
 
+async fn hold_paused_clock() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = held.recv();
+    });
+    ready.await.unwrap();
+    (release, handle)
+}
+
 #[tokio::test(start_paused = true)]
 async fn review_read_slow_load_times_out_and_leaves_task_without_roots() {
+    let (clock_release, clock_handle) = hold_paused_clock().await;
     let temp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();
     let repo = base.join("repo");
@@ -125,6 +137,8 @@ async fn review_read_slow_load_times_out_and_leaves_task_without_roots() {
         })
         .await;
     tokio::time::resume();
+    drop(clock_release);
+    clock_handle.await.unwrap();
     drop(release_tx);
     let outcome = outcome.unwrap();
     let status = task.status("id", None).unwrap();
@@ -210,6 +224,7 @@ async fn review_read_cancel_during_root_load_cancels_request() {
 
 #[tokio::test(start_paused = true)]
 async fn review_read_deadline_during_root_load_expires_request() {
+    let (clock_release, clock_handle) = hold_paused_clock().await;
     let temp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();
     let repo = base.join("repo");
@@ -270,6 +285,8 @@ async fn review_read_deadline_during_root_load_expires_request() {
         })
         .await;
     tokio::time::resume();
+    drop(clock_release);
+    clock_handle.await.unwrap();
     drop(release_tx);
     assert!(started.load(Ordering::Acquire));
     let outcome = outcome.unwrap();

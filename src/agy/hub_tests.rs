@@ -610,6 +610,7 @@ async fn invalid_effort_is_rejected_as_invalid_request() {
                 model: None,
                 effort: Some(bad),
                 timeout_secs: None,
+                review_policy: None,
             })
             .await
             .unwrap_err()
@@ -619,51 +620,6 @@ async fn invalid_effort_is_rejected_as_invalid_request() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn status_wait_wakes_on_shutdown() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        "/unused".into(),
-        super::super::local::Workspace::resolve(dir.path()).unwrap(),
-        false,
-    )
-    .unwrap();
-    let task_id = Uuid::new_v4().to_string();
-    let task = Arc::new(Task::new("session".into(), false));
-    hub.inner
-        .state
-        .lock()
-        .unwrap()
-        .tasks
-        .insert(task_id.clone(), task);
-    let waiter_hub = hub.clone();
-    let waiter_id = task_id.clone();
-    let waiter = tokio::spawn(async move {
-        waiter_hub
-            .request(Request::Status {
-                task_id: waiter_id,
-                cursor: Some(0),
-                wait_secs: Some(60),
-            })
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while hub.inner.stopping.receiver_count() == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let started = tokio::time::Instant::now();
-    hub.begin_shutdown();
-    let status = tokio::time::timeout(Duration::from_secs(5), waiter)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert_eq!(status["status"], "running");
-}
 #[tokio::test]
 async fn timeout_refusal_comes_from_hub_before_session_lookup() {
     let dir = tempfile::tempdir().unwrap();
@@ -677,6 +633,7 @@ async fn timeout_refusal_comes_from_hub_before_session_lookup() {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(super::super::children::Children::new()),
             Arc::new(Mutex::new(super::super::task::PermissionQueue::default())),
+            None,
         ),
         super::super::limits::Limits {
             default: 600,
@@ -697,4 +654,25 @@ async fn timeout_refusal_comes_from_hub_before_session_lookup() {
             .unwrap_err();
         assert!(error.to_string().contains("1800"));
     }
+}
+
+#[test]
+fn send_review_accepts_only_the_read_only_policy_field() {
+    let wire = |policy: Option<&str>| {
+        let mut value = serde_json::json!({"op":"send_review","session_id":"s","message":"m"});
+        if let Some(policy) = policy {
+            value["review_policy"] = policy.into();
+        }
+        serde_json::from_value::<Request>(value)
+    };
+    assert!(wire(None).is_ok());
+    assert!(wire(Some("read_only")).is_ok());
+    assert!(wire(Some("full")).is_err());
+    assert!(wire(Some("")).is_err());
+    assert!(
+        serde_json::from_value::<Request>(
+            serde_json::json!({"op":"send","session_id":"s","message":"m","review_policy":"read_only"})
+        )
+        .is_err()
+    );
 }

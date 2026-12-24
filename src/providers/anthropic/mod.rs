@@ -453,6 +453,7 @@ impl AnthropicProvider {
                 let status = upstream.status();
                 crate::claude_accounts::limits::record(
                     claude_profile.as_deref(),
+                    status,
                     upstream.headers(),
                 );
                 let mut out_headers =
@@ -820,5 +821,61 @@ mod tests {
             .await
             .expect("idle body must end before the test deadline");
         assert!(matches!(idle, Some(Err(_))), "{idle:?}");
+    }
+
+    async fn fixed_upstream(response: &'static [u8]) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            socket.write_all(response).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn claude_route_records_use_time_only_on_2xx_and_preserves_body() {
+        let ok_body = br#"{"id":"msg_1","content":[{"type":"text","text":"exact"}]}"#;
+        let ok_head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+            ok_body.len()
+        );
+        let mut ok_bytes = ok_head.into_bytes();
+        ok_bytes.extend_from_slice(ok_body);
+        let ok_url = fixed_upstream(Box::leak(ok_bytes.into_boxed_slice())).await;
+        let provider = AnthropicProvider::with_timeouts(
+            ok_url,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+        );
+        let mut ctx = passthrough_context();
+        ctx.passthrough.as_mut().unwrap().claude_profile = Some("route_ok_200".into());
+        let response = provider.relay(ctx, false).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let collected = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(collected.as_ref(), ok_body);
+        assert!(crate::claude_accounts::limits::used_in_memory().contains_key("route_ok_200"));
+        assert!(!crate::claude_accounts::limits::load().contains_key("route_ok_200"));
+
+        let err_url = fixed_upstream(
+            b"HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+        )
+        .await;
+        let provider = AnthropicProvider::with_timeouts(
+            err_url,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+        );
+        let mut ctx = passthrough_context();
+        ctx.passthrough.as_mut().unwrap().claude_profile = Some("route_err_500".into());
+        let response = provider.relay(ctx, false).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!crate::claude_accounts::limits::used_in_memory().contains_key("route_err_500"));
     }
 }

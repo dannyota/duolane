@@ -94,6 +94,7 @@ fn refresh_triggers_and_success_cooldown() {
         matches!(s.fresh("one", now), Row::Fresh(..)) && reads.load(Ordering::SeqCst) == 2
     });
     state.attempts[0].at -= Duration::from_secs(30);
+    state.shift_next(Duration::from_secs(300));
     state.tick(now + Duration::from_secs(330));
     pump(&mut state, now + Duration::from_secs(330), |_| {
         reads.load(Ordering::SeqCst) == 3
@@ -343,21 +344,21 @@ fn chat_failure_keeps_account_reason_and_cooldown() {
 }
 
 #[test]
-fn chat_result_after_close_and_reopen_is_discarded() {
+fn chat_result_survives_close_and_is_discarded_after_pause() {
     let now = SystemTime::now();
     let release = Arc::new(AtomicBool::new(false));
     let gate = release.clone();
-    let started = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicUsize::new(0));
     let seen = started.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     let mut state = LiveUsage::new(
         |_, _| Err(LiveFailure::SignedOut),
         |_, _, _| Err(LiveFailure::NotAvailable),
-        move |_| {
+        move |mut cancel| {
             let call = count.fetch_add(1, Ordering::SeqCst);
+            seen.fetch_add(1, Ordering::SeqCst);
             if call == 0 {
-                seen.store(true, Ordering::SeqCst);
                 while !gate.load(Ordering::SeqCst) {
                     std::thread::yield_now();
                 }
@@ -367,24 +368,51 @@ fn chat_result_after_close_and_reopen_is_discarded() {
                     observed_at: now,
                     account_tag: "one".into(),
                 })
+            } else if call == 1 {
+                while !*cancel.borrow_and_update() && cancel.has_changed().is_ok() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(LiveChatGptUsage {
+                    primary: None,
+                    secondary: None,
+                    observed_at: now,
+                    account_tag: "stale".into(),
+                })
             } else {
                 Err(LiveChatGptFailure::NotConfigured.into())
             }
         },
     );
     state.open(&[], &test_identities(&[]), now);
-    pump(&mut state, now, |_| started.load(Ordering::SeqCst));
+    pump(&mut state, now, |_| started.load(Ordering::SeqCst) == 1);
     state.close();
     state.open(&[], &test_identities(&[]), now + Duration::from_secs(1));
     release.store(true, Ordering::SeqCst);
     pump(&mut state, now + Duration::from_secs(1), |s| {
+        matches!(s.chatgpt_fresh(Some("one"), now), Row::Fresh(..))
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    state.expire_cooldowns();
+    state.refresh_chat(now + Duration::from_secs(31));
+    pump(&mut state, now + Duration::from_secs(31), |_| {
+        started.load(Ordering::SeqCst) == 2
+    });
+    state.pause();
+    state.resume(
+        None,
+        &[],
+        &test_identities(&[]),
+        now + Duration::from_secs(32),
+    );
+    pump(&mut state, now + Duration::from_secs(32), |s| {
         matches!(
             s.chatgpt_fresh(None, now),
             Row::Failed(LiveChatGptFailure::NotConfigured)
         )
     });
     assert!(matches!(
-        state.chatgpt_fresh(Some("one"), now),
+        state.chatgpt_fresh(Some("stale"), now),
         Row::Unknown
     ));
 }

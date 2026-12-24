@@ -7,8 +7,8 @@ use serde::de::IgnoredAny;
 
 use crate::config::PinSet;
 use crate::providers::codex::translate::model_allowlist::{
-    ALLOWED_MODELS, FAMILY_ALIASES, is_family_alias, resolve_family_in_with_pin,
-    split_tier_suffix_with,
+    ALLOWED_MODELS, FAMILY_ALIASES, is_allowed_model_in, is_family_alias,
+    resolve_family_in_with_pin, split_tier_suffix_with,
 };
 use crate::providers::codex::translate::model_catalog::{self, CatalogModel, valid_slug};
 
@@ -54,19 +54,16 @@ pub(super) fn lineup() -> Option<Lineup> {
 }
 
 fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) -> Option<Lineup> {
-    let is_allowed = |model: &str| {
-        ALLOWED_MODELS.contains(&model)
-            || catalog
-                .iter()
-                .any(|entry| entry.slug == model && entry.supported_in_api)
-    };
+    let is_allowed = |model: &str| is_allowed_model_in(model, catalog);
     let override_known = override_model
         .filter(|model| !model.is_empty())
         .is_none_or(|model| {
-            let base = split_tier_suffix_with(model, is_allowed).map_or(model, |(base, _)| base);
+            let base =
+                split_tier_suffix_with(model, is_allowed, catalog).map_or(model, |(base, _)| base);
             if is_family_alias(base) {
-                resolve_family_in_with_pin(base, catalog, pins)
-                    .is_some_and(|resolved| known_context(&resolved.model))
+                resolve_family_in_with_pin(base, catalog, pins).is_some_and(|resolved| {
+                    is_allowed(&resolved.model) && known_context(&resolved.model)
+                })
             } else {
                 known_context(base) && is_allowed(base)
             }
@@ -107,7 +104,7 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) 
             _ => "Astra",
         };
         let known = resolve_family_in_with_pin(alias, catalog, pins)
-            .is_some_and(|resolved| known_context(&resolved.model));
+            .is_some_and(|resolved| is_allowed(&resolved.model) && known_context(&resolved.model));
         options.insert(i, row(alias, Some(name), override_known && known));
     }
     options.truncate(MAX_ROWS);
@@ -322,6 +319,7 @@ mod tests {
 
     fn model(slug: &str, priority: i64, listed: bool, name: Option<&str>) -> CatalogModel {
         CatalogModel {
+            ultrafast: None,
             available_cyber_access_programs: None,
             slug: slug.to_string(),
             use_responses_lite: false,
@@ -411,16 +409,38 @@ mod tests {
         let mut override_entry = model("gpt-6.2-astra", 2, false, None);
         override_entry.supported_in_api = false;
         let no_pins = PinSet::default();
-        for catalog in [vec![row.clone()], vec![row.clone(), override_entry.clone()]] {
-            let lineup = build(&catalog, Some("gpt-6.2-astra"), &no_pins).unwrap();
-            assert_eq!(lineup.options[4].model, "gpt-6.1-sol");
-        }
+        let lineup = build(std::slice::from_ref(&row), Some("gpt-6.2-astra"), &no_pins).unwrap();
+        assert_eq!(lineup.options[4].model, "gpt-6.1-sol[1m]");
+        let lineup = build(
+            &[row.clone(), override_entry.clone()],
+            Some("gpt-6.2-astra"),
+            &no_pins,
+        )
+        .unwrap();
+        assert_eq!(lineup.options[4].model, "gpt-6.1-sol");
         override_entry.supported_in_api = true;
         for name in ["gpt-6.2-astra", "gpt-6.2-astra-fast"] {
             let lineup =
                 build(&[row.clone(), override_entry.clone()], Some(name), &no_pins).unwrap();
             assert_eq!(lineup.options[4].model, "gpt-6.1-sol[1m]");
         }
+    }
+
+    #[test]
+    fn alias_hint_requires_eligible_model() {
+        let mut entry = model("gpt-6.2-astra", 1, true, None);
+        let pins = PinSet::parse_env("astra=6.2").unwrap();
+        entry.supported_in_api = false;
+        let lineup = build(&[entry.clone()], Some("astra"), &pins).unwrap();
+        assert!(
+            lineup
+                .options
+                .iter()
+                .all(|row| !row.model.ends_with("[1m]"))
+        );
+        entry.supported_in_api = true;
+        let lineup = build(&[entry], Some("astra"), &pins).unwrap();
+        assert_eq!(lineup.options[2].model, "astra[1m]");
     }
 
     #[test]

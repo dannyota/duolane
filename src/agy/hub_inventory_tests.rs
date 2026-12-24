@@ -97,7 +97,18 @@ for line in sys.stdin:
     hub.shutdown().await;
 }
 
-#[tokio::test(start_paused = true)]
+async fn hold_paused_clock() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = held.recv();
+    });
+    ready.await.unwrap();
+    (release, handle)
+}
+
+#[tokio::test]
 async fn unchanged_inventory_gets_full_operation_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("peer");
@@ -138,6 +149,8 @@ for line in sys.stdin:
         let _ = std::fs::remove_file(dir.path().join("waiting"));
         let _ = std::fs::remove_file(dir.path().join("release"));
         let _ = std::fs::remove_file(dir.path().join("closed"));
+        tokio::time::pause();
+        let (clock_release, clock_handle) = hold_paused_clock().await;
         let other = hub.clone();
         let request =
             tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
@@ -159,13 +172,14 @@ for line in sys.stdin:
             tokio::task::yield_now().await;
         }
         tokio::time::resume();
+        drop(clock_release);
+        clock_handle.await.unwrap();
         let result = request.await.unwrap();
         if expected {
             assert!(result.is_ok());
         } else {
             assert_eq!(result.unwrap_err().to_string(), "operation timed out");
         }
-        tokio::time::pause();
     }
     hub.shutdown().await;
 }

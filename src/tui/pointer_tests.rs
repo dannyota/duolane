@@ -90,7 +90,7 @@ fn key_overlay_and_moved_border_reset_pointer_after_frame() {
     use super::{mouse::MouseTargets, mouse_tests::app, *};
     use crate::monitor::mock_state;
     let state: MonitorSnapshot = mock_state().into();
-    for key in ['?', 'b', '2'] {
+    for key in ['?', 'b', 'u'] {
         let mut app = app();
         let mut pointer = Pointer::new(true);
         let mut output = Vec::new();

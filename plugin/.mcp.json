@@ -2,7 +2,8 @@
   "mcpServers": {
     "agy": {
       "command": "duolane",
-      "args": ["agy", "mcp"]
+      "args": ["agy", "mcp"],
+      "env": {"DUOLANE_AGY_TASK_HOOK": "1"}
     }
   }
 }

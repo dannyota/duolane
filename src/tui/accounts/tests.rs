@@ -199,7 +199,7 @@ fn compact_missing_lengths_preserve_both_passed_resets() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(90, 8, |f| {
         crate::tui::render_at(f, &mut app, &state, now, jiff::tz::TimeZone::UTC);
     }));
-    assert!(text.contains("P 100.0% passed") && text.contains("S 100.0% passed"));
+    assert!(text.contains("P 100.0% ! passed") && text.contains("S 100.0% ! passed"));
 }
 
 #[cfg(unix)]
@@ -312,7 +312,7 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
         accounts.render_at(f, f.area(), &state, time, jiff::tz::TimeZone::UTC)
     }));
     assert!(text.contains("● Saved: default  ★ Suggested"));
-    assert!(text.contains("●  default  first@example.com  team  ██████ 100% 29m"));
+    assert!(text.contains("●  default  first@example.com  team  █████┃█ 100% ! 29m"));
     assert!(text.contains("limited 29m  now"));
     assert!(text.contains("   backup   not signed in"));
     assert!(text.contains("unknown") && text.contains("stale 2h"));

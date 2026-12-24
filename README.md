@@ -7,9 +7,10 @@
 
 Use Claude and Codex models in one Claude Code session. duolane runs locally,
 chooses the backend from the requested model, and shows each request in a
-terminal monitor. Claude Code and Codex CLI manage their own sign-ins. The local
-Usage view fetches Claude limits directly on supported macOS and Linux logins,
-with a bounded Claude Code fallback when needed.
+terminal monitor with live plan usage cards. Claude Code and Codex CLI manage
+their own sign-ins. The local monitor fetches Claude limits directly on
+supported macOS and Linux logins, with a bounded Claude Code fallback when
+needed.
 
 This is an unofficial project, not affiliated with Anthropic or OpenAI. Run it
 only on a machine you trust. Expect breaking changes before `1.0.0`.
@@ -58,16 +59,20 @@ Code proxy settings. For gateway mode or background agents, see
 With Antigravity CLI installed and signed in, run `duolane agy serve` once. It
 needs no proxy and serves every project. Install the Claude Code plugin once
 with `/plugin marketplace add dannyota/duolane` and
-`/plugin install duolane@duolane`, choosing user scope; it adds the `agy` tools
-and an Antigravity review skill, and needs duolane 0.15.0 or later for the
-bridge too. Each Claude Code session then works with the Antigravity sessions of
-its own project directory, and either Claude Code model can delegate to the same
-session. Turns run without a deadline by default. Press `u` in the bridge TUI to
-see Antigravity plan usage. By default Antigravity acts without asking for
-permission. See the [CLI guide][agy-cli] for session selection, permissions, and
-live output. Requested effort automatically lowers to a supported level when
-needed; status reports the applied level. Recognized quota notices fail the
-task.
+`/plugin install duolane@duolane`, choosing user scope; it adds the `agy` tools,
+an Antigravity review skill, and a hook that wakes the session when a task it
+started ends. It needs duolane 0.15.0 or later for the bridge too, and 0.25.0 or
+later for the hook. Each Claude Code session then works with the Antigravity
+sessions of its own project directory, and either Claude Code model can delegate
+to the same session. Turns run without a deadline by default. The bridge TUI
+shows Antigravity plan usage cards (collapsing to one line below 120 by 36);
+press `u` or click a plan card body for full usage details, `r` or a card's
+refresh button to refresh, `f` or a Tasks `All` / `Running` / `Failed` chip to
+filter tasks, and `Esc` to clear the chip, clear a project filter, or return
+from details. By default Antigravity acts without asking for permission. See the
+[CLI guide][agy-cli] for session selection, permissions, and live output.
+Requested effort automatically lowers to a supported level when needed; status
+reports the applied level. Recognized quota notices fail the task.
 
 ## Everyday commands
 
@@ -84,10 +89,16 @@ task.
 | `duolane accounts quota-hook`             | Claude Code hook that warns a session near its plan limit     |
 | `duolane --help`                          | Discover commands and options                                 |
 
-Drag visible text in monitor detail and Usage panes, or Antigravity task panes,
-to select it. Release requests a terminal clipboard copy; `Esc` clears the
-selection. See [monitor controls][cli] for supported panes and clipboard
-settings.
+Overview starts with Claude, Codex, and Connections cards that collapse to one
+line on smaller terminals, followed by Sessions, Active requests, Recent
+requests with `All`, `Claude`, `Codex`, and `Errors` filter chips (`f`), and a
+`Detail` drawer (`l`) on 120 by 36 or larger terminals. Click a plan card body
+or press `u` for Usage, `Esc` to return, `r` to refresh plan sources, or a
+card's refresh button to refresh that card. Drag visible text in monitor usage
+cards, the `Detail` drawer, detail panels, and Usage panes, or Antigravity usage
+cards and task panes, to select it; release requests a terminal clipboard copy
+and `Esc` clears the selection. See [monitor controls][cli] for panes, controls,
+and clipboard settings.
 
 ## Documentation
 

@@ -38,12 +38,17 @@ async fn stalled_open_does_not_block_other_projects_or_shutdown() {
                 task_id: "missing".into(),
                 cursor: None,
                 wait_secs: None,
+                include_events: None,
+                include_prompt: None,
             },
         ),
     )
     .await
     .unwrap();
-    assert_eq!(response.unwrap_err().to_string(), "invalid task");
+    assert_eq!(
+        response.unwrap_err().to_string(),
+        "invalid task ID; use a UUID or a prefix of at least 8 characters"
+    );
     bridge.begin_shutdown();
     tokio::time::timeout(std::time::Duration::from_secs(1), bridge.closed())
         .await
@@ -118,7 +123,9 @@ async fn isolates_projects_and_replaces_only_when_idle() {
                 Request::Status {
                     task_id: id.clone(),
                     cursor: None,
-                    wait_secs: None
+                    wait_secs: None,
+                    include_events: None,
+                    include_prompt: None,
                 }
             )
             .await
@@ -137,7 +144,9 @@ async fn isolates_projects_and_replaces_only_when_idle() {
                 Request::Status {
                     task_id: id.clone(),
                     cursor: None,
-                    wait_secs: None
+                    wait_secs: None,
+                    include_events: None,
+                    include_prompt: None,
                 }
             )
             .await
@@ -168,13 +177,15 @@ async fn isolates_projects_and_replaces_only_when_idle() {
                 Request::Status {
                     task_id: id,
                     cursor: None,
-                    wait_secs: None
+                    wait_secs: None,
+                    include_events: None,
+                    include_prompt: None,
                 }
             )
             .await
             .unwrap_err()
             .to_string(),
-        "unknown task"
+        "task not found in this workspace"
     );
     assert_eq!(bridge.projects().len(), 2);
     bridge.begin_shutdown();
@@ -300,6 +311,8 @@ async fn rejects_mismatched_directory_identity() {
                 task_id: "invalid".into(),
                 cursor: None,
                 wait_secs: None,
+                include_events: None,
+                include_prompt: None,
             },
         )
         .await;

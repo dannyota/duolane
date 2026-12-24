@@ -12,7 +12,10 @@ Only these visible regions register text targets:
 
 | Screen              | Selectable region                                  | Boundary                                                                         |
 | ------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Both dashboards     | Usage cards                                        | Each card's inner rectangle                                                      |
+| Both dashboards     | One-line usage band                                | The line without its right-end slot                                              |
 | Monitor Overview    | Session detail, Request detail                     | Each detail panel's inner rectangle                                              |
+| Monitor Overview    | Drawer, titled `Detail`                            | The drawer's text rectangle                                                      |
 | Monitor Usage       | Claude profiles and account text, including emails | Visible profile rows as one region; read-only Claude text in its inner rectangle |
 | Monitor Usage       | Profile/account message line                       | Its visible row, separate from profile rows and buttons                          |
 | Monitor Usage       | ChatGPT subscription                               | The pane's inner rectangle                                                       |
@@ -27,17 +30,20 @@ quota, login, status, and shared-account text; meter glyphs copy as displayed.
 
 | Screen  | Not selectable                                                                            | Reason                                |
 | ------- | ----------------------------------------------------------------------------------------- | ------------------------------------- |
-| Monitor | Sessions, Recent requests, Events                                                         | Rows open detail                      |
+| Monitor | Sessions, Recent requests                                                                 | Rows open detail                      |
 | Monitor | Active requests                                                                           | Tabular status with a resize border   |
-| Monitor | Lane summary, Connections, Speed by model, Tokens by session                              | Summary meters and request statistics |
+| Monitor | Speed by model, Tokens by session                                                         | Request statistics                    |
 | Bridge  | Projects, Tasks                                                                           | Rows filter a project or open details |
 | Bridge  | Collapsed Projects, empty-table and small-terminal messages                               | Status outside a text pane            |
-| Both    | Headers, tabs, buttons, footer hints, global notices, borders, panel titles               | Controls and decoration               |
+| Both    | Headers, refresh buttons, filter chips, buttons, footer hints, global notices, borders    | Controls and decoration               |
+| Both    | Panel and card titles                                                                     | Controls and decoration               |
 | Both    | Help, setup, profile switcher, confirmations, name entry, shutdown and permission dialogs | Modal input owns the screen           |
 
 `src/tui/detail.rs`, `src/tui/accounts.rs`, and the bridge renderers register
-regions. Monitor Events is a clickable table; bridge Events is text. Selection
-changes neither layout nor keyboard focus.
+regions. Monitor Recent requests is a clickable table; bridge Events is text. A
+plan card's body and a plan segment of the one-line band are both text and a
+target that opens the usage details. Selection changes neither layout nor
+keyboard focus.
 
 ## Gesture and click
 
@@ -48,7 +54,8 @@ target, defer only that activation until release without movement.
 1. On left-button down, clear held selection. Resize borders take precedence. A
    text press captures the last flushed viewport, anchor cell, and any click
    action with its target identity: profile name plus roster identity for a row,
-   or provider pane ID for focus/refresh. Never capture only a row index.
+   provider pane ID for focus/refresh, or the card for opening the usage
+   details. Never capture only a row index.
 2. A drag or release in another cell starts selection and cancels the click,
    even if it returns. Include endpoint graphemes, intervening rows, and spaces
    in reading order. Selecting Usage text never focuses a row, refreshes a
@@ -69,6 +76,24 @@ never substitute the current row or focus. Existing account checks still apply.
 A new press replaces an unfinished gesture. A non-left press or button-free
 motion cancels it without copying; pointer motion keeps a held selection. Resize
 drags and the monitor's OSC 22 pointer keep their behavior.
+
+### Armed presses
+
+The [refresh buttons](tui-layout.md#refresh-button) and
+[filter chips](tui-layout.md#filter-chips) are not text, yet they act on
+release, not on press:
+
+1. A left press on one arms it. The armed press records the target, the cell,
+   and the frame's layer and size, and on the bridge the permission generation
+   that frame was drawn with.
+2. A left release on the same cell with no movement between acts once, when the
+   current layer, size, and permission generation still equal the recorded ones
+   and the same target is still drawn there.
+3. Movement, any key, `Event::FocusLost`, a resize, a layer or view change, a
+   new press, or a permission request that becomes pending cancels the armed
+   press for good: no later release completes it.
+
+An armed press never selects text and never starts a resize.
 
 ## Copied text
 
@@ -94,7 +119,9 @@ text on `TEAL`, and restore original styles on clear.
 Pin the pressed region until unmoved release or clear. Keep captured text and
 styles through updates; mark its panel `SELECTING · frozen` or
 `SELECTED · frozen`. Metadata uses the Task details border; Usage text uses the
-Claude profiles border. Other panes, polling, retention, and permissions run.
+Claude profiles border; a card uses its bottom border, and the one-line band
+uses its right-end slot, which is never text and exists with or without a
+button. Other panes, polling, retention, and permissions run.
 
 Live stops following visually; Events keeps its follow mode or paused anchor.
 Clear renders the newest snapshot at that mode/anchor. Event pruning continues;

@@ -83,6 +83,33 @@ impl std::io::Write for LimitedBuffer {
     }
 }
 
+pub(super) fn bound_reply(value: &mut Value, envelope: impl Fn(&Value) -> Value) -> Result<()> {
+    if serde_json::to_vec(&envelope(value))?.len() <= LIMIT {
+        return Ok(());
+    }
+    let Some(events) = value.get_mut("events").and_then(Value::as_array_mut) else {
+        bail!("Response exceeds limit");
+    };
+    let retained = std::mem::take(events);
+    value["truncated"] = Value::Bool(true);
+    let mut low = 0;
+    let mut high = retained.len();
+    while low < high {
+        let mid = (low + high) / 2;
+        value["events"] = Value::Array(retained[mid..].to_vec());
+        if serde_json::to_vec(&envelope(value))?.len() <= LIMIT {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    value["events"] = Value::Array(retained[low..].to_vec());
+    if serde_json::to_vec(&envelope(value))?.len() > LIMIT {
+        bail!("Response exceeds limit");
+    }
+    Ok(())
+}
+
 pub(super) async fn write(writer: &mut (impl AsyncWrite + Unpin), value: &Value) -> Result<()> {
     let mut buffer = LimitedBuffer(Vec::with_capacity(LIMIT));
     serde_json::to_writer(&mut buffer, value)
@@ -104,6 +131,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn bounds_escaped_status_at_each_envelope() {
+        let text = "\\\"".repeat(32768);
+        let mut value = json!({"prompt":text,"result":text,"events":(0..180).map(|n| json!({"n":n,"text":"\\\"".repeat(2048)})).collect::<Vec<_>>(),"next_cursor":180,"truncated":false});
+        bound_reply(&mut value, |v| json!({"result":v})).unwrap();
+        bound_reply(&mut value, |v| json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":v.to_string()}]}})).unwrap();
+        let envelope = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":value.to_string()}]}});
+        assert!(serde_json::to_vec(&envelope).unwrap().len() <= LIMIT);
+        assert_eq!(value["truncated"], true);
+        assert!(
+            value["events"].as_array().unwrap()[0]["n"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(value["next_cursor"], 180);
+        assert_eq!(value["prompt"], text);
+        assert_eq!(value["result"], text);
+        let mut oversized = json!({"prompt":"x".repeat(LIMIT),"events":[]});
+        assert_eq!(
+            bound_reply(&mut oversized, |v| json!({"result":v}))
+                .unwrap_err()
+                .to_string(),
+            "Response exceeds limit"
+        );
+    }
 
     #[tokio::test]
     async fn frames_survive_cancellation_and_require_newline() {

@@ -30,6 +30,9 @@ pub(super) struct RigState {
     pub(super) fail_copy: Cell<bool>,
     pub(super) copy_writes: Cell<usize>,
     pub(super) clears: Cell<usize>,
+    pub(super) processes_in_use: Cell<usize>,
+    pub(super) time_offset: Cell<Duration>,
+    pub(super) usage_bridge: RefCell<Option<crate::agy::Bridge>>,
 }
 
 #[derive(Clone)]
@@ -65,6 +68,9 @@ impl Rig {
             fail_copy: Cell::new(false),
             copy_writes: Cell::new(0),
             clears: Cell::new(0),
+            processes_in_use: Cell::new(0),
+            time_offset: Cell::new(Duration::ZERO),
+            usage_bridge: RefCell::new(None),
         }))
     }
 
@@ -311,6 +317,10 @@ impl ScreenBridge for Rig {
         }
     }
 
+    fn usage_bridge(&self) -> Option<crate::agy::Bridge> {
+        self.0.usage_bridge.borrow().clone()
+    }
+
     fn screen(&self, selected: Option<uuid::Uuid>) -> crate::agy::Screen {
         self.0.screen_calls.set(self.0.screen_calls.get() + 1);
         if self.0.generation_at_screen.get() == Some(self.0.screen_calls.get()) {
@@ -337,7 +347,7 @@ impl ScreenBridge for Rig {
         crate::agy::Screen {
             started: self.0.start,
             started_wall: SystemTime::UNIX_EPOCH,
-            processes_in_use: 0,
+            processes_in_use: self.0.processes_in_use.get(),
             process_limit: 50,
             projects: self.0.projects.borrow().clone(),
             tasks: self.0.tasks.borrow().clone(),
@@ -377,7 +387,7 @@ impl Events for RigSource {
     }
     fn recv_timeout(&mut self, _: Duration) -> std::io::Result<Option<(Event, Instant)>> {
         self.ms += 10;
-        let now = self.rig.0.start + Duration::from_millis(self.ms);
+        let now = self.rig.0.start + self.rig.0.time_offset.get() + Duration::from_millis(self.ms);
         self.rig.0.now.set(now);
         let Some(op) = self.ops.pop_front() else {
             self.rig.0.stop.store(true, Ordering::Release);

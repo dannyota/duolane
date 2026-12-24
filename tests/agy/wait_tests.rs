@@ -120,8 +120,8 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     assert_eq!(response["result"]["status"], "running");
     drop(reserved);
     drop(waiters.pop());
-    let deadline = (Instant::now() + Duration::from_secs(30))
-        .min(waiters_started + Duration::from_secs(50));
+    let deadline =
+        (Instant::now() + Duration::from_secs(30)).min(waiters_started + Duration::from_secs(50));
     loop {
         let mut stream = connect_socket(&socket);
         stream
@@ -142,8 +142,8 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     }
     assert!(waiters_started.elapsed() < Duration::from_secs(50));
     let mut refill = connect_socket(&socket);
-    let refill_deadline = (Instant::now() + Duration::from_secs(10))
-        .min(waiters_started + Duration::from_secs(55));
+    let refill_deadline =
+        (Instant::now() + Duration::from_secs(10)).min(waiters_started + Duration::from_secs(55));
     loop {
         let mut probe = connect_socket(&socket);
         probe
@@ -262,10 +262,9 @@ fn wait_for_mcp_status_waiter(
                     "unexpected MCP reply id while waiting for bridge slot"
                 );
                 assert_ne!(reply["result"]["isError"], true, "status wait failed");
-                let body: Value = serde_json::from_str(
-                    reply["result"]["content"][0]["text"].as_str().unwrap(),
-                )
-                .unwrap();
+                let body: Value =
+                    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())
+                        .unwrap();
                 assert_eq!(body["status"], "running");
                 assert!(body["events"].as_array().unwrap().is_empty());
                 collided = true;
@@ -290,10 +289,7 @@ fn wait_for_mcp_status_waiter(
         if occupied {
             return wait_id;
         }
-        assert!(
-            collided,
-            "status waiter did not occupy bridge slot"
-        );
+        assert!(collided, "status waiter did not occupy bridge slot");
         assert!(
             Instant::now() < deadline,
             "status waiter did not occupy bridge slot before deadline"
@@ -360,9 +356,12 @@ fn status_waits_for_event_or_deadline() {
     let update_reply: Value = serde_json::from_str(&update_line).unwrap();
     assert_eq!(update_reply["id"], event_wait_id);
     assert_ne!(update_reply["result"]["isError"], true);
-    let update: Value =
-        serde_json::from_str(update_reply["result"]["content"][0]["text"].as_str().unwrap())
-            .unwrap();
+    let update: Value = serde_json::from_str(
+        update_reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(update["events"][0]["text"], "later");
     fs::remove_file(project.join("fake-pid")).unwrap();
     fs::remove_file(project.join("release-update")).unwrap();
@@ -442,7 +441,13 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
 
     for bad_timeout in ["0", "86401"] {
         let output = command(root, &bin)
-            .args(["agy", "wait", "t1", "--timeout-secs", bad_timeout])
+            .args([
+                "agy",
+                "wait",
+                "11111111-1111-4111-8111-111111111111",
+                "--timeout-secs",
+                bad_timeout,
+            ])
             .current_dir(&project)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -460,7 +465,7 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
             "wait",
             "--workspace",
             missing_workspace.to_str().unwrap(),
-            "t1",
+            "11111111-1111-4111-8111-111111111111",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -485,7 +490,7 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
         writeln!(
             stream,
             "{}",
-            json!({"result":{"task_id":"t1","status":"cancelled","events":[{"text":"x"}],"next_cursor":2,"truncated":true,"stop_reason":"cancelled","result":"partial","result_truncated":false}})
+            json!({"result":{"task_id":"11111111-1111-4111-8111-111111111111","status":"cancelled","events":[{"text":"x"}],"next_cursor":2,"truncated":true,"stop_reason":"cancelled","result":"partial","result_truncated":false}})
         )
         .unwrap();
         drop(stream);
@@ -496,7 +501,7 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
         writeln!(
             first,
             "{}",
-            json!({"result":{"task_id":"t2","status":"running","events":[],"next_cursor":5,"truncated":false}})
+            json!({"result":{"task_id":"22222222-2222-4222-8222-222222222222","status":"running","events":[],"next_cursor":5,"truncated":false}})
         )
         .unwrap();
         drop(first);
@@ -534,7 +539,13 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
     });
 
     let output = command(root, &bin)
-        .args(["agy", "wait", "--workspace", project.to_str().unwrap(), "t1"])
+        .args([
+            "agy",
+            "wait",
+            "--workspace",
+            project.to_str().unwrap(),
+            "11111111-1111-4111-8111-111111111111",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -549,7 +560,13 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
     assert!(parsed.get("truncated").is_none());
 
     let child = command(root, &bin)
-        .args(["agy", "wait", "--workspace", project.to_str().unwrap(), "t2"])
+        .args([
+            "agy",
+            "wait",
+            "--workspace",
+            project.to_str().unwrap(),
+            "22222222-2222-4222-8222-222222222222",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

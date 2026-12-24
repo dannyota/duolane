@@ -16,6 +16,8 @@ pub(super) fn app() -> MonitorApp {
         focus: FocusPane::Sessions,
         selected: 0,
         recent_selected: 0,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         tick: 0,
         phase: MonitorPhase::Running,
@@ -90,12 +92,12 @@ fn detail_selection_freezes_until_escape_then_shows_latest_snapshot() {
 fn tabs_switch_views_and_ignore_overlay_clicks() {
     let state: MonitorSnapshot = mock_state().into();
     let mut app = app();
-    click(&mut app, &state, |screen| left_click(screen, "2 Usage"));
+    click(&mut app, &state, |screen| left_click(screen, "u usage"));
     assert!(app.usage_open);
-    click(&mut app, &state, |screen| left_click(screen, "1 Overview"));
+    click(&mut app, &state, |screen| left_click(screen, "Esc back"));
     assert!(!app.usage_open);
     app.show_help = true;
-    click(&mut app, &state, |screen| left_click(screen, "2 Usage"));
+    click(&mut app, &state, |screen| left_click(screen, "u usage"));
     assert!(!app.usage_open);
 }
 
@@ -222,16 +224,16 @@ fn clicking_a_filtered_event_keeps_its_raw_request_identity_until_eviction() {
     failure.error = Some("event-only-click".into());
     state.recent = vec![success, failure];
     let mut app = app();
+    app.request_filter = request_filter::RequestFilter::Errors;
 
-    click(&mut app, &state, |screen| {
-        left_click(screen, "event-only-click")
-    });
+    click(&mut app, &state, |screen| left_click(screen, "502"));
     let detail_has_failure = |text: &str| {
         text.lines()
             .any(|line| line.contains("  http status     502"))
     };
     let text = detail_text(&mut app, &state);
     assert!(text.contains("Request detail"));
+    assert!(text.contains("event-only-click"));
     assert!(detail_has_failure(&text));
     assert!(text.contains("same-id"));
     assert!(!text.chars().any(|ch| ch.is_control() && ch != '\n'));
@@ -261,13 +263,24 @@ fn retry_events_do_not_hide_a_lookalike_failure_or_change_click_identity() {
         .collect();
     state.recent.push(failure);
     let mut app = app();
-    click(&mut app, &state, |screen| {
-        let text = buffer_text(screen);
-        assert!(text.contains("Retry requested: 12"));
-        left_click(screen, "capability_rejected")
+    app.request_filter = request_filter::RequestFilter::Errors;
+    let mut hits = Default::default();
+    let screen = draw(160, 48, |frame| {
+        hits = render(frame, &mut app, &state);
     });
-    assert_eq!(app.recent_selected, 12);
+    let text = buffer_text(&screen);
+    assert!(text.contains("Retry requested: 12"), "{text}");
+    assert!(text.contains("[Errors 1]"), "{text}");
+    assert_eq!(app.filtered_recent_count(&state), 1);
+    let event = left_click(&screen, "400");
+    app.handle_mouse(event, &state, &hits);
+    assert_eq!(app.recent_selected, 0);
     assert!(detail_text(&mut app, &state).contains("actual-failure"));
+
+    app.request_filter = request_filter::RequestFilter::All;
+    let all_text = detail_text(&mut app, &state);
+    assert!(all_text.contains("Retry requested: 12"), "{all_text}");
+    assert!(all_text.contains("actual-failure"), "{all_text}");
 }
 
 #[test]
@@ -364,7 +377,7 @@ fn click_requires_frame_size_to_match_current_size() {
     let mut app = app();
     let mut hits = MouseTargets::default();
     let screen = draw(120, 48, |frame| hits = render(frame, &mut app, &state));
-    let event = left_click(&screen, "2 Usage");
+    let event = left_click(&screen, "u usage");
     app.handle_mouse_sized(event, &state, &hits, (80, 24));
     assert!(!app.usage_open);
     app.handle_mouse_sized(event, &state, &hits, (120, 48));
@@ -596,7 +609,7 @@ fn mouse_size_query_failure_does_not_interrupt_monitor() {
     let mut app = app();
     let mut hits = MouseTargets::default();
     let screen = draw(120, 48, |frame| hits = render(frame, &mut app, &state));
-    let click = left_click(&screen, "2 Usage");
+    let click = left_click(&screen, "u usage");
     let movement = MouseEvent {
         kind: MouseEventKind::Moved,
         ..click

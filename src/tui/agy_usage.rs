@@ -41,9 +41,33 @@ fn state_line(view: &AgyPaneView, now: SystemTime) -> Line<'static> {
     }
 }
 
+fn reset_time(window: Option<LiveAgyWindow>) -> Option<SystemTime> {
+    window?.reset_at.filter(|time| *time != UNIX_EPOCH)
+}
+
+fn agy_pace(
+    window: Option<LiveAgyWindow>,
+    length_secs: u64,
+    now: SystemTime,
+) -> Option<usage_limits::pace::PaceWindow> {
+    let reset_secs = reset_time(window)?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let now_secs = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    (length_secs > 0 && reset_secs > 0 && reset_secs > now_secs).then_some(
+        usage_limits::pace::PaceWindow {
+            length_secs,
+            reset_at: reset_secs,
+            now: now_secs,
+        },
+    )
+}
+
 fn window_line(
     label: &str,
     window: Option<LiveAgyWindow>,
+    length_secs: u64,
     now: SystemTime,
     zone: TimeZone,
     display: usage_limits::display::UsageDisplay,
@@ -54,14 +78,12 @@ fn window_line(
         TEAL,
         true,
         display,
+        agy_pace(window, length_secs, now),
     ));
-    let reset = match window {
-        None => "Unknown".to_owned(),
-        Some(LiveAgyWindow { reset_at: None, .. }) => "-".to_owned(),
-        Some(LiveAgyWindow {
-            reset_at: Some(time),
-            ..
-        }) => {
+    let reset = match (window, reset_time(window)) {
+        (None, _) => "Unknown".to_owned(),
+        (Some(_), None) => "-".to_owned(),
+        (Some(_), Some(time)) => {
             let date = cells::format_system_time_in_zone(time, zone);
             match time.duration_since(now) {
                 Ok(left) => format!("{date} (in {})", cells::format_duration(left)),
@@ -76,17 +98,21 @@ fn window_line(
 fn compact_window(
     label: &str,
     window: Option<LiveAgyWindow>,
-    line: Line<'static>,
+    length_secs: u64,
+    now: SystemTime,
+    display: usage_limits::display::UsageDisplay,
 ) -> CompactWindow {
     CompactWindow {
         label: label.to_owned(),
-        line,
-        reset: window.and_then(|value| {
-            value.reset_at.map(|time| {
-                time.duration_since(UNIX_EPOCH)
-                    .map(|duration| duration.as_secs().max(1))
-                    .unwrap_or(1)
-            })
+        used_percent: window.map(|value| value.used_percent),
+        lane: TEAL,
+        decimals: true,
+        display,
+        pace: agy_pace(window, length_secs, now),
+        reset: reset_time(window).map(|time| {
+            time.duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs().max(1))
+                .unwrap_or(1)
         }),
     }
 }
@@ -105,6 +131,7 @@ fn full_lines(
             lines.push(window_line(
                 "5h",
                 group.five_hour,
+                usage_limits::pace::FIVE_HOUR_SECONDS,
                 now,
                 zone.clone(),
                 display,
@@ -112,6 +139,7 @@ fn full_lines(
             lines.push(window_line(
                 "weekly",
                 group.weekly,
+                usage_limits::pace::SEVEN_DAY_SECONDS,
                 now,
                 zone.clone(),
                 display,
@@ -169,8 +197,6 @@ pub(super) fn render(
     let name_style = Style::default().fg(WHITE).add_modifier(Modifier::BOLD);
     let mut two_lines = vec![state_line(view, now)];
     for group in &usage.groups {
-        let five = window_line("5h", group.five_hour, now, zone.clone(), display);
-        let week = window_line("weekly", group.weekly, now, zone.clone(), display);
         two_lines.push(Line::styled(
             cells::ellipsize(&group.name, usize::from(inner.width)),
             name_style,
@@ -179,8 +205,20 @@ pub(super) fn render(
             "",
             Style::default(),
             [
-                compact_window("5h", group.five_hour, five),
-                compact_window("weekly", group.weekly, week),
+                compact_window(
+                    "5h",
+                    group.five_hour,
+                    usage_limits::pace::FIVE_HOUR_SECONDS,
+                    now,
+                    display,
+                ),
+                compact_window(
+                    "weekly",
+                    group.weekly,
+                    usage_limits::pace::SEVEN_DAY_SECONDS,
+                    now,
+                    display,
+                ),
             ],
             usize::from(inner.width),
             seconds,
@@ -206,14 +244,24 @@ pub(super) fn render(
             usage.groups.len()
         };
         for group in usage.groups.iter().take(shown) {
-            let five = window_line("5h", group.five_hour, now, zone.clone(), display);
-            let week = window_line("weekly", group.weekly, now, zone.clone(), display);
             compact.push(usage_limits::compact_line(
                 &group.name,
                 name_style,
                 [
-                    compact_window("5h", group.five_hour, five),
-                    compact_window("weekly", group.weekly, week),
+                    compact_window(
+                        "5h",
+                        group.five_hour,
+                        usage_limits::pace::FIVE_HOUR_SECONDS,
+                        now,
+                        display,
+                    ),
+                    compact_window(
+                        "weekly",
+                        group.weekly,
+                        usage_limits::pace::SEVEN_DAY_SECONDS,
+                        now,
+                        display,
+                    ),
                 ],
                 usize::from(inner.width),
                 seconds,

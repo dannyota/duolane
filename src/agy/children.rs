@@ -4,7 +4,7 @@ struct State {
     groups: [u32; 64],
     closed: bool,
 }
-pub(super) struct Children {
+pub(crate) struct Children {
     state: Mutex<State>,
 }
 impl Children {
@@ -55,10 +55,15 @@ impl Children {
 pub(super) const PROCESS_LIMIT: usize = 50;
 
 pub(super) fn try_acquire(processes: &std::sync::atomic::AtomicUsize) -> bool {
+    try_acquire_below(processes, PROCESS_LIMIT)
+}
+
+pub(super) fn try_acquire_below(processes: &std::sync::atomic::AtomicUsize, limit: usize) -> bool {
     use std::sync::atomic::Ordering;
+    let limit = limit.min(PROCESS_LIMIT);
     processes
         .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < PROCESS_LIMIT).then_some(n + 1)
+            (n < limit).then_some(n + 1)
         })
         .is_ok()
 }

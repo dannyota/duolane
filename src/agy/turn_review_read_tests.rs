@@ -105,7 +105,7 @@ for turn in fixture['turns']:
 
 pub(super) fn read_call(id: &str, path: &Path) -> Value {
     let p = path.to_str().unwrap();
-    json!({"toolCallId":id,"kind":"read","rawInput":{"path":p},"args":{"path":p},"locations":[{"path":p}]})
+    json!({"toolCallId":id,"name":"read_file","kind":"read","rawInput":{"Path":p},"args":{"Path":p},"locations":[{"path":p}]})
 }
 
 pub(super) async fn run_fixture(
@@ -191,7 +191,7 @@ async fn review_read_allows_sibling_worktrees_from_main_and_linked_and_relative(
     let (outcome, status) = run_fixture(
         &repo,
         json!({"turns":[{"stopReason":"end_turn","steps":[
-            {"type":"update","payload":{"toolCallId":"c1","rawInput":{"path":abs_file.to_str().unwrap()}}},
+            {"type":"update","payload":{"toolCallId":"c1","name":"read_file","rawInput":{"Path":abs_file.to_str().unwrap()}}},
             {"type":"permission","id":1,"call":{"toolCallId":"c1","kind":"read"}},
             {"type":"permission","id":2,"call":read_call("c2", &rel_file)}
         ]}]}),
@@ -254,27 +254,29 @@ async fn review_read_rejects_kind_change_conflicts_evicted_and_oversized_calls()
     let out_s = outside.to_str().unwrap();
 
     let mut steps = vec![
-        json!({"type":"permission","id":1,"call":{"toolCallId":"k1","kind":"edit","rawInput":{"path":ok_s}}}),
-        json!({"type":"update","payload":{"toolCallId":"k2","kind":"edit","rawInput":{"path":ok_s}}}),
-        json!({"type":"permission","id":2,"call":{"toolCallId":"k2","kind":"read","rawInput":{"path":ok_s}}}),
-        json!({"type":"update","payload":{"toolCallId":"k3","kind":"read","rawInput":{"path":ok_s}}}),
+        json!({"type":"permission","id":1,"call":{"toolCallId":"k1","name":"read_file","kind":"edit","rawInput":{"Path":ok_s}}}),
+        json!({"type":"update","payload":{"toolCallId":"k2","name":"read_file","kind":"edit","rawInput":{"Path":ok_s}}}),
+        json!({"type":"permission","id":2,"call":{"toolCallId":"k2","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"update","payload":{"toolCallId":"k3","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
         json!({"type":"update","payload":{"toolCallId":"k3","kind":"execute"}}),
-        json!({"type":"permission","id":3,"call":{"toolCallId":"k3","kind":"read","rawInput":{"path":ok_s}}}),
-        json!({"type":"permission","id":4,"call":{"toolCallId":"r1","kind":"read","rawInput":{"path":out_s}}}),
-        json!({"type":"permission","id":5,"call":{"toolCallId":"r1","kind":"read","rawInput":{"path":ok_s}}}),
-        json!({"type":"permission","id":6,"call":{"toolCallId":"l1","kind":"read","rawInput":{"path":ok_s},"locations":[{"path":out_s}]}}),
-        json!({"type":"permission","id":7,"call":{"toolCallId":"l1","kind":"read","rawInput":{"path":ok_s},"locations":[{"path":ok_s}]}}),
-        json!({"type":"permission","id":8,"options":[],"call":{"toolCallId":"big-req","kind":"read","rawInput":{"path":ok_s},"extra":"x".repeat(65537)}}),
-        json!({"type":"permission","id":9,"call":{"toolCallId":"big-req","kind":"read","rawInput":{"path":ok_s}}}),
-        json!({"type":"update","payload":{"toolCallId":"big-upd","kind":"read","rawInput":{"path":ok_s},"extra":"x".repeat(65537)}}),
-        json!({"type":"permission","id":10,"call":{"toolCallId":"big-upd","kind":"read","rawInput":{"path":ok_s}}}),
-        json!({"type":"update","payload":{"toolCallId":"evicted","kind":"read","rawInput":{"path":ok_s}}}),
+        json!({"type":"permission","id":3,"call":{"toolCallId":"k3","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"permission","id":4,"call":{"toolCallId":"r1","name":"read_file","kind":"read","rawInput":{"Path":out_s}}}),
+        json!({"type":"permission","id":5,"call":{"toolCallId":"r1","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"permission","id":6,"call":{"toolCallId":"l1","name":"read_file","kind":"read","rawInput":{"Path":ok_s},"locations":[{"path":out_s}]}}),
+        json!({"type":"permission","id":7,"call":{"toolCallId":"l1","name":"read_file","kind":"read","rawInput":{"Path":ok_s},"locations":[{"path":ok_s}]}}),
+        json!({"type":"permission","id":8,"options":[],"call":{"toolCallId":"big-req","name":"read_file","kind":"read","rawInput":{"Path":ok_s},"extra":"x".repeat(65537)}}),
+        json!({"type":"permission","id":9,"call":{"toolCallId":"big-req","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"update","payload":{"toolCallId":"big-upd","name":"read_file","kind":"read","rawInput":{"Path":ok_s},"extra":"x".repeat(65537)}}),
+        json!({"type":"permission","id":10,"call":{"toolCallId":"big-upd","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"update","payload":{"toolCallId":"evicted","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"update","payload":{"toolCallId":"n1","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
+        json!({"type":"permission","id":13,"call":{"toolCallId":"n1","name":"grep_search","kind":"read","rawInput":{"Path":ok_s}}}),
     ];
     for i in 0..32 {
-        steps.push(json!({"type":"update","payload":{"toolCallId":format!("pad-{i}"),"kind":"read","rawInput":{"path":ok_s}}}));
+        steps.push(json!({"type":"update","payload":{"toolCallId":format!("pad-{i}"),"name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}));
     }
     steps.push(
-        json!({"type":"permission","id":11,"call":{"toolCallId":"evicted","kind":"read","rawInput":{"path":ok_s}}}),
+        json!({"type":"permission","id":11,"call":{"toolCallId":"evicted","name":"read_file","kind":"read","rawInput":{"Path":ok_s}}}),
     );
     steps.push(json!({"type":"permission","id":12,"call":read_call("fresh", &ok_file)}));
 
@@ -282,12 +284,12 @@ async fn review_read_rejects_kind_change_conflicts_evicted_and_oversized_calls()
         run_fixture(&repo, json!({"turns":[{"steps":steps}]}), false, true).await;
     assert_eq!(
         outcome.stop_reason.as_deref(),
-        Some("no,no,no,no,no,no,no,cancelled,no,no,no,yes")
+        Some("no,no,no,no,no,no,no,cancelled,no,no,no,no,yes")
     );
     let events = permission_events(&status);
-    assert_eq!(events.len(), 12);
-    assert!(events[..11].iter().all(|(_, r)| r == "review_turn"));
-    assert_eq!(events[11], ("allowed".into(), "review_read".into()));
+    assert_eq!(events.len(), 13);
+    assert!(events[..12].iter().all(|(_, r)| r == "review_turn"));
+    assert_eq!(events[12], ("allowed".into(), "review_read".into()));
 }
 
 #[tokio::test]
@@ -316,9 +318,9 @@ async fn review_read_rejects_bad_raw_paths_without_loading_roots_and_symlink_esc
                 json!({"turns":[{"steps":[
                     {"type":"permission","id":1,"call":{"toolCallId":"u1","kind":"read","rawInput":{"url":"https://example.com/a"}}},
                     {"type":"permission","id":2,"call":{"toolCallId":"u2","kind":"read","rawInput":{"query":"find foo"}}},
-                    {"type":"permission","id":3,"call":{"toolCallId":"u3","kind":"read","rawInput":{"path":format!("{}/../secret.txt", wt.display())}}},
-                    {"type":"permission","id":4,"call":{"toolCallId":"u4","kind":"read","rawInput":{"path":format!("{}/./escape.txt", wt.display())}}},
-                    {"type":"permission","id":5,"call":{"toolCallId":"u5","kind":"read","rawInput":{"path":format!("{}//escape.txt", wt.display())}}}
+                    {"type":"permission","id":3,"call":{"toolCallId":"u3","name":"read_file","kind":"read","rawInput":{"Path":format!("{}/../secret.txt", wt.display())}}},
+                    {"type":"permission","id":4,"call":{"toolCallId":"u4","name":"read_file","kind":"read","rawInput":{"Path":format!("{}/./escape.txt", wt.display())}}},
+                    {"type":"permission","id":5,"call":{"toolCallId":"u5","name":"read_file","kind":"read","rawInput":{"Path":format!("{}//escape.txt", wt.display())}}}
                 ]}]}),
                 false,
                 true,
@@ -414,7 +416,20 @@ async fn review_read_rejects_invalid_worktree_structures_and_home_root() {
     .await;
     assert_eq!(outcome.stop_reason.as_deref(), Some("no,no,no,yes"));
 
-    for workspace in [&sub, &base] {
+    let nogit = base.join("nogit");
+    std::fs::create_dir_all(&nogit).unwrap();
+    let own_file = nogit.join("own.rs");
+    std::fs::write(&own_file, "x").unwrap();
+    let (outcome, _) = run_fixture(
+        &nogit,
+        json!({"turns":[{"steps":[{"type":"permission","id":1,"call":read_call("c", &own_file)}]}]}),
+        false,
+        true,
+    )
+    .await;
+    assert_eq!(outcome.stop_reason.as_deref(), Some("yes"));
+
+    for workspace in [&sub, &nogit] {
         let (outcome, _) = run_fixture(
             workspace,
             json!({"turns":[{"steps":[{"type":"permission","id":1,"call":read_call("c", &wt_file)}]}]}),
@@ -531,12 +546,12 @@ async fn review_read_rejects_invalid_worktree_structures_and_home_root() {
 
 #[tokio::test]
 async fn review_prompts_and_non_review_turn_stay_accurate() {
-    assert!(REVIEW_NOTICE.contains("repository's other worktrees"));
-    assert!(
-        REVIEW_NOTICE.contains("reads and searches under the workspace")
-            || REVIEW_NOTICE.contains("Reads and searches under the workspace")
+    let notice = "This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.";
+    assert_eq!(REVIEW_NOTICE, format!("{notice}\n\n"));
+    assert_eq!(
+        REVIEW_CONTINUE,
+        format!("The review policy rejected the previous request. {notice}")
     );
-    assert!(REVIEW_CONTINUE.contains("repository's other worktrees"));
 
     let temp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();

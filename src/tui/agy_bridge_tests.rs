@@ -295,3 +295,126 @@ fn input_worker_stops_before_terminal_restore() {
     );
     stop_input_and_restore(Some(source), || assert!(stopped.load(Ordering::Acquire)));
 }
+
+#[test]
+fn quit_begins_shutdown_and_restores_terminal_before_joining_usage_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let worker_events = events.clone();
+    let restore_events = events.clone();
+    let (release_tx, release_rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let restore_cancel = cancel.clone();
+    let order_bridge = crate::agy::Bridge::new(std::path::PathBuf::from("/bin/false"), false, true);
+    let restore_bridge = order_bridge.clone();
+    run_session(
+        &order_bridge,
+        move |_| {
+            assert!(restore_cancel.load(Ordering::Acquire));
+            assert!(restore_bridge.shutdown_flag().load(Ordering::Acquire));
+            restore_events.lock().unwrap().push("restore");
+            release_tx.send(()).unwrap();
+        },
+        |dashboard, _| {
+            let worker = std::thread::spawn(move || {
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                worker_events.lock().unwrap().push("worker_exit");
+                Err(crate::agy::live_usage::LiveAgyFailure::Failed)
+            });
+            dashboard.usage.install_test_worker(cancel, worker);
+        },
+    );
+    assert_eq!(*events.lock().unwrap(), vec!["restore", "worker_exit"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agy");
+    let pid_file = dir.path().join("pid");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho $$ > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
+            pid_file.display(),
+            pid_file.display(),
+            pid_file.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let bridge = crate::agy::Bridge::new(program, false, true);
+    struct QuitAfterStart {
+        pid_file: std::path::PathBuf,
+        sent: bool,
+    }
+    impl screen_loop::Events for QuitAfterStart {
+        fn try_recv(&mut self) -> std::io::Result<Option<(Event, std::time::Instant)>> {
+            Ok(None)
+        }
+        fn recv_timeout(
+            &mut self,
+            _: Duration,
+        ) -> std::io::Result<Option<(Event, std::time::Instant)>> {
+            if !self.sent {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while !self.pid_file.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(self.pid_file.exists());
+                self.sent = true;
+                return Ok(Some((
+                    Event::Key(key(KeyCode::Char('q'))),
+                    std::time::Instant::now(),
+                )));
+            }
+            Ok(None)
+        }
+    }
+    struct FixedSize;
+    impl screen_loop::TerminalSize<ratatui::backend::TestBackend> for FixedSize {
+        fn size(
+            &mut self,
+            _: &mut Terminal<ratatui::backend::TestBackend>,
+        ) -> std::io::Result<(u16, u16)> {
+            Ok((100, 30))
+        }
+    }
+    let restored = Arc::new(AtomicBool::new(false));
+    let restored_flag = restored.clone();
+    let check_bridge = bridge.clone();
+    run_session(
+        &bridge,
+        move |_| {
+            assert!(check_bridge.shutdown_flag().load(Ordering::Acquire));
+            restored_flag.store(true, Ordering::Release);
+        },
+        |dashboard, _| {
+            let stop = AtomicBool::new(false);
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            let mut source = QuitAfterStart {
+                pid_file: pid_file.clone(),
+                sent: false,
+            };
+            screen_loop::run_loop_with_dashboard(
+                &bridge,
+                &stop,
+                &mut terminal,
+                &mut source,
+                &screen_loop::RealClock,
+                &mut FixedSize,
+                &mut mouse::MouseState::default(),
+                None,
+                dashboard,
+            )
+            .unwrap();
+        },
+    );
+    assert!(restored.load(Ordering::Acquire));
+    let child_pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(crate::agy::live_usage::wait_process_gone(child_pid));
+    assert_eq!(bridge.screen(None).processes_in_use, 0);
+}

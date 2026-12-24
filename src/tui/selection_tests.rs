@@ -1,9 +1,66 @@
-use super::selection::{Effect, Region, Selection};
+use super::selection::{ArmedPress, Effect, Region, Selection};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     style::Color,
 };
+
+#[test]
+fn armed_press_acts_once_on_unmoved_release_and_cancels_for_good() {
+    let cell = Position::new(10, 1);
+    let mut armed = ArmedPress::<(u8, u64), &str>::default();
+    armed.arm("claude", cell, (1, 0), (120, 36));
+    assert!(armed.is_armed());
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        Some("claude")
+    );
+    assert!(!armed.is_armed());
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        None
+    );
+
+    armed.arm("claude", cell, (1, 0), (120, 36));
+    armed.drag(Position::new(11, 1));
+    armed.drag(cell);
+    assert!(!armed.is_armed());
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        None
+    );
+
+    armed.arm("claude", cell, (1, 0), (120, 36));
+    armed.retain(&(1, 1), (120, 36));
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        None
+    );
+
+    armed.arm("claude", cell, (1, 0), (120, 36));
+    armed.retain(&(1, 0), (119, 36));
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        None
+    );
+
+    armed.arm("claude", cell, (1, 0), (120, 36));
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"codex")),
+        None
+    );
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        None
+    );
+
+    armed.arm("claude", cell, (1, 0), (120, 36));
+    armed.cancel();
+    assert_eq!(
+        armed.release(cell, &(1, 0), (120, 36), Some(&"claude")),
+        None
+    );
+}
 
 #[test]
 fn reverse_drag_copies_visible_wide_graphemes_and_freezes() {

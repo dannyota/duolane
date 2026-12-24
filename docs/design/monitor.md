@@ -1,9 +1,12 @@
 # Monitor controls
 
-A left click on a visible row in Sessions, Recent requests, or Events opens its
-detail. Events opens the same request detail as Recent requests. The selected
-detail follows the clicked identity if new activity reorders rows; if it leaves
-the snapshot, show that it is no longer available.
+A left click on a visible row in Sessions or Recent requests, or `Enter` on the
+selected row, opens its detail in place of Sessions. The detail stays bound to
+the identity of its session or request when new activity reorders rows or `f`
+changes the chip; if it leaves the snapshot, show that it is no longer
+available. [TUI layout](tui-layout.md) owns the bands, usage cards, refresh
+buttons, filter chips, drawer, and collapse rule this screen shares with the
+bridge.
 
 A session's provider, model, and effort come from its request with the largest
 known input token count, including active requests, with ties resolved by latest
@@ -17,22 +20,29 @@ the latest request if none has a model.
 Use the existing detail panes and add mouse input to the dashboard. Keeping
 clicks separate from keyboard navigation would duplicate selection logic. Single
 click opens detail; `Esc` closes it. Existing keyboard shortcuts keep working.
-Ignore clicks on table headers, empty space, and while help, setup, or shutdown
-overlays are visible. Clicking an Active requests row does nothing; only its
-bottom border responds, to resize it.
+Ignore clicks on table headers, empty space, the drawer, and while help, setup,
+or shutdown overlays are visible. Clicking an Active requests row does nothing;
+only its bottom border responds, to resize it. Cards, refresh buttons, and chips
+follow [TUI layout](tui-layout.md#mouse-and-safety).
 
 Read hit targets from the visible table rows of the last rendered frame,
-including the scroll offset and the Events filter. Enable mouse capture only
+including the scroll offset and the chip in force. Enable mouse capture only
 while the monitor owns the terminal, and restore the terminal on setup failure
 and exit. Mouse input does not change the snapshot protocol.
 
-## Events
+## Request filters
 
-The Events table shows the latest 12 abnormal completions, excluding expected
-thread retries. Its title shows `Retry requested: N` when the current recent
-request snapshot contains such retries. They remain clickable in Recent requests
-with their original HTTP 400 and detail message. The count reports requests to
-retry, not completed retries. Failure totals do not change.
+The Recent requests title carries the [filter chips](tui-layout.md#filter-chips)
+`All`, `Claude`, `Codex`, and `Errors`. `Claude` and `Codex` show the requests
+of that provider; `Codex` includes requests sent with an OpenAI API key.
+`Errors` shows the abnormal completions: requests that failed, ended with HTTP
+400 or above, or carry an error message, excluding expected thread retries. Its
+chip counts them.
+
+The title shows `Retry requested: N` under every chip when the current recent
+request snapshot contains such retries. They stay in `All` and `Codex` with
+their original HTTP 400 and detail message. The count reports requests to retry,
+not completed retries. Failure totals do not change.
 
 Mark a retry only where the proxy generates the `message-threads` capability
 rejection on the Codex route. Do not classify retries by matching upstream error
@@ -51,13 +61,25 @@ project values are ellipsized.
 
 ## Views
 
-The header shows two tabs, `1 Overview` and `2 Usage`, with the open one
-highlighted, then the [profile chip](monitor-accounts.md#quick-switch) in the
-in-process monitor. The key or a left click on a tab opens that view. The footer
-shows the hints that apply to the open view: `Tab` in Overview, `r` in Usage,
-and `n` in the in-process monitor. The hints for `q`, `?`, `b`, `Tab`, `r`, `n`,
-`1`, and `2` are click targets that act as their keys. `Enter` and navigation
-hints are not targets, because they act on a selection.
+The monitor has two views, Overview and [Usage](#usage), and no tabs. The header
+shows the title, `Usage` while Usage is open, the
+[profile chip](monitor-accounts.md#quick-switch) in the in-process monitor, and
+the server information. `u`, its footer hint, or a click on the body of the
+Claude or Codex card opens Usage, and `Esc` returns to Overview, as
+[bands](tui-layout.md#bands) defines.
+
+The footer shows the hints that apply to the open view:
+
+- Overview: `q`, `?`, `b`, `Tab`, `Enter`, `u`, `f`, and `l`.
+- Usage: `q`, `?`, `b`, `Enter`, `r`, and `Esc`.
+- Both views add `n` in the in-process monitor.
+
+The hints for `q`, `?`, `b`, `Tab`, `u`, `f`, `l`, `r`, `n`, and `Esc` are click
+targets that act as their keys. `Enter` and navigation hints are not targets,
+because they act on a selection. `r` in Overview refreshes the
+[plan cards](tui-layout.md#refresh-button) and has no hint, because the cards
+carry its button. `l` toggles the [drawer](#drawer) in Overview and starts a
+sign in in Usage.
 
 In the in-process Unix monitor, `s` asks to
 [switch the selected session](monitor-accounts.md#switch-a-session-in-place)
@@ -67,36 +89,35 @@ and when `CLAUDE_CONFIG_DIR` does not disable profile controls. The `s` hint is
 not clickable. The attached and demo monitors never show or handle this
 shortcut.
 
-A click on a tab or hint is ignored while help, setup, shutdown, profile
-confirmation, or the profile switcher overlay is visible, while a banner covers
-the footer, and when the terminal size differs from the frame the targets came
-from. Only a table row opens a detail.
+A click on a hint, card, refresh button, or chip is ignored while help, setup,
+shutdown, profile confirmation, or the profile switcher overlay is visible, and
+when the terminal size differs from the frame the targets came from. A hint
+click is also ignored while a banner covers the footer. Only a table row opens a
+detail.
 
 Dim text uses a color with a contrast of at least 4.5 to 1 on the background.
 
 ## Overview
 
-From the top: the lane summary, Sessions, Active requests, Recent requests, and
-Events.
+From the top: the [usage cards](#usage-cards), Sessions, Active requests, Recent
+requests, and the [drawer](#drawer).
 
-- The lane summary has one cell for Claude, one for Codex, and one for
-  [connections](#connections). A lane cell counts requests by provider, so the
-  Codex cell includes requests sent with an OpenAI API key. It shows the active
-  and [queued](#request-phases) request counts, and the median Wait and the
-  pooled rate of the lane's recent requests.
-- The Codex cell shows the bars of the [reported limits](#reported-limits),
-  which belong to the ChatGPT subscription alone. A bar is labeled `5h` or
-  `week` only when its window length is 300 or 10,080 minutes, and `Primary` or
-  `Secondary` otherwise. The Claude cell of the in-process monitor shows the
-  bars of the profile with the newest [plan usage](#usage) observation and names
-  it. The attached and demo monitors show no Claude bars.
-- Sessions is as tall as its rows, up to 30% of the height. Events is one line
-  while it has no rows, and up to 25% of the height otherwise. Active requests
-  has a fixed height, 10 lines with borders at start, so it does not move as
-  requests come and go. Recent requests takes the rest.
+- Sessions is as tall as its rows, up to 30% of the height. Active requests has
+  a fixed height, 10 lines with borders at start, so it does not move as
+  requests come and go. Recent requests takes the rest and keeps at least 4
+  lines with borders; when rows run short, Active requests shrinks first, down
+  to 3 lines.
+- A session or request detail opens in place of Sessions and hides the drawer.
+  Its height `D` with borders is 15 rows for a session and 19 for a request,
+  plus one each for an error message and a capture path. With a detail open the
+  cards keep their full height while the terminal has `D + 15` rows and the
+  [full band size](tui-layout.md#collapse), become one line from `D + 10` rows,
+  and hide below that. Below `D + 9` rows the detail takes the rows left after
+  the header, the footer, and the minimums of Active requests and Recent
+  requests.
 - Dragging the bottom border of Active requests with the left mouse button sets
   its height for the rest of the monitor's run. Active requests keeps at least 3
-  lines and leaves Recent requests at least 3; a smaller terminal shrinks it to
+  lines and leaves Recent requests at least 4; a smaller terminal shrinks it to
   fit without forgetting the chosen height. Any other click on that border does
   nothing.
 - In Ghostty, Kitty, and foot the pointer shows `ns-resize` while it is over
@@ -115,16 +136,73 @@ Events.
   parse. WezTerm does not handle OSC 22.
 - Sessions shows a Queue count after the active count. The row for requests
   without a session counts them too.
-- Below the expanded width the summary cells stack, each one full-width line
-  without bars, and the tables omit Queue, the timeline, Wait, First, and the
-  bars. A one-line lane cell shows `active A queued Q` and the pooled rate,
-  without the profile name. A one-line Connections cell shows
-  `queue Q reuse R%`, and appends `fallback N` and `403 N` only when they are
-  not zero.
+- Below the expanded width the tables omit Queue, the timeline, Wait, First, and
+  the bars, and the cards become one line, as [collapse](tui-layout.md#collapse)
+  defines.
 
 A pooled rate is the output tokens counted during generation, summed over the
 requests that report both tokens and a generation time, divided by the sum of
 those times.
+
+### Usage cards
+
+Claude and Codex are [plan cards](tui-layout.md#usage-cards), each with its `5h`
+and `week` window lines, a traffic line, and one more line. Connections is the
+other card.
+
+- The traffic line counts the lane's requests by provider, so the Codex card
+  includes requests sent with an OpenAI API key. It shows the active and
+  [queued](#request-phases) request counts, and the median Wait and the pooled
+  rate of the lane's recent requests.
+- The in-process monitor on Unix titles the Claude card `Claude · <profile>`. It
+  names the registered profile, or `default`, with the newest
+  [use time](claude-accounts.md#plan-usage) in the proxy's in-memory map, so a
+  profile whose plan reports no limits is named too. When neither `default` nor
+  any registered profile has a use time, it names the profile saved for the next
+  launch. The card shows that profile's [live usage](live-usage.md) by the rules
+  of its row in Usage, and never takes numbers from the record. Overview keeps
+  the roster and that profile's
+  [account details](monitor-accounts.md#account-details) current. When the named
+  profile changes, the card refreshes the new one at once, within the 30 second
+  floor of [when it runs](live-usage.md#when-it-runs). When there is neither a
+  use time nor a saved profile, such as when the roster cannot be read, the
+  title names none and the card shows `not checked` with no refresh button.
+- The Claude card's last line reads
+  `N more profiles · fullest week P% <profile>`. N counts the other profiles.
+  The named profile is the other profile with the highest fresh `WEEK` percent
+  used, an earlier row winning a tie, leaving out profiles known to hold the
+  card profile's account. P follows the `%` display. With no such fresh value
+  the line reads `N more profiles · none fresh`, and with no other profile it is
+  empty.
+- The Codex card shows the windows of the ChatGPT subscription. A window is
+  labeled `5h` or `week` only when its length is 300 or 10,080 minutes, and
+  `Primary` or `Secondary` otherwise. The in-process monitor on Unix shows the
+  same live value as the ChatGPT pane in Usage, and `Unknown` with no refresh
+  button when it cannot ask for live ChatGPT usage.
+- The Codex card's last line reads `API key requests N · outside the plan`. N
+  counts the active and recent requests in the snapshot whose `codex_source`
+  label is `api key` or starts with `api key (from`, the label the proxy writes
+  when a request goes out with an OpenAI API key. Every snapshot already carries
+  that label, so no field is added; a request without it is not counted.
+- The attached and demo monitors, and the in-process monitor off Unix, title the
+  Claude card `Claude` and show `Unknown` with no last line. Their Codex card
+  shows the [reported limits](#reported-limits) and their stale rule, with the
+  age as text. Neither card has a refresh button, because these monitors cannot
+  ask a provider.
+- Connections shows the [connections](#connections) counters. In the one-line
+  band its short form is `queue Q reuse R%`, with `fallback N` and `403 N` only
+  when they are not zero.
+
+### Drawer
+
+The monitor's [drawer](tui-layout.md#drawer), titled `Detail`, previews the
+session or request selected by keyboard in the focused table. It shows the
+fields of the detail that row opens, in the same order, as `label value` pairs
+two spaces apart, wrapped between pairs and cut at its last line, or
+`No session selected` and `No request selected`. A pair wider than a line is cut
+with `…`. It is 5 rows tall with its borders and on by default. It hides below
+the [full band size](tui-layout.md#collapse), while a full detail is open, and
+when `l` turned it off. A single click on a row still opens the full detail.
 
 ### Request phases
 
@@ -188,10 +266,10 @@ header, account, or conversation value.
 
 ## Usage
 
-`1` opens Overview and `2` opens Usage. The view shows the Claude profiles and
-the ChatGPT subscription with their limits, then Speed by model and Tokens by
-session. The in-process monitor adds the
-[profile state](monitor-accounts.md#profile-state), the
+Usage is the monitor's usage details, opened from Overview as [views](#views)
+defines. It shows the Claude profiles and the ChatGPT subscription with their
+limits, then Speed by model and Tokens by session. The in-process monitor adds
+the [profile state](monitor-accounts.md#profile-state), the
 [account details](monitor-accounts.md#account-details), and the
 [account actions](monitor-accounts.md#account-actions).
 
@@ -201,11 +279,12 @@ ChatGPT subscription panes. Buttons remain separate controls; Speed by model and
 Tokens by session remain outside selection.
 
 - A limit window is a bar with its percent used and reset time. The bar is
-  yellow from 50% and red from 80%.
+  yellow from 50% and red from 80%, and shows the
+  [pace tick and marks](tui-layout.md#pace-tick-and-marks).
 - The in-process monitor shows [live usage](live-usage.md) for the Claude
-  profiles and the ChatGPT subscription. It asks the providers when Usage opens,
-  on `r`, and every 5 minutes while Usage is open. It shows a number only while
-  it is fresh. The attached and demo monitors show `Unknown` for Claude
+  profiles and the ChatGPT subscription, asked as
+  [when it runs](live-usage.md#when-it-runs) defines. It shows a number only
+  while it is fresh. The attached and demo monitors show `Unknown` for Claude
   profiles, keep the [reported limits](#reported-limits) and their stale rule
   for the ChatGPT subscription, and no profile name or plan usage crosses the
   snapshot.
@@ -240,12 +319,13 @@ Arrow keys or a row click move the focus without changing the selected profile.
 On selectable text, an unmoved release completes the click; dragging only
 selects text, as the [gesture contract](tui-selection.md#gesture-and-click)
 defines. `Enter` opens a confirmation for a different Claude profile; `Enter`
-confirms it and `Esc` cancels. Display both the focused row and the profile
-selected for the next launch. Keep the existing shutdown and help controls in
-both views. At narrow widths the Claude profiles and the ChatGPT subscription
-stack; at wide widths they sit side by side. The read-only monitors sit side by
-side from 90 cells. The in-process monitor does so from 180 cells, because its
-table needs the width, and gives the ChatGPT pane 52 cells.
+confirms it and `Esc` cancels. With no confirmation open, `Esc` returns to
+Overview. Display both the focused row and the profile selected for the next
+launch. Keep the existing shutdown and help controls in both views. At narrow
+widths the Claude profiles and the ChatGPT subscription stack; at wide widths
+they sit side by side. The read-only monitors sit side by side from 90 cells.
+The in-process monitor does so from 180 cells, because its table needs the
+width, and gives the ChatGPT pane 52 cells.
 
 Only the in-process monitor on Unix can change the profile. It reuses the
 checked selector and locks from [`accounts use`](claude-accounts.md#commands)
@@ -259,9 +339,9 @@ environment and explain the override. The attached and demo monitors do not read
 or modify the local account store. They do not receive profile names or
 selection state over HTTP.
 
-`r` reloads the local names and saved choice. Entering Usage also reads the
-local roster. These reads make no provider request. A registered profile is not
-evidence that its login is still valid;
+`r` in Usage reloads the local names and saved choice. Entering Usage also reads
+the local roster. These reads make no provider request. A registered profile is
+not evidence that its login is still valid;
 [account details](monitor-accounts.md#account-details) report the login
 separately.
 

@@ -72,13 +72,13 @@ fn active_border_drag_resizes_and_clamps_sections() {
         || Ok((160, 50)),
     );
     let (hits, _, recent) = resize_frame(&mut app, &state, 50);
-    let events = placeholder_position(
+    let drawer = placeholder_position(
         &draw(160, 50, |frame| render(frame, &mut app, &state)),
-        "Events",
+        "Detail",
     )
     .unwrap()
     .1;
-    assert_eq!(events - recent, 3);
+    assert_eq!(drawer - recent, 4);
     app.handle_mouse_query(
         mouse_event(MouseEventKind::Up(MouseButton::Left), 49),
         &state,
@@ -154,7 +154,7 @@ fn lost_mouse_up_does_not_swallow_next_click() {
         let mut hits = MouseTargets::default();
         let screen = draw(160, 50, |frame| hits = render(frame, &mut app, &state));
         let (_, recent) = placeholder_position(&screen, "Recent requests").unwrap();
-        let (column, row) = placeholder_position(&screen, "2 Usage").unwrap();
+        let (column, row) = placeholder_position(&screen, "u usage").unwrap();
         app.handle_mouse_query(
             mouse_event(MouseEventKind::Down(MouseButton::Left), recent - 1),
             &state,
@@ -201,12 +201,12 @@ fn active_rows_do_not_change_layout_when_session_detail_is_open() {
     for height in [3, 10] {
         app.active_resize.height = height;
         let mut before = MouseTargets::default();
-        let screen = draw(160, 25, |frame| before = render(frame, &mut app, &state));
+        let screen = draw(160, 36, |frame| before = render(frame, &mut app, &state));
         let summary = placeholder_position(&screen, "Connections").is_some();
         assert!(summary);
         state.active.push(active.clone());
         let mut after = MouseTargets::default();
-        let screen = draw(160, 25, |frame| after = render(frame, &mut app, &state));
+        let screen = draw(160, 36, |frame| after = render(frame, &mut app, &state));
         assert_eq!(before.active, after.active);
         assert_eq!(
             summary,
@@ -215,7 +215,7 @@ fn active_rows_do_not_change_layout_when_session_detail_is_open() {
         state.active.clear();
     }
     state.recent.clear();
-    let screen = draw(160, 25, |frame| render(frame, &mut app, &state));
+    let screen = draw(160, 36, |frame| render(frame, &mut app, &state));
     assert!(placeholder_position(&screen, "Connections").is_some());
 }
 
@@ -232,28 +232,28 @@ fn dragging_active_border_keeps_summary_visible_with_session_detail() {
     app.detail = Some(DetailView::Session(DetailSelection::Keyboard));
     app.active_resize.height = 3;
     let mut hits = MouseTargets::default();
-    let screen = draw(160, 25, |frame| hits = render(frame, &mut app, &state));
+    let screen = draw(160, 36, |frame| hits = render(frame, &mut app, &state));
     assert!(placeholder_position(&screen, "Connections").is_some());
     assert_eq!(
         placeholder_position(&screen, "Recent requests").unwrap().1,
-        19
+        25
     );
     app.handle_mouse(
-        mouse_event(MouseEventKind::Down(MouseButton::Left), 18),
+        mouse_event(MouseEventKind::Down(MouseButton::Left), 24),
         &state,
         &hits,
     );
-    for row in 19..=21 {
+    for row in 25..=31 {
         app.handle_mouse(
             mouse_event(MouseEventKind::Drag(MouseButton::Left), row),
             &state,
             &hits,
         );
-        let screen = draw(160, 25, |frame| hits = render(frame, &mut app, &state));
+        let screen = draw(160, 36, |frame| hits = render(frame, &mut app, &state));
         assert!(placeholder_position(&screen, "Connections").is_some());
         assert_eq!(
             placeholder_position(&screen, "Recent requests").unwrap().1 - 1,
-            row.min(19)
+            row.min(30)
         );
     }
 }
@@ -354,7 +354,7 @@ fn overview_connections_show_unknown_values() {
 }
 
 #[test]
-fn overview_collapses_events_and_compacts_summary() {
+fn overview_compacts_summary_and_hides_drawer_below_wide() {
     let mut state: MonitorSnapshot = mock_state().into();
     state.recent.clear();
     let mut app = app();
@@ -371,7 +371,9 @@ fn overview_collapses_events_and_compacts_summary() {
     let (x, y) = placeholder_position(&screen, "Claude").unwrap();
     assert!(x < 34);
     assert_eq!(y, 1);
-    assert!(text.contains("Events 0  none"));
+    assert!(!text.contains("Events 0  none"));
+    assert!(text.contains("Recent requests  [All]"));
+    assert!(!text.contains("╭ Detail"));
     assert!(!text.contains("HTTP fallbacks"));
 }
 
@@ -398,7 +400,7 @@ fn overview_queue_counts_requests_without_session() {
 }
 
 #[test]
-fn overview_sizes_sessions_and_expands_events() {
+fn overview_sizes_sessions_and_shows_drawer_with_error_chip() {
     let mut state: MonitorSnapshot = mock_state().into();
     state.sessions.truncate(1);
     state.recent.truncate(1);
@@ -417,8 +419,10 @@ fn overview_sizes_sessions_and_expands_events() {
     let (_, sessions_y) = placeholder_position(&screen, "Sessions").unwrap();
     let (_, active_y) = placeholder_position(&screen, "Active requests").unwrap();
     assert_eq!(active_y - sessions_y, 4);
-    let (_, events_y) = placeholder_position(&screen, "Events").unwrap();
-    assert!(events_y < 38);
+    let (_, drawer_y) = placeholder_position(&screen, "Detail").unwrap();
+    assert_eq!(drawer_y, 34);
+    assert!(buffer_text(&screen).contains("Errors 1"));
+    assert!(placeholder_position(&screen, "Events").is_none());
     state.sessions = vec![state.sessions[0].clone(); 30];
     let screen = draw(160, 40, |frame| {
         render_at(
@@ -450,6 +454,10 @@ fn compact_overview_shows_readable_lane_and_connection_values() {
     });
     let mut app = app();
     app.accounts.local = true;
+    app.accounts.set_test_roster(
+        &["a-very-long-profile-name-that-must-not-appear"],
+        "a-very-long-profile-name-that-must-not-appear",
+    );
     app.accounts.limits.insert(
         "a-very-long-profile-name-that-must-not-appear".into(),
         crate::claude_accounts::limits::Limits::default(),
@@ -463,9 +471,13 @@ fn compact_overview_shows_readable_lane_and_connection_values() {
             jiff::tz::TimeZone::UTC,
         );
     }));
-    assert!(text.contains("Claude active 0 queued 0 -"));
-    assert!(text.contains("Codex active 0 queued 0 -"));
-    assert!(text.contains("queue 2 reuse 75% fallback 7 403 8"));
+    #[cfg(unix)]
+    assert!(text.contains("Claude · a-very… not checked"), "{text}");
+    assert!(text.contains("Codex Unknown"), "{text}");
+    assert!(
+        text.contains("queue 2 reuse 75% fallback 7 403 8"),
+        "{text}"
+    );
     assert!(!text.contains("a-very-long-profile-name"));
 }
 
@@ -476,10 +488,11 @@ fn expanded_claude_profile_ellipsizes_before_lane_stats() {
     state.recent.clear();
     let mut app = app();
     app.accounts.local = true;
-    app.accounts.limits.insert(
-        "x".repeat(40),
-        crate::claude_accounts::limits::Limits::default(),
-    );
+    let long = "x".repeat(40);
+    app.accounts.set_test_roster(&[long.as_str()], &long);
+    app.accounts
+        .limits
+        .insert(long, crate::claude_accounts::limits::Limits::default());
     let text = buffer_text(&draw(120, 40, |frame| {
         render_at(
             frame,
@@ -489,7 +502,12 @@ fn expanded_claude_profile_ellipsizes_before_lane_stats() {
             jiff::tz::TimeZone::UTC,
         );
     }));
-    assert!(text.contains("…  0 active 0 queued - wait -"));
+    #[cfg(unix)]
+    assert!(
+        text.contains("Claude · x") && text.contains("…") && text.contains("[↻]"),
+        "{text}"
+    );
+    assert!(text.contains("0 active 0 queued - wait -"), "{text}");
     assert!(!text.contains(&"x".repeat(40)));
 }
 
@@ -523,7 +541,7 @@ fn failed_request_detail_fits_single_session() {
 }
 
 #[test]
-fn retry_only_events_keep_count_when_collapsed() {
+fn retry_only_requests_show_retry_count_in_recent_title() {
     let mut state: MonitorSnapshot = mock_state().into();
     state.recent.truncate(1);
     state.recent[0].retry_requested = true;
@@ -539,8 +557,10 @@ fn retry_only_events_keep_count_when_collapsed() {
     }));
     assert!(
         text.lines()
-            .any(|line| line.contains("Events 0") && line.contains("Retry requested: 1"))
+            .any(|line| line.contains("Recent requests") && line.contains("Retry requested: 1")),
+        "{text}"
     );
+    assert!(!text.contains("Events"));
 }
 
 #[test]
@@ -568,13 +588,19 @@ fn compact_summary_stacks_full_values() {
                 jiff::tz::TimeZone::UTC,
             );
         }));
-        let lines: Vec<_> = text.lines().collect();
-        let claude = lines
-            .iter()
-            .position(|line| line.contains("Claude active 0 queued 0 -"))
-            .unwrap();
-        assert!(lines[claude + 1].contains("Codex active 0 queued 0 -"));
-        assert!(lines[claude + 2].contains("queue 2 reuse 75% fallback 7 403 8"));
+        let line = text.lines().nth(1).unwrap();
+        assert!(
+            line.contains("Claude Unknown │ Codex Unknown"),
+            "{width}: {line}"
+        );
+        if width == 100 {
+            assert!(
+                line.contains("queue 2 reuse 75% fallback 7 403 8"),
+                "{width}: {line}"
+            );
+        } else {
+            assert!(!line.contains("fallback"), "{width}: {line}");
+        }
     }
 }
 
@@ -623,7 +649,15 @@ fn old_snapshot_wait_is_unmeasured() {
     assert_eq!(usage_stats::lane_stats(&state.recent, "codex").0, None);
     assert!(text.lines().any(|line| line.contains("Wait")));
     let recent = buffer_text(&draw(200, 5, |frame| {
-        super::requests::render_recent(frame, frame.area(), &state.recent, 0, false);
+        super::requests::render_recent(
+            frame,
+            frame.area(),
+            &state.recent,
+            0,
+            false,
+            super::request_filter::RequestFilter::All,
+            &mut Vec::new(),
+        );
     }));
     let row = recent.lines().find(|line| line.contains("10s")).unwrap();
     assert!(!row.contains('█'));

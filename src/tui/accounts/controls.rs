@@ -304,6 +304,9 @@ impl Accounts {
             self.enter();
             return;
         }
+        let target = action.name.clone();
+        self.stop_live_usage_for_profile(&target);
+        self.set_live_blocked_profile(Some(&target));
         if action.kind.handoff() {
             self.controls.handoff = Some(action);
             return;
@@ -314,6 +317,7 @@ impl Accounts {
             .runner
             .start(action.label(), move |cancel| capture(args, cancel))
         {
+            self.set_live_blocked_profile(None);
             self.say(Tone::Bad, format!("{}: could not start", action.label()));
         }
     }
@@ -322,6 +326,7 @@ impl Accounts {
         self.stop_session_switch();
         self.controls.handoff = None;
         self.controls.runner.stop();
+        self.set_live_blocked_profile(None);
     }
 
     pub(in crate::tui) fn take_handoff(&mut self) -> Option<Action> {
@@ -336,12 +341,48 @@ impl Accounts {
         &mut self,
         terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     ) -> std::io::Result<()> {
+        self.run_handoff_with(|label, args| actions::run_handoff(terminal, label, args))
+    }
+
+    pub(in crate::tui) fn run_handoff_with(
+        &mut self,
+        run: impl FnOnce(&str, &[String]) -> std::io::Result<Finished>,
+    ) -> std::io::Result<()> {
         if let Some(action) = self.take_handoff() {
             let label = action.label();
-            let finished = actions::run_handoff(terminal, &label, &action.args())?;
-            self.finish(&label, &finished);
+            let args = action.args();
+            self.pause_live_usage();
+            let finished = run(&label, &args)?;
+            self.finish_after_handoff(&action, &finished);
         }
         Ok(())
+    }
+
+    fn finish_after_handoff(&mut self, action: &Action, finished: &Finished) {
+        let label = action.label();
+        self.controls.clear_message();
+        self.load_roster(true, super::quick::StatusPolicy::Clear);
+        self.refresh_limits();
+        self.refresh_used();
+        if matches!(action.kind, Kind::Login | Kind::Add) {
+            self.discard_live_usage_after_login(&action.name);
+        }
+        self.resume_live_usage();
+        if self.local {
+            self.request_open_view_details();
+        }
+        if self.keep_status {
+            self.status.clear();
+            self.keep_status = false;
+        }
+        self.say(
+            if finished.ok { Tone::Good } else { Tone::Bad },
+            format!(
+                "{label}: {}{}",
+                if finished.ok { "" } else { "failed, " },
+                finished.summary
+            ),
+        );
     }
 
     pub(in crate::tui) fn finish(&mut self, label: &str, finished: &Finished) {
@@ -459,6 +500,7 @@ impl Accounts {
 
     pub(super) fn poll_action(&mut self) {
         if let Some((label, finished)) = self.controls.runner.poll() {
+            self.set_live_blocked_profile(None);
             self.finish(&label, &finished);
         }
     }

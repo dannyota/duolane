@@ -92,7 +92,7 @@ fn compact_single_line_budgets_both_long_windows() {
         crate::tui::render_at(f, &mut app, &state, now, jiff::tz::TimeZone::UTC);
     }));
     assert!(
-        text.contains("1440m 100.0% 1d12h") && text.contains("2880m 100.0% 2d12h"),
+        text.contains("1440m 100.0% ! 1d12h") && text.contains("2880m 100.0% ! 2d12h"),
         "{text}"
     );
 }
@@ -177,7 +177,12 @@ fn usage_size_sweep_preserves_names_windows_resets_and_staleness() {
                     for (i, name) in names.iter().take(count).enumerate() {
                         let index = usize::from(rows.y) + i * app.accounts.row_height;
                         let line = lines[index];
-                        assert!(line.contains(name), "{width}x{height}: {text}");
+                        let expected_name = if width == 60 {
+                            format!("{}…", &name[..9])
+                        } else {
+                            (*name).to_owned()
+                        };
+                        assert!(line.contains(&expected_name), "{width}x{height}: {text}");
                         let (five, week) = if i == 1 {
                             ("20%", "40%")
                         } else {
@@ -215,6 +220,8 @@ fn confirmation_overlay_fits_short_terminal() {
     let state = crate::monitor::mock_state().into();
     let mut app = crate::tui::MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: true,
         listen_url: String::new(),
@@ -347,12 +354,17 @@ fn live_monitor(
         live.chatgpt_fresh(None, now),
         live_usage::Row::Refreshing
     ));
-    if SystemTime::now().duration_since(now).unwrap_or_default() >= Duration::from_secs(30) {
-        live.expire_cooldowns();
+    if let Ok(age) = SystemTime::now().duration_since(now) {
+        if age >= Duration::from_secs(30) {
+            live.expire_cooldowns();
+        }
+        live.shift_next(age);
     }
     accounts.live = Some(live);
     let app = crate::tui::MonitorApp {
         accounts,
+        request_filter: Default::default(),
+        drawer_open: true,
         active_resize: Default::default(),
         usage_open: true,
         listen_url: String::new(),

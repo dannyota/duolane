@@ -86,6 +86,7 @@ impl Registry {
                 startup.sources().order().sources(),
                 chatgpt,
                 api,
+                &crate::config::codex_pin_version(),
             ),
         )
     }
@@ -237,6 +238,7 @@ impl Registry {
             startup.sources().order().sources(),
             chat_models.as_deref(),
             api,
+            &crate::config::codex_pin_version(),
         );
         let mut out = Vec::new();
         for provider in self.handlers.keys() {
@@ -676,6 +678,17 @@ mod tests {
             let p = registry.provider_for_model(model, None);
             assert!(p.is_some(), "{model} should route");
             assert_eq!(p.expect("provider").name(), "anthropic", "{model}");
+        }
+    }
+
+    #[test]
+    fn unlisted_family_model_and_fast_variant_route_to_codex() {
+        let registry = Registry::new(AliasProvider::Anthropic);
+        for model in ["gpt-6.3-astra", "gpt-6.3-astra-fast"] {
+            assert_eq!(
+                registry.provider_for_model(model, None).unwrap().name(),
+                "codex"
+            );
         }
     }
 

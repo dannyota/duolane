@@ -3,21 +3,25 @@ use super::cells::{
     panel, status_color, token_value,
 };
 use super::{DIM, DIM_WHITE, PANEL_BG, RED, TEAL, WHITE, YELLOW};
-use crate::monitor::snapshot::MonitorSnapshot;
+use crate::monitor::snapshot::{CompletedSnapshot, MonitorSnapshot, SessionSnapshot};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-pub(super) fn height(app: &super::MonitorApp, state: &MonitorSnapshot) -> u16 {
+pub(super) fn height(
+    app: &super::MonitorApp,
+    raw_state: &MonitorSnapshot,
+    display_state: &MonitorSnapshot,
+) -> u16 {
     match &app.detail {
         Some(super::DetailView::Session(_)) => 15,
         Some(super::DetailView::Request(detail)) => {
             let index = detail.index(
-                app.recent_selected,
-                state.recent.iter().map(|request| &request.request_id),
+                app.selected_recent_snapshot_index(raw_state),
+                raw_state.recent.iter().map(|request| &request.request_id),
             );
-            state.recent.get(index).map_or(3, |request| {
+            display_state.recent.get(index).map_or(3, |request| {
                 19 + u16::from(
                     request
                         .error
@@ -30,6 +34,146 @@ pub(super) fn height(app: &super::MonitorApp, state: &MonitorSnapshot) -> u16 {
     }
 }
 
+pub(super) fn session_fields(session: &SessionSnapshot) -> Vec<(&'static str, String, Color)> {
+    vec![
+        ("session", session.label(), WHITE),
+        (
+            "project",
+            session.project.as_deref().unwrap_or("-").into(),
+            TEAL,
+        ),
+        ("active requests", session.active_count.to_string(), YELLOW),
+        (
+            "total requests",
+            session.request_count.to_string(),
+            DIM_WHITE,
+        ),
+        ("failures", session.failure_count.to_string(), RED),
+        (
+            "provider",
+            session.provider.as_deref().unwrap_or("-").into(),
+            TEAL,
+        ),
+        (
+            "model",
+            session.model.as_deref().unwrap_or("-").into(),
+            DIM_WHITE,
+        ),
+        (
+            "effort",
+            session.effort.as_deref().unwrap_or("-").into(),
+            YELLOW,
+        ),
+        (
+            "input tokens",
+            compact_tokens(session.input_tokens),
+            DIM_WHITE,
+        ),
+        (
+            "output tokens",
+            compact_tokens(session.output_tokens),
+            DIM_WHITE,
+        ),
+        (
+            "total tokens",
+            format!(
+                "{}/{}",
+                compact_tokens(session.input_tokens),
+                compact_tokens(session.output_tokens)
+            ),
+            DIM_WHITE,
+        ),
+        ("rate", session.rate().label(), TEAL),
+        (
+            "last status",
+            session.last_status.clone(),
+            status_color(&session.last_status),
+        ),
+    ]
+}
+
+pub(super) fn request_fields(request: &CompletedSnapshot) -> Vec<(&'static str, String, Color)> {
+    let mut fields = vec![
+        ("request", request.request_id.clone(), WHITE),
+        (
+            "session",
+            display_session_id(request.session_id.as_deref()).to_owned(),
+            TEAL,
+        ),
+        (
+            "session seq",
+            request
+                .session_seq
+                .map(|seq| seq.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            DIM_WHITE,
+        ),
+        ("endpoint", request.endpoint.label().into(), DIM_WHITE),
+        ("started", format_system_time(request.started_at), DIM_WHITE),
+        (
+            "finished",
+            format_system_time(request.finished_at),
+            DIM_WHITE,
+        ),
+        (
+            "status",
+            request.status.label().into(),
+            status_color(request.status.label()),
+        ),
+        (
+            "http status",
+            request
+                .http_status
+                .map(|status| status.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            http_status_color(request.http_status),
+        ),
+        (
+            "model",
+            request.model.as_deref().unwrap_or("-").into(),
+            DIM_WHITE,
+        ),
+        (
+            "effort",
+            request.effort.as_deref().unwrap_or("-").into(),
+            YELLOW,
+        ),
+        ("latency", format_duration(request.latency), DIM_WHITE),
+        ("rate", request.rate().label(), TEAL),
+        ("input tokens", token_value(request.input_tokens), DIM_WHITE),
+        (
+            "output tokens",
+            token_value(request.output_tokens),
+            DIM_WHITE,
+        ),
+        (
+            "stream bytes",
+            request.streamed_bytes.to_string(),
+            DIM_WHITE,
+        ),
+        (
+            "stream chunks",
+            request.stream_chunks.to_string(),
+            DIM_WHITE,
+        ),
+    ];
+    if let Some(error) = request.error.as_deref().filter(|error| !error.is_empty()) {
+        let status = fields.remove(7);
+        fields.insert(1, status);
+        fields.insert(2, ("detail", error.into(), YELLOW));
+    }
+    let provider = request.provider.as_deref().unwrap_or("-");
+    if let Some(source) = &request.codex_source {
+        fields.insert(1, ("provider", format!("{provider} [{source}]"), TEAL));
+    } else {
+        fields.insert(8, ("provider", provider.into(), TEAL));
+    }
+    if let Some(path) = &request.traffic_capture_path {
+        fields.push(("capture", path.to_string_lossy().into_owned(), DIM_WHITE));
+    }
+    fields
+}
+
 pub(super) fn render_session_detail(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -37,45 +181,10 @@ pub(super) fn render_session_detail(
     selected: usize,
 ) {
     let lines = if let Some(session) = state.sessions.get(selected) {
-        vec![
-            detail_line("session", session.label(), WHITE),
-            detail_line("project", session.project.as_deref().unwrap_or("-"), TEAL),
-            detail_line("active requests", session.active_count.to_string(), YELLOW),
-            detail_line(
-                "total requests",
-                session.request_count.to_string(),
-                DIM_WHITE,
-            ),
-            detail_line("failures", session.failure_count.to_string(), RED),
-            detail_line("provider", session.provider.as_deref().unwrap_or("-"), TEAL),
-            detail_line("model", session.model.as_deref().unwrap_or("-"), DIM_WHITE),
-            detail_line("effort", session.effort.as_deref().unwrap_or("-"), YELLOW),
-            detail_line(
-                "input tokens",
-                compact_tokens(session.input_tokens),
-                DIM_WHITE,
-            ),
-            detail_line(
-                "output tokens",
-                compact_tokens(session.output_tokens),
-                DIM_WHITE,
-            ),
-            detail_line(
-                "total tokens",
-                format!(
-                    "{}/{}",
-                    compact_tokens(session.input_tokens),
-                    compact_tokens(session.output_tokens)
-                ),
-                DIM_WHITE,
-            ),
-            detail_line("rate", session.rate().label(), TEAL),
-            detail_line(
-                "last status",
-                session.last_status.as_str(),
-                status_color(&session.last_status),
-            ),
-        ]
+        session_fields(session)
+            .into_iter()
+            .map(|(label, value, color)| detail_line(label, value, color))
+            .collect()
     } else {
         vec![Line::from(Span::styled(
             "No session selected",
@@ -97,84 +206,10 @@ pub(super) fn render_request_detail(
     selected: usize,
 ) {
     let lines = if let Some(request) = state.recent.get(selected) {
-        let mut lines = vec![
-            detail_line("request", request.request_id.clone(), WHITE),
-            detail_line(
-                "session",
-                display_session_id(request.session_id.as_deref()),
-                TEAL,
-            ),
-            detail_line(
-                "session seq",
-                request
-                    .session_seq
-                    .map(|seq| seq.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                DIM_WHITE,
-            ),
-            detail_line("endpoint", request.endpoint.label(), DIM_WHITE),
-            detail_line("started", format_system_time(request.started_at), DIM_WHITE),
-            detail_line(
-                "finished",
-                format_system_time(request.finished_at),
-                DIM_WHITE,
-            ),
-            detail_line(
-                "status",
-                request.status.label(),
-                status_color(request.status.label()),
-            ),
-            detail_line(
-                "http status",
-                request
-                    .http_status
-                    .map(|status| status.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                http_status_color(request.http_status),
-            ),
-            detail_line("model", request.model.as_deref().unwrap_or("-"), DIM_WHITE),
-            detail_line("effort", request.effort.as_deref().unwrap_or("-"), YELLOW),
-            detail_line("latency", format_duration(request.latency), DIM_WHITE),
-            detail_line("rate", request.rate().label(), TEAL),
-            detail_line("input tokens", token_value(request.input_tokens), DIM_WHITE),
-            detail_line(
-                "output tokens",
-                token_value(request.output_tokens),
-                DIM_WHITE,
-            ),
-            detail_line(
-                "stream bytes",
-                request.streamed_bytes.to_string(),
-                DIM_WHITE,
-            ),
-            detail_line(
-                "stream chunks",
-                request.stream_chunks.to_string(),
-                DIM_WHITE,
-            ),
-        ];
-        if let Some(error) = request.error.as_deref().filter(|error| !error.is_empty()) {
-            let status = lines.remove(7);
-            lines.insert(1, status);
-            lines.insert(2, detail_line("detail", error, YELLOW));
-        }
-        let provider = request.provider.as_deref().unwrap_or("-");
-        if let Some(source) = &request.codex_source {
-            lines.insert(
-                1,
-                detail_line("provider", format!("{provider} [{source}]"), TEAL),
-            );
-        } else {
-            lines.insert(8, detail_line("provider", provider, TEAL));
-        }
-        if let Some(path) = &request.traffic_capture_path {
-            lines.push(detail_line(
-                "capture",
-                path.to_string_lossy().into_owned(),
-                DIM_WHITE,
-            ));
-        }
-        lines
+        request_fields(request)
+            .into_iter()
+            .map(|(label, value, color)| detail_line(label, value, color))
+            .collect()
     } else {
         vec![Line::from(Span::styled(
             "No request selected",

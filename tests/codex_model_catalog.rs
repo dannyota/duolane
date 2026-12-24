@@ -489,6 +489,18 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .send()
         .await
         .unwrap();
+    assert!(response.status().is_success());
+    let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body["model"], "gpt-7.0-sol");
+    let response = client
+        .post(format!("{url}/v1/responses"))
+        .json(&json!({"model":"gpt-test-hidden","input":"synthetic"}))
+        .send()
+        .await
+        .unwrap();
     assert!(response.status().is_client_error());
     let listing = client
         .get(format!("{url}/v1/models"))

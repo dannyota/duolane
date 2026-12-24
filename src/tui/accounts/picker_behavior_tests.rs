@@ -97,7 +97,7 @@ fn real_store_switcher_probe() {
     assert!(app.accounts.picker_open());
     press(&mut app, KeyCode::Esc);
     assert!(!app.accounts.picker_open());
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('u'));
     assert!(
         app.accounts
             .note_line(None)
@@ -637,17 +637,17 @@ fn chip_visibility_click_no_fresh_window_q_and_outside_click() {
     crate::tui::tests::draw(120, 24, |frame| {
         targets = crate::tui::render(frame, &mut app, &state);
     });
-    let usage_tab = targets
+    let usage_hint = targets
         .keys
         .iter()
-        .find(|(rect, code)| rect.y == 0 && *code == KeyCode::Char('2'))
+        .find(|(_, code)| *code == KeyCode::Char('u'))
         .unwrap()
         .0;
     app.handle_mouse(
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: usage_tab.x + 1,
-            row: usage_tab.y,
+            column: usage_hint.x,
+            row: usage_hint.y,
             modifiers: KeyModifiers::NONE,
         },
         &state,

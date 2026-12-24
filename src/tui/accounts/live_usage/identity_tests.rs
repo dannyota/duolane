@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Mutex;
 
 #[test]
 fn older_signed_out_details_do_not_cancel_new_refresh() {

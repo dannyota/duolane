@@ -29,6 +29,8 @@ pub(super) struct ActiveResize {
     dragging: bool,
     position: Option<(u16, u16)>,
     pub(super) selection: super::monitor_selection::MonitorSelection,
+    pub(super) armed:
+        super::selection::ArmedPress<super::monitor_selection::MonitorLayer, ArmedTarget>,
 }
 
 impl Default for ActiveResize {
@@ -38,17 +40,55 @@ impl Default for ActiveResize {
             dragging: false,
             position: None,
             selection: Default::default(),
+            armed: Default::default(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ArmedTarget {
+    CardRefresh(CardRefresh),
+    RequestFilter(super::request_filter::RequestFilter),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CardKind {
+    Claude,
+    Codex,
+    Connections,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CardRefresh {
+    Claude(String),
+    Codex,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CardBodyTarget {
+    pub(super) card: CardKind,
+    pub(super) body: Rect,
+    pub(super) border: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CardButtonTarget {
+    pub(super) source: CardRefresh,
+    pub(super) area: Rect,
 }
 
 #[derive(Default)]
 pub(super) struct MouseTargets {
     pub(super) size: (u16, u16),
+    pub(super) layer: super::monitor_selection::MonitorLayer,
     pub(super) active: Option<(Rect, u16)>,
     pub(super) sessions: VisibleRows,
     pub(super) recent: VisibleRows,
-    pub(super) events: VisibleRows,
+    pub(super) card_bodies: Vec<CardBodyTarget>,
+    pub(super) card_buttons: Vec<CardButtonTarget>,
+    pub(super) filter_chips: Vec<super::request_filter::FilterChipTarget>,
+    pub(super) one_line_band: Option<(Rect, Rect)>,
     pub(super) keys: Vec<(Rect, crossterm::event::KeyCode)>,
     pub(super) selection: Vec<super::monitor_selection::Target>,
     pub(super) buffer: Option<ratatui::buffer::Buffer>,
@@ -64,6 +104,45 @@ impl MouseTargets {
         })
     }
 
+    pub(super) fn card_button(&self, column: u16, row: u16) -> Option<&CardButtonTarget> {
+        let pos = Position::new(column, row);
+        self.card_buttons
+            .iter()
+            .find(|button| button.area.contains(pos))
+    }
+
+    pub(super) fn filter_chip(
+        &self,
+        column: u16,
+        row: u16,
+    ) -> Option<&super::request_filter::FilterChipTarget> {
+        let pos = Position::new(column, row);
+        self.filter_chips
+            .iter()
+            .find(|chip| chip.area.contains(pos))
+    }
+
+    pub(super) fn armed_target(&self, column: u16, row: u16) -> Option<ArmedTarget> {
+        self.card_button(column, row)
+            .map(|button| ArmedTarget::CardRefresh(button.source.clone()))
+            .or_else(|| {
+                self.filter_chip(column, row)
+                    .map(|chip| ArmedTarget::RequestFilter(chip.filter))
+            })
+    }
+
+    pub(super) fn card_body_action(
+        &self,
+        at: Position,
+    ) -> Option<super::monitor_selection::Action> {
+        self.card_bodies
+            .iter()
+            .find(|card| {
+                matches!(card.card, CardKind::Claude | CardKind::Codex) && card.body.contains(at)
+            })
+            .map(|card| super::monitor_selection::Action::OpenUsage(card.card))
+    }
+
     pub(super) fn key(&self, column: u16, row: u16) -> Option<crossterm::event::KeyCode> {
         self.keys
             .iter()
@@ -75,12 +154,7 @@ impl MouseTargets {
         self.sessions
             .hit(column, row)
             .map(MouseTarget::Session)
-            .or_else(|| {
-                self.recent
-                    .hit(column, row)
-                    .or_else(|| self.events.hit(column, row))
-                    .map(MouseTarget::Request)
-            })
+            .or_else(|| self.recent.hit(column, row).map(MouseTarget::Request))
     }
 }
 
@@ -115,6 +189,42 @@ pub(super) fn render_clickable_table(
 }
 
 impl super::MonitorApp {
+    pub(super) fn mouse_layer(&self) -> super::monitor_selection::MonitorLayer {
+        use super::monitor_selection::MonitorLayer;
+        if self.show_help
+            || self.show_setup
+            || self.accounts.confirming()
+            || self.accounts.typing()
+            || self.accounts.picker_open()
+            || self.phase != MonitorPhase::Running
+        {
+            MonitorLayer::Blocked
+        } else if self.usage_open {
+            MonitorLayer::Usage
+        } else if self.detail.is_some() {
+            MonitorLayer::OverviewDetail
+        } else {
+            MonitorLayer::Overview
+        }
+    }
+
+    pub(super) fn open_usage(&mut self) {
+        self.accounts.clear_overview_banner();
+        self.usage_open = true;
+        self.accounts.open();
+    }
+
+    fn apply_armed_target(&mut self, target: ArmedTarget, state: &MonitorSnapshot) {
+        match target {
+            ArmedTarget::CardRefresh(CardRefresh::Claude(profile)) => {
+                self.accounts.refresh_claude_card(&profile)
+            }
+            ArmedTarget::CardRefresh(CardRefresh::Codex) => self.accounts.refresh_codex_card(),
+            ArmedTarget::CardRefresh(CardRefresh::All) => self.accounts.reload_overview(),
+            ArmedTarget::RequestFilter(filter) => self.set_request_filter(filter, state),
+        }
+    }
+
     pub(super) fn refresh_pointer(
         &self,
         pointer: &mut super::pointer::Pointer,
@@ -124,6 +234,7 @@ impl super::MonitorApp {
         let available = !self.show_help
             && !self.show_setup
             && !self.accounts.confirming()
+            && !self.accounts.typing()
             && !self.accounts.picker_open()
             && self.phase == MonitorPhase::Running
             && !self.usage_open;
@@ -154,6 +265,7 @@ impl super::MonitorApp {
         }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left)
             && self.active_resize.selection.selection.region().is_none()
+            && !self.active_resize.armed.is_armed()
             && !(self.active_resize.dragging
                 && mouse.kind == MouseEventKind::Drag(MouseButton::Left))
         {
@@ -163,6 +275,7 @@ impl super::MonitorApp {
             Ok(size) => self.handle_mouse_sized(mouse, state, targets, size),
             Err(_) => {
                 self.active_resize.selection.clear();
+                self.active_resize.armed.cancel();
                 None
             }
         }
@@ -177,6 +290,7 @@ impl super::MonitorApp {
     ) -> Option<MonitorExit> {
         if targets.size != size {
             self.active_resize.selection.clear();
+            self.active_resize.armed.cancel();
             return None;
         }
         self.handle_mouse(mouse, state, targets)
@@ -188,19 +302,61 @@ impl super::MonitorApp {
         state: &MonitorSnapshot,
         targets: &MouseTargets,
     ) -> Option<MonitorExit> {
+        use super::monitor_selection::{Action, MonitorLayer};
         let at = Position::new(mouse.column, mouse.row);
-        let selection_available = !self.show_help
-            && !self.show_setup
-            && !self.accounts.confirming()
-            && !self.accounts.picker_open()
-            && self.phase == MonitorPhase::Running;
-        if !selection_available {
+        let current_layer = self.mouse_layer();
+        self.active_resize
+            .armed
+            .retain(&current_layer, targets.size);
+        let layer_matches =
+            current_layer != MonitorLayer::Blocked && current_layer == targets.layer;
+        if !layer_matches {
+            self.active_resize.armed.cancel();
             self.active_resize.selection.clear();
         } else {
+            if self.active_resize.armed.is_armed() {
+                match mouse.kind {
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        let current_target = targets.armed_target(mouse.column, mouse.row);
+                        if let Some(target) = self.active_resize.armed.release(
+                            at,
+                            &current_layer,
+                            targets.size,
+                            current_target.as_ref(),
+                        ) {
+                            self.apply_armed_target(target, state);
+                        }
+                        self.active_resize.dragging = false;
+                        return None;
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        self.active_resize.armed.drag(at);
+                        return None;
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.active_resize.armed.cancel();
+                    }
+                    _ => {
+                        self.active_resize.armed.cancel();
+                        return None;
+                    }
+                }
+            }
             use super::selection::Phase;
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.active_resize.selection.pending = None;
+                    if !self.usage_open
+                        && !targets.active_border(mouse.column, mouse.row)
+                        && let Some(target) = targets.armed_target(mouse.column, mouse.row)
+                    {
+                        self.active_resize.selection.clear();
+                        self.active_resize.dragging = false;
+                        self.active_resize
+                            .armed
+                            .arm(target, at, current_layer, targets.size);
+                        return None;
+                    }
                     if !(!self.usage_open && targets.active_border(mouse.column, mouse.row))
                         && let Some(target) = targets
                             .selection
@@ -211,7 +367,7 @@ impl super::MonitorApp {
                         let action = if self.usage_open {
                             self.accounts.selection_action(at)
                         } else {
-                            None
+                            targets.card_body_action(at)
                         };
                         if self.active_resize.selection.selection.press(
                             target.region.clone(),
@@ -249,8 +405,21 @@ impl super::MonitorApp {
                         return None;
                     }
                     let action = self.active_resize.selection.finish(at);
-                    if action.is_some() && action == self.accounts.selection_action(at) {
-                        self.accounts.click(mouse.column, mouse.row);
+                    match action {
+                        Some(Action::OpenUsage(kind)) => {
+                            if !self.usage_open
+                                && targets.card_body_action(at) == Some(Action::OpenUsage(kind))
+                            {
+                                self.open_usage();
+                            }
+                        }
+                        Some(action) => {
+                            if self.usage_open && Some(action) == self.accounts.selection_action(at)
+                            {
+                                self.accounts.click(mouse.column, mouse.row);
+                            }
+                        }
+                        None => {}
                     }
                     return None;
                 }
@@ -293,12 +462,7 @@ impl super::MonitorApp {
                 _ => None,
             };
         }
-        if self.show_help
-            || self.accounts.confirming()
-            || self.show_setup
-            || self.phase != MonitorPhase::Running
-            || self.usage_open && self.active_resize.dragging
-        {
+        if !layer_matches || self.usage_open && self.active_resize.dragging {
             self.active_resize.dragging = false;
             return None;
         }
@@ -307,12 +471,12 @@ impl super::MonitorApp {
                 && let Some((active, recent_height)) = targets.active
             {
                 let available = active.height.saturating_add(recent_height);
-                if available > 6 {
+                if available > 7 {
                     self.active_resize.height = mouse
                         .row
                         .saturating_sub(active.y)
                         .saturating_add(1)
-                        .min(available.saturating_sub(3))
+                        .min(available.saturating_sub(4))
                         .max(3);
                 }
             }
@@ -356,7 +520,10 @@ impl super::MonitorApp {
             Some(MouseTarget::Request(index)) => {
                 if let Some(request) = state.recent.get(index) {
                     self.focus = FocusPane::Recent;
-                    self.recent_selected = index;
+                    let filtered = self.filtered_recent_indices(state);
+                    if let Some(pos) = filtered.iter().position(|&idx| idx == index) {
+                        self.recent_selected = pos;
+                    }
                     self.detail = Some(DetailView::Request(DetailSelection::Pinned(
                         request.request_id.clone(),
                     )));

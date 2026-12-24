@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
 mod acl;
-pub(crate) use acl::check_acl;
+pub(crate) use acl::{check_acl, snapshot_acl};
 pub(crate) mod safe_mode;
 
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
@@ -641,6 +641,11 @@ pub(super) fn lock(dir: &File, name: &str, blocking: bool) -> Result<File> {
 
 pub(super) fn lock_profile(dir: &File, name: &str, shared: bool) -> Result<File> {
     lock_mode(dir, &format!(".profile-{name}.lock"), false, shared)
+}
+
+#[cfg(test)]
+pub(crate) fn lock_profile_for_test(dir: &File, name: &str, shared: bool) -> Result<File> {
+    lock_profile(dir, name, shared)
 }
 
 pub(crate) fn open_private_lock(dir: &File, name: &str) -> Result<File> {

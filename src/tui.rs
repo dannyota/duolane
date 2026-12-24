@@ -9,12 +9,14 @@ pub(crate) mod agy_bridge;
 mod agy_text;
 #[cfg(unix)]
 mod agy_usage;
+mod cards;
 mod cells;
 mod chrome;
 mod clipboard;
 #[cfg(test)]
 mod clipboard_tests;
 mod detail;
+mod drawer;
 mod key;
 mod layout;
 mod monitor_selection;
@@ -30,6 +32,7 @@ mod pointer;
 #[cfg(test)]
 mod pointer_tests;
 mod profile_table;
+mod request_filter;
 mod request_phases;
 mod requests;
 mod selection;
@@ -38,7 +41,6 @@ mod selection_tests;
 mod session_config;
 mod sessions;
 mod subscription;
-mod summary;
 mod usage_limits;
 mod usage_stats;
 use cells::format_duration;
@@ -50,7 +52,7 @@ use overlay::{
     render_help_overlay, render_setup_overlay, render_shutdown_confirmation,
     render_shutdown_overlay,
 };
-use requests::{render_active_at, render_events, render_recent};
+use requests::{RecentView, render_active_at, render_recent_rows};
 use std::{
     io::{self, Stdout},
     sync::mpsc,
@@ -124,6 +126,7 @@ pub fn run_monitor(
     handle: MonitorHandle,
     config: MonitorUiConfig<'_>,
 ) -> Result<MonitorExit, anyhow::Error> {
+    crate::claude_accounts::limits::load_used();
     run_monitor_loop(
         || SnapshotUpdate::Live(handle.snapshot().into()),
         UiSession::local(config, handle.clone()),
@@ -144,36 +147,14 @@ pub fn run_attached_monitor(
     snapshot: impl FnMut() -> SnapshotUpdate,
     listen_url: String,
 ) -> Result<MonitorExit, anyhow::Error> {
-    let setup_text = format!(
-        "Attached to {listen_url}\nClosing this dashboard leaves the proxy running.\nConfigure providers and authentication in the proxy service."
-    );
-    run_monitor_loop(
-        snapshot,
-        UiSession {
-            chat: None,
-            local_accounts: false,
-            listen_url,
-            setup_text,
-            shutdown: None,
-            shutdown_complete: None,
-            shutdown_signal: Default::default(),
-        },
-    )
+    run_monitor_loop(snapshot, UiSession::attached(listen_url))
 }
 
 pub fn run_mock_monitor(port: u16, registry: &Registry) -> Result<(), anyhow::Error> {
     let mut monitor = MockMonitor::new();
     run_monitor_loop(
         move || SnapshotUpdate::Live(monitor.snapshot().into()),
-        UiSession {
-            chat: None,
-            local_accounts: false,
-            listen_url: "mock://tui-demo".to_string(),
-            setup_text: mock_setup_text(port, registry),
-            shutdown: None,
-            shutdown_complete: None,
-            shutdown_signal: Default::default(),
-        },
+        UiSession::mock(port, registry),
     )
     .map(|_| ())
 }
@@ -194,26 +175,8 @@ fn run_monitor_loop(
 ) -> Result<MonitorExit, anyhow::Error> {
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
     let (mut guard, mut terminal) = setup_terminal(pointer_supported)?;
-    let mut accounts = accounts::Accounts::new(config.local_accounts);
-    accounts.load_display();
-    accounts.configure_chat(config.chat);
-    let mut app = MonitorApp {
-        accounts,
-        usage_open: false,
-        listen_url: config.listen_url,
-        setup_text: config.setup_text,
-        show_setup: false,
-        show_help: false,
-        detail: None,
-        focus: FocusPane::Sessions,
-        selected: 0,
-        recent_selected: 0,
-        active_resize: Default::default(),
-        tick: 0,
-        phase: MonitorPhase::Running,
-        shutdown: config.shutdown,
-        shutdown_complete: config.shutdown_complete,
-    };
+    let shutdown_signal = config.shutdown_signal.clone();
+    let mut app = MonitorApp::from_session(config);
 
     app.accounts.enter();
     app.accounts.refresh_limits();
@@ -222,7 +185,7 @@ fn run_monitor_loop(
         &mut snapshot,
         &mut app,
         &mut guard.pointer,
-        &config.shutdown_signal,
+        &shutdown_signal,
     );
     app.accounts.shutdown();
     if run_result
@@ -265,7 +228,8 @@ fn run_monitor_events(
         monitor_selection::handoff(app, terminal)?;
         let update = snapshot();
         let state = update.snapshot();
-        app.clamp_selection(state.sessions.len(), state.recent.len());
+        let recent_len = app.filtered_recent_count(state);
+        app.clamp_selection(state.sessions.len(), recent_len);
         app.tick = app.tick.wrapping_add(1);
         let mut targets = MouseTargets::default();
         terminal.draw(|frame| {
@@ -276,6 +240,7 @@ fn run_monitor_events(
                 update.connection_error().map(|e| e.to_string()).as_deref(),
             );
         })?;
+        app.after_frame();
         app.refresh_pointer(pointer, terminal.backend_mut(), &targets);
         if app.shutdown_is_complete() {
             return Ok(MonitorExit::ShutdownComplete);
@@ -312,6 +277,7 @@ enum DetailView {
 }
 
 enum DetailSelection<T> {
+    #[cfg(test)]
     Keyboard,
     Pinned(T),
 }
@@ -322,7 +288,10 @@ impl<T: PartialEq> DetailSelection<T> {
         keyboard_index: usize,
         mut identities: impl ExactSizeIterator<Item = &'a T>,
     ) -> usize {
+        #[cfg(not(test))]
+        let _ = keyboard_index;
         match self {
+            #[cfg(test)]
             Self::Keyboard => keyboard_index,
             Self::Pinned(identity) => {
                 let unavailable = identities.len();
@@ -352,6 +321,8 @@ struct MonitorApp {
     focus: FocusPane,
     selected: usize,
     recent_selected: usize,
+    request_filter: request_filter::RequestFilter,
+    drawer_open: bool,
     active_resize: mouse::ActiveResize,
     tick: usize,
     phase: MonitorPhase,
@@ -360,8 +331,43 @@ struct MonitorApp {
 }
 
 impl MonitorApp {
+    fn from_session(config: UiSession) -> Self {
+        let mut accounts = accounts::Accounts::new(config.local_accounts);
+        accounts.load_display();
+        accounts.configure_chat(config.chat);
+        Self {
+            accounts,
+            usage_open: false,
+            listen_url: config.listen_url,
+            setup_text: config.setup_text,
+            show_setup: false,
+            show_help: false,
+            detail: None,
+            focus: FocusPane::Sessions,
+            selected: 0,
+            recent_selected: 0,
+            request_filter: request_filter::RequestFilter::All,
+            drawer_open: true,
+            active_resize: Default::default(),
+            tick: 0,
+            phase: MonitorPhase::Running,
+            shutdown: config.shutdown,
+            shutdown_complete: config.shutdown_complete,
+        }
+    }
+
     fn is_attached(&self) -> bool {
         self.shutdown.is_none() && self.shutdown_complete.is_none()
+    }
+
+    fn after_frame(&mut self) {
+        self.after_frame_at(std::time::SystemTime::now());
+    }
+
+    fn after_frame_at(&mut self, now: std::time::SystemTime) {
+        if self.phase == MonitorPhase::Running {
+            self.accounts.start_monitor_once_at(now);
+        }
     }
     fn handle_ctrl_c(&mut self) -> bool {
         if self.phase == MonitorPhase::ShuttingDown {
@@ -417,45 +423,6 @@ impl MonitorApp {
     fn clamp_selection(&mut self, sessions: usize, recent: usize) {
         self.selected = self.selected.min(sessions.saturating_sub(1));
         self.recent_selected = self.recent_selected.min(recent.saturating_sub(1));
-    }
-
-    fn move_down(&mut self, sessions: usize, recent: usize, switch_panes: bool) {
-        match self.focus {
-            FocusPane::Sessions => {
-                if switch_panes && self.selected >= sessions.saturating_sub(1) && recent > 0 {
-                    self.focus = FocusPane::Recent;
-                    self.recent_selected = 0;
-                } else {
-                    self.selected = self
-                        .selected
-                        .saturating_add(1)
-                        .min(sessions.saturating_sub(1));
-                }
-            }
-            FocusPane::Recent => {
-                self.recent_selected = self
-                    .recent_selected
-                    .saturating_add(1)
-                    .min(recent.saturating_sub(1));
-            }
-        }
-    }
-
-    fn move_up(&mut self, sessions: usize, recent: usize, switch_panes: bool) {
-        match self.focus {
-            FocusPane::Sessions => self.selected = self.selected.saturating_sub(1),
-            FocusPane::Recent => {
-                if switch_panes && self.recent_selected == 0 && sessions > 0 {
-                    self.focus = FocusPane::Sessions;
-                    self.selected = sessions.saturating_sub(1);
-                } else {
-                    self.recent_selected = self
-                        .recent_selected
-                        .saturating_sub(1)
-                        .min(recent.saturating_sub(1));
-                }
-            }
-        }
     }
 }
 
@@ -591,13 +558,23 @@ fn render_at(
         area.width,
         root[5].y.saturating_sub(root[1].y),
     );
-    let parts = summary::layout(
+    let (band_mode, parts) = cards::layout(
+        area,
         body,
         state,
-        detail::height(app, state),
+        detail::height(app, state, terminal_state),
         app.active_resize.height,
+        app.drawer_open,
     );
-    summary::render(frame, parts[0], terminal_state, &app.accounts, now, zone);
+    cards::render(
+        frame,
+        parts[0],
+        band_mode,
+        terminal_state,
+        &app.accounts,
+        now,
+        &mut targets,
+    );
     let root = [root[0], parts[1], parts[2], parts[3], parts[4], root[5]];
     let sessions = match &app.detail {
         Some(DetailView::Session(detail)) => {
@@ -610,7 +587,7 @@ fn render_at(
         }
         Some(DetailView::Request(detail)) => {
             let index = detail.index(
-                app.recent_selected,
+                app.selected_recent_snapshot_index(state),
                 state.recent.iter().map(|request| &request.request_id),
             );
             render_request_detail(frame, root[1], terminal_state, index);
@@ -629,14 +606,19 @@ fn render_at(
     monitor_selection::register_detail(app, state, root[1], &mut targets);
     targets.active = Some((root[2], root[3].height));
     render_active_at(frame, root[2], &terminal_state.active, app.tick, now);
-    let recent = render_recent(
+    let recent = render_recent_rows(
         frame,
         root[3],
-        &terminal_state.recent,
-        app.recent_selected,
-        app.focus == FocusPane::Recent,
+        RecentView {
+            raw: &state.recent,
+            display: &terminal_state.recent,
+            selected: app.recent_selected,
+            focused: app.focus == FocusPane::Recent,
+            filter: app.request_filter,
+        },
+        &mut targets.filter_chips,
     );
-    let events = render_events(frame, root[4], &terminal_state.recent);
+    drawer::render(frame, root[4], app, state, terminal_state, &mut targets);
     chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
     app.accounts.render_picker(frame, area);
     if app.show_setup {
@@ -652,7 +634,6 @@ fn render_at(
     }
     targets.sessions = sessions;
     targets.recent = recent;
-    targets.events = events;
     monitor_selection::finish_frame(frame, app, &mut targets);
     targets
 }

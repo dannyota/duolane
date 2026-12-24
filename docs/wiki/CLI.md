@@ -67,18 +67,53 @@ model before you run Claude Code without duolane.
 
 ## Monitor usage
 
-Press `2` or click the `2 Usage` tab in the monitor to open Usage, and `1` or
-the `1 Overview` tab to return. The key hints in the footer can be clicked too.
-Drag text in Session detail, Request detail, or Usage account and provider panes
-to select it; release sends it to the terminal clipboard. This includes visible
-profile emails. A drag never changes the selected profile or refreshes a
-provider. A click without movement keeps its usual action.
+Overview starts with a row of usage cards: `Claude` (the most recently used
+profile, or the saved one, in the local Unix monitor), `Codex` (the ChatGPT
+subscription), and `Connections` (Codex WebSocket queue, handshakes, reuse,
+fallbacks, and 403 counts). Below 120 columns or 36 rows, or when an open detail
+needs the rows, the cards collapse to one line with an 18-cell right-end slot;
+below that with a detail open, the band hides.
 
-Selection stays within one pane and freezes that pane until cleared. Press
-`Esc`, scroll, or change views to clear it. Only displayed text is copied;
-wrapped rows become separate lines. `Copy sent to terminal` means an OSC 52
-request was sent, so terminal clipboard settings must permit it. Selections
-larger than 64 KiB are not sent.
+Below the cards sit Sessions, Active requests, Recent requests, and a 5-row
+`Detail` drawer above the footer. The Recent requests title carries filter chips
+`All`, `Claude`, `Codex` (including API key requests), and `Errors` (failed
+requests, HTTP 400 or above, or error messages, excluding expected thread
+retries, which show as `Retry requested: N` under every chip). Press `f`, click
+the `f` footer hint, or click a chip (releasing without movement) to filter
+Recent requests; open session or request details stay bound to their item across
+chip changes. The `Detail` drawer previews the keyboard-selected session or
+request and hides below 120 by 36, while a full detail is open, or after `l` (or
+its footer hint; in Usage `l` still starts a sign in).
+
+The monitor has no tabs. Press `u`, click the `u` footer hint, or click the body
+of the Claude or Codex card (or a plan segment in the one-line band) to open
+Usage. While Usage is open, the header shows `Usage`; press `Esc` or click the
+`Esc` footer hint to return to Overview. The clickable hints in the footer work
+as their keys.
+
+In the local Unix monitor, each refreshable plan card ends its title with a
+refresh button showing the value's age (or `[↻ …]` while refreshing). Releasing
+a left click on that button without movement refreshes only that card's source,
+under the 30-second cooldown. In the one-line band, the right-end slot holds one
+button that refreshes every plan card's sources. Press `r` in Overview to reload
+the roster and refresh both plan card sources. Attached, demo, and non-Unix
+monitors show no refresh buttons; their Codex card shows reported limits and age
+text.
+
+Drag text in usage cards, the one-line band (excluding its right-end slot), the
+`Detail` drawer, Session detail, Request detail, or Usage account and provider
+panes to select it; release sends it to the terminal clipboard. This includes
+visible profile emails. A drag never opens Usage, changes the selected profile,
+changes a filter chip, or refreshes a provider. A click without movement keeps
+its usual action; clicking the Connections card body, the `Detail` drawer, or
+non-plan text in the one-line band does nothing.
+
+Selection stays within one pane and freezes that pane until cleared. Full cards
+show the frozen mark on their bottom border, and the one-line band shows it in
+the right-end slot in place of the button. Press `Esc`, scroll, or change views
+to clear it. Only displayed text is copied; wrapped rows become separate lines.
+`Copy sent to terminal` means an OSC 52 request was sent, so terminal clipboard
+settings must permit it. Selections larger than 64 KiB are not sent.
 
 Usage shows each account's five hour and weekly limits as bars with their reset
 times, the speed of each model over the recent requests, and the tokens each
@@ -88,13 +123,14 @@ is marked `Stale` after 15 minutes.
 In the local Unix monitor, the Claude profiles form a table with the columns of
 `duolane accounts list`: account email, plan, both limit windows, the time left
 on the login, status, and the age of the usage. The local monitor asks Anthropic
-and OpenAI for the current usage when Usage opens, on `r`, and every 5 minutes
-while it is open, without spending tokens; a row shows `refreshing` meanwhile. A
-value older than 15 minutes or past its reset reads `stale` and shows no number.
-A login under 3 days is yellow. `●` marks the profile saved for the next launch
-and `★` the available profile with the most room; duolane never switches on its
-own. The bottom border of the pane gives the total over the accounts with fresh
-usage.
+and OpenAI for the current usage when it starts, on `r`, on a card's refresh
+button, when Usage opens, and every 5 minutes, without spending tokens; a row
+shows `refreshing` meanwhile. Overview keeps the Claude card's profile and
+ChatGPT current; Usage checks every Claude profile too. A value older than 15
+minutes or past its reset reads `stale` and shows no number. A login under 3
+days is yellow. `●` marks the profile saved for the next launch and `★` the
+available profile with the most room; duolane never switches on its own. The
+bottom border of the pane gives the total over the accounts with fresh usage.
 
 On macOS and Linux, Claude usage normally comes from a direct HTTP request,
 limited to 10 seconds. Claude Code still verifies the profile identity. When the
@@ -105,10 +141,12 @@ left). If the usage service throttles the check without identifying an exhausted
 window, Usage shows `Unknown`. duolane never refreshes or writes Claude tokens.
 
 Select a Claude profile with the arrow keys or a click, then press Enter to
-review and confirm the next-launch choice. Press `r` to reload the profile list,
-the limits, and the account details. The details come from `claude auth status`,
-checked in the background when Usage opens and kept for 5 minutes. The pane
-shows when they were last checked.
+review and confirm the next-launch choice. Press `r` in Usage to reload the
+profile list, the limits, and all account details, or `r` in Overview (or the
+Claude card's refresh button) to reload the roster and check the card's profile.
+The details come from `claude auth status`, checked in the background for the
+card profile on startup and for all profiles when Usage opens, and kept for 5
+minutes. The pane shows when they were last checked.
 
 Press `n` in either view to pick another profile for the next launch without
 moving the focus yourself. It proposes the suggested profile first; press `n`
@@ -172,17 +210,37 @@ install for you (user scope) so every project has it:
 ```
 
 The plugin adds the `agy` MCP tools, the `agy-review` skill
-(`/duolane:agy-review`), and the `agy-reviewer` subagent, which runs a review in
-Antigravity and returns a short summary. If you registered `agy` by hand before,
-find its scope with `claude mcp get agy` in the same profile, remove it from
-that scope, for example `claude mcp remove agy --scope user`, and start a new
-session; `/mcp` then lists `plugin:duolane:agy`. A named Claude profile has its
-own plugins, so install the plugin once per profile. Without the plugin,
-register the server by hand with
+(`/duolane:agy-review`), the `agy-reviewer` subagent, which runs a review in
+Antigravity and returns a short summary, and a task-end hook. After each send,
+the hook runs `duolane agy notify`, which wakes the main conversation with the
+task ID, status, and result size, never the result text, when the task ends;
+Claude reads the result with `agy_get_status`. Sends from `agy-reviewer` are
+skipped. The hook needs duolane 0.25.0 or later on Claude Code's `PATH` and does
+nothing with an older one. If settings disable hooks (`disableAllHooks` or
+`allowManagedHooksOnly`), run `duolane agy wait` instead. If you registered
+`agy` by hand before, find its scope with `claude mcp get agy` in the same
+profile, remove it from that scope, for example
+`claude mcp remove agy --scope user`, and start a new session; `/mcp` then lists
+`plugin:duolane:agy`. A named Claude profile has its own plugins, so install the
+plugin once per profile. Without the plugin, register the server by hand with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
-In the `duolane agy serve` terminal, press `u` to see Antigravity plan usage by
-model group. Press `r` to refresh or `Esc` to return to tasks.
+In the `duolane agy serve` terminal, a band of usage cards sits above Projects
+from 120 by 36: one card per fresh Antigravity plan group (showing `5h` and
+`week` bars) or one `Antigravity plan` state card before a fresh value arrives,
+plus a `Bridge` card with task counts, process slots, and open projects. Below
+120 by 36 the band collapses to one line, and below 60 by 16 it hides. Plan
+usage refreshes when the screen starts, every 5 minutes while fewer than 40 of
+50 process slots are reserved, on `r` on the dashboard or in usage details, on a
+card's refresh button, and when usage details open. Press `u` or click a plan
+card body to open full Antigravity plan usage details, and `Esc` to return;
+closing details leaves any running refresh alive. The bridge reads the saved `%`
+display choice at startup and when usage details open. The Tasks title carries
+`All`, `Running`, and `Failed` filter chips with row counts within any project
+filter (`Failed` includes timed out and unconfirmed cancellation); press `f`,
+click the `f` footer hint, or click a chip (releasing without movement) to
+filter tasks, while `f` in task details keeps following newest events. On the
+dashboard, `Esc` resets the chip to `All` before clearing the project filter.
 
 Each Claude Code session works with the Antigravity sessions of the directory it
 was launched in, and the server tells its agents which project that is. Sessions
@@ -212,24 +270,31 @@ task ends, it prints the final reply once as JSON without `events`,
 `next_cursor`, and `truncated`, keeping `status`, `stop_reason`, `result`, and
 `result_truncated`; run `duolane agy status TASK_ID` without `--cursor` to read
 the events. `--timeout-secs` accepts 1 to 86400; without it, `wait` runs until
-the task finishes. An interrupt exits without cancelling the task. Turns also
-run without a deadline by default. Use `duolane agy serve --turn-timeout-secs N`
-for a default, `--max-turn-timeout-secs N` for a ceiling, or
-`duolane agy send --timeout N` for one turn. A ceiling alone also sets the
-default timeout. The two `serve` flags accept 0 to 86400 seconds, and 0 means no
-limit. Without the flags, `DUOLANE_AGY_TURN_TIMEOUT_SECS` and
-`DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS` set them, and a flag wins over its variable.
-`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
-to select a model that `create` or `resume` shows in `model_options`. Pass the
-option on each turn where you want that model. Without it, Antigravity chooses
-which model to use when it opens the session. Use `send --effort LEVEL` with a
-requested reasoning level. `effort_options` describes the session's current
-model. After selecting the turn's model, the bridge uses the exact level if
-available or the highest available level no greater than it in
-`low < medium < high < xhigh < max`. For example, `xhigh` becomes `high` on
-Carbon. Unknown unoffered levels and requests below every available level fail.
-Status reports actual `effort` and adds `requested_effort` when lowered. Without
-`--effort`, the session keeps its current level.
+the task finishes. An interrupt exits without cancelling the task.
+`duolane agy notify [--timeout-secs N] [--workspace PATH]` is the plugin hook's
+command: it reads one Claude Code `PostToolUse` hook input from standard input,
+waits like `wait`, and writes one line to standard error. It exits 2 with that
+line when the task ends, when the deadline passes, when the task cannot be
+watched, or when the input names no task, and 0 with no output for a hook input
+it does not handle. Its workspace is `--workspace`, else `CLAUDE_PROJECT_DIR`,
+else the current directory. Turns also run without a deadline by default. Use
+`duolane agy serve --turn-timeout-secs N` for a default,
+`--max-turn-timeout-secs N` for a ceiling, or `duolane agy send --timeout N` for
+one turn. A ceiling alone also sets the default timeout. The two `serve` flags
+accept 0 to 86400 seconds, and 0 means no limit. Without the flags,
+`DUOLANE_AGY_TURN_TIMEOUT_SECS` and `DUOLANE_AGY_MAX_TURN_TIMEOUT_SECS` set
+them, and a flag wins over its variable. `duolane agy cancel TASK_ID` requests
+cancellation. Use `send --model MODEL_ID` to select a model that `create` or
+`resume` shows in `model_options`. Pass the option on each turn where you want
+that model. Without it, Antigravity chooses which model to use when it opens the
+session. Use `send --effort LEVEL` with a requested reasoning level.
+`effort_options` describes the session's current model. After selecting the
+turn's model, the bridge uses the exact level if available or the highest
+available level no greater than it in `low < medium < high < xhigh < max`. For
+example, `xhigh` becomes `high` on Carbon. Unknown unoffered levels and requests
+below every available level fail. Status reports actual `effort` and adds
+`requested_effort` when lowered. Without `--effort`, the session keeps its
+current level.
 
 A recognized standalone Antigravity quota notice ends as `failed` with
 `stop_reason: quota_exhausted`; `wait` exits 1. The result retains the notice.
@@ -300,10 +365,11 @@ requests are denied, and a bridge without a terminal denies every request. The
 bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
 stop the bridge. If tasks are running it asks for `y` first, then cancels them.
 The screen also takes the mouse: click a task to open its details, click a
-project to filter by it, click an action hint in the footer to use its key, and
-drag the top border of the live drawer to resize it. Drag text inside Live or
-the metadata, Outcome, and Events sections of Task details to select and copy
-it, using the same clipboard controls as the monitor. Permission dialogs do not
+project to filter by it, click a Tasks filter chip (releasing without movement)
+to filter by status, click an action hint in the footer to use its key, and drag
+the top border of the live drawer to resize it. Drag text inside Live or the
+metadata, Outcome, and Events sections of Task details to select and copy it,
+using the same clipboard controls as the monitor. Permission dialogs do not
 allow selection; a permission request is answered only from the keyboard.
 Antigravity applies its own permission rules, sandbox availability, and
 [plan limits](https://antigravity.google/docs/plans/).

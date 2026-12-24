@@ -90,10 +90,11 @@ mod unix {
     }
 
     fn command(root: &Path, bin: &Path) -> Command {
+        fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_duolane"));
         command
             .env_clear()
-            .env("HOME", root)
+            .env("HOME", root.canonicalize().unwrap())
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_STATE_HOME", root.join("state"))
             .env("XDG_DATA_HOME", root.join("data"))
@@ -338,6 +339,17 @@ done
         wait_file(&root.join(format!("args-{pid}")))
     }
 
+    fn is_review_args(value: &str) -> bool {
+        value
+            .strip_prefix("acp --sandbox --cli_dir_name duolane-review-")
+            .is_some_and(|id| {
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+
     fn assert_args(root: &Path, expected: &str) {
         let values: Vec<_> = fs::read_dir(root)
             .unwrap()
@@ -530,6 +542,10 @@ done
         include!("agy/title_tests.rs");
     }
 
+    mod notify_tests {
+        include!("agy/notify_tests.rs");
+    }
+
     mod wait_tests {
         include!("agy/wait_tests.rs");
     }
@@ -592,14 +608,22 @@ done
                 "agy_send_message",
                 "acp --sandbox --dangerously-skip-permissions",
             ),
-            ("agy_send_review", "acp --sandbox"),
+            ("agy_send_review", "review"),
         ] {
+            if expected == "review" {
+                fs::write(project.join("mode"), "").unwrap();
+            }
             let task = mcp.ok(tool, json!({"session_id":"other","message":"hello"}));
             let id = task["task_id"].as_str().unwrap();
             mcp.status_until(id, |s| {
                 s["events"].as_array().is_some_and(|e| !e.is_empty())
             });
-            assert_eq!(turn_args(root, &project).trim(), expected);
+            let args = turn_args(root, &project);
+            if expected == "review" {
+                assert!(is_review_args(args.trim()));
+            } else {
+                assert_eq!(args.trim(), expected);
+            }
             mcp.ok("agy_cancel", json!({"task_id":id}));
             mcp.status_until(id, |s| s["status"] == "cancelled");
             fs::remove_file(project.join("fake-pid")).unwrap();
@@ -641,9 +665,10 @@ done
             "agy_send_review",
             json!({"session_id":"other","message":"hello"}),
         );
-        mcp.status_until(task["task_id"].as_str().unwrap(), |s| {
+        let status = mcp.status_until(task["task_id"].as_str().unwrap(), |s| {
             s["status"] == "failed"
         });
+        assert_eq!(status["error"], "review policy unavailable");
         assert!(!project.join("fake-pid").exists());
         fs::remove_file(project.join("mode-fail")).unwrap();
         fs::write(project.join("mode-auto"), "").unwrap();
@@ -669,6 +694,7 @@ done
             fs::create_dir_all(&bin).unwrap();
             fs::create_dir_all(&project).unwrap();
             fake_agy(&bin);
+            fs::write(project.join("mode"), "").unwrap();
             let _fake = FakeProcess(project.join("fake-pid"));
             let mut bridge = start_bridge(root, &bin, review);
             let mut mcp = adapter(root, &bin, &project, None);

@@ -9,9 +9,22 @@ the tier (owner, 2026-12-06).
 | Value                | Sent as     | Offered by                           |
 | -------------------- | ----------- | ------------------------------------ |
 | `fast` or `priority` | `priority`  | Every Codex model                    |
-| `ultrafast`          | `ultrafast` | A built-in list of models            |
+| `ultrafast`          | `ultrafast` | ChatGPT models with tier support     |
 | `flex`               | `flex`      | Every Codex model                    |
 | `default`            | not sent    | Every Codex model, the standard tier |
+
+For ChatGPT, the [catalog](codex.md#model-catalog) advertises ultrafast when
+`service_tiers` contains an object with `id` equal to `ultrafast` or
+`additional_speed_tiers` contains the string `ultrafast`. The
+[Codex model definitions](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs)
+give the two field formats. Any JSON array in either field overrides the
+built-in list, even an empty array or one with only malformed items. duolane
+ignores non-array fields and malformed or unrelated items without dropping the
+model. The built-in list applies only when neither field is an array, including
+when the entry is missing.
+
+The same rule governs exact suffixes, advertised variants and the tier sent for
+the final model after overrides and search moves.
 
 duolane narrows the chosen tier to one the resolved model offers, because the
 backend serves an unavailable tier at standard speed without an error. Ultrafast
@@ -21,9 +34,11 @@ ultrafast, so there it always falls back.
 ## Sources
 
 - Suffix. `-fast` on an allowed exact Codex model id or on a family alias
-  requests priority. On an exact id, `-ultrafast` exists only on the built-in
-  list. A family alias always accepts `-ultrafast`, because its target changes
-  with the catalog. The Claude aliases take no tier suffix.
+  requests priority. On ChatGPT an allowed exact id accepts `-ultrafast` only if
+  the model offers it. An unlisted family id on ChatGPT accepts `-fast` and
+  rejects `-ultrafast`. The API key accepts both on eligible ids and sends
+  priority for either. A family alias always accepts `-ultrafast`, because its
+  target changes with the catalog. The Claude aliases take no tier suffix.
 - `codex.serviceTiers` in `config.json` maps a model key to a tier, for example
   `{"sol": "ultrafast", "terra": "fast"}`.
 - `codex.serviceTier` in `config.json`, or `DUOLANE_CODEX_SERVICE_TIER`, which

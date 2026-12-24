@@ -1,5 +1,24 @@
-use super::{Activity, Hub};
+use super::Hub;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use uuid::Uuid;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Activity {
+    pub running: u64,
+    pub pending_permissions: u64,
+    pub completed: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+}
+#[derive(Clone, Debug)]
+pub struct PendingPermission {
+    pub id: Uuid,
+    pub details: String,
+    pub workspace: PathBuf,
+    pub session_id: String,
+    pub deadline: std::time::Instant,
+}
 
 impl Hub {
     pub fn activity(&self) -> Activity {

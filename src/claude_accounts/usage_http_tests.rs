@@ -3,7 +3,10 @@ use super::*;
 #[test]
 fn parses_valid_windows_and_rejects_duplicate_fields() {
     let now: jiff::Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
-    let result = parse_usage(br#"{"five_hour":{"utilization":12.9,"resets_at":"2026-12-05T01:00:00Z"},"seven_day":{"utilization":0,"resets_at":null}}"#, now).unwrap();
+    let Ok(HttpUsage::Usage(result)) = parse_usage(br#"{"five_hour":{"utilization":12.9,"resets_at":"2026-12-05T01:00:00Z"},"seven_day":{"utilization":0,"resets_at":null}}"#, now) else {
+        panic!("expected usage result");
+    };
+    assert!(!result.no_limits());
     assert_eq!(result.five_hour.unwrap().used_percent, 12);
     assert_eq!(result.seven_day.unwrap().resets_at, None);
     assert!(
@@ -29,7 +32,9 @@ fn rejects_hostile_windows_and_duplicate_keys() {
         assert!(parse_usage(body.as_bytes(), now).is_err());
     }
     let partial = br#"{"five_hour":{"utilization":"bad","resets_at":null},"seven_day":{"utilization":0,"resets_at":null},"extra":1}"#;
-    let usage = parse_usage(partial, now).unwrap();
+    let Ok(HttpUsage::Usage(usage)) = parse_usage(partial, now) else {
+        panic!("expected usage result");
+    };
     assert!(usage.five_hour.is_none());
     assert!(usage.seven_day.is_some());
 }
@@ -37,7 +42,9 @@ fn rejects_hostile_windows_and_duplicate_keys() {
 #[test]
 fn accepts_exhausted_windows_without_reset() {
     let now: Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
-    let usage = parse_usage(br#"{"five_hour":{"utilization":100,"resets_at":null},"seven_day":{"utilization":100,"resets_at":null}}"#, now).unwrap();
+    let Ok(HttpUsage::Usage(usage)) = parse_usage(br#"{"five_hour":{"utilization":100,"resets_at":null},"seven_day":{"utilization":100,"resets_at":null}}"#, now) else {
+        panic!("expected usage result");
+    };
     assert_eq!(
         usage.five_hour.unwrap(),
         LiveWindow {
@@ -52,6 +59,69 @@ fn accepts_exhausted_windows_without_reset() {
             resets_at: None
         }
     );
+}
+
+#[test]
+fn parses_no_limits_and_fallback_and_rejects_error_invalid_and_204() {
+    let now: Timestamp = "2026-12-08T00:00:00Z".parse().unwrap();
+    let Ok(HttpUsage::Usage(usage)) = parse_usage(br#"{"five_hour":null,"seven_day":null}"#, now)
+    else {
+        panic!("expected no-limits usage result");
+    };
+    assert!(usage.no_limits());
+    assert!(usage.five_hour.is_none());
+    assert!(usage.seven_day.is_none());
+    for body in [r#"{}"#, r#"{"five_hour":null}"#] {
+        assert_eq!(parse_usage(body.as_bytes(), now), Ok(HttpUsage::Fallback));
+    }
+    for body in [
+        r#"{"error":{},"five_hour":null,"seven_day":null}"#,
+        r#"{"type":"error","five_hour":null,"seven_day":null}"#,
+        r#"{"type":"ok","type":"ok","five_hour":null,"seven_day":null}"#,
+        r#"{"error":{}}"#,
+        r#"{"five_hour":null,"seven_day":"x"}"#,
+        r#"[]"#,
+    ] {
+        assert_eq!(
+            parse_usage(body.as_bytes(), now).err(),
+            Some(LiveFailure::NotAvailable)
+        );
+    }
+    for (status, body, expected) in [
+        (200, r#"{"five_hour":null,"seven_day":null}"#, Some(true)),
+        (200, r#"{}"#, Some(false)),
+        (204, "", None),
+    ] {
+        let listener = listener();
+        let url = endpoint(&listener);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = request(&listener);
+            write!(
+                stream,
+                "HTTP/1.1 {status} test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            listener
+        });
+        let result = fetch_at(
+            "toy-token",
+            &AtomicBool::new(false),
+            &url,
+            Duration::from_secs(5),
+        );
+        match expected {
+            None => assert_eq!(result.err(), Some(LiveFailure::NotAvailable)),
+            Some(true) => {
+                let Ok(HttpUsage::Usage(usage)) = result else {
+                    panic!("expected no-limits usage result");
+                };
+                assert!(usage.no_limits());
+            }
+            Some(false) => assert_eq!(result, Ok(HttpUsage::Fallback)),
+        }
+        no_more_requests(&server.join().unwrap());
+    }
 }
 
 use std::io::{Read, Write};
@@ -442,6 +512,55 @@ fn resolves_hostname_and_fetches_loopback_response() {
         resolver,
     );
     assert!(matches!(result, Ok(HttpUsage::Usage(_))));
+    no_more_requests(&server.join().unwrap());
+}
+
+#[test]
+fn forbidden_returns_access_disabled_without_reading_body_and_404_stays_not_available() {
+    let forbidden = listener();
+    let url = endpoint(&forbidden);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&forbidden);
+        write!(
+            stream,
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 131072\r\n\r\n"
+        )
+        .unwrap();
+        let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(stream);
+        forbidden
+    });
+    let result = fetch_at(
+        "toy-token",
+        &AtomicBool::new(false),
+        &url,
+        Duration::from_secs(5),
+    );
+    let _ = done_tx.send(());
+    assert_eq!(result.err(), Some(LiveFailure::AccessDisabled));
+    no_more_requests(&server.join().unwrap());
+
+    let not_found = listener();
+    let url = endpoint(&not_found);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = request(&not_found);
+        let body = r#"{"error":"not_found"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        not_found
+    });
+    let result = fetch_at(
+        "toy-token",
+        &AtomicBool::new(false),
+        &url,
+        Duration::from_secs(5),
+    );
+    assert_eq!(result.err(), Some(LiveFailure::NotAvailable));
     no_more_requests(&server.join().unwrap());
 }
 

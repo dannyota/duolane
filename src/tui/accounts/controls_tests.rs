@@ -57,16 +57,18 @@ mod local {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &state)
         };
         press(&mut app, KeyCode::Char('a'));
-        for c in ['q', '1', 'b', 'r', 'd', '2'] {
+        for c in ['q', 'u', 'b', 'r', 'd', 'n'] {
             assert!(press(&mut app, KeyCode::Char(c)).is_none());
         }
         assert!(app.usage_open && !app.show_setup);
-        assert_eq!(app.accounts.controls.input.as_deref(), Some("q1brd2"));
+        assert_eq!(app.accounts.controls.input.as_deref(), Some("qubrdn"));
         press(&mut app, KeyCode::Esc);
         assert!(!app.accounts.typing());
         press(&mut app, KeyCode::Char('d'));
         assert!(app.accounts.confirming());
-        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.usage_open && !app.accounts.confirming());
+        press(&mut app, KeyCode::Esc);
         assert!(!app.usage_open && !app.accounts.confirming());
         press(&mut app, KeyCode::Char('d'));
         assert!(!app.accounts.confirming());

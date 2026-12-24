@@ -3,9 +3,13 @@ pub(super) use super::task::Task;
 use std::sync::atomic::Ordering;
 #[path = "hub_fs.rs"]
 mod fs;
+#[path = "hub_lifecycle.rs"]
+mod lifecycle;
 #[path = "hub_screen.rs"]
 mod screen;
 use super::{
+    acp::Launch,
+    review_launch::ReviewLaunch,
     session::{Connection, Session, session_json, verify_turn},
     turn,
 };
@@ -31,6 +35,11 @@ pub(super) async fn tracked<T>(future: impl std::future::Future<Output = T>) -> 
 }
 const TASK_LIMIT: usize = 32;
 pub(super) const RECORD_LIMIT: usize = 1024;
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewPolicy {
+    ReadOnly,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -38,10 +47,18 @@ pub enum Request {
         cursor: Option<String>,
     },
     Create,
+    CreateReview,
+    Quota {},
     Load {
         session_id: String,
     },
     Resume {
+        session_id: String,
+    },
+    GetSession {
+        session_id: String,
+    },
+    ResumeReview {
         session_id: String,
     },
     Send {
@@ -57,50 +74,44 @@ pub enum Request {
         model: Option<String>,
         effort: Option<String>,
         timeout_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_policy: Option<ReviewPolicy>,
     },
     Status {
         task_id: String,
         cursor: Option<u64>,
         wait_secs: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_events: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_prompt: Option<bool>,
     },
     Cancel {
         task_id: String,
     },
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct Activity {
-    pub running: u64,
-    pub pending_permissions: u64,
-    pub completed: u64,
-    pub failed: u64,
-    pub cancelled: u64,
-}
-#[derive(Clone, Debug)]
-pub struct PendingPermission {
-    pub id: Uuid,
-    pub details: String,
-    pub workspace: PathBuf,
-    pub session_id: String,
-    pub deadline: std::time::Instant,
-}
+pub use screen::{Activity, PendingPermission};
 
 pub(super) struct State {
     stopping: bool,
     active: usize,
     sessions: HashMap<String, ()>,
-    tasks: HashMap<String, Arc<Task>>,
+    pub(super) tasks: HashMap<String, Arc<Task>>,
     order: VecDeque<String>,
     titles: VecDeque<(String, String)>,
+    pub(super) snapshots: VecDeque<(String, Value)>,
 }
 pub(super) struct Inner {
     program: PathBuf,
     pub(super) cwd: PathBuf,
     workspace: std::fs::File,
+    site: super::review_preflight::Site,
     workspace_dev: u64,
     workspace_ino: u64,
     pub(super) records: Arc<super::registry::RecordStore>,
     interactive: Arc<std::sync::atomic::AtomicBool>,
     review: bool,
+    review_home: Option<PathBuf>,
     limits: super::limits::Limits,
     processes: Arc<AtomicUsize>,
     permissions: Arc<Mutex<super::task::PermissionQueue>>,
@@ -121,6 +132,8 @@ pub struct Hub {
 }
 #[path = "reservation.rs"]
 mod reservation;
+#[path = "snapshots.rs"]
+mod snapshots;
 use reservation::{Reservation, ReservationLease};
 fn valid(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
@@ -132,7 +145,6 @@ struct TurnInput {
     timeout: Option<Duration>,
     review_turn: bool,
 }
-
 impl Hub {
     pub(super) fn new_task(&self, session_id: String) -> Task {
         Task::new_shared_controlled(
@@ -166,6 +178,7 @@ impl Hub {
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(super::children::Children::new()),
                 Arc::new(Mutex::new(super::task::PermissionQueue::default())),
+                None,
             ),
             super::limits::Limits::default(),
         )
@@ -180,6 +193,7 @@ impl Hub {
             Arc<AtomicUsize>,
             Arc<super::children::Children>,
             Arc<Mutex<super::task::PermissionQueue>>,
+            Option<PathBuf>,
         ),
         limits: super::limits::Limits,
     ) -> Result<Self> {
@@ -195,6 +209,7 @@ impl Hub {
         Ok(Self {
             inner: Arc::new(Inner {
                 program,
+                site: super::review_preflight::Site::new(&cwd, workspace_dev, workspace_ino),
                 cwd,
                 workspace,
                 workspace_dev,
@@ -202,6 +217,7 @@ impl Hub {
                 records,
                 interactive: interactive_permissions,
                 review,
+                review_home: process_state.3,
                 limits,
                 processes: process_state.0,
                 permissions: process_state.2,
@@ -213,6 +229,7 @@ impl Hub {
                     tasks: HashMap::new(),
                     order: VecDeque::new(),
                     titles: VecDeque::new(),
+                    snapshots: VecDeque::new(),
                 }),
                 notify: Notify::new(),
                 #[cfg(test)]
@@ -234,7 +251,15 @@ impl Hub {
         session: Option<&str>,
         operation: Option<Arc<super::bridge::Operation>>,
     ) -> Result<Reservation> {
-        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.reserve_locked(state, session, operation)
+    }
+    fn reserve_locked(
+        &self,
+        mut state: std::sync::MutexGuard<'_, State>,
+        session: Option<&str>,
+        operation: Option<Arc<super::bridge::Operation>>,
+    ) -> Result<Reservation> {
         if state.stopping {
             bail!("service stopping");
         }
@@ -251,63 +276,75 @@ impl Hub {
         }
         state.active += 1;
         let completion = Arc::new(Mutex::new(None));
-        Ok(Reservation {
+        let lease = Arc::new(ReservationLease {
+            inner: Arc::downgrade(&self.inner),
+            session: session.map(str::to_owned),
+            operation,
             completion: completion.clone(),
+        });
+        Ok(Reservation {
+            completion,
             permit: Arc::new(super::children::ProcessPermit {
                 processes: self.inner.processes.clone(),
-                lease: Box::new(ReservationLease {
-                    inner: Arc::downgrade(&self.inner),
-                    session: session.map(str::to_owned),
-                    operation,
-                    completion,
-                }),
+                lease: Box::new(lease.clone()),
             }),
+            lease,
         })
     }
     #[cfg(test)]
     pub async fn request(&self, request: Request) -> Result<Value> {
-        self.request_with_operation(request, None).await
+        self.request_with_operation(request, None, None).await
     }
     pub(super) async fn request_with_operation(
         &self,
         request: Request,
         operation: Option<Arc<super::bridge::Operation>>,
+        bridge: Option<super::Bridge>,
     ) -> Result<Value> {
         let review_turn = matches!(&request, Request::SendReview { .. });
         match request {
+            Request::Quota {} => bail!("invalid request"),
             Request::Status {
                 task_id,
                 cursor,
                 wait_secs,
+                include_events,
+                include_prompt,
             } => {
                 let wait = wait_secs.unwrap_or(0);
                 if wait > 60 {
                     bail!("invalid request");
                 }
-                let task = self.find_task(&task_id)?;
+                let (task_id, task) = self.resolve_task(&task_id)?;
                 let mut changed = task.changed.subscribe();
                 let mut stopping = self.inner.stopping.subscribe();
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
                 loop {
-                    let status = task.status(&task_id, cursor)?;
+                    let status = task.status_options(
+                        &task_id,
+                        cursor,
+                        include_events.unwrap_or(true),
+                        include_prompt.unwrap_or(false),
+                    )?;
                     if wait == 0
                         || status["status"] != "running"
-                        || status["next_cursor"]
-                            .as_u64()
-                            .is_some_and(|next| next > cursor.unwrap_or(0))
+                        || include_events.unwrap_or(true)
+                            && status["next_cursor"]
+                                .as_u64()
+                                .is_some_and(|next| next > cursor.unwrap_or(0))
                         || *stopping.borrow()
                     {
                         return Ok(status);
                     }
                     tokio::select! {
                         _ = changed.changed() => (),
-                        _ = stopping.wait_for(|value| *value) => return task.status(&task_id, cursor),
-                        _ = tokio::time::sleep_until(deadline) => return task.status(&task_id, cursor),
+                        _ = stopping.wait_for(|value| *value) => return task.status_options(&task_id, cursor, include_events.unwrap_or(true), include_prompt.unwrap_or(false)),
+                        _ = tokio::time::sleep_until(deadline) => return task.status_options(&task_id, cursor, include_events.unwrap_or(true), include_prompt.unwrap_or(false)),
                     }
                 }
             }
             Request::Cancel { task_id } => {
-                let task = self.find_task(&task_id)?;
+                let (task_id, task) = self.resolve_task(&task_id)?;
                 task.cancel();
                 let status = task
                     .state
@@ -330,6 +367,7 @@ impl Hub {
                 model,
                 effort,
                 timeout_secs,
+                ..
             } => {
                 if !valid(&session_id, 256)
                     || message.is_empty()
@@ -376,7 +414,7 @@ impl Hub {
                     FS_WAITING
                         .scope(
                             std::cell::Cell::new(false),
-                            hub.run_task(task, reservation, turn),
+                            hub.run_task(task, reservation, turn, bridge),
                         )
                         .await;
                 });
@@ -384,7 +422,10 @@ impl Hub {
             }
             other => {
                 let session = match &other {
-                    Request::Load { session_id } | Request::Resume { session_id } => {
+                    Request::Load { session_id }
+                    | Request::Resume { session_id }
+                    | Request::ResumeReview { session_id }
+                    | Request::GetSession { session_id } => {
                         if !valid(session_id, 256) {
                             bail!("invalid session");
                         }
@@ -398,7 +439,31 @@ impl Hub {
                     }
                     _ => None,
                 };
-                let reservation = self.reserve_with_operation(session, operation)?;
+                let reservation = {
+                    let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(
+                        &other,
+                        Request::GetSession { .. } | Request::ResumeReview { .. }
+                    ) && session.is_some_and(|id| state.sessions.contains_key(id))
+                    {
+                        let mut state = state;
+                        let id = session.unwrap_or_default();
+                        let pos = state
+                            .snapshots
+                            .iter()
+                            .position(|(key, _)| key == id)
+                            .ok_or_else(|| anyhow!("session metadata not ready; try again"))?;
+                        let entry = state
+                            .snapshots
+                            .remove(pos)
+                            .ok_or_else(|| anyhow!("session metadata not ready; try again"))?;
+                        let mut result = entry.1.clone();
+                        state.snapshots.push_back(entry);
+                        result["busy"] = json!(true);
+                        return Ok(result);
+                    }
+                    self.reserve_locked(state, session, operation)?
+                };
                 let hub = self.clone();
                 tokio::spawn(async move {
                     let _reservation = reservation;
@@ -413,6 +478,28 @@ impl Hub {
                 .map_err(|_| anyhow!("operation failed"))?
             }
         }
+    }
+    fn resolve_task(&self, id: &str) -> Result<(String, Arc<Task>)> {
+        let valid = (8..=36).contains(&id.len())
+            && id.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                }
+            });
+        if !valid {
+            bail!("invalid task ID; use a UUID or a prefix of at least 8 characters");
+        }
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut matches = state.tasks.iter().filter(|(key, _)| key.starts_with(id));
+        let (key, task) = matches
+            .next()
+            .ok_or_else(|| anyhow!("task not found in this workspace"))?;
+        if matches.next().is_some() {
+            bail!("ambiguous task ID; use a longer prefix");
+        }
+        Ok((key.clone(), Arc::clone(task)))
     }
     pub(super) fn find_task(&self, id: &str) -> Result<Arc<Task>> {
         if Uuid::parse_str(id).is_err() {
@@ -492,203 +579,17 @@ impl Hub {
         }
         Ok(ids)
     }
-    async fn lifecycle(
-        &self,
-        request: Request,
-        permit: Arc<super::children::ProcessPermit>,
-    ) -> Result<Value> {
-        let deadline = self.operation_deadline();
-        tokio::time::timeout_at(deadline, self.check_workspace())
-            .await
-            .map_err(|_| anyhow!("project directory is not responding"))??;
-        let mut conn = self.start_connection(deadline, permit).await?;
-        let replay = matches!(&request, Request::Load { .. });
-        let mut stopping = self.inner.stopping.subscribe();
-        let operation = async {
-            conn.initialize().await?;
-            match request {
-                Request::List { cursor } => {
-                    self.check_workspace().await?;
-                    let page = conn.list(cursor.as_deref()).await?;
-                    self.observe_page(&page);
-                    let cached = if cursor.is_none() {
-                        self.cached_sessions(&mut conn, &page).await?
-                    } else {
-                        VecDeque::new()
-                    };
-                    self.check_workspace().await?;
-                    let mut sessions: Vec<Value> = page
-                        .sessions
-                        .iter()
-                        .filter(|s| s.workspace == self.inner.cwd)
-                        .map(session_json)
-                        .collect();
-                    {
-                        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let remembered = self.records();
-                        for id in &cached {
-                            if remembered.contains(id) {
-                                sessions.push(json!({"session_id":id,"title":null,"workspace":self.inner.cwd,"model":null,"effort":null,"status":null,"last_activity":null,"model_options":[],"effort_options":[]}));
-                            }
-                        }
-                        for session in &mut sessions {
-                            if let Some(id) = session.get("session_id").and_then(Value::as_str) {
-                                if let Some(task) = state
-                                    .order
-                                    .iter()
-                                    .rev()
-                                    .filter_map(|key| state.tasks.get(key))
-                                    .find(|task| task.session_id == id)
-                                {
-                                    let task = task.state.lock().unwrap_or_else(|e| e.into_inner());
-                                    session["status"] = json!(task.status);
-                                    if let Some(model) = &task.model {
-                                        session["model"] = json!(model);
-                                    }
-                                    if task.model.is_some() || task.effort.is_some() {
-                                        session["effort"] = json!(task.effort);
-                                    }
-                                } else if state.sessions.contains_key(id) {
-                                    session["status"] = json!("running");
-                                }
-                            }
-                        }
-                    }
-                    let value = json!({"sessions":sessions,"next_cursor":page.next_cursor});
-                    if serde_json::to_vec(&value)?.len() > 900 * 1024 {
-                        bail!("session list exceeds limit");
-                    }
-                    Ok(value)
-                }
-                Request::Create => {
-                    self.check_workspace().await?;
-                    let session = conn.create().await?;
-                    self.check_workspace().await?;
-                    if !valid(&session.session_id, 256) || session.workspace != self.inner.cwd {
-                        bail!("invalid session");
-                    }
-                    self.record_title(&session);
-                    self.remember(&session.session_id);
-                    conn.close(&session.session_id).await;
-                    Ok(session_json(&session))
-                }
-                Request::Load { session_id } | Request::Resume { session_id } => {
-                    let remembered = self.verify(&mut conn, &session_id).await?;
-                    self.check_workspace().await?;
-                    let session = self
-                        .restore_checked(&mut conn, &session_id, replay, remembered, deadline)
-                        .await?;
-                    self.check_workspace().await?;
-                    if session.session_id != session_id || session.workspace != self.inner.cwd {
-                        bail!("invalid restored session");
-                    }
-                    self.record_title(&session);
-                    conn.close(&session_id).await;
-                    Ok(session_json(&session))
-                }
-                _ => bail!("invalid operation"),
-            }
-        };
-        let result = tokio::select! {
-            biased;
-            result = tokio::time::timeout_at(deadline, operation) => match result { Ok(value) => value, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("operation timed out")) },
-            _ = stopping.wait_for(|stopped| *stopped) => Err(anyhow!(if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) { "project directory is not responding" } else { "service stopping" })),
-        };
-        if let Err(error) = conn.client.stop().await {
-            self.begin_shutdown();
-            conn.client.reap().await;
-            return Err(error);
-        }
-        result
-    }
-    async fn run_task(&self, task: Arc<Task>, reservation: Reservation, turn: TurnInput) {
-        let result = async {
-            if task.cancel.borrow().is_some() {
-                return Ok(("cancelled", None));
-            }
-            let deadline = self.operation_deadline();
-            let mut initial_cancel = task.cancel_receiver();
-            tokio::select! {
-                result = tokio::time::timeout_at(deadline, self.check_workspace()) => result.map_err(|_| anyhow!("project directory is not responding"))??,
-                _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
-            }
-            let mut conn = tokio::select! {
-                result = self.start_connection_review(deadline, reservation.permit.clone(), turn.review_turn) => result?,
-                _ = initial_cancel.wait_for(Option::is_some) => bail!("project directory is not responding"),
-            };
-            let mut cancelled = task.cancel_receiver();
-            let setup = async {
-                conn.initialize().await?;
-                let remembered = self.verify(&mut conn, &task.session_id).await?;
-                self.check_workspace().await?;
-                let mut session = self
-                    .restore_checked(&mut conn, &task.session_id, false, remembered, deadline)
-                    .await?;
-                self.check_workspace().await?;
-                if session.session_id != task.session_id || session.workspace != self.inner.cwd {
-                    bail!("invalid restored session");
-                }
-                self.record_title(&session);
-                if let Some(model) = turn.model.as_deref() {
-                    conn.set_model(&mut session, model).await?;
-                }
-                let applied_effort = if let Some(effort) = turn.effort.as_deref() {
-                    Some(conn.set_effort(&mut session, effort).await?)
-                } else {
-                    None
-                };
-                if turn.review_turn {
-                    conn.set_review_mode(&mut session).await?;
-                }
-                verify_turn(&session, turn.model.as_deref(), applied_effort.as_deref())?;
-                self.check_workspace().await?;
-                Ok::<_, anyhow::Error>((session, applied_effort))
-            };
-            let setup_result = tokio::select! {
-                result = tokio::time::timeout_at(deadline, setup) => match result { Ok(result) => result, Err(_) if FS_WAITING.try_with(std::cell::Cell::get).unwrap_or(false) => Err(anyhow!("project directory is not responding")), Err(_) => Err(anyhow!("session setup timed out")) },
-                _ = cancelled.wait_for(Option::is_some) => Err(anyhow!("session setup cancelled")),
-            };
-            let result = match setup_result {
-                Err(_) if task.cancel.borrow().is_some() => Ok(("cancelled", None)),
-                Err(error) => Err(error),
-                Ok(_) if task.cancel.borrow().is_some() => { conn.close(&task.session_id).await; Ok(("cancelled", None)) },
-                Ok((session, applied_effort)) => {
-                    task.sync_session(&session, turn.effort.as_deref().filter(|requested| Some(*requested) != applied_effort.as_deref()));
-                    match turn::run(&mut conn.client, &task, &task.session_id, &turn.message, turn.timeout, self.inner.review, turn.review_turn).await {
-                        Ok(outcome) => {
-                            if outcome.status != "cancellation_unconfirmed" { conn.close(&task.session_id).await; }
-                            Ok((outcome.status, outcome.stop_reason))
-                        },
-                        Err(error) => Err(error),
-                    }
-                }
-            };
-            let cleanup = if matches!(&result, Ok(("cancellation_unconfirmed", _))) {
-                conn.client.stop_immediately().await
-            } else {
-                conn.client.stop().await
-            };
-            if let Err(error) = cleanup {
-                self.begin_shutdown();
-                conn.client.reap().await;
-                return Err(error);
-            }
-            result
-        }
-        .await;
-        match result {
-            Ok((status, reason)) => reservation.finish(&task, status, reason, None),
-            Err(_) if task.cancel.borrow().is_some() => {
-                reservation.finish(&task, "cancelled", None, None)
-            }
-            Err(error) => reservation.finish(&task, "failed", None, Some(Task::safe_error(&error))),
-        }
-    }
 }
 
 #[cfg(test)]
 #[path = "hub_inventory_tests.rs"]
 mod inventory_tests;
+#[cfg(test)]
+#[path = "hub_prefix_tests.rs"]
+mod prefix_tests;
+#[cfg(test)]
+#[path = "hub_review_tests.rs"]
+mod review_tests;
 #[cfg(test)]
 #[path = "hub_tests.rs"]
 mod tests;

@@ -29,13 +29,43 @@ pub(crate) struct Limits {
     pub(crate) observed_at: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Document {
-    #[serde(default)]
-    profiles: BTreeMap<String, Limits>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UseStamp {
+    pub(crate) at: u64,
+    pub(crate) seq: u64,
 }
 
-static OBSERVED: Mutex<BTreeMap<String, Limits>> = Mutex::new(BTreeMap::new());
+#[derive(Serialize)]
+struct DocumentWrite<'a> {
+    profiles: &'a BTreeMap<String, Limits>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    used: &'a BTreeMap<String, u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct DocumentRead {
+    #[serde(default)]
+    profiles: BTreeMap<String, Limits>,
+    #[serde(default)]
+    used: serde_json::Value,
+}
+
+#[derive(Default)]
+struct State {
+    profiles: BTreeMap<String, Limits>,
+    used: BTreeMap<String, UseStamp>,
+    next_seq: u64,
+    last_saved_newest: Option<(String, u64)>,
+    loaded_used: bool,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    profiles: BTreeMap::new(),
+    used: BTreeMap::new(),
+    next_seq: 0,
+    last_saved_newest: None,
+    loaded_used: false,
+});
 static FLUSH_LOCK: Mutex<()> = Mutex::new(());
 static FLUSHING: AtomicBool = AtomicBool::new(false);
 
@@ -102,6 +132,60 @@ fn merge(into: &mut BTreeMap<String, Limits>, from: BTreeMap<String, Limits>) {
     }
 }
 
+fn merge_used(
+    into: &mut BTreeMap<String, UseStamp>,
+    from: impl IntoIterator<Item = (String, UseStamp)>,
+    now: u64,
+) {
+    for (name, stamp) in from {
+        if !super::valid_profile_tag(&name) || stamp.at > now {
+            continue;
+        }
+        match into.get(&name) {
+            Some(current)
+                if current.at > stamp.at || (current.at == stamp.at && current.seq > stamp.seq) => {
+            }
+            _ => {
+                into.insert(name, stamp);
+            }
+        }
+    }
+    while into.len() > MAX_PROFILES {
+        let Some(oldest) = into
+            .iter()
+            .min_by_key(|(_, stamp)| (stamp.at, stamp.seq))
+            .map(|(name, _)| name.clone())
+        else {
+            break;
+        };
+        into.remove(&oldest);
+    }
+}
+
+fn unique_newest(used: &BTreeMap<String, UseStamp>) -> Option<(String, u64)> {
+    let mut best: Option<(&str, UseStamp)> = None;
+    let mut tied = false;
+    for (name, &stamp) in used {
+        match best {
+            None => {
+                best = Some((name.as_str(), stamp));
+                tied = false;
+            }
+            Some((_, current)) => match (stamp.at, stamp.seq).cmp(&(current.at, current.seq)) {
+                std::cmp::Ordering::Greater => {
+                    best = Some((name.as_str(), stamp));
+                    tied = false;
+                }
+                std::cmp::Ordering::Equal => {
+                    tied = true;
+                }
+                std::cmp::Ordering::Less => {}
+            },
+        }
+    }
+    (!tied).then(|| best.map(|(name, stamp)| (name.to_owned(), stamp.at)))?
+}
+
 fn observe(
     observed: &mut BTreeMap<String, Limits>,
     profile: Option<&str>,
@@ -133,16 +217,119 @@ fn observe(
     changed
 }
 
+impl State {
+    fn observe_response(
+        &mut self,
+        profile: Option<&str>,
+        status: http::StatusCode,
+        headers: &HeaderMap,
+        now: u64,
+    ) -> bool {
+        let limits_changed = observe(&mut self.profiles, profile, headers, now);
+        let used_changed = if status.is_success() {
+            self.observe_used(profile, now)
+        } else {
+            false
+        };
+        if limits_changed
+            && !used_changed
+            && let Some(newest) = unique_newest(&self.used)
+        {
+            self.last_saved_newest = Some(newest);
+        }
+        limits_changed || used_changed
+    }
+
+    fn observe_used(&mut self, profile: Option<&str>, now: u64) -> bool {
+        let name = profile.unwrap_or("default");
+        if !super::valid_profile_tag(name) {
+            return false;
+        }
+        self.next_seq = self.next_seq.saturating_add(1);
+        let stamp = UseStamp {
+            at: now,
+            seq: self.next_seq,
+        };
+        merge_used(&mut self.used, [(name.to_owned(), stamp)], now);
+        let Some((newest_name, newest_at)) = unique_newest(&self.used) else {
+            return false;
+        };
+        let should_save = match &self.last_saved_newest {
+            None => true,
+            Some((saved_name, saved_at)) => {
+                saved_name != &newest_name || newest_at.saturating_sub(*saved_at) >= REFRESH_SECONDS
+            }
+        };
+        if should_save {
+            self.last_saved_newest = Some((newest_name, newest_at));
+        }
+        should_save
+    }
+
+    fn merge_loaded_used(&mut self, disk_used: BTreeMap<String, u64>, now: u64) {
+        merge_used(
+            &mut self.used,
+            disk_used
+                .into_iter()
+                .map(|(name, at)| (name, UseStamp { at, seq: 0 })),
+            now,
+        );
+        if self.last_saved_newest.is_none() {
+            self.last_saved_newest = unique_newest(&self.used);
+        }
+    }
+
+    #[cfg(test)]
+    fn load_used_from_bytes(&mut self, bytes: &[u8], now: u64) {
+        let (_, disk_used) = decode_document(bytes, now);
+        self.merge_loaded_used(disk_used, now);
+    }
+}
+
+pub(crate) fn select_profile(
+    roster: &[String],
+    saved: Option<&str>,
+    used: &BTreeMap<String, UseStamp>,
+) -> Option<String> {
+    let has_default = roster.iter().any(|entry| entry == "default");
+    let candidates = (!has_default)
+        .then_some("default")
+        .into_iter()
+        .chain(roster.iter().map(String::as_str));
+    if let Some(best) = candidates
+        .clone()
+        .enumerate()
+        .filter_map(|(index, name)| {
+            let stamp = used.get(name)?;
+            Some(((stamp.at, stamp.seq, std::cmp::Reverse(index)), name))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, name)| name.to_owned())
+    {
+        return Some(best);
+    }
+    saved
+        .filter(|name| !name.is_empty() && candidates.clone().any(|entry| entry == *name))
+        .map(str::to_owned)
+}
+
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-pub(crate) fn record(profile: Option<&str>, headers: &HeaderMap) {
-    let changed = OBSERVED
+pub(crate) fn used_in_memory() -> BTreeMap<String, UseStamp> {
+    STATE
         .lock()
-        .is_ok_and(|mut observed| observe(&mut observed, profile, headers, now()));
+        .map(|state| state.used.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn record(profile: Option<&str>, status: http::StatusCode, headers: &HeaderMap) {
+    let changed = STATE
+        .lock()
+        .is_ok_and(|mut state| state.observe_response(profile, status, headers, now()));
     if !changed || FLUSHING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -160,10 +347,17 @@ fn flush() {
         return;
     };
     FLUSHING.store(false, Ordering::SeqCst);
-    let Ok(observed) = OBSERVED.lock().map(|observed| observed.clone()) else {
+    let Ok((profiles, used)) = STATE.lock().map(|state| {
+        let used: BTreeMap<String, u64> = state
+            .used
+            .iter()
+            .map(|(name, stamp)| (name.clone(), stamp.at))
+            .collect();
+        (state.profiles.clone(), used)
+    }) else {
         return;
     };
-    if let Err(error) = persist(observed) {
+    if let Err(error) = persist(profiles, used) {
         crate::logging::create_logger("claude-usage").warn(
             "claude_usage_not_saved",
             Some(serde_json::Map::from_iter([(
@@ -174,38 +368,98 @@ fn flush() {
     }
 }
 
-fn decode(bytes: &[u8]) -> BTreeMap<String, Limits> {
+fn decode_document(bytes: &[u8], now: u64) -> (BTreeMap<String, Limits>, BTreeMap<String, u64>) {
     let mut profiles = BTreeMap::new();
-    if let Ok(document) = serde_json::from_slice::<Document>(bytes) {
+    let mut used_stamps = BTreeMap::new();
+    if let Ok(document) = serde_json::from_slice::<DocumentRead>(bytes) {
         merge(&mut profiles, document.profiles);
+        if let Some(map) = document.used.as_object() {
+            merge_used(
+                &mut used_stamps,
+                map.iter().filter_map(|(name, value)| {
+                    Some((
+                        name.clone(),
+                        UseStamp {
+                            at: value.as_u64()?,
+                            seq: 0,
+                        },
+                    ))
+                }),
+                now,
+            );
+        }
     }
-    profiles
+    let used = used_stamps
+        .into_iter()
+        .map(|(name, stamp)| (name, stamp.at))
+        .collect();
+    (profiles, used)
+}
+
+fn decode(bytes: &[u8]) -> BTreeMap<String, Limits> {
+    decode_document(bytes, 0).0
 }
 
 #[cfg(unix)]
-fn persist(observed: BTreeMap<String, Limits>) -> anyhow::Result<()> {
+fn persist(
+    observed_profiles: BTreeMap<String, Limits>,
+    observed_used: BTreeMap<String, u64>,
+) -> anyhow::Result<()> {
+    persist_in(
+        &crate::paths::state_dir(),
+        observed_profiles,
+        observed_used,
+        now(),
+    )
+}
+
+#[cfg(unix)]
+fn persist_in(
+    state_dir: &std::path::Path,
+    observed_profiles: BTreeMap<String, Limits>,
+    observed_used: BTreeMap<String, u64>,
+    now: u64,
+) -> anyhow::Result<()> {
     use anyhow::Context;
-    let dir = super::store::checked_dir(&crate::paths::state_dir(), true)?
-        .context("state directory unavailable")?;
+    let dir = super::store::checked_dir(state_dir, true)?.context("state directory unavailable")?;
     let _lock = super::store::lock(&dir, ".claude-usage-lock", true)?;
-    let mut profiles = super::store::private_read(&dir, FILE, MAX_FILE)
+    let (mut profiles, disk_used) = super::store::private_read(&dir, FILE, MAX_FILE)
         .ok()
         .flatten()
-        .map(|bytes| decode(&bytes))
+        .map(|bytes| decode_document(&bytes, now))
         .unwrap_or_default();
-    merge(&mut profiles, observed);
-    let bytes = serde_json::to_vec(&Document { profiles })?;
+    merge(&mut profiles, observed_profiles);
+    let mut used: BTreeMap<String, UseStamp> = disk_used
+        .into_iter()
+        .map(|(name, at)| (name, UseStamp { at, seq: 0 }))
+        .collect();
+    let max_at = observed_used.values().copied().max().unwrap_or(0).max(now);
+    merge_used(
+        &mut used,
+        observed_used
+            .into_iter()
+            .map(|(name, at)| (name, UseStamp { at, seq: 1 })),
+        max_at,
+    );
+    let used_map: BTreeMap<String, u64> = used
+        .into_iter()
+        .map(|(name, stamp)| (name, stamp.at))
+        .collect();
+    let bytes = serde_json::to_vec(&DocumentWrite {
+        profiles: &profiles,
+        used: &used_map,
+    })?;
     super::store::private_replace(&dir, FILE, &bytes)
 }
 
 #[cfg(not(unix))]
-fn persist(_: BTreeMap<String, Limits>) -> anyhow::Result<()> {
+fn persist(_: BTreeMap<String, Limits>, _: BTreeMap<String, u64>) -> anyhow::Result<()> {
     Ok(())
 }
 
 #[cfg(unix)]
-pub(crate) fn load() -> BTreeMap<String, Limits> {
-    let mut profiles = super::store::checked_dir(&crate::paths::state_dir(), false)
+fn load_from_disk(state_dir: &std::path::Path) -> BTreeMap<String, Limits> {
+    super::store::checked_dir(state_dir, false)
         .ok()
         .flatten()
         .and_then(|dir| {
@@ -214,136 +468,58 @@ pub(crate) fn load() -> BTreeMap<String, Limits> {
                 .flatten()
         })
         .map(|bytes| decode(&bytes))
-        .unwrap_or_default();
-    if let Ok(observed) = OBSERVED.lock() {
-        merge(&mut profiles, observed.clone());
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn read_used_from(state_dir: &std::path::Path, now: u64) -> BTreeMap<String, u64> {
+    super::store::checked_dir(state_dir, false)
+        .ok()
+        .flatten()
+        .and_then(|dir| {
+            super::store::private_read(&dir, FILE, MAX_FILE)
+                .ok()
+                .flatten()
+        })
+        .map(|bytes| decode_document(&bytes, now).1)
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+pub(crate) fn load_used() {
+    if STATE.lock().is_ok_and(|state| state.loaded_used) {
+        return;
+    }
+    let current = now();
+    let disk_used = read_used_from(&crate::paths::state_dir(), current);
+    if let Ok(mut state) = STATE.lock()
+        && !state.loaded_used
+    {
+        state.loaded_used = true;
+        state.merge_loaded_used(disk_used, current);
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn load_used() {}
+
+#[cfg(unix)]
+pub(crate) fn load() -> BTreeMap<String, Limits> {
+    let mut profiles = load_from_disk(&crate::paths::state_dir());
+    if let Ok(state) = STATE.lock() {
+        merge(&mut profiles, state.profiles.clone());
     }
     profiles
 }
 
 #[cfg(not(unix))]
 pub(crate) fn load() -> BTreeMap<String, Limits> {
-    OBSERVED
+    STATE
         .lock()
-        .map(|observed| observed.clone())
+        .map(|state| state.profiles.clone())
         .unwrap_or_default()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        for (name, value) in pairs {
-            headers.append(
-                http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                value.parse().unwrap(),
-            );
-        }
-        headers
-    }
-
-    #[test]
-    fn claude_limits_read_unified_headers_and_reject_hostile_values() {
-        let mut observed = BTreeMap::new();
-        let good = headers(&[
-            ("anthropic-ratelimit-unified-5h-utilization", "0.42"),
-            ("anthropic-ratelimit-unified-5h-reset", "1790000000"),
-            ("anthropic-ratelimit-unified-7d-utilization", "0.07"),
-        ]);
-        assert!(observe(&mut observed, Some("backup"), &good, 100));
-        assert!(!observe(&mut observed, Some("backup"), &good, 110));
-        assert!(observe(
-            &mut observed,
-            Some("backup"),
-            &good,
-            100 + REFRESH_SECONDS
-        ));
-        let same_second = headers(&[("anthropic-ratelimit-unified-5h-utilization", "0.8")]);
-        assert!(observe(
-            &mut observed,
-            Some("backup"),
-            &same_second,
-            100 + REFRESH_SECONDS
-        ));
-        assert_eq!(observed["backup"].five_hour.unwrap().used, 0.8);
-        assert_eq!(observed["backup"].seven_day, None);
-        assert!(observe(
-            &mut observed,
-            Some("backup"),
-            &good,
-            100 + REFRESH_SECONDS
-        ));
-        let backup = observed["backup"];
-        assert_eq!(
-            backup.five_hour,
-            Some(Window {
-                used: 0.42,
-                resets_at: Some(1_790_000_000)
-            })
-        );
-        assert_eq!(backup.seven_day.unwrap().resets_at, None);
-        let partial = headers(&[("anthropic-ratelimit-unified-7d-utilization", "0.5")]);
-        assert!(observe(&mut observed, None, &partial, 200));
-        assert_eq!(observed["default"].five_hour, None);
-        assert!(observe(&mut observed, None, &same_second, 201));
-        assert!(observe(&mut observed, None, &partial, 202));
-        assert_eq!(observed["default"].five_hour, None);
-        assert!(observe(&mut observed, Some("backup"), &partial, 300));
-        assert_eq!(observed["backup"].five_hour, backup.five_hour);
-        assert_eq!(observed["backup"].seven_day.unwrap().used, 0.5);
-        for hostile in [
-            headers(&[("anthropic-ratelimit-unified-5h-utilization", "NaN")]),
-            headers(&[("anthropic-ratelimit-unified-5h-utilization", "-1")]),
-            headers(&[("anthropic-ratelimit-unified-5h-utilization", "1e9")]),
-            headers(&[
-                ("anthropic-ratelimit-unified-5h-utilization", "0.1"),
-                ("anthropic-ratelimit-unified-5h-utilization", "0.9"),
-            ]),
-            headers(&[("anthropic-ratelimit-unified-status", "allowed")]),
-        ] {
-            assert!(!observe(&mut observed, Some("other"), &hostile, 400));
-        }
-        assert!(!observe(&mut observed, Some("Bad/../name"), &good, 400));
-        assert_eq!(observed.len(), 2);
-    }
-
-    #[test]
-    fn claude_limits_keep_newest_bounded_valid_entries() {
-        let entry = |at| Limits {
-            five_hour: Some(Window {
-                used: 0.5,
-                resets_at: None,
-            }),
-            seven_day: None,
-            observed_at: at,
-        };
-        let mut profiles = BTreeMap::from([("kept".to_string(), entry(1_000_000))]);
-        let incoming = (0..MAX_PROFILES as u64 + 5)
-            .map(|index| (format!("p{index}"), entry(index)))
-            .chain([
-                ("kept".to_string(), entry(5)),
-                ("Bad!".to_string(), entry(9)),
-            ])
-            .collect();
-        merge(&mut profiles, incoming);
-        assert_eq!(profiles.len(), MAX_PROFILES);
-        assert_eq!(profiles["kept"].observed_at, 1_000_000);
-        assert!(!profiles.contains_key("p0") && !profiles.contains_key("Bad!"));
-        let mut replacement = entry(1_000_000);
-        replacement.five_hour.as_mut().unwrap().used = 0.8;
-        merge(
-            &mut profiles,
-            BTreeMap::from([("kept".to_string(), replacement)]),
-        );
-        assert_eq!(profiles["kept"], replacement);
-        let stored = serde_json::to_vec(&Document { profiles }).unwrap();
-        assert_eq!(decode(&stored).len(), MAX_PROFILES);
-        assert!(
-            decode(br#"{"profiles":{"x":{"five_hour":{"used":1e300},"observed_at":1}}}"#)
-                .is_empty()
-        );
-        assert!(decode(b"not json").is_empty());
-    }
-}
+#[path = "limits_tests.rs"]
+mod tests;

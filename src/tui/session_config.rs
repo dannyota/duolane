@@ -24,4 +24,31 @@ impl UiSession {
             shutdown_signal: config.shutdown_signal,
         }
     }
+
+    pub(super) fn attached(listen_url: String) -> Self {
+        let setup_text = format!(
+            "Attached to {listen_url}\nClosing this dashboard leaves the proxy running.\nConfigure providers and authentication in the proxy service."
+        );
+        Self {
+            chat: None,
+            local_accounts: false,
+            listen_url,
+            setup_text,
+            shutdown: None,
+            shutdown_complete: None,
+            shutdown_signal: Default::default(),
+        }
+    }
+
+    pub(super) fn mock(port: u16, registry: &Registry) -> Self {
+        Self {
+            chat: None,
+            local_accounts: false,
+            listen_url: "mock://tui-demo".to_string(),
+            setup_text: mock_setup_text(port, registry),
+            shutdown: None,
+            shutdown_complete: None,
+            shutdown_signal: Default::default(),
+        }
+    }
 }

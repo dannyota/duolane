@@ -72,9 +72,13 @@ pub(super) fn lane_stats(
     recent: &[CompletedSnapshot],
     provider: &str,
 ) -> (Option<f64>, Option<f64>) {
+    let matches_provider = |value: Option<&str>| match provider {
+        "anthropic" | "claude" => matches!(value, Some("anthropic" | "claude")),
+        _ => value == Some(provider),
+    };
     let rows: Vec<_> = recent
         .iter()
-        .filter(|r| r.provider.as_deref() == Some(provider))
+        .filter(|r| matches_provider(r.provider.as_deref()))
         .cloned()
         .collect();
     let mut groups = groups(&rows);
@@ -161,9 +165,21 @@ pub(super) fn render(
     state: &MonitorSnapshot,
     recent: &[CompletedSnapshot],
 ) {
-    let groups = groups(recent);
+    let groups: Vec<_> = groups(recent)
+        .into_iter()
+        .map(|((lane, model, effort), group)| {
+            let lane = if lane.as_deref() == Some("anthropic") {
+                "claude".into()
+            } else {
+                crate::text::filter_terminal_text(lane.as_deref().unwrap_or("-"))
+            };
+            let model = crate::text::filter_terminal_text(model.as_deref().unwrap_or("-"));
+            let effort = crate::text::filter_terminal_text(effort.as_deref().unwrap_or("-"));
+            ((lane, model, effort), group)
+        })
+        .collect();
     let speed_model = fit_width(
-        groups.iter().map(|((_, model, _), _)| model.as_deref()),
+        groups.iter().map(|((_, model, _), _)| Some(model.as_str())),
         model_cap(speed.width),
     );
     let speed_fixed = 6 + speed_model + 6 + 4 + 6 + 6 + 6 + 11 + 8 + 2;
@@ -180,31 +196,9 @@ pub(super) fn render(
                 (n * 2.0).round().min(width.saturating_sub(waits) as f64) as usize
             });
             Row::new(vec![
-                Cell::from(if lane.as_deref() == Some("anthropic") {
-                    "claude".into()
-                } else {
-                    lane.as_deref()
-                        .unwrap_or("-")
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .collect::<String>()
-                }),
-                Cell::from(
-                    model
-                        .as_deref()
-                        .unwrap_or("-")
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .collect::<String>(),
-                ),
-                Cell::from(
-                    effort
-                        .as_deref()
-                        .unwrap_or("-")
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .collect::<String>(),
-                ),
+                Cell::from(lane),
+                Cell::from(model),
+                Cell::from(effort),
                 Cell::from(group.count.to_string()),
                 Cell::from(number(wait, "s")),
                 Cell::from(number(generation, "s")),
