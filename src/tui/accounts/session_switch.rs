@@ -35,6 +35,32 @@ pub(super) use worker::SessionSwitch;
 #[cfg(unix)]
 use worker::{LoadedRoster, SubmitOutcome, Worker, WorkerKind, WorkerResult};
 
+#[cfg(all(test, unix))]
+impl Accounts {
+    pub(super) fn set_test_overview_banner(&mut self, banner: Option<&str>) {
+        self.session_switch.overview_banner = banner.map(str::to_owned);
+    }
+
+    pub(super) fn set_test_submit_worker(
+        &mut self,
+        label: Option<&str>,
+    ) -> Option<Box<dyn std::any::Any>> {
+        let Some(label) = label else {
+            self.session_switch.worker = None;
+            return None;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.session_switch.worker = Some(Worker {
+            kind: WorkerKind::Submit,
+            label: label.to_owned(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+            thread: None,
+        });
+        Some(Box::new(tx))
+    }
+}
+
 #[cfg(unix)]
 fn load_local_roster(
     #[cfg(test)] loader: Option<&Arc<dyn Fn() -> super::quick::RosterResult + Send + Sync>>,
@@ -84,6 +110,10 @@ impl Accounts {
             .or_else(|| self.session_switch.busy_label())
     }
 
+    pub(super) fn session_switch_busy_label(&self) -> Option<String> {
+        self.session_switch.busy_label()
+    }
+
     pub(in crate::tui) fn stop_session_switch(&mut self) {
         self.session_switch.stop();
         self.set_live_blocked_profile(None);
@@ -124,6 +154,7 @@ impl Accounts {
 
     #[cfg(unix)]
     fn apply_loaded_roster(&mut self, roster: LoadedRoster) {
+        let previous_selected = self.selected.clone();
         if let Some(live) = &mut self.live {
             for (name, identity) in &self.identities {
                 if roster.identities.get(name) != Some(identity) {
@@ -137,6 +168,7 @@ impl Accounts {
         self.selected = roster.selected;
         self.overridden = roster.overridden;
         self.focus = self.focus.min(self.max_focus());
+        self.on_roster_selection_changed(&previous_selected);
     }
 
     pub(in crate::tui) fn switch_session(&mut self, session: Option<&str>, project: Option<&str>) {
@@ -263,8 +295,10 @@ impl Accounts {
                 in_place.target_identity = target_identity;
             }
             self.status.clear();
+            self.plain_selection_status = false;
         } else {
             self.status = "No other profile to switch to".into();
+            self.plain_selection_status = false;
         }
     }
 
@@ -277,6 +311,7 @@ impl Accounts {
         {
             if self.action_busy() {
                 self.status = clean_field("Another account action is already running");
+                self.plain_selection_status = false;
                 return;
             }
             let target_name = target.to_owned();
@@ -284,6 +319,7 @@ impl Accounts {
             self.stop_live_usage_for_profile(&target_name);
             self.set_live_blocked_profile(Some(&target_name));
             self.status = clean_field(&format!("Switching {status_label} to {target_name}…"));
+            self.plain_selection_status = false;
             let state_dir = self.state_dir();
             let wait = self.answer_wait();
             let now = SystemTime::now();
@@ -453,6 +489,7 @@ impl Accounts {
                 Err(_) => {
                     self.set_live_blocked_profile(None);
                     self.status = clean_field(&format!("{status_label} could not start switch"));
+                    self.plain_selection_status = false;
                 }
             }
         }
@@ -498,6 +535,7 @@ impl Accounts {
                     self.controls.clear_message();
                     self.display_notice = None;
                     self.status.clear();
+                    self.plain_selection_status = false;
                     self.keep_status = false;
                     self.confirmation_visible = false;
                     self.session_switch.in_place = Some(InPlace {
@@ -530,6 +568,7 @@ impl Accounts {
                     self.controls.clear_message();
                     self.display_notice = None;
                     self.keep_status = false;
+                    self.plain_selection_status = false;
                     self.status = clean_field(&match outcome {
                         SubmitOutcome::Accepted => {
                             format!("{label} switching to {target} in its terminal")

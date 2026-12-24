@@ -102,13 +102,39 @@ pub(super) fn render_chrome_header(
     }
 }
 
+pub(super) fn render_connection_error(
+    frame: &mut ratatui::Frame<'_>,
+    app: &mut MonitorApp,
+    targets: &mut MouseTargets,
+    error: &str,
+) {
+    app.accounts.clear_drawn_footer_notice();
+    let area = frame.area();
+    let banner = Rect::new(
+        area.x,
+        area.y + area.height.saturating_sub(1),
+        area.width,
+        1,
+    );
+    targets.keys.retain(|(rect, _)| rect.y != banner.y);
+    frame.render_widget(ratatui::widgets::Clear, banner);
+    frame.render_widget(
+        Paragraph::new(format!("Reconnecting; showing last snapshot: {error}"))
+            .style(Style::default().fg(YELLOW).bg(BG)),
+        banner,
+    );
+}
+
 pub(super) fn render_chrome_footer(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
-    app: &MonitorApp,
+    app: &mut MonitorApp,
     state: &MonitorSnapshot,
     targets: &mut MouseTargets,
+    now: std::time::SystemTime,
+    zone: &jiff::tz::TimeZone,
 ) {
+    app.accounts.clear_drawn_footer_notice();
     frame.render_widget(
         Paragraph::new("").style(Style::default().bg(PANEL_BG)),
         area,
@@ -136,6 +162,22 @@ pub(super) fn render_chrome_footer(
         );
         return;
     }
+    #[cfg(unix)]
+    if !app.usage_open
+        && app.phase == MonitorPhase::Running
+        && let Some((account, line)) =
+            app.accounts
+                .render_limit_notice(usize::from(area.width), now, zone)
+    {
+        app.accounts.record_drawn_footer_limit(account);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
+            area,
+        );
+        return;
+    }
+    #[cfg(not(unix))]
+    let _ = (now, zone);
     enum FooterItem<'a> {
         Key(&'a str, &'a str, KeyCode),
         Text(&'a str),

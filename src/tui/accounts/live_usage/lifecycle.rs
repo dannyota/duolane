@@ -385,14 +385,7 @@ impl LiveUsage {
             Some(ResultState::Failed(error)) => Row::Failed(*error),
             Some(ResultState::Value(value, account, observed)) => {
                 let age = elapsed(now, *observed);
-                let reset = [value.five_hour, value.seven_day]
-                    .into_iter()
-                    .flatten()
-                    .any(|w| {
-                        w.resets_at
-                            .is_some_and(|reset| timestamp_time(reset).is_none_or(|t| t <= now))
-                    });
-                if age < FRESH && !reset {
+                if claude_is_fresh(value, *observed, now) {
                     Row::Fresh(value.clone(), account.clone(), *observed)
                 } else {
                     Row::Stale { age }
@@ -418,15 +411,7 @@ impl LiveUsage {
             Some(ResultState::Failed(error)) => Row::Failed(*error),
             Some(ResultState::Value(value, tag, observed)) => {
                 let age = elapsed(now, *observed);
-                let reset = [&value.primary, &value.secondary]
-                    .into_iter()
-                    .flatten()
-                    .any(|window| {
-                        SystemTime::UNIX_EPOCH
-                            .checked_add(Duration::from_secs(window.reset_at))
-                            .is_none_or(|time| time <= now)
-                    });
-                if age < FRESH && !reset {
+                if chatgpt_is_fresh(value, *observed, now) {
                     Row::Fresh(value.clone(), tag.clone(), *observed)
                 } else {
                     Row::Stale { age }
@@ -516,26 +501,31 @@ impl LiveUsage {
 
 fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTime) -> bool {
     let age = elapsed(now, observed);
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let reset = [value.five_hour, value.seven_day]
         .into_iter()
         .flatten()
         .any(|w| {
-            w.resets_at
-                .is_some_and(|reset| timestamp_time(reset).is_none_or(|t| t <= now))
+            w.resets_at.is_some_and(|reset| {
+                crate::claude_accounts::roster::timestamp_reset_passed(reset, now_secs)
+            })
         });
     age < FRESH && !reset
 }
 
 fn chatgpt_is_fresh(value: &LiveChatGptUsage, observed: SystemTime, now: SystemTime) -> bool {
     let age = elapsed(now, observed);
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let reset = [&value.primary, &value.secondary]
         .into_iter()
         .flatten()
-        .any(|window| {
-            SystemTime::UNIX_EPOCH
-                .checked_add(Duration::from_secs(window.reset_at))
-                .is_none_or(|time| time <= now)
-        });
+        .any(|window| crate::claude_accounts::roster::reset_passed(window.reset_at, now_secs));
     age < FRESH && !reset
 }
 
