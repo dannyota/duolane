@@ -62,6 +62,9 @@ event on a WebSocket whose socket returned to the pool. Only a streamed response
 is recorded: a buffered response, which the client receives whole, is not, so
 its next request sends the full context.
 
+A response is recorded only when the login has a non-empty account id. Without
+one, two logins cannot be told apart, so every request sends the full context.
+
 ## Continuing
 
 A request sends only its new items when all of these hold at the moment it is
@@ -92,6 +95,16 @@ kept, still continues.
   duolane then sends the full context at most once, under the replay rules of
   [transport and retries](codex.md#transport-and-retries); after output or a
   hosted tool ran, the request fails instead.
+
+## Native compaction history
+
+With [native server compaction](codex.md#compaction-requests) on, duolane keeps
+the compacted history in memory per session and account, and replays it only to
+the account that produced it. A turn on one account leaves another account's
+history in place, within the size and count limits. An Anthropic turn, or a
+Codex turn with server compaction off, drops the session's history for every
+account. A login without a non-empty account id has no native compaction:
+duolane sends no compaction request and the turn carries the full history.
 
 ## Equal arguments
 

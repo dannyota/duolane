@@ -384,6 +384,11 @@ pub(crate) fn record_continuation_for_owner(
         _ => return,
     };
 
+    if request_body.reasoning_account.state_key().is_none() {
+        abort_continuation_inner(Some(owner), Some(turn_id));
+        return;
+    }
+
     let (response_id, socket_id) = match (response_id, socket_id) {
         (Some(response_id), Some(socket_id)) if socket_id != 0 => {
             (response_id.to_string(), socket_id)
@@ -739,7 +744,10 @@ mod tests {
                 fields.insert(key.clone(), value.clone());
             }
         }
-        serde_json::from_value(serde_json::Value::Object(fields)).unwrap()
+        let mut request: ResponsesRequest =
+            serde_json::from_value(serde_json::Value::Object(fields)).unwrap();
+        request.reasoning_account = ReasoningAccount::new(Some("account-a"));
+        request
     }
 
     fn start_and_record(
@@ -781,6 +789,24 @@ mod tests {
             legacy_missing.disabled_reason.as_deref(),
             Some("missing_session")
         );
+    }
+
+    #[test]
+    fn continuation_needs_a_known_account() {
+        let _registry_guard = lock_registry();
+        let owner = main_owner("session-a");
+        for unknown in [None, Some("")] {
+            let mut request = request_with_input(vec![input("one")], None);
+            request.reasoning_account = ReasoningAccount::new(unknown);
+            let reservation = continuation_candidate_for_owner(Some(&owner), &request, true);
+            record_continuation_for_owner(&reservation, &request, Some("resp_1"), Some(1), &[]);
+            assert!(!has_continuation_for_owner_for_tests(&owner));
+            assert!(!is_current_turn_for_owner(&reservation));
+            request.input.push(input("two"));
+            let next = continuation_candidate_for_owner(Some(&owner), &request, true);
+            assert!(next.candidate().previous_response_id.is_none());
+            assert_eq!(next.candidate().input_delta_count, request.input.len());
+        }
     }
 
     #[test]

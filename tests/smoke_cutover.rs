@@ -8,8 +8,13 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use duolane::anthropic::sse::parse_sse_events;
-use duolane::providers::codex::compaction::clear_all_compactions_for_tests;
+use duolane::providers::codex::compaction::{
+    activate_compaction, apply_compaction_replay, begin_compaction,
+    clear_all_compactions_for_tests, store_compaction,
+};
 use duolane::providers::codex::continuation::clear_all_continuations_for_tests;
+use duolane::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use duolane::providers::codex::translate::request::{ResponsesInputItem, ResponsesRequest};
 use duolane::providers::codex::websocket::clear_codex_websocket_pool_for_tests;
 use duolane::{
     registry::Registry,
@@ -39,16 +44,22 @@ fn env_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn write_codex_auth(config_dir: &std::path::Path) -> EnvGuard {
+    write_codex_auth_for(config_dir, Some("acct_test"))
+}
+
+fn write_codex_auth_for(config_dir: &std::path::Path, account: Option<&str>) -> EnvGuard {
     let dir = config_dir.join("codex");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("auth.json");
-    let auth = json!({
+    let mut auth = json!({
         "tokens": {
             "access_token": "test-access",
-            "refresh_token": "test-refresh",
-            "account_id": "acct_test"
+            "refresh_token": "test-refresh"
         }
     });
+    if let Some(account) = account {
+        auth["tokens"]["account_id"] = json!(account);
+    }
     std::fs::write(&path, serde_json::to_vec(&auth).unwrap()).unwrap();
     EnvGuard::set("DUOLANE_CODEX_AUTH_FILE", path)
 }
@@ -1191,6 +1202,16 @@ fn codex_usage_limit_sse(error_type: &str) -> Vec<u8> {
     format!("data: {}\n\n", codex_usage_limit_event(error_type)).into_bytes()
 }
 
+fn codex_text_sse(text: &str) -> Vec<u8> {
+    format!(
+        "data: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{{\"type\":\"message\",\"id\":\"msg_up\"}}}}\n\n\
+         data: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"{text}\"}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{{\"type\":\"message\"}}}}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_text\",\"usage\":{{\"input_tokens\":5,\"output_tokens\":2}}}}}}\n\n"
+    )
+    .into_bytes()
+}
+
 fn codex_header_only_usage_limit_sse() -> Vec<u8> {
     format!(
         "data: {}\n\n",
@@ -1726,6 +1747,131 @@ async fn smoke_codex_http_server_compaction_fast_fails_usage_limit() {
 
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_usage_limit_response(response).await;
+    clear_all_compactions_for_tests();
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn smoke_codex_http_server_compaction_needs_a_known_account() {
+    let _guard = env_lock();
+    clear_all_compactions_for_tests();
+    let config = TempDir::new().unwrap();
+    let _codex_auth = write_codex_auth_for(config.path(), None);
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let upstream = spawn_http_upstream({
+        let captured = captured.clone();
+        move |body: Value| {
+            captured.lock().unwrap().push(body);
+            codex_text_sse("portable summary with enough detail")
+        }
+    })
+    .await;
+
+    let _config_env = EnvGuard::set("DUOLANE_CONFIG_DIR", config.path());
+    let _base_url_env = EnvGuard::set("DUOLANE_CODEX_BASE_URL", &upstream);
+    let _transport_env = EnvGuard::set("DUOLANE_CODEX_TRANSPORT", "http");
+    let _compaction_env = EnvGuard::set("DUOLANE_CODEX_SERVER_COMPACTION", "1");
+    let response = call_messages_body(json!({
+        "model": "gpt-5.6-sol",
+        "max_tokens": 64,
+        "system": "You are Claude Code.",
+        "messages": [
+            {"role":"user","content":"old conversation"},
+            {"role":"assistant","content":"noted"},
+            {"role":"user","content":"CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nYour task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests."}
+        ]
+    }))
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let input = requests[0]["input"].as_array().unwrap();
+    assert!(
+        input
+            .iter()
+            .all(|item| item["type"] != "compaction_trigger")
+    );
+    assert!(requests[0].to_string().contains("old conversation"));
+    clear_all_compactions_for_tests();
+}
+
+const ANCHOR_SUMMARY: &str = "portable summary with enough detail to anchor two accounts";
+
+fn account_compaction_request(account: &str) -> ResponsesRequest {
+    let mut request: ResponsesRequest = serde_json::from_value(json!({
+        "model": "gpt-5.6-sol",
+        "input": [
+            {"type":"message","role":"user","content":[{"type":"input_text","text":ANCHOR_SUMMARY}]},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}
+        ],
+        "store": false,
+        "stream": true,
+        "parallel_tool_calls": false,
+        "text": {}
+    }))
+    .unwrap();
+    request.reasoning_account = ReasoningAccount::new(Some(account));
+    request
+}
+
+fn anchor_compaction(account: &str) {
+    let request = account_compaction_request(account);
+    let attempt = begin_compaction("smoke-session", &request).unwrap();
+    assert!(store_compaction("smoke-session", attempt, Vec::new()));
+    let output = serde_json::from_value(json!([
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":ANCHOR_SUMMARY}]}
+    ]))
+    .unwrap();
+    let output: Vec<ResponsesInputItem> = output;
+    assert!(activate_compaction(
+        Some("smoke-session"),
+        Some(attempt),
+        &request.model,
+        &output
+    ));
+}
+
+fn compaction_replays(account: &str) -> bool {
+    apply_compaction_replay(Some("smoke-session"), &account_compaction_request(account)).is_some()
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn smoke_compaction_clearing_turns_drop_every_account() {
+    let _guard = env_lock();
+    clear_all_compactions_for_tests();
+    let config = TempDir::new().unwrap();
+    let _codex_auth = write_codex_auth(config.path());
+    let upstream = spawn_http_upstream(|_| codex_text_sse("ok")).await;
+
+    let _config_env = EnvGuard::set("DUOLANE_CONFIG_DIR", config.path());
+    let _base_url_env = EnvGuard::set("DUOLANE_CODEX_BASE_URL", &upstream);
+    let _anthropic_env = EnvGuard::set("DUOLANE_ANTHROPIC_BASE_URL", &upstream);
+    let _transport_env = EnvGuard::set("DUOLANE_CODEX_TRANSPORT", "http");
+
+    for (model, server_compaction) in [("claude-opus-4-8", "1"), ("gpt-5.6-sol", "0")] {
+        let _compaction_env = EnvGuard::set("DUOLANE_CODEX_SERVER_COMPACTION", server_compaction);
+        for account in ["account-a", "account-b"] {
+            anchor_compaction(account);
+        }
+        for account in ["account-a", "account-b"] {
+            assert!(compaction_replays(account));
+        }
+
+        let response = call_messages_body(json!({
+            "model": model,
+            "max_tokens": 64,
+            "messages": [{"role":"user","content":"continue"}]
+        }))
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        for account in ["account-a", "account-b"] {
+            assert!(!compaction_replays(account), "replayed after {model}");
+        }
+    }
     clear_all_compactions_for_tests();
 }
 

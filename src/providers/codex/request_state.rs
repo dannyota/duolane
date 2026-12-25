@@ -262,7 +262,7 @@ mod tests {
         continuation::clear_continuation_for_owner(Some(&owner));
         let request = live_test_request("one");
         let stale_continuation = continuation_candidate_for_owner(Some(&owner), &request, true);
-        let stale_compaction = begin_compaction(session_id, &request);
+        let stale_compaction = begin_compaction(session_id, &request).unwrap();
         let stale_cleanup = LiveRequestStateCleanup::new(
             stale_continuation,
             Some(session_id.to_string()),
@@ -270,7 +270,7 @@ mod tests {
         );
 
         let newer_continuation = continuation_candidate_for_owner(Some(&owner), &request, true);
-        let newer_compaction = begin_compaction(session_id, &request);
+        let newer_compaction = begin_compaction(session_id, &request).unwrap();
         drop(stale_cleanup);
 
         assert!(continuation::is_current_turn_for_owner(&newer_continuation));

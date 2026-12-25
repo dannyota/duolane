@@ -243,8 +243,8 @@ impl CodexProvider {
         if server_compaction_enabled
             && compact_boundary
             && let Some(session_id) = ctx.session_id.as_deref()
+            && let Some(attempt) = begin_compaction(session_id, &translated)
         {
-            let attempt = begin_compaction(session_id, &translated);
             compaction_attempt = Some(attempt);
             log_compaction_event(
                 "server_compaction_triggered",
@@ -1177,7 +1177,7 @@ mod tests {
         websocket::invalidate_codex_websocket_pool_owner(&owner);
         let request = live_test_request("one");
         let continuation = continuation_candidate_for_owner(Some(&owner), &request, true);
-        let compaction_attempt = begin_compaction(session_id, &request);
+        let compaction_attempt = begin_compaction(session_id, &request).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
