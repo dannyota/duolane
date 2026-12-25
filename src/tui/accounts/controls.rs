@@ -20,6 +20,7 @@ pub(super) struct Controls {
     pub(super) chat: Option<Overlay>,
     visible: bool,
     drawn: Option<String>,
+    flooded: bool,
     runner: actions::Runner,
     handoff: Option<Handoff>,
     message: String,
@@ -134,6 +135,25 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 }
 
 impl Accounts {
+    pub(in crate::tui) fn close_flooded_question(&mut self) {
+        const CLOSED: &str = "Confirmation closed: keys kept arriving; nothing ran";
+        let chat = self.controls.chat.is_some();
+        self.cancel();
+        if chat {
+            self.say_chat(Tone::Warn, CLOSED);
+        } else {
+            self.say(Tone::Warn, CLOSED.into());
+        }
+    }
+
+    pub(in crate::tui) fn input_flooded(&self) -> bool {
+        self.controls.flooded
+    }
+
+    pub(in crate::tui) fn set_input_flooded(&mut self, flooded: bool) {
+        self.controls.flooded = flooded;
+    }
+
     pub(in crate::tui) fn forget_question(&mut self) {
         self.controls.drawn = None;
     }
@@ -332,11 +352,12 @@ impl Accounts {
     pub(in crate::tui) fn run_handoff(
         &mut self,
         terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+        signal: &std::sync::atomic::AtomicBool,
     ) -> std::io::Result<bool> {
         let mode = self.handoff_mode();
         let mut interrupted = false;
         self.run_handoff_with(|label, args| {
-            let (finished, stop) = actions::run_handoff(terminal, label, args, mode)?;
+            let (finished, stop) = actions::run_handoff(terminal, label, args, mode, signal)?;
             interrupted = stop;
             Ok(finished)
         })?;

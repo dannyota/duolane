@@ -106,19 +106,22 @@ impl MonitorApp {
         timeout: Duration,
     ) -> io::Result<Option<Event>> {
         let quitting = self.phase == MonitorPhase::ConfirmingShutdown;
-        if self.accounts.question_first_drawn(quitting) {
+        let first = self.accounts.question_first_drawn(quitting);
+        if first || self.accounts.input_flooded() {
             match settle(input, |event| is_interrupt(event) || is_escape(event))? {
-                Settled::Quiet => {}
+                Settled::Quiet => self.accounts.set_input_flooded(false),
                 Settled::Stopped(event) => {
+                    self.accounts.set_input_flooded(false);
                     self.accounts.forget_question();
                     return Ok(Some(event));
                 }
                 Settled::Flooded => {
                     if quitting {
                         self.cancel_shutdown_confirmation();
-                    } else {
-                        self.accounts.cancel();
+                    } else if first {
+                        self.accounts.close_flooded_question();
                     }
+                    self.accounts.set_input_flooded(true);
                     return Ok(None);
                 }
             }
@@ -154,7 +157,6 @@ pub(super) mod script {
         start: Instant,
         now: Instant,
         events: VecDeque<(u64, Event)>,
-        pub(in crate::tui) endless: Option<Event>,
     }
 
     pub(in crate::tui) fn key(code: KeyCode) -> Event {
@@ -172,7 +174,6 @@ pub(super) mod script {
                 start,
                 now: start,
                 events: events.into_iter().collect(),
-                endless: None,
             }
         }
 
@@ -191,21 +192,17 @@ pub(super) mod script {
         }
 
         fn waiting(&mut self, timeout: Duration) -> io::Result<bool> {
-            let next = match (&self.events.front(), &self.endless) {
-                (Some((at, _)), _) => self.start + Duration::from_millis(*at),
-                (None, Some(_)) => self.now + Duration::from_millis(1),
-                (None, None) => self.now + timeout + Duration::from_millis(1),
-            };
             let limit = self.now + timeout;
-            let ready = next <= limit || self.endless.is_some();
-            self.now = self.now.max(if ready { next } else { limit });
+            let next = self.events.front();
+            let next = next.map(|(at, _)| self.start + Duration::from_millis(*at));
+            let ready = next.is_some_and(|next| next <= limit);
+            self.now = self.now.max(next.filter(|_| ready).unwrap_or(limit));
             assert!(self.elapsed() < Duration::from_secs(60));
             Ok(ready)
         }
 
         fn read(&mut self) -> io::Result<Event> {
-            let next = self.events.pop_front().map(|(_, event)| event);
-            Ok(next.or_else(|| self.endless.clone()).unwrap())
+            Ok(self.events.pop_front().unwrap().1)
         }
     }
 }

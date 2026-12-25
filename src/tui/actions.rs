@@ -446,9 +446,10 @@ pub(super) fn run_handoff(
     label: &str,
     args: &[String],
     mode: HandoffMode,
+    signal: &AtomicBool,
 ) -> std::io::Result<(Finished, bool)> {
     with_terminal(open_terminal, |tty| {
-        run_handoff_ready(terminal, label, args, tty, mode)
+        run_handoff_ready(terminal, label, args, tty, mode, signal)
     })
 }
 
@@ -471,6 +472,7 @@ fn run_handoff_ready(
     args: &[String],
     tty: std::fs::File,
     mode: HandoffMode,
+    signal: &AtomicBool,
 ) -> std::io::Result<(Finished, bool)> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     let mut stdout = std::io::stdout();
@@ -483,8 +485,8 @@ fn run_handoff_ready(
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
     enable_raw_mode()?;
-    set_bracketed_paste(&mut stdout, true);
-    let interrupted = show_result(&mut stdout, label, &finished, mode, &mut TerminalInput)?;
+    let input = &mut TerminalInput;
+    let interrupted = show_result(&mut stdout, label, &finished, mode, signal, input)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
@@ -496,10 +498,19 @@ fn show_result(
     label: &str,
     finished: &Finished,
     mode: HandoffMode,
+    signal: &AtomicBool,
     input: &mut impl Input,
 ) -> std::io::Result<bool> {
     use crossterm::event::{Event, KeyCode, KeyEventKind};
-    let interrupted = matches!(settle(input, is_interrupt)?, Settled::Stopped(_));
+    set_bracketed_paste(writer, true);
+    let interrupted = loop {
+        match settle(input, is_interrupt)? {
+            Settled::Quiet => break false,
+            Settled::Stopped(_) => break true,
+            Settled::Flooded if signal.load(Ordering::Acquire) => break true,
+            Settled::Flooded => {}
+        }
+    };
     let failed = if finished.ok { "" } else { "failed, " };
     write!(writer, "\r\n{label}: {failed}{}\r\n", finished.summary)?;
     if interrupted || finished.ok && !finished.warned && mode.returns_on_success {
@@ -509,6 +520,12 @@ fn show_result(
     write!(writer, "Press Enter to return to the dashboard.\r\n")?;
     writer.flush()?;
     loop {
+        if signal.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        if !input.waiting(Duration::from_millis(250))? {
+            continue;
+        }
         let event = input.read()?;
         if is_interrupt(&event) {
             return Ok(true);

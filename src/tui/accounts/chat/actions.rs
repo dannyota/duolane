@@ -81,7 +81,7 @@ fn fix(name: &str) -> &'static str {
 }
 
 impl Accounts {
-    fn say_chat(&mut self, tone: Tone, text: &str) {
+    pub(in crate::tui::accounts) fn say_chat(&mut self, tone: Tone, text: &str) {
         if let Some(chat) = &mut self.chat {
             chat.result = Some((tone, terminal_text(text)));
         }

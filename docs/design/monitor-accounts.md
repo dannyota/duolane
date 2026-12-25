@@ -301,9 +301,12 @@ passes the profile name rule.
   After the frame that first shows a confirmation, the monitor drops keys and
   pastes until none has come for 150 ms, so a burst in parts cannot confirm.
   `Esc` and `Ctrl-C` act at once. Input that does not stop within 1 second
-  closes the confirmation. This holds for the quit prompt and for every profile,
-  account, and session confirmation, also when its name changes. Every action
-  that signs out or deletes has one, so keys typed ahead can at most open it.
+  closes the confirmation with
+  `Confirmation closed: keys kept arriving; nothing ran` on the message line of
+  its table, and no key acts until the input was quiet once. This holds for the
+  quit prompt and for every profile, account, and session confirmation, also
+  when its name changes. Every action that signs out or deletes has one, so keys
+  typed ahead can at most open it.
 - The monitor turns bracketed paste on while it owns the terminal, and off for
   each handoff and on exit. A marked paste only fills an open name entry, with
   the characters a key could type there, and never submits it.
@@ -347,9 +350,9 @@ passes the profile name rule.
   in its own process group as the foreground group of the terminal. `Ctrl-C`
   therefore reaches only the child, never the proxy. A child stopped with
   `Ctrl-Z` is continued at once. When the child exits, the monitor takes the
-  terminal back, restores the saved attributes, drops input by the same 150 ms
-  rule, shows the result, waits for a new `Enter`, and redraws. A `Ctrl-C`
-  dropped or pressed there stops the proxy instead. If it cannot take the
+  terminal back, restores the saved attributes, drops input until it was quiet
+  for 150 ms, shows the result, waits for a new `Enter`, and redraws. A `Ctrl-C`
+  or a shutdown signal there stops the proxy instead. If it cannot take the
   terminal back, it restores the attributes and stops without drawing. The proxy
   serves throughout.
 - Before an action takes the profile's lock, the monitor stops its live usage
@@ -363,4 +366,5 @@ passes the profile name rule.
 - A click on a button only opens the confirmation or the name entry, as its key
   does. While the new name is typed, every key goes to the name, so `q` and `r`
   do not act on the monitor, and clicks are ignored.
-- The attached and demo monitors show no table, no buttons, and run nothing.
+- The attached and demo monitors show no table, no buttons, and run nothing. On
+  `SIGTERM`, `SIGINT`, or `SIGHUP` they restore the terminal and exit 0.

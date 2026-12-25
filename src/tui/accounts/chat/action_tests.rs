@@ -133,6 +133,10 @@ fn a_confirmation_needs_a_key_after_a_quiet_moment() {
     rig.play(&[(0, key(KeyCode::Char('d'))), (100, enter()), (240, enter())]);
     assert!(rig.open() && runner_is_idle(&mut rig));
     rig.press(KeyCode::Esc);
+    let paste = Event::Paste("x".into());
+    rig.play(&[(0, key(KeyCode::Char('d'))), (100, paste), (240, enter())]);
+    assert!(rig.open() && runner_is_idle(&mut rig));
+    rig.press(KeyCode::Esc);
 
     let moved = Event::FocusGained;
     rig.play(&[
@@ -159,18 +163,37 @@ fn a_confirmation_needs_a_key_after_a_quiet_moment() {
 
 #[test]
 fn input_that_never_stops_closes_the_confirmation() {
+    let closed = "Confirmation closed: keys kept arriving; nothing ran";
+    let enter = || key(KeyCode::Enter);
     let mut rig = Rig::standard();
-    rig.focus("backup");
-    for opener in ['d', 'q'] {
+    for (name, opener) in [("backup", 'd'), ("", 'd'), ("", 'q')] {
+        rig.focus("backup");
+        if name.is_empty() {
+            for _ in 0..3 {
+                rig.press(KeyCode::Up);
+            }
+            rig.press(KeyCode::Down);
+        }
         rig.key(opener);
-        let mut input = Script::new([]);
-        input.endless = Some(key(KeyCode::Enter));
-        rig.screen(80);
-        let event = rig.app.next_input(&mut input, Duration::ZERO).unwrap();
-        assert!(event.is_none() && input.elapsed() <= Duration::from_secs(2));
+        let keys = (0..1500).map(|at| (at, enter()));
+        let mut input = Script::new(keys.chain([(1600, enter())]));
+        rig.step(&mut input);
+        assert!(input.elapsed() <= Duration::from_millis(1010));
         assert!(!rig.open() && rig.app.phase == MonitorPhase::Running);
-        assert!(runner_is_idle(&mut rig));
+        while rig.step(&mut input) {}
+        assert!(!rig.open() && runner_is_idle(&mut rig) && !rig.app.accounts.action_busy());
+        let screen = rig.screen(120);
+        let said = |title| {
+            table(&screen, title)
+                .iter()
+                .any(|line| line.contains(closed))
+        };
+        let owners = (said("Claude profiles"), said("ChatGPT accounts"));
+        assert!(owners == (name.is_empty(), !name.is_empty()) || opener == 'q');
+        rig.app.accounts.clear_chat_result();
     }
+    rig.play(&[(0, key(KeyCode::Char('d')))]);
+    assert!(rig.open());
 }
 
 #[test]

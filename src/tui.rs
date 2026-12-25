@@ -147,15 +147,28 @@ pub fn run_agy_bridge(
 pub fn run_attached_monitor(
     snapshot: impl FnMut() -> SnapshotUpdate,
     listen_url: String,
+    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<MonitorExit, anyhow::Error> {
-    run_monitor_loop(snapshot, UiSession::attached(listen_url))
+    let session = UiSession {
+        shutdown_signal,
+        ..UiSession::attached(listen_url)
+    };
+    run_monitor_loop(snapshot, session)
 }
 
-pub fn run_mock_monitor(port: u16, registry: &Registry) -> Result<(), anyhow::Error> {
+pub fn run_mock_monitor(
+    port: u16,
+    registry: &Registry,
+    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), anyhow::Error> {
     let mut monitor = MockMonitor::new();
+    let session = UiSession {
+        shutdown_signal,
+        ..UiSession::mock(port, registry)
+    };
     run_monitor_loop(
         move || SnapshotUpdate::Live(monitor.snapshot().into()),
-        UiSession::mock(port, registry),
+        session,
     )
     .map(|_| ())
 }
@@ -226,7 +239,7 @@ fn run_monitor_events(
             app.begin_shutdown();
         }
         app.poll_accounts();
-        monitor_selection::handoff(app, terminal)?;
+        monitor_selection::handoff(app, terminal, signal)?;
         let update = snapshot();
         let state = update.snapshot();
         let recent_len = app.filtered_recent_count(state);

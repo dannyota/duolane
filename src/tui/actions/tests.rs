@@ -116,14 +116,24 @@ fn done(ok: bool, warned: bool) -> Finished {
 }
 
 fn shown(finished: &Finished, returns_on_success: bool, input: &mut Script) -> (bool, bool) {
+    shown_until(finished, returns_on_success, input, false)
+}
+
+fn shown_until(
+    finished: &Finished,
+    returns_on_success: bool,
+    input: &mut Script,
+    signalled: bool,
+) -> (bool, bool) {
+    let signal = AtomicBool::new(signalled);
     let mode = HandoffMode {
         returns_on_success,
         ..Default::default()
     };
     let mut output = Vec::new();
-    let interrupted = show_result(&mut output, "Remove", finished, mode, input).unwrap();
+    let interrupted = show_result(&mut output, "Remove", finished, mode, &signal, input).unwrap();
     let text = String::from_utf8(output).unwrap();
-    assert!(text.contains("Remove: "));
+    assert!(text.starts_with("\u{1b}[?2004h") && text.contains("Remove: "));
     (text.contains("Press Enter"), interrupted)
 }
 
@@ -155,9 +165,26 @@ fn interrupt_at_the_end_of_a_handoff_is_kept() {
         let mut input = Script::new([(0, key(Enter)), (at, interrupt())]);
         assert!(shown(&finished, true, &mut input).1);
     }
-    let mut input = Script::new([]);
-    input.endless = Some(key(Enter));
-    assert!(!shown(&done(true, false), true, &mut input).1);
+}
+
+#[test]
+fn flood_at_the_end_of_a_handoff_cannot_dismiss_its_result() {
+    use crossterm::event::KeyCode::Enter;
+    let flood = || (0..2500).map(|at| (at, key(Enter)));
+    let later = [(2600, key(Enter)), (3000, key(Enter)), (3100, key(Enter))];
+    let mut input = Script::new(flood().chain(later));
+    assert_eq!(shown(&done(false, false), true, &mut input), (true, false));
+    assert_eq!(input.left(), 1);
+
+    let mut input = Script::new(flood().take(1500).chain([(1500, interrupt())]));
+    assert_eq!(shown(&done(false, false), true, &mut input), (false, true));
+
+    let mut input = Script::new(flood());
+    let stopped = shown_until(&done(false, false), true, &mut input, true);
+    assert_eq!(stopped, (false, true));
+    assert!(input.elapsed() <= Duration::from_millis(1010));
+    let stopped = shown_until(&done(false, false), true, &mut Script::new([]), true);
+    assert_eq!(stopped, (true, true));
 }
 
 #[cfg(unix)]
