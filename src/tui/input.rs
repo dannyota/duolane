@@ -74,6 +74,7 @@ pub(super) fn restore_screen(writer: &mut impl io::Write, modes: bool) {
         let _ = crossterm::execute!(writer, event::DisableFocusChange);
         let _ = crossterm::execute!(writer, event::DisableMouseCapture);
     }
+    let _ = crossterm::execute!(writer, crossterm::cursor::Show);
     let _ = crossterm::execute!(writer, crossterm::terminal::LeaveAlternateScreen);
 }
 

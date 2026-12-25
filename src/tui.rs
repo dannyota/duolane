@@ -41,6 +41,7 @@ mod selection;
 mod selection_tests;
 mod session_config;
 mod sessions;
+mod shutdown;
 mod subscription;
 pub(crate) mod terminal_input;
 mod usage_limits;
@@ -115,6 +116,7 @@ pub struct MonitorUiConfig<'a> {
     pub shutdown: Option<oneshot::Sender<()>>,
     pub shutdown_complete: Option<mpsc::Receiver<()>>,
     pub shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub force_quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,7 @@ struct UiSession {
     shutdown: Option<oneshot::Sender<()>>,
     shutdown_complete: Option<mpsc::Receiver<()>>,
     shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    force_quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn run_monitor_loop(
@@ -192,6 +195,7 @@ fn run_monitor_loop(
     let (mut guard, terminal) = setup_terminal(pointer_supported)?;
     let mut terminal = std::mem::ManuallyDrop::new(terminal);
     let shutdown_signal = config.shutdown_signal.clone();
+    let force_quit = config.force_quit.clone();
     let mut app = MonitorApp::from_session(config);
 
     app.accounts.enter();
@@ -202,15 +206,19 @@ fn run_monitor_loop(
         &mut app,
         &mut guard.pointer,
         &shutdown_signal,
+        &force_quit,
     );
     app.accounts.shutdown();
+    let limit = shutdown::server_limit(run_result.is_err() && terminal_input::closed());
     if run_result
         .as_ref()
         .is_err_and(actions::terminal_handoff_error)
     {
         guard.suspended = true;
         app.begin_shutdown();
-        app.wait_for_shutdown_completion();
+        if !app.server_stops_within(limit, &force_quit) {
+            return Ok(MonitorExit::ForceQuit);
+        }
         return run_result;
     }
     if run_result.is_err() {
@@ -220,7 +228,9 @@ fn run_monitor_loop(
             render(frame, &mut app, state.snapshot());
         });
         let _ = guard.pointer.reset(terminal.backend_mut());
-        app.wait_for_shutdown_completion();
+        if !app.server_stops_within(limit, &force_quit) {
+            return Ok(MonitorExit::ForceQuit);
+        }
     }
     let _ = guard.pointer.reset(terminal.backend_mut());
     let cursor_result = terminal.show_cursor();
@@ -240,8 +250,13 @@ fn run_monitor_events(
     app: &mut MonitorApp,
     pointer: &mut pointer::Pointer,
     signal: &std::sync::atomic::AtomicBool,
+    force_quit: &std::sync::atomic::AtomicBool,
 ) -> Result<MonitorExit, anyhow::Error> {
     loop {
+        if force_quit.load(std::sync::atomic::Ordering::Acquire) {
+            app.begin_shutdown();
+            return Ok(MonitorExit::ForceQuit);
+        }
         if signal.load(std::sync::atomic::Ordering::Acquire) {
             app.begin_shutdown();
         }
@@ -392,57 +407,6 @@ impl MonitorApp {
             self.accounts.start_monitor_once_at(now);
         }
     }
-    fn handle_ctrl_c(&mut self) -> bool {
-        if self.phase == MonitorPhase::ShuttingDown {
-            true
-        } else {
-            self.begin_shutdown();
-            false
-        }
-    }
-
-    fn request_shutdown_confirmation(&mut self) {
-        if self.phase == MonitorPhase::Running {
-            self.phase = MonitorPhase::ConfirmingShutdown;
-        }
-    }
-
-    fn cancel_shutdown_confirmation(&mut self) {
-        if self.phase == MonitorPhase::ConfirmingShutdown {
-            self.phase = MonitorPhase::Running;
-        }
-    }
-
-    fn begin_shutdown(&mut self) {
-        if self.phase == MonitorPhase::ShuttingDown {
-            return;
-        }
-        self.phase = MonitorPhase::ShuttingDown;
-        self.accounts.shutdown();
-        self.accounts.stop_action();
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-    }
-
-    fn shutdown_is_complete(&self) -> bool {
-        let Some(shutdown_complete) = &self.shutdown_complete else {
-            return self.phase == MonitorPhase::ShuttingDown;
-        };
-        match shutdown_complete.try_recv() {
-            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => true,
-            Err(mpsc::TryRecvError::Empty) => false,
-        }
-    }
-
-    fn wait_for_shutdown_completion(&self) {
-        if !self.shutdown_is_complete()
-            && let Some(shutdown_complete) = &self.shutdown_complete
-        {
-            let _ = shutdown_complete.recv();
-        }
-    }
-
     fn clamp_selection(&mut self, sessions: usize, recent: usize) {
         self.selected = self.selected.min(sessions.saturating_sub(1));
         self.recent_selected = self.recent_selected.min(recent.saturating_sub(1));

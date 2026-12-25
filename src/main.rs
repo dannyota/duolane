@@ -17,6 +17,7 @@ use duolane::{
     traffic::{TRAFFIC_CAPTURE_WARNING, traffic_capture_enabled},
     tui::{self, MonitorExit, MonitorUiConfig},
 };
+use signals::ServiceShutdownSignals;
 use std::io::IsTerminal;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -291,7 +292,7 @@ fn main() -> Result<()> {
                         monitor_listen_url
                             .push_str("  traffic capture on: stores conversation content");
                     }
-                    let (shutdown_signal, signal_task) = watch_shutdown_signals(&runtime)?;
+                    let signals = signals::watch(&runtime)?;
                     let server_monitor = monitor.clone();
                     let server_registry = registry.clone();
                     let server_task = runtime.spawn(async move {
@@ -317,14 +318,15 @@ fn main() -> Result<()> {
                             registry: &registry,
                             shutdown: Some(shutdown_tx),
                             shutdown_complete: Some(shutdown_complete_rx),
-                            shutdown_signal,
+                            shutdown_signal: signals.requested,
+                            force_quit: signals.forced,
                         },
                     );
-                    signal_task.abort();
+                    signals.task.abort();
                     if matches!(&ui_result, Ok(MonitorExit::ForceQuit)) {
                         server_task.abort();
                         let _ = runtime.block_on(server_task);
-                        std::process::exit(130);
+                        std::process::exit(FORCED_EXIT);
                     }
                     let server_result = runtime.block_on(server_task)?;
                     ui_result?;
@@ -338,7 +340,7 @@ fn main() -> Result<()> {
                 .worker_threads(1)
                 .enable_all()
                 .build()?;
-            let (signal, _) = watch_shutdown_signals(&runtime)?;
+            let signal = signals::watch(&runtime)?.requested;
             tui::run_mock_monitor(config::port(), &registry, signal)
         }
         Commands::Monitor { url } => {
@@ -368,7 +370,7 @@ fn main() -> Result<()> {
                     url.clone(),
                 ))
                 .map_err(|err| anyhow::anyhow!(terminal_text(&format!("{err:#}"))))?;
-            let (signal, _) = watch_shutdown_signals(&runtime)?;
+            let signal = signals::watch(&runtime)?.requested;
             tui::run_attached_monitor(|| monitor.snapshot(), url.to_string(), signal)?;
             Ok(())
         }
@@ -391,25 +393,7 @@ fn main() -> Result<()> {
     }
 }
 
-type ShutdownWatch = (
-    std::sync::Arc<std::sync::atomic::AtomicBool>,
-    tokio::task::JoinHandle<()>,
-);
-
-fn watch_shutdown_signals(runtime: &tokio::runtime::Runtime) -> std::io::Result<ShutdownWatch> {
-    let received = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = received.clone();
-    let mut signals = {
-        let _guard = runtime.enter();
-        ServiceShutdownSignals::new()?
-    };
-    let task = runtime.spawn(async move {
-        if signals.recv().await.is_ok() {
-            flag.store(true, std::sync::atomic::Ordering::Release);
-        }
-    });
-    Ok((received, task))
-}
+const FORCED_EXIT: i32 = 130;
 
 async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -> Result<()> {
     let mut signals = ServiceShutdownSignals::new()?;
@@ -421,85 +405,16 @@ async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -
     tokio::select! {
         result = &mut server => result,
         signal = signals.recv() => {
-            signal?;
+            let first = signal?;
             let _ = shutdown.send(());
             tokio::select! {
                 result = &mut server => result,
-                signal = signals.recv() => {
-                    signal?;
-                    std::process::exit(130);
+                forced = signals.forced(first) => {
+                    forced?;
+                    std::process::exit(FORCED_EXIT);
                 }
             }
         }
-    }
-}
-
-#[cfg(unix)]
-fn shutdown_signal_kinds() -> [tokio::signal::unix::SignalKind; 3] {
-    [
-        tokio::signal::unix::SignalKind::interrupt(),
-        tokio::signal::unix::SignalKind::terminate(),
-        tokio::signal::unix::SignalKind::hangup(),
-    ]
-}
-
-#[cfg(unix)]
-struct ServiceShutdownSignals {
-    interrupt: tokio::signal::unix::Signal,
-    terminate: tokio::signal::unix::Signal,
-    hangup: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
-impl ServiceShutdownSignals {
-    fn new() -> std::io::Result<Self> {
-        let [interrupt, terminate, hangup] = shutdown_signal_kinds();
-        Ok(Self {
-            interrupt: tokio::signal::unix::signal(interrupt)?,
-            terminate: tokio::signal::unix::signal(terminate)?,
-            hangup: tokio::signal::unix::signal(hangup)?,
-        })
-    }
-
-    async fn recv(&mut self) -> std::io::Result<()> {
-        tokio::select! {
-            _ = self.interrupt.recv() => Ok(()),
-            _ = self.terminate.recv() => Ok(()),
-            _ = self.hangup.recv() => Ok(()),
-        }
-    }
-}
-
-#[cfg(windows)]
-struct ServiceShutdownSignals {
-    ctrl_c: tokio::signal::windows::CtrlC,
-}
-
-#[cfg(windows)]
-impl ServiceShutdownSignals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self {
-            ctrl_c: tokio::signal::windows::ctrl_c()?,
-        })
-    }
-
-    async fn recv(&mut self) -> std::io::Result<()> {
-        let _ = self.ctrl_c.recv().await;
-        Ok(())
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-struct ServiceShutdownSignals;
-
-#[cfg(not(any(unix, windows)))]
-impl ServiceShutdownSignals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self)
-    }
-
-    async fn recv(&mut self) -> std::io::Result<()> {
-        tokio::signal::ctrl_c().await
     }
 }
 
@@ -669,6 +584,8 @@ fn alias_names() -> usize {
 mod accounts;
 #[path = "main_codex_accounts.rs"]
 mod codex_accounts;
+#[path = "main_signals.rs"]
+mod signals;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

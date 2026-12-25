@@ -22,6 +22,7 @@ impl UiSession {
             shutdown: config.shutdown,
             shutdown_complete: config.shutdown_complete,
             shutdown_signal: config.shutdown_signal,
+            force_quit: config.force_quit,
         }
     }
 
@@ -37,6 +38,7 @@ impl UiSession {
             shutdown: None,
             shutdown_complete: None,
             shutdown_signal: Default::default(),
+            force_quit: Default::default(),
         }
     }
 
@@ -49,6 +51,7 @@ impl UiSession {
             shutdown: None,
             shutdown_complete: None,
             shutdown_signal: Default::default(),
+            force_quit: Default::default(),
         }
     }
 }

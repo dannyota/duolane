@@ -268,6 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn a_late_reader_is_not_granted_the_extra_wait_again() {
+        use std::sync::atomic::AtomicUsize;
+        let looks = Arc::new(AtomicUsize::new(0));
+        let (_release, stuck) = mpsc::channel::<()>();
+        let counted = looks.clone();
+        let mut reader = Reader::start(
+            move |_| {
+                let _ = stuck.recv();
+                Ok(None)
+            },
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                false
+            },
+            SLICE * 2,
+        )
+        .unwrap();
+        assert!(!reader.waiting(Duration::ZERO).unwrap());
+        assert!(looks.swap(0, Ordering::SeqCst) > 1);
+        assert!(!reader.waiting(Duration::ZERO).unwrap());
+        assert_eq!(looks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn a_closed_terminal_is_never_handed_to_the_event_reader() {
         let (mut master, mut slave) = (-1, -1);
         let null = std::ptr::null_mut();

@@ -13,6 +13,7 @@ fn handoff_and_exit_turn_off_the_modes_that_reentry_turns_on() {
     assert!(output.ends_with(b"\x1b[?1004h\x1b[?2004h"));
     output.clear();
     crate::tui::input::restore_screen(&mut output, true);
+    assert!(output.ends_with(b"\x1b[?25h\x1b[?1049l"));
     assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
 }
 
