@@ -183,6 +183,8 @@ other card.
   `Primary` or `Secondary` otherwise. The in-process monitor on Unix shows the
   same live value as the ChatGPT pane in Usage, and `Unknown` with no refresh
   button when it cannot ask for live ChatGPT usage.
+- Slice 6d adds the account name and a summary of the other accounts to the
+  in-process [Codex card](monitor-codex-accounts.md#codex-card).
 - The Codex card's last line reads `API key requests N · outside the plan`. N
   counts the active and recent requests in the snapshot whose `codex_source`
   label is `api key` or starts with `api key (from`, the label the proxy writes
@@ -275,7 +277,9 @@ defines. It shows the Claude profiles and the ChatGPT subscription with their
 limits, then Speed by model and Tokens by session. The in-process monitor adds
 the [profile state](monitor-accounts.md#profile-state), the
 [account details](monitor-accounts.md#account-details), and the
-[account actions](monitor-accounts.md#account-actions).
+[account actions](monitor-accounts.md#account-actions). Slice 6d replaces its
+ChatGPT pane with a table of [ChatGPT accounts](monitor-codex-accounts.md),
+which owns that table, its layout, and its focus.
 
 [TUI text selection](tui-selection.md#selectable-panes) covers visible
 profile/account text and emails, the message line, and text in the Claude and
