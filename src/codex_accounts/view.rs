@@ -56,6 +56,13 @@ impl PartialEq for LoginBinding {
 
 impl Eq for LoginBinding {}
 
+impl std::hash::Hash for LoginBinding {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.home.hash(state);
+        self.account.hash(state);
+    }
+}
+
 #[cfg(unix)]
 pub(crate) struct SavedLogin {
     pub(crate) binding: LoginBinding,

@@ -133,6 +133,7 @@ fn refreshing_state_needs_the_binding() {
         chat.live.card_chatgpt(None, now),
         CardRow::Unknown
     ));
+    chat.release.send(()).unwrap();
     chat.answer();
 }
 

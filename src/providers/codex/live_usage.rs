@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use super::auth::identity::LoginChange;
+use super::auth::identity::{LoginChange, TokenSet};
 #[cfg(unix)]
 use super::auth::jwt::token_exp_ms;
 use super::auth::manager::{AuthFailure, CodexAuthManager, classify_auth_failure, is_missing_auth};
@@ -103,6 +103,15 @@ impl Attempted {
     fn sending(&self, login: &StoredAuth) {
         self.sent_with
             .set(Some(CredentialId::for_chatgpt_auth(login)));
+    }
+
+    fn sends_as(&self, login: &TokenSet) {
+        *self.sent.borrow_mut() = Some(LoginBinding {
+            home: None,
+            account: login.account_id().map(str::to_owned),
+            email: login.email(),
+            subject: login.subject(),
+        });
     }
 
     fn refuse(&self, login: &StoredAuth) -> LiveChatGptFailure {
@@ -265,12 +274,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
                 return Err(LiveChatGptFailure::NotAvailable);
             }
         };
-        *attempted.sent.borrow_mut() = Some(LoginBinding {
-            home: None,
-            account: login.account_id().map(str::to_owned),
-            email: login.email(),
-            subject: login.subject(),
-        });
+        attempted.sends_as(&login);
         if login.auth.access.is_empty() {
             return Err(LiveChatGptFailure::SignedOut);
         }
@@ -288,6 +292,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
         if manager.login_change(&account, &latest) != LoginChange::Same {
             return Err(LiveChatGptFailure::LoginChanged);
         }
+        attempted.sends_as(&latest);
         attempted.sending(&latest.auth);
         request_usage(client, endpoint, &latest.auth, tag)
             .await?

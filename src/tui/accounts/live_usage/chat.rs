@@ -1,5 +1,4 @@
 use super::{Event, LiveUsage, ResultState};
-use crate::codex_accounts::HomeIdentity;
 use crate::codex_accounts::view::{LoginBinding, State};
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
 use crate::providers::codex::sources::CredentialId;
@@ -27,12 +26,10 @@ pub(in crate::tui::accounts) struct ChatTarget {
     pub(in crate::tui::accounts) state: State,
 }
 
-type SlotKey = (Option<HomeIdentity>, Option<String>);
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum FloorKey {
     User(String, String),
-    Slot(SlotKey),
+    Slot(LoginBinding),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -49,15 +46,13 @@ struct Held {
 
 #[derive(Default)]
 struct Slot {
-    bound: Option<LoginBinding>,
     tag: Option<String>,
     state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
-    previous: Option<(LiveChatGptUsage, String, SystemTime, Option<LoginBinding>)>,
+    previous: Option<(LiveChatGptUsage, String, SystemTime)>,
 }
 
 #[derive(Clone)]
 struct Member {
-    slot: SlotKey,
     binding: LoginBinding,
     in_use: bool,
 }
@@ -73,11 +68,11 @@ impl Job {
     fn primary(&self) -> FloorKey {
         self.shared
             .clone()
-            .unwrap_or_else(|| FloorKey::Slot(self.sender.slot.clone()))
+            .unwrap_or_else(|| FloorKey::Slot(self.sender.binding.clone()))
     }
 
     fn floors(&self) -> [FloorKey; 2] {
-        [self.primary(), FloorKey::Slot(self.sender.slot.clone())]
+        [self.primary(), FloorKey::Slot(self.sender.binding.clone())]
     }
 
     fn in_use(&self) -> bool {
@@ -98,17 +93,13 @@ pub(super) struct Chats {
     pub(super) enabled: bool,
     pub(super) read: Arc<ReadChat>,
     targets: Option<Vec<ChatTarget>>,
-    slots: HashMap<SlotKey, Slot>,
+    slots: HashMap<LoginBinding, Slot>,
     clocks: HashMap<FloorKey, Clock>,
-    by_key: HashSet<SlotKey>,
+    by_key: HashSet<LoginBinding>,
     rejected: Vec<CredentialId>,
     held: Option<Held>,
     running: Vec<RunningChat>,
     finishing: Vec<std::thread::JoinHandle<()>>,
-}
-
-fn slot_key(binding: &LoginBinding) -> SlotKey {
-    (binding.home.clone(), binding.account.clone())
 }
 
 fn user_key(binding: &LoginBinding) -> Option<FloorKey> {
@@ -151,7 +142,6 @@ impl Chats {
     fn jobs(&self, rejected_too: bool) -> Vec<Job> {
         let Some(targets) = &self.targets else {
             let sender = Member {
-                slot: Default::default(),
                 binding: Default::default(),
                 in_use: true,
             };
@@ -173,13 +163,12 @@ impl Chats {
                 continue;
             }
             let member = Member {
-                slot: slot_key(&target.binding),
                 binding: target.binding.clone(),
                 in_use: target.in_use,
             };
             let name = (!target.in_use).then(|| target.name.clone());
             let rejected = self.is_rejected(target.credential);
-            if rejected && !rejected_too && !self.by_key.contains(&member.slot) {
+            if rejected && !rejected_too && !self.by_key.contains(&member.binding) {
                 continue;
             }
             let shared = user_key(&target.binding).filter(|_| !rejected);
@@ -195,7 +184,7 @@ impl Chats {
                     match job
                         .members
                         .iter_mut()
-                        .find(|known| known.slot == member.slot)
+                        .find(|known| known.binding == member.binding)
                     {
                         Some(known) if member.in_use => *known = member,
                         Some(_) => {}
@@ -273,7 +262,7 @@ impl Chats {
             };
         }
         for member in &run.job.members {
-            if let Some(slot) = self.slots.get_mut(&member.slot)
+            if let Some(slot) = self.slots.get_mut(&member.binding)
                 && matches!(slot.state, Some(ResultState::Refreshing))
             {
                 slot.state = None;
@@ -283,20 +272,14 @@ impl Chats {
     }
 
     fn cancel(&mut self, keep_in_use: bool) {
-        let kept = self
-            .in_use()
-            .filter(|_| keep_in_use)
-            .map(|binding| match &self.targets {
-                None => Default::default(),
-                Some(_) => slot_key(&binding),
-            });
+        let kept = self.in_use().filter(|_| keep_in_use);
         let mut i = 0;
         while i < self.running.len() {
             let keep = self.running[i]
                 .job
                 .members
                 .iter()
-                .any(|member| Some(&member.slot) == kept.as_ref());
+                .any(|member| Some(&member.binding) == kept.as_ref());
             if keep {
                 i += 1;
                 continue;
@@ -371,7 +354,7 @@ impl LiveUsage {
                 clock.due = None;
             }
             if by_key {
-                self.chats.by_key.insert(job.sender.slot);
+                self.chats.by_key.insert(job.sender.binding);
             }
         }
         self.pump_chats();
@@ -391,7 +374,7 @@ impl LiveUsage {
             if self.chats.running.len() + self.chats.finishing() >= CALLS {
                 break;
             }
-            let wanted = self.chats.by_key.contains(&job.sender.slot)
+            let wanted = self.chats.by_key.contains(&job.sender.binding)
                 || self
                     .chats
                     .clocks
@@ -416,7 +399,7 @@ impl LiveUsage {
     }
 
     fn start_job(&mut self, job: Job, started_at: Instant) {
-        self.chats.by_key.remove(&job.sender.slot);
+        self.chats.by_key.remove(&job.sender.binding);
         let mut restore = Vec::new();
         for key in job.floors() {
             if restore.iter().any(|(known, _)| *known == key) {
@@ -428,12 +411,9 @@ impl LiveUsage {
             clock.due = Some(started_at + super::PERIOD);
         }
         for member in &job.members {
-            let slot = self.chats.slots.entry(member.slot.clone()).or_default();
-            let bound = slot.bound.replace(member.binding.clone());
+            let slot = self.chats.slots.entry(member.binding.clone()).or_default();
             slot.previous = match slot.state.replace(ResultState::Refreshing) {
-                Some(ResultState::Value(value, tag, observed)) => {
-                    Some((value, tag, observed, bound))
-                }
+                Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
                 _ => None,
             };
             slot.tag = None;
@@ -463,10 +443,10 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn close_chats(&mut self) {
-        let in_use = self.chats.in_use().map(|login| slot_key(&login));
+        let in_use = self.chats.in_use();
         self.chats
             .by_key
-            .retain(|slot| Some(slot) == in_use.as_ref());
+            .retain(|login| Some(login) == in_use.as_ref());
         self.chats.cancel(true);
     }
 }

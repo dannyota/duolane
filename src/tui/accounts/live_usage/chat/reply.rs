@@ -1,5 +1,5 @@
 use super::super::{LiveUsage, ResultState};
-use super::{ChatReply, Chats, FloorKey, Held, Job, Member, RunningChat, slot_key, user_key};
+use super::{ChatReply, Chats, FloorKey, Held, Job, Member, RunningChat, user_key};
 use crate::codex_accounts::HomeIdentity;
 use crate::providers::codex::live_usage::LiveChatGptFailure;
 use std::collections::HashSet;
@@ -41,14 +41,13 @@ impl Chats {
         let row = reply
             .sent
             .as_ref()
-            .and_then(|sent| targets().find(|target| slot_key(&target.binding) == slot_key(sent)))
+            .and_then(|sent| targets().find(|target| target.binding == *sent))
             .or_else(|| targets().find(|target| target.binding.home == *home));
         let binding = reply
             .sent
             .clone()
             .or_else(|| row.map(|target| target.binding.clone()))?;
         let sender = Member {
-            slot: slot_key(&binding),
             in_use: row.is_some_and(|target| target.in_use),
             binding,
         };
@@ -71,8 +70,7 @@ impl Chats {
             clock.asked = clock.asked.max(Some(run.started_at));
             clock.due = Some(run.started_at + super::super::PERIOD);
         }
-        let slot = self.slots.entry(job.sender.slot.clone()).or_default();
-        slot.bound = Some(job.sender.binding.clone());
+        self.slots.entry(job.sender.binding.clone()).or_default();
         Some(job)
     }
 
@@ -87,22 +85,13 @@ impl Chats {
         {
             self.clocks.entry(key).or_default().due = due;
         }
-        let other_login = reply
-            .sent
-            .as_ref()
-            .is_some_and(|sent| *sent != job.sender.binding);
         for member in &job.members {
-            let is_sender = member.slot == job.sender.slot;
-            let Some(slot) = self.slots.get_mut(&member.slot) else {
+            let Some(slot) = self.slots.get_mut(&member.binding) else {
                 continue;
             };
             slot.previous = None;
-            if is_sender && let Some(sent) = &reply.sent {
-                slot.bound = Some(sent.clone());
-            }
-            let withheld = !is_sender && other_login;
             match &reply.result {
-                Ok(usage) if !withheld => {
+                Ok(usage) => {
                     slot.tag = Some(usage.account_tag.clone());
                     slot.state = Some(ResultState::Value(
                         usage.clone(),
@@ -110,15 +99,11 @@ impl Chats {
                         usage.observed_at,
                     ));
                 }
-                Err(error)
-                    if !withheld
-                        && !marked
-                        && error.failure != LiveChatGptFailure::LoginChanged =>
-                {
+                Err(error) if !marked && error.failure != LiveChatGptFailure::LoginChanged => {
                     slot.tag = error.account_tag.clone();
                     slot.state = Some(ResultState::Failed(error.failure));
                 }
-                _ => slot.state = None,
+                Err(_) => slot.state = None,
             }
         }
     }
@@ -130,8 +115,8 @@ impl Chats {
         let jobs = || self.running.iter().map(|run| &run.job);
         let slots: HashSet<_> = targets
             .iter()
-            .map(|target| slot_key(&target.binding))
-            .chain(jobs().flat_map(|job| job.members.iter().map(|member| member.slot.clone())))
+            .map(|target| target.binding.clone())
+            .chain(jobs().flat_map(|job| job.members.iter().map(|member| member.binding.clone())))
             .collect();
         let floors: HashSet<FloorKey> = slots
             .iter()
@@ -151,7 +136,14 @@ impl Chats {
                     .any(|target| target.credential == Some(*marked))
             });
         }
-        self.slots.retain(|key, _| slots.contains(key));
+        self.slots.retain(|key, _| {
+            slots.contains(key)
+                || self
+                    .clocks
+                    .get(&FloorKey::Slot(key.clone()))
+                    .and_then(|clock| clock.asked)
+                    .is_some_and(|asked| asked.elapsed() < super::super::COOLDOWN)
+        });
         self.by_key.retain(|key| slots.contains(key));
         self.clocks.retain(|key, clock| {
             if floors.contains(key) {
@@ -182,11 +174,11 @@ impl LiveUsage {
             let home = reply
                 .home
                 .clone()
-                .unwrap_or_else(|| run.job.sender.slot.0.clone());
+                .unwrap_or_else(|| run.job.sender.binding.home.clone());
             self.chats.mark(&reply);
             let elsewhere = match &reply.sent {
-                Some(sent) => slot_key(sent) != run.job.sender.slot,
-                None => home != run.job.sender.slot.0,
+                Some(sent) => *sent != run.job.sender.binding,
+                None => home != run.job.sender.binding.home,
             };
             if self.chats.targets.is_some() && elsewhere {
                 if let Some(job) = self.chats.refile(&run, &home, &reply) {

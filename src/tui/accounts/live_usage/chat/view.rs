@@ -1,6 +1,6 @@
 use super::super::lifecycle::elapsed;
 use super::super::{CardRow, FRESH, LiveUsage, ResultState, Row};
-use super::{Chats, slot_key};
+use super::{Chats, Slot};
 use crate::codex_accounts::view::LoginBinding;
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
 use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
@@ -20,12 +20,17 @@ fn chatgpt_is_fresh(value: &LiveChatGptUsage, observed: SystemTime, now: SystemT
 }
 
 impl Chats {
-    fn holds(&self, bound: Option<&LoginBinding>, tag: Option<&str>, row: &LoginBinding) -> bool {
+    fn holds(&self, tag: Option<&str>, row: &LoginBinding) -> bool {
         self.targets.is_none()
-            || (bound == Some(row)
-                && tag.is_none_or(|tag| {
-                    ReasoningAccount::new(row.account.as_deref()).tag() == Some(tag)
-                }))
+            || tag
+                .is_none_or(|tag| ReasoningAccount::new(row.account.as_deref()).tag() == Some(tag))
+    }
+
+    fn slot(&self, row: &LoginBinding) -> Option<&Slot> {
+        match &self.targets {
+            None => self.slots.get(&Default::default()),
+            Some(_) => self.slots.get(row),
+        }
     }
 
     fn value(
@@ -33,14 +38,10 @@ impl Chats {
         row: &LoginBinding,
         now: SystemTime,
     ) -> Row<LiveChatGptUsage, String, LiveChatGptFailure> {
-        let key = match &self.targets {
-            None => Default::default(),
-            Some(_) => slot_key(row),
-        };
-        let Some(slot) = self.slots.get(&key) else {
+        let Some(slot) = self.slot(row) else {
             return Row::Unknown;
         };
-        if !self.holds(slot.bound.as_ref(), slot.tag.as_deref(), row) {
+        if !self.holds(slot.tag.as_deref(), row) {
             return Row::Unknown;
         }
         match slot.state.as_ref() {
@@ -78,10 +79,7 @@ impl LiveUsage {
             return Row::Unknown;
         };
         let value = self.chats.value(&login, now);
-        let slot = match &self.chats.targets {
-            None => self.chats.slots.get(&Default::default()),
-            Some(_) => self.chats.slots.get(&slot_key(&login)),
-        };
+        let slot = self.chats.slot(&login);
         if !matches!(value, Row::Refreshing)
             && current_tag.is_some()
             && current_tag != slot.and_then(|slot| slot.tag.as_deref())
@@ -99,25 +97,19 @@ impl LiveUsage {
         let value = self.chatgpt_fresh(current_tag, now);
         if matches!(value, Row::Refreshing)
             && let Some(login) = self.chats.in_use()
+            && let Some(slot) = self.chats.slot(&login)
+            && let Some((value, tag, observed)) = &slot.previous
+            && (current_tag.is_none() || current_tag == Some(tag.as_str()))
+            && self.chats.holds(Some(tag), &login)
+            && chatgpt_is_fresh(value, *observed, now)
         {
-            let key = match &self.chats.targets {
-                None => Default::default(),
-                Some(_) => slot_key(&login),
+            return CardRow::Fresh {
+                value: value.clone(),
+                account: tag.clone(),
+                observed: *observed,
+                identity: None,
+                refreshing: true,
             };
-            if let Some(slot) = self.chats.slots.get(&key)
-                && let Some((value, tag, observed, bound)) = &slot.previous
-                && (current_tag.is_none() || current_tag == Some(tag.as_str()))
-                && self.chats.holds(bound.as_ref(), Some(tag), &login)
-                && chatgpt_is_fresh(value, *observed, now)
-            {
-                return CardRow::Fresh {
-                    value: value.clone(),
-                    account: tag.clone(),
-                    observed: *observed,
-                    identity: None,
-                    refreshing: true,
-                };
-            }
         }
         match value {
             Row::Fresh(value, tag, observed) => CardRow::Fresh {

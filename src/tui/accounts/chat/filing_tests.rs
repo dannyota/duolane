@@ -175,3 +175,47 @@ fn rejected_refresh_before_the_first_send_is_filed_under_its_login() {
     )));
     assert!(mock.count("acct-work") == 1);
 }
+
+#[test]
+fn two_users_of_one_account_in_one_directory_each_keep_a_value() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let path = fixture.root.join("home/.codex/other.json");
+    private_file(
+        &path,
+        login("second", Some("acct-default"), Some("second@example.com"))
+            .to_string()
+            .as_bytes(),
+    );
+    unsafe { std::env::set_var("DUOLANE_CODEX_AUTH_FILE", &path) };
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    drain(&mut accounts);
+    assert!(mock.sent_as("toy-second") == 1 && mock.sent_as("toy-default") == 1);
+    assert!(shows(&mut accounts, OVERRIDE, "available"));
+    assert!(shows(&mut accounts, "default", "available"));
+}
+
+#[test]
+fn user_learned_by_a_refresh_keeps_the_value_and_the_floor() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mut unnamed = login("work", Some("acct-work"), None);
+    unnamed["tokens"]
+        .as_object_mut()
+        .unwrap()
+        .remove("id_token");
+    save(&fixture, "work", &unnamed);
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.reveal("ops@example.com");
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "ops@example.com"));
+    assert!(shows(&mut accounts, "work", "available"));
+    assert!(mock.count("acct-work") == 2);
+}

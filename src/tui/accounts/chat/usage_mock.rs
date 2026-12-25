@@ -18,6 +18,7 @@ struct State {
     refused: Vec<String>,
     held: bool,
     refresh_rejected: bool,
+    revealed: Option<String>,
     flying: usize,
     most_flying: usize,
 }
@@ -95,6 +96,10 @@ impl Mock {
         self.with(|state| state.refresh_rejected = true);
     }
 
+    pub(super) fn reveal(&self, email: &str) {
+        self.with(|state| state.revealed = Some(email.into()));
+    }
+
     pub(super) fn hold(&self, held: bool) {
         self.with(|state| state.held = held);
     }
@@ -156,7 +161,10 @@ fn answer(shared: &(Mutex<State>, Condvar), request: &str) -> (u16, String) {
             return (400, "{}".into());
         }
         let access = format!("toy-renewed-{}", state.refreshes);
-        let body = json!({"access_token": access, "refresh_token": format!("toy-next-{}", state.refreshes)});
+        let mut body = json!({"access_token": access, "refresh_token": format!("toy-next-{}", state.refreshes)});
+        if let Some(email) = &state.revealed {
+            body["id_token"] = jwt(&json!({"email": email})).into();
+        }
         return (200, body.to_string());
     }
     let account = header(request, "chatgpt-account-id");
