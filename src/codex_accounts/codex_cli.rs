@@ -1,5 +1,5 @@
 use super::commands::Held;
-use crate::account_store::process::{inherit_login_lock, run_bounded, run_in_terminal};
+use crate::account_store::process::{inherit_login_lock, run_in_terminal};
 use crate::account_store::store;
 use crate::account_store::tree::list_entries_nofollow;
 use anyhow::{Context, Result, bail};
@@ -101,30 +101,12 @@ impl Codex<'_> {
         Ok(command)
     }
 
-    pub(super) fn run_bounded(
-        &self,
-        mut command: Command,
-        limit: Duration,
-        cancelled: &AtomicBool,
-    ) -> Result<Option<ExitStatus>> {
-        let status = run_bounded(&mut command, limit, cancelled);
-        self.settle(status, cancelled)
-    }
-
     pub(super) fn run_in_terminal(
         &self,
         mut command: Command,
         cancelled: &AtomicBool,
     ) -> Result<Option<ExitStatus>> {
         let status = run_in_terminal(&mut command, cancelled, STOP_GRACE);
-        self.settle(status, cancelled)
-    }
-
-    fn settle(
-        &self,
-        status: Result<Option<ExitStatus>>,
-        cancelled: &AtomicBool,
-    ) -> Result<Option<ExitStatus>> {
         let finished = !cancelled.load(Ordering::Relaxed)
             && matches!(&status, Ok(Some(status)) if status.code().is_some());
         if !finished {

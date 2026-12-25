@@ -1,6 +1,7 @@
 use super::codex_cli::{self, Codex};
 use super::commands::{self, Held, Host, WAITS, interrupted};
 use super::store::{AUTH, FILE_LOCK, READY, Store, explain_file, present, unlink};
+use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
 use crate::account_store::{identity::identity, store, tree};
 use crate::paths;
@@ -115,8 +116,8 @@ pub(super) fn remove_in(
                 path,
                 locks: &locks,
             };
-            let logout = codex.quiet(&["logout"])?;
-            let status = codex.run_bounded(logout, host.limit, host.cancelled);
+            let mut logout = codex.quiet(&["logout"])?;
+            let status = run_bounded(&mut logout, host.limit, host.cancelled);
             interrupted(host.cancelled)?;
             ensure!(
                 status.context(KEPT)?.is_some_and(|status| status.success()),

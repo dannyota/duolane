@@ -181,9 +181,9 @@ accepted under the single-user threat model in
   an override file are never deleted, even after a rejected refresh.
 - `codex accounts login` and `remove` delete a named account's login, only from
   a terminal and under its locks ([commands](codex-accounts.md#commands)).
-- Writes to that file are atomic, flushed to disk, readable only by the user,
-  and keep every field duolane does not own. duolane re-reads the file before
-  each write for that reason.
+- Writes to a Codex login file are atomic, flushed to disk, readable only by the
+  user, and keep every field duolane does not own. duolane re-reads the file
+  before each write for that reason.
 - `codex accounts list` and `use`, `codex auth status`, and `serve` startup read
   account homes with the [store checks](codex-accounts.md#store), print no
   token, and write at most `.selected` and lock files.

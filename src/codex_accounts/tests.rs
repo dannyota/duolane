@@ -58,6 +58,13 @@ impl Fixture {
         path
     }
 
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.temp.path().join(name);
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } == 0);
+        path
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(self.temp.path().join("log")).unwrap_or_default()
     }
@@ -162,10 +169,11 @@ fn login_and_remove_wait_for_their_locks_before_changing_anything() {
 }
 
 #[test]
-fn a_hanging_model_list_does_not_stop_login() {
+fn a_hanging_model_list_does_not_stop_login_or_keep_its_locks() {
     let fixture = Fixture::new();
+    let go = fixture.fifo("go");
     let codex = fixture.codex(
-        "case \"$1\" in login) echo '{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"b\"}}' > auth.json ;; debug) exec /bin/sleep 600 ;; esac",
+        "case \"$1\" in login) echo '{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"b\"}}' > auth.json; (read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & ;; debug) exec /bin/sleep 600 ;; esac",
     );
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
@@ -177,6 +185,10 @@ fn a_hanging_model_list_does_not_stop_login() {
     };
     login_in(&mut host, &codex, "work", None, false).unwrap();
     assert!(fixture.home().join(".duolane-ready").exists());
+    let free = [".account-work.lock", "work/auth.json.duolane.lock"]
+        .map(|name| fixture.free(&fixture.store().join(name)));
+    std::fs::write(go, b"go\n").unwrap();
+    assert!(free == [true, true]);
 }
 
 #[test]
@@ -215,12 +227,7 @@ fn a_logout_timeout_keeps_the_account() {
 #[test]
 fn remove_is_busy_while_login_runs() {
     let fixture = Fixture::new();
-    let [ready, go] = ["ready", "go"].map(|name| {
-        let path = fixture.temp.path().join(name);
-        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        assert!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) } == 0);
-        path
-    });
+    let [ready, go] = ["ready", "go"].map(|name| fixture.fifo(name));
     let codex = fixture
         .codex("[ \"$1\" != login ] || { : > \"$dir/ready\"; read line < \"$dir/go\"; exit 1; }");
     let config = fixture.temp.path().to_path_buf();

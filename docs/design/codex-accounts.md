@@ -119,7 +119,8 @@ standard error, and `list` prints that sentence after its rows.
 `login` and `remove` require standard input and standard error to be terminals,
 and otherwise fail before they lock or change anything, so a process without one
 cannot sign an account out. Ctrl-C or a signal stops the command and its child
-until [`remove` step 6](#remove) holds its lock; running it again recovers.
+until [`remove` step 6](#remove) holds its lock; running it again recovers,
+after a stopped `codex login` once any surviving process has exited.
 
 ### Running Codex CLI
 
@@ -140,9 +141,9 @@ until [`remove` step 6](#remove) holds its lock; running it again recovers.
 - Use the home as the working directory and umask `077`.
 - Let the child inherit the account and file locks, so they outlive a killed
   duolane until the child and its descendants exit. duolane unlocks explicitly,
-  so a browser that inherited a handle keeps no lock. After it stops a child, or
-  a signal ends a run, it only closes its handles, and the account stays busy
-  while a surviving descendant runs.
+  so a browser that inherited a handle keeps no lock. Only when it stops
+  `codex login`, or a signal ends that run, it just closes its handles, and the
+  account stays busy while a surviving descendant runs.
 - `codex login` uses the terminal and has no time limit; on a signal it gets
   SIGTERM, then SIGKILL after 5 seconds. `codex debug models` and `codex logout`
   get no input and 30 seconds, and their output is discarded.
@@ -294,15 +295,14 @@ A [selection failure](#selection) answers HTTP 500 `api_error` with
 `The selected ChatGPT account is not usable. Run duolane codex accounts list.`
 Only the log has the cause. The request never moves to another source, and the
 500 also replaces an earlier failure of `api-key`. A missing login
-[moves on](openai-api-key.md#moving-to-the-next-source) as today.
-
-If `auth.json` of a named home fails its check or cannot be parsed on a read
-after binding, duolane tries the shared account lock without waiting. If a
-command holds it exclusively, the request retries within its recovery budget. If
-the lock is free or the budget ends, the error is a selection failure and final.
-Login errors sent to the client name the account's login command. The monitor
-records `ChatGPT login unavailable`, because HTTP `/monitor` must not show
-account names.
+[moves on](openai-api-key.md#moving-to-the-next-source) as today. If `auth.json`
+of a named home fails its check or cannot be parsed on a read after binding,
+duolane tries the shared account lock without waiting. If a command holds it
+exclusively, the request retries within its recovery budget. If the lock is free
+or the budget ends, the error is a selection failure and final. Login errors
+sent to the client name the account's login command. The monitor records
+`ChatGPT login unavailable`, because HTTP `/monitor` must not show account
+names.
 
 ### Account changes
 

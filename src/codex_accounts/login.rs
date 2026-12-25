@@ -1,6 +1,7 @@
 use super::codex_cli::{self, Codex};
 use super::commands::{self, Host, WAITS, interrupted};
 use super::store::{AUTH, READY, Store, unlink};
+use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, identity::identity, store};
 use crate::paths;
@@ -77,8 +78,8 @@ pub(super) fn login_in(
         eprintln!("warning: {name} is selected, so Codex requests fail until the sign-in finishes");
     }
     if super::store::present(&home, AUTH)? {
-        let logout = codex.quiet(&["logout"])?;
-        let _ = codex.run_bounded(logout, host.limit, host.cancelled);
+        let mut logout = codex.quiet(&["logout"])?;
+        let _ = run_bounded(&mut logout, host.limit, host.cancelled);
         interrupted(host.cancelled)?;
     }
     for stale in STALE {
@@ -97,8 +98,8 @@ pub(super) fn login_in(
     let saved = saved_login(&accounts, name, &home).map_err(|_| {
         anyhow!("Codex CLI did not save a private ChatGPT login in {path:?}; the account was not registered")
     })?;
-    let models = codex.quiet(&["debug", "models"])?;
-    let _ = codex.run_bounded(models, host.limit, host.cancelled);
+    let mut models = codex.quiet(&["debug", "models"])?;
+    let _ = run_bounded(&mut models, host.limit, host.cancelled);
     interrupted(host.cancelled)?;
     store::private_replace(&home, READY, b"ready\n")?;
     drop(file);
