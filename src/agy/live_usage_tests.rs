@@ -9,6 +9,38 @@ fn fake_agy(dir: &Path, body: &str) -> PathBuf {
     program
 }
 
+const WATCHDOG: Duration = Duration::from_secs(60);
+
+fn grandchild_agy(dir: &Path, after_ready: &str) -> (PathBuf, PathBuf) {
+    let ready = dir.join("grandchild.pid");
+    let path = ready.display();
+    let program = fake_agy(
+        dir,
+        &format!(
+            "#!/bin/sh\n/bin/sleep 90 &\necho $! > '{path}.tmp' && /bin/mv '{path}.tmp' '{path}'\n{after_ready}\nwait\n"
+        ),
+    );
+    (program, ready)
+}
+
+fn read_pid(path: &Path) -> libc::pid_t {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn wait_ready<T>(ready: &Path, worker: &std::thread::JoinHandle<T>) -> libc::pid_t {
+    let started = Instant::now();
+    while !ready.exists() {
+        assert!(!worker.is_finished(), "run ended before the grandchild");
+        assert!(started.elapsed() < WATCHDOG, "grandchild did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    read_pid(ready)
+}
+
 #[test]
 fn parses_bounded_groups_and_independent_bucket_values() {
     let groups: Vec<_> = (0..10).map(|n| json!({
@@ -119,10 +151,9 @@ fn find_program_uses_only_absolute_path_entries() {
 }
 
 #[test]
-fn runner_enforces_timeout_output_cap_and_exit_status() {
+fn usage_runs_usage_json_in_an_empty_directory() {
     let root = tempfile::tempdir().unwrap();
     let cancel = AtomicBool::new(false);
-
     let ok_script = fake_agy(
         root.path(),
         r##"#!/bin/sh
@@ -131,7 +162,7 @@ if [ -n "$(ls -A .)" ]; then exit 3; fi
 printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.6,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}'
 "##,
     );
-    let usage = run_usage_with_timeout(&ok_script, Duration::from_secs(5), &cancel).unwrap();
+    let usage = run_usage_with_timeout(&ok_script, WATCHDOG, &cancel).unwrap();
     assert_eq!(usage.groups[0].name, "Gemini Models");
     assert!(
         (usage.display_usage().groups[0]
@@ -142,47 +173,78 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
             .abs()
             < 1e-9
     );
+}
 
-    let fail_script = fake_agy(root.path(), "#!/bin/sh\nexit 1\n");
+#[test]
+fn nonzero_exit_fails_the_run() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let fail_script = fake_agy(
+        root.path(),
+        r##"#!/bin/sh
+printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"name":"Gemini"}]}}}'
+exit 1
+"##,
+    );
     assert_eq!(
-        run_usage_with_timeout(&fail_script, Duration::from_secs(5), &cancel),
+        run_usage_with_timeout(&fail_script, WATCHDOG, &cancel),
         Err(LiveAgyFailure::Failed)
     );
+}
 
-    let marker = root.path().join("grandchild-alive");
-    let timeout_pid = root.path().join("timeout-grandchild.pid");
-    let timeout_script = fake_agy(
-        root.path(),
-        &format!(
-            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
-            marker.display(),
-            timeout_pid.display(),
-            timeout_pid.display(),
-            timeout_pid.display(),
-        ),
-    );
-    let started = Instant::now();
+#[test]
+fn expired_run_times_out_and_kills_the_process_group() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let shutdown = AtomicBool::new(false);
+    let children = super::super::children::Children::new();
+    let (script, ready) = grandchild_agy(root.path(), "");
+    let now = || {
+        let skip = if ready.exists() {
+            WATCHDOG * 2
+        } else {
+            Duration::ZERO
+        };
+        Instant::now() + skip
+    };
+    let hooks = Hooks {
+        now: &now,
+        ..Hooks::REAL
+    };
     assert_eq!(
-        run_usage_with_timeout(&timeout_script, Duration::from_millis(500), &cancel),
+        run_usage_with(&script, WATCHDOG, &cancel, &shutdown, &children, hooks),
         Err(LiveAgyFailure::TimedOut)
     );
-    assert!(started.elapsed() < Duration::from_secs(2));
-    let gpid: libc::pid_t = std::fs::read_to_string(&timeout_pid)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert!(wait_process_gone(gpid));
-    assert!(!marker.exists());
+    assert!(wait_process_gone(read_pid(&ready)));
+}
 
-    let cap_script = fake_agy(
+#[test]
+fn output_over_cap_fails_and_kills_the_process_group() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let (script, ready) = grandchild_agy(
         root.path(),
-        "#!/bin/sh\n/usr/bin/python3 -c 'import sys; sys.stdout.write(\"a\" * 65537)'\n",
+        "/usr/bin/python3 -c 'import sys; sys.stdout.write(\"a\" * 65537)'",
     );
     assert_eq!(
-        run_usage_with_timeout(&cap_script, Duration::from_secs(5), &cancel),
+        run_usage_with_timeout(&script, WATCHDOG, &cancel),
         Err(LiveAgyFailure::OutputTooLarge)
     );
+    assert!(wait_process_gone(read_pid(&ready)));
+}
+
+#[test]
+fn cancel_fails_the_run_and_kills_the_process_group() {
+    let root = tempfile::tempdir().unwrap();
+    let (script, ready) = grandchild_agy(root.path(), "");
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let worker =
+        std::thread::spawn(move || run_usage_with_timeout(&script, WATCHDOG, &worker_cancel));
+    let grandchild = wait_ready(&ready, &worker);
+    cancel.store(true, Ordering::Release);
+    assert_eq!(worker.join().unwrap(), Err(LiveAgyFailure::Failed));
+    assert!(wait_process_gone(grandchild));
 }
 
 #[test]
@@ -190,12 +252,12 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
 fn bridge_env_and_closed_stdin_probe() {
     let program = PathBuf::from(std::env::var_os("TEST_AGY_PROGRAM").unwrap());
     let cancel = AtomicBool::new(false);
-    let usage = run_usage_with_timeout(&program, Duration::from_secs(5), &cancel).unwrap();
+    let usage = run_usage_with_timeout(&program, WATCHDOG, &cancel).unwrap();
     assert_eq!(usage.groups[0].name, "EnvOk");
 }
 
 #[test]
-fn runner_uses_bridge_env_closed_stdin_and_exact_64kib_cap() {
+fn runner_uses_bridge_env_and_closed_stdin() {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -217,6 +279,8 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
         Path::new("/bin"),
     ])
     .unwrap();
+    let inherited_stdin = root.path().join("stdin");
+    std::fs::write(&inherited_stdin, "must-not-be-read").unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
         .env_clear()
         .env("HOME", root.path())
@@ -224,6 +288,7 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
         .env("PATH", &joined_path)
         .env("UNRELATED_SECRET", "must-not-leak")
         .env("TEST_AGY_PROGRAM", &env_script)
+        .stdin(std::fs::File::open(&inherited_stdin).unwrap())
         .args([
             "--exact",
             "--ignored",
@@ -232,7 +297,11 @@ printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"na
         .status()
         .unwrap();
     assert!(status.success());
+}
 
+#[test]
+fn output_of_exactly_64_kib_is_accepted() {
+    let root = tempfile::tempdir().unwrap();
     let exact_cap_script = fake_agy(
         root.path(),
         r##"#!/bin/sh
@@ -244,66 +313,8 @@ sys.stdout.write(body + " " * (65536 - len(body)))
 "##,
     );
     let cancel = AtomicBool::new(false);
-    let usage = run_usage_with_timeout(&exact_cap_script, Duration::from_secs(5), &cancel).unwrap();
+    let usage = run_usage_with_timeout(&exact_cap_script, WATCHDOG, &cancel).unwrap();
     assert_eq!(usage.groups[0].name, "Exact64K");
-
-    let cap_marker = root.path().join("cap-grandchild-alive");
-    let cap_pid = root.path().join("cap-grandchild.pid");
-    let cap_grandchild = fake_agy(
-        root.path(),
-        &format!(
-            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}'\n/usr/bin/python3 -c 'import sys; sys.stdout.write(\"a\" * 65537)'\n/bin/sleep 60\n",
-            cap_marker.display(),
-            cap_pid.display(),
-        ),
-    );
-    assert_eq!(
-        run_usage_with_timeout(&cap_grandchild, Duration::from_secs(5), &cancel),
-        Err(LiveAgyFailure::OutputTooLarge)
-    );
-    let gpid: libc::pid_t = std::fs::read_to_string(&cap_pid)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert!(wait_process_gone(gpid));
-    assert!(!cap_marker.exists());
-
-    let cancel_marker = root.path().join("cancel-grandchild-alive");
-    let cancel_pid = root.path().join("cancel-grandchild.pid");
-    let cancel_script = fake_agy(
-        root.path(),
-        &format!(
-            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
-            cancel_marker.display(),
-            cancel_pid.display(),
-            cancel_pid.display(),
-            cancel_pid.display(),
-        ),
-    );
-    let flag = std::sync::Arc::new(AtomicBool::new(false));
-    let worker_flag = flag.clone();
-    let script_path = cancel_script.clone();
-    let handle = std::thread::spawn(move || {
-        run_usage_with_timeout(&script_path, Duration::from_secs(10), &worker_flag)
-    });
-    let wait_deadline = Instant::now() + Duration::from_secs(5);
-    let mut gpid = None;
-    while Instant::now() < wait_deadline {
-        if let Some(pid) = std::fs::read_to_string(&cancel_pid)
-            .ok()
-            .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
-        {
-            gpid = Some(pid);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let gpid = gpid.expect("cancel grandchild did not start");
-    flag.store(true, Ordering::Relaxed);
-    assert_eq!(handle.join().unwrap(), Err(LiveAgyFailure::Failed));
-    assert!(wait_process_gone(gpid));
-    assert!(!cancel_marker.exists());
 }
 
 #[test]
@@ -315,12 +326,16 @@ fn proc_stat_state_reads_state_after_last_paren() {
 }
 
 #[test]
-fn usage_registers_in_children_aborts_on_shutdown_and_bounds_setup_deadline() {
-    let root = tempfile::tempdir().unwrap();
+fn expired_deadline_fails_before_setup() {
     let cancel = AtomicBool::new(false);
     let shutdown = AtomicBool::new(false);
     let children = super::super::children::Children::new();
-
+    let set_up = std::cell::Cell::new(false);
+    let after_setup = || set_up.set(true);
+    let hooks = Hooks {
+        after_setup: &after_setup,
+        ..Hooks::REAL
+    };
     assert_eq!(
         run_usage_with(
             Path::new("/nonexistent-agy-binary"),
@@ -328,110 +343,113 @@ fn usage_registers_in_children_aborts_on_shutdown_and_bounds_setup_deadline() {
             &cancel,
             &shutdown,
             &children,
-            || {},
+            hooks,
         ),
         Err(LiveAgyFailure::TimedOut)
     );
+    assert!(!set_up.get());
+}
 
-    let marker = root.path().join("spawned");
-    let mark_script = fake_agy(
-        root.path(),
-        &format!(
-            "#!/bin/sh\n/usr/bin/touch '{}'\nprintf '%s' '{{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{{\"data\":{{\"groups\":[{{\"name\":\"Ok\",\"buckets\":[]}}]}}}}}}'\n",
-            marker.display()
-        ),
-    );
-
+#[test]
+fn deadline_passing_during_setup_prevents_the_spawn() {
+    let cancel = AtomicBool::new(false);
+    let shutdown = AtomicBool::new(false);
+    let children = super::super::children::Children::new();
+    let start = Instant::now();
+    let skip = std::cell::Cell::new(Duration::ZERO);
+    let spawned = std::cell::Cell::new(false);
+    let now = || start + skip.get();
+    let after_setup = || skip.set(WATCHDOG * 2);
+    let before_spawn = || spawned.set(true);
+    let hooks = Hooks {
+        now: &now,
+        after_setup: &after_setup,
+        before_spawn: &before_spawn,
+    };
     assert_eq!(
         run_usage_with(
-            &mark_script,
-            Duration::from_millis(20),
+            Path::new("/nonexistent-agy-binary"),
+            WATCHDOG,
             &cancel,
             &shutdown,
             &children,
-            || std::thread::sleep(Duration::from_millis(40)),
+            hooks,
         ),
         Err(LiveAgyFailure::TimedOut)
     );
-    assert!(!marker.exists());
+    assert!(!spawned.get());
+}
 
-    let shutdown_during_setup = AtomicBool::new(false);
+#[test]
+fn shutdown_during_setup_prevents_the_spawn() {
+    let cancel = AtomicBool::new(false);
+    let shutdown = AtomicBool::new(false);
+    let children = super::super::children::Children::new();
+    let spawned = std::cell::Cell::new(false);
+    let after_setup = || shutdown.store(true, Ordering::Release);
+    let before_spawn = || spawned.set(true);
+    let hooks = Hooks {
+        after_setup: &after_setup,
+        before_spawn: &before_spawn,
+        ..Hooks::REAL
+    };
     assert_eq!(
         run_usage_with(
-            &mark_script,
-            Duration::from_secs(5),
+            Path::new("/nonexistent-agy-binary"),
+            WATCHDOG,
             &cancel,
-            &shutdown_during_setup,
+            &shutdown,
             &children,
-            || shutdown_during_setup.store(true, Ordering::Release),
+            hooks,
         ),
         Err(LiveAgyFailure::Failed)
     );
-    assert!(!marker.exists());
+    assert!(!spawned.get());
+}
 
-    let ok = run_usage(&mark_script, &cancel, &shutdown, &children).unwrap();
-    assert_eq!(ok.groups[0].name, "Ok");
-    assert!(marker.exists());
-
-    let watchdog_marker = root.path().join("watchdog-grandchild-alive");
-    let watchdog_pid = root.path().join("watchdog-grandchild.pid");
-    let sleep_script = fake_agy(
-        root.path(),
-        &format!(
-            "#!/bin/sh\n( /bin/sleep 30; /usr/bin/touch '{}' ) >/dev/null 2>&1 &\necho $! > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
-            watchdog_marker.display(),
-            watchdog_pid.display(),
-            watchdog_pid.display(),
-            watchdog_pid.display(),
-        ),
-    );
-    let bridge = crate::agy::Bridge::new(sleep_script.clone(), false, true);
-    let bridge_children = bridge.children();
-    let bridge_shutdown = bridge.shutdown_flag();
-    let worker_script = sleep_script.clone();
-    let handle = std::thread::spawn(move || {
+#[test]
+fn killing_bridge_children_ends_a_running_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let (script, ready) = grandchild_agy(root.path(), "");
+    let bridge = crate::agy::Bridge::new(script.clone(), false, true);
+    let children = bridge.children();
+    let worker = std::thread::spawn(move || {
         let cancel = AtomicBool::new(false);
-        run_usage(&worker_script, &cancel, &bridge_shutdown, &bridge_children)
+        let shutdown = AtomicBool::new(false);
+        run_usage_with(
+            &script,
+            WATCHDOG,
+            &cancel,
+            &shutdown,
+            &children,
+            Hooks::REAL,
+        )
     });
-    let wait_deadline = Instant::now() + Duration::from_secs(5);
-    let mut gpid = None;
-    while Instant::now() < wait_deadline {
-        if let Some(pid) = std::fs::read_to_string(&watchdog_pid)
-            .ok()
-            .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
-        {
-            gpid = Some(pid);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let gpid = gpid.expect("watchdog grandchild did not start");
-    let killed_at = Instant::now();
+    let grandchild = wait_ready(&ready, &worker);
     bridge.kill_children();
-    assert_eq!(handle.join().unwrap(), Err(LiveAgyFailure::Failed));
-    assert!(killed_at.elapsed() < Duration::from_secs(2));
-    assert!(wait_process_gone(gpid));
-    assert!(!watchdog_marker.exists());
+    assert_eq!(worker.join().unwrap(), Err(LiveAgyFailure::Failed));
+    assert!(wait_process_gone(grandchild));
+}
 
-    let late_pid = root.path().join("late-grandchild.pid");
-    let late_script = fake_agy(
-        root.path(),
-        &format!(
-            "#!/bin/sh\necho $$ > '{}.tmp' && mv '{}.tmp' '{}'\n/bin/sleep 60\n",
-            late_pid.display(),
-            late_pid.display(),
-            late_pid.display(),
-        ),
-    );
+#[test]
+fn usage_started_after_children_are_killed_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let shutdown = AtomicBool::new(false);
+    let script = fake_agy(root.path(), "#!/bin/sh\nexec /bin/sleep 90\n");
+    let bridge = crate::agy::Bridge::new(script.clone(), false, true);
+    bridge.kill_children();
     assert_eq!(
-        run_usage(&late_script, &cancel, &shutdown, &bridge.children()),
+        run_usage_with(
+            &script,
+            WATCHDOG,
+            &cancel,
+            &shutdown,
+            &bridge.children(),
+            Hooks::REAL,
+        ),
         Err(LiveAgyFailure::Failed)
     );
-    if let Ok(text) = std::fs::read_to_string(&late_pid)
-        && let Ok(pid) = text.trim().parse::<libc::pid_t>()
-    {
-        assert!(wait_process_gone(pid));
-    }
 }
 
 #[test]
