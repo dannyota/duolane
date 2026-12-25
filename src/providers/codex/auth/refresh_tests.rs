@@ -2,6 +2,7 @@ use super::super::identity::{LoginChange, LoginIdentity};
 use super::super::token_store::{LockClock, tokens_from_document};
 use super::*;
 use crate::codex_accounts::test_support::{TestHome, chmod, jwt};
+use crate::providers::codex::client_headers::build_codex_headers;
 use crate::providers::codex::client_test_support::{against_mock, read_http_request, watchdog};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -215,37 +216,157 @@ async fn an_exchange_for_another_account_is_neither_saved_nor_recorded() {
 }
 
 #[tokio::test]
-async fn an_organization_never_counts_as_another_account() {
+async fn an_organization_id_is_never_saved() {
     let organization = json!({"organizations": [{"id": "toy-org"}]});
-    let moved = json!({"organizations": [{"id": "toy-other-org"}]});
     let account = json!({"chatgpt_account_id": "toy-account"});
-    for (stored, returned_claims, expected) in [
-        (Some("toy-account"), &organization, "toy-account"),
-        (None, &account, "toy-account"),
-        (Some("toy-org"), &account, "toy-account"),
-        (Some("toy-org"), &moved, "toy-other-org"),
-    ] {
-        let mut login = expiring_in(0);
-        login["tokens"]["account_id"] = json!(stored);
-        login["tokens"]["id_token"] = json!(jwt(&organization));
-        let home = TestHome::new(&login);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
-        let tokens = json!({
-            "access_token": "toy-new",
-            "refresh_token": "toy-next",
-            "id_token": jwt(returned_claims),
-        });
-        let server = tokio::spawn(answer(listener, tokens, || {}));
-        let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
-        let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
-        let account = refreshed.ok().and_then(|auth| auth.account_id);
-        assert_eq!(account.as_deref(), Some(expected), "stored {stored:?}");
-        assert!(home.saved()["tokens"]["account_id"] == expected);
-        let [spent, saved] = [&login, &home.saved()]
-            .map(|document| LoginIdentity::of(&tokens_from_document(document).unwrap()));
-        assert!(spent.change(&saved, &manager.refresh_state) == LoginChange::Same);
+    let other = json!({"chatgpt_account_id": "toy-other"});
+    let switched = json!({
+        "chatgpt_account_id": "toy-other",
+        "organizations": [{"id": "toy-account"}],
+    });
+    let none = json!({});
+    let absent = Value::Null;
+    let both = [&account, &account];
+    let in_access = [&organization, &account];
+    let listed = [&organization, &none];
+    let listed_in_access = [&none, &organization];
+    let neither = [&none, &none];
+    for (row, (saved, held, loaded, refreshes)) in [
+        (
+            None,
+            listed,
+            "toy-org",
+            [(neither, "none"), (both, "toy-account")],
+        ),
+        (
+            None,
+            listed,
+            "toy-org",
+            [([&absent, &none], "toy-org"), (in_access, "toy-account")],
+        ),
+        (
+            None,
+            listed_in_access,
+            "toy-org",
+            [(listed_in_access, "toy-org"), (neither, "none")],
+        ),
+        (
+            None,
+            in_access,
+            "toy-account",
+            [(neither, "toy-account"), (listed, "toy-account")],
+        ),
+        (
+            Some("toy-org"),
+            listed,
+            "toy-org",
+            [(neither, "none"), (in_access, "toy-account")],
+        ),
+        (
+            Some("toy-org"),
+            in_access,
+            "toy-account",
+            [(neither, "toy-account"), (neither, "toy-account")],
+        ),
+        (
+            None,
+            [&account, &other],
+            "toy-account",
+            [(listed, "toy-account"), (neither, "toy-account")],
+        ),
+        (
+            Some("toy-account"),
+            [&switched, &account],
+            "toy-account",
+            [(neither, "toy-account"), ([&other, &none], "refused")],
+        ),
+        (
+            Some(""),
+            both,
+            "toy-account",
+            [(neither, "toy-account"), (neither, "toy-account")],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let home = TestHome::new(&json!({"last_refresh": "toy", "tokens": {
+            "id_token": jwt(held[0]),
+            "access_token": jwt(held[1]),
+            "refresh_token": "toy-refresh",
+            "account_id": saved,
+        }}));
+        let read = tokens_from_document(&home.saved()).unwrap();
+        assert!(account_header(&read.auth) == loaded, "row {row}");
+        for (step, (claims, expected)) in refreshes.into_iter().enumerate() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+            let tokens = json!({
+                "id_token": claims[0].is_object().then(|| jwt(claims[0])),
+                "access_token": jwt(claims[1]),
+                "refresh_token": format!("toy-next-{step}"),
+            });
+            let server = tokio::spawn(answer(listener, tokens, || {}));
+            let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
+            let spent = home.saved();
+            let (refreshed, ()) = against_mock(server, manager.force_refresh(access(&spent))).await;
+            let sent = refreshed.map_or("refused".to_owned(), |auth| account_header(&auth));
+            assert!(sent == expected, "row {row}, refresh {step}");
+            let latest = home.saved();
+            if expected == "refused" {
+                assert!(latest == spent, "row {row}, refresh {step}");
+                continue;
+            }
+            let read = tokens_from_document(&latest).unwrap();
+            let sent = account_header(&read.auth);
+            assert!(sent == expected, "row {row}, refresh {step}");
+            let known = (expected == "toy-account").then_some(expected);
+            let saved = latest["tokens"]["account_id"].as_str();
+            assert!(saved == known, "row {row}, refresh {step}");
+            assert!(
+                fields(&latest) == fields(&spent),
+                "row {row}, refresh {step}"
+            );
+            let spent = LoginIdentity::of(&tokens_from_document(&spent).unwrap());
+            let change = spent.change(&LoginIdentity::of(&read), &manager.refresh_state);
+            assert!(change == LoginChange::Same, "row {row}, refresh {step}");
+        }
     }
+}
+
+fn fields(login: &Value) -> [Vec<&String>; 2] {
+    [login, &login["tokens"]].map(|object| object.as_object().unwrap().keys().collect())
+}
+
+fn account_header(auth: &StoredAuth) -> String {
+    let context = crate::provider::RequestContext {
+        recovery_budget: Default::default(),
+        req_id: "toy".into(),
+        session_id: None,
+        traffic: None,
+        monitor: None,
+        passthrough: None,
+    };
+    let headers = build_codex_headers(auth, &context, false).unwrap();
+    let sent = headers.get("ChatGPT-Account-Id");
+    sent.map_or("none", |id| id.to_str().unwrap()).to_owned()
+}
+
+#[test]
+fn a_load_and_save_never_writes_an_organization_id() {
+    let id_token = jwt(&json!({"organizations": [{"id": "toy-org"}]}));
+    let login = json!({"tokens": {
+        "id_token": id_token,
+        "access_token": "toy",
+        "refresh_token": "toy-refresh",
+        "account_id": null,
+    }});
+    let home = TestHome::new(&login);
+    let store = CodexCliAuthStore::bound(home.bind());
+    let loaded = store.load().unwrap().unwrap();
+    assert!(account_header(&loaded) == "toy-org");
+    store.save(loaded).unwrap();
+    assert!(home.saved()["tokens"] == login["tokens"]);
 }
 
 #[tokio::test]

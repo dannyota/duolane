@@ -321,6 +321,7 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             }
             state.record_exchange(&current.auth, &next.auth);
             next.id_token = next.id_token.or(current.id_token);
+            let next = next.with_derived_account_id();
             with_store(&store, move |store| {
                 persist_refreshed(store, &current.auth.refresh, next)
             })
