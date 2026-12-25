@@ -5,9 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::constants::{CLIENT_ID, REFRESH_MARGIN_MS, TOKEN_ENDPOINT};
 use super::identity::{LoginChange, LoginIdentity, RefreshState, TokenSet};
-use super::jwt::{
-    TokenResponse, extract_account_id, extract_chatgpt_account_id, validate_token_response,
-};
+use super::jwt::{TokenResponse, validate_token_response};
 use super::token_store::{CodexCliAuthStore, CodexTokenStore, StoredAuth};
 use crate::auth::AuthStorage;
 use crate::codex_accounts::{Binding, LoginBusy, SelectionFailure};
@@ -304,7 +302,7 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             #[cfg(test)]
             self.token_endpoint.clone(),
             store.clone(),
-            current.auth.clone(),
+            current.clone(),
         );
         tokio::spawn(async move {
             let _held = held;
@@ -399,8 +397,9 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     client: reqwest::Client,
     #[cfg(test)] token_endpoint: String,
     store: Arc<CodexTokenStore<S>>,
-    current: StoredAuth,
+    spent: TokenSet,
 ) -> Result<Exchange, anyhow::Error> {
+    let current = &spent.auth;
     if current.refresh.is_empty() {
         anyhow::bail!(
             "No refresh token stored; run `{}` to sign in again",
@@ -428,7 +427,7 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let status = resp.status().as_u16();
     if resp.status().is_client_error() {
         drop(resp);
-        let replaced = replaced_login(&store, &current).await.map_err(|error| {
+        let replaced = replaced_login(&store, current).await.map_err(|error| {
             if matches!(status, 408 | 429) {
                 classified(error, AuthFailure::Transient)
             } else {
@@ -467,14 +466,7 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let tokens: TokenResponse = serde_json::from_slice(&body)
         .map_err(|e| anyhow::anyhow!("failed to parse token response: {e}"))?;
     validate_token_response(&tokens)?;
-    let known = current.account_id.clone().filter(|id| !id.is_empty());
-    let account_id = tokens
-        .id_token
-        .as_deref()
-        .and_then(extract_chatgpt_account_id)
-        .or_else(|| extract_chatgpt_account_id(&tokens.access_token))
-        .or(known)
-        .or_else(|| extract_account_id(&tokens));
+    let account_id = spent.refreshed_account_id(&tokens);
     let expires = now_ms() + (tokens.expires_in.unwrap_or(3600) * 1000);
     Ok(Exchange::Done(TokenSet {
         auth: StoredAuth {
@@ -761,7 +753,8 @@ mod tests {
                         refresh: "toy-refresh".into(),
                         expires: 0,
                         account_id: None,
-                    },
+                    }
+                    .into(),
                 ),
             )
             .await;

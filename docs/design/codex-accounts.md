@@ -270,8 +270,8 @@ reports a failure. The request keeps its handle through retries and streams:
   canonical path, device, inode, and birth time if known;
 - `home_fd`, the open home, and the directory handle and name of `auth.json`;
 - the state shared by all requests on that identity: the refresh mutex and the
-  exchange record. A process-wide map holds it, and resolving another home drops
-  the entries that no request holds.
+  exchange record. A process-wide map holds it. Resolving a home drops deleted
+  homes and keeps only the 4 most recently used that no request holds.
 
 `count_tokens` resolves `.selected` only when `chatgpt` is first in `authOrder`.
 A named home must pass every [store](#store) check. If one fails and `.selected`

@@ -1,4 +1,4 @@
-use super::commands::account_lock;
+use super::commands::home_lock;
 use super::failure::{LoginBusy, SelectionFailure};
 use super::login_file::{self, ReadError};
 use super::store::{self, Checked, Store};
@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
-static HOMES: Mutex<Vec<Arc<Home>>> = Mutex::new(Vec::new());
+const MAX_IDLE_HOMES: usize = 4;
+
+static HOMES: Mutex<Homes> = Mutex::new(Homes(Vec::new()));
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HomeIdentity {
@@ -35,8 +37,10 @@ pub(crate) struct Home {
     catalog: Slot,
 }
 
-impl Home {
-    fn shared(dir: File, path: PathBuf) -> io::Result<Arc<Self>> {
+struct Homes(Vec<Arc<Home>>);
+
+impl Homes {
+    fn shared(&mut self, dir: File, path: PathBuf) -> io::Result<Arc<Home>> {
         use std::os::unix::fs::MetadataExt;
         let stat = dir.metadata()?;
         let identity = HomeIdentity {
@@ -45,22 +49,37 @@ impl Home {
             inode: stat.ino(),
             birth: stat.created().ok(),
         };
-        let mut homes = held(&HOMES);
+        let homes = &mut self.0;
+        homes.retain(|home| home.dir.metadata().is_ok_and(|stat| stat.nlink() > 0));
+        let home = match homes.iter().position(|home| home.identity == identity) {
+            Some(index) => homes.remove(index),
+            None => Arc::new(Home {
+                identity,
+                dir,
+                refresh: Arc::default(),
+                catalog: Slot::default(),
+            }),
+        };
+        let idle = |home: &Arc<Home>| Arc::strong_count(home) == 1;
+        let kept = MAX_IDLE_HOMES - usize::from(idle(&home));
+        let mut extra = homes
+            .iter()
+            .filter(|home| idle(home))
+            .count()
+            .saturating_sub(kept);
         homes.retain(|home| {
-            let linked = home.dir.metadata().is_ok_and(|stat| stat.nlink() > 0);
-            linked && (home.identity == identity || Arc::strong_count(home) > 1)
-        });
-        if let Some(home) = homes.iter().find(|home| home.identity == identity) {
-            return Ok(home.clone());
-        }
-        let home = Arc::new(Self {
-            identity,
-            dir,
-            refresh: Arc::default(),
-            catalog: Slot::default(),
+            let dropped = extra > 0 && idle(home);
+            extra -= usize::from(dropped);
+            !dropped
         });
         homes.push(home.clone());
         Ok(home)
+    }
+}
+
+impl Home {
+    fn shared(dir: File, path: PathBuf) -> io::Result<Arc<Self>> {
+        held(&HOMES).shared(dir, path)
     }
 
     fn open(path: &Path) -> io::Result<Arc<Self>> {
@@ -132,14 +151,14 @@ impl Binding {
     pub(super) fn named(config: &Path, mut selected: impl FnMut()) -> Checked<Option<Self>> {
         let mut restarted = false;
         loop {
-            let Some(accounts) = Store::open_in(config)? else {
+            let Some(store) = Store::open_in(config)? else {
                 return Ok(None);
             };
-            let Some(name) = accounts.saved()?.filter(|name| name != "default") else {
+            let Some(name) = store.saved()?.filter(|name| name != "default") else {
                 return Ok(None);
             };
             selected();
-            match accounts.registered(&name) {
+            match store.registered(&name) {
                 Ok(home) => {
                     let path = home.auth_path;
                     let directory = path.parent().unwrap_or(&path).to_owned();
@@ -149,17 +168,17 @@ impl Binding {
                         path,
                         login: Login::Named {
                             name,
-                            store: accounts.dir,
+                            store: store.dir,
                             home: shared,
-                            token: Mutex::new(home.auth.map(|auth| TokenSet {
-                                auth: auth.stored,
-                                id_token: auth.id_token,
+                            token: Mutex::new(home.login.map(|login| TokenSet {
+                                auth: login.stored,
+                                id_token: login.id_token,
                             })),
                         },
                     }));
                 }
                 Err(cause) => {
-                    let unchanged = accounts
+                    let unchanged = store
                         .saved()
                         .is_ok_and(|saved| saved.as_deref() == Some(&name));
                     if restarted || unchanged {
@@ -425,7 +444,7 @@ fn read_twice<T>(
         Ok(value) => return Ok(value),
         Err(cause) => cause,
     };
-    let _account = match private::try_lock_shared(store, &account_lock(name)) {
+    let _account = match private::try_lock_shared(store, &home_lock(name)) {
         Ok(Some(lock)) => lock,
         Ok(None) => return Err(LoginBusy { cause }.into()),
         Err(error) => {
@@ -555,23 +574,48 @@ mod tests {
         assert!(has_token(recreated.reload(), "recreated"));
     }
 
+    fn resolve(homes: &mut Homes, root: &Path, name: &str) -> Arc<Home> {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        homes.shared(File::open(&path).unwrap(), path).unwrap()
+    }
+
     #[test]
-    fn a_home_is_shared_while_in_use_and_then_dropped() {
+    fn a_home_is_shared_while_in_use_and_only_the_last_idle_ones_stay() {
         let root = tempfile::tempdir().unwrap();
-        let resolve = |name| {
-            select(root.path(), name);
-            named(root.path())
-        };
-        for name in ["work", "other"] {
-            account(root.path(), name);
+        let mut homes = Homes(Vec::new());
+        let used = resolve(&mut homes, root.path(), "used");
+        let idle: Vec<_> = (0..MAX_IDLE_HOMES)
+            .map(|name| Arc::downgrade(&resolve(&mut homes, root.path(), &name.to_string())))
+            .collect();
+        assert!(idle.iter().all(|home| home.upgrade().is_some()));
+        resolve(&mut homes, root.path(), "0");
+        resolve(&mut homes, root.path(), "another");
+        let kept: Vec<_> = idle.iter().map(|home| home.upgrade().is_some()).collect();
+        assert_eq!(kept, [true, false, true, true]);
+        assert!(Arc::ptr_eq(
+            &used,
+            &resolve(&mut homes, root.path(), "used")
+        ));
+    }
+
+    #[test]
+    fn homes_used_in_turn_keep_their_catalogs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut homes = Homes(Vec::new());
+        let now = Instant::now();
+        let mut reads = 0;
+        for name in ["one", "two", "one", "two"] {
+            let home = resolve(&mut homes, root.path(), name);
+            home.catalog.load(
+                || {
+                    reads += 1;
+                    None
+                },
+                now,
+            );
         }
-        let held = resolve("work");
-        let _other = resolve("other");
-        assert!(Arc::ptr_eq(home(&held), home(&resolve("work"))));
-        let dropped = Arc::downgrade(home(&held));
-        drop(held);
-        resolve("other");
-        assert!(dropped.upgrade().is_none());
+        assert_eq!(reads, 2);
     }
 
     #[test]
@@ -728,6 +772,24 @@ mod tests {
             let (home, models) = binding.catalog(now);
             assert!(home == bound.home_identity() && models[0].slug == "gpt-first");
         }
+    }
+
+    #[test]
+    fn a_login_path_without_home_has_no_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let literal = root.path().join("~/.codex");
+        std::fs::create_dir_all(&literal).unwrap();
+        let models = json!([{"slug": "gpt-toy", "supported_in_api": true, "visibility": "list"}]);
+        let document = json!({"models": models}).to_string();
+        std::fs::write(literal.join("models_cache.json"), document).unwrap();
+        std::env::set_current_dir(root.path()).unwrap();
+        unsafe {
+            for name in ["HOME", "CODEX_HOME", "DUOLANE_CODEX_AUTH_FILE"] {
+                std::env::remove_var(name);
+            }
+        }
+        let (home, models) = Binding::unselected().catalog(Instant::now());
+        assert!(home.is_none() && models.is_empty());
     }
 
     #[test]

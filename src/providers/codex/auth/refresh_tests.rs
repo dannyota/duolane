@@ -217,15 +217,17 @@ async fn an_exchange_for_another_account_is_neither_saved_nor_recorded() {
 #[tokio::test]
 async fn an_organization_never_counts_as_another_account() {
     let organization = json!({"organizations": [{"id": "toy-org"}]});
+    let moved = json!({"organizations": [{"id": "toy-other-org"}]});
     let account = json!({"chatgpt_account_id": "toy-account"});
-    for (stored, stored_claims, returned_claims) in [
-        (Some("toy-account"), &organization, &organization),
-        (None, &organization, &account),
-        (Some("toy-org"), &organization, &account),
+    for (stored, returned_claims, expected) in [
+        (Some("toy-account"), &organization, "toy-account"),
+        (None, &account, "toy-account"),
+        (Some("toy-org"), &account, "toy-account"),
+        (Some("toy-org"), &moved, "toy-other-org"),
     ] {
         let mut login = expiring_in(0);
         login["tokens"]["account_id"] = json!(stored);
-        login["tokens"]["id_token"] = json!(jwt(stored_claims));
+        login["tokens"]["id_token"] = json!(jwt(&organization));
         let home = TestHome::new(&login);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
@@ -238,8 +240,8 @@ async fn an_organization_never_counts_as_another_account() {
         let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
         let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
         let account = refreshed.ok().and_then(|auth| auth.account_id);
-        assert_eq!(account.as_deref(), Some("toy-account"), "stored {stored:?}");
-        assert!(home.saved()["tokens"]["account_id"] == "toy-account");
+        assert_eq!(account.as_deref(), Some(expected), "stored {stored:?}");
+        assert!(home.saved()["tokens"]["account_id"] == expected);
         let [spent, saved] = [&login, &home.saved()]
             .map(|document| LoginIdentity::of(&tokens_from_document(document).unwrap()));
         assert!(spent.change(&saved, &manager.refresh_state) == LoginChange::Same);

@@ -296,6 +296,7 @@ Linux execution and newer formats remain unverified.
 | Idle Codex WebSockets               | 2,048                     |
 | Codex base instructions template    | 256 KiB                   |
 | Codex token exchanges remembered    | Newest 64 per Codex home  |
+| Idle Codex homes kept open          | 4 most recently used      |
 | Logged string                       | 4,000 bytes               |
 | Log file before rotation            | 20 MiB, keeping 5 rotated |
 | Error capture                       | 256 KiB per file          |
@@ -323,11 +324,10 @@ Linux execution and newer formats remain unverified.
 
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged
-string limit, and opt-in traffic captures have no total size limit, because both
-are debugging aids the owner turns on deliberately. A streamed Claude response
-has no total size limit, because duolane forwards it without buffering. The
-limit on idle time between bytes still applies. Text is truncated on a character
-boundary.
+string limit, and opt-in traffic captures have no total size limit, because the
+owner turns both on for debugging. A streamed Claude response has no total size
+limit, because duolane forwards it without buffering. The limit on idle time
+between bytes still applies. Text is truncated on a character boundary.
 
 The idle Codex WebSocket limit is lower when descriptors are short: at most half
 of what the soft open-file limit leaves after the

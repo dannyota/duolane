@@ -1,5 +1,5 @@
 use super::store::{
-    Auth, FILE_LOCK, READY, Store, default_auth, explain_file, not_signed_in, present,
+    Auth, FILE_LOCK, READY, Store, explain_file, not_signed_in, present, read_default_login,
 };
 use super::{default_login, override_login};
 use crate::account_store::signals::Signals;
@@ -81,7 +81,7 @@ impl Host<'_> {
     }
 
     pub(super) fn lock_account(&mut self, store_dir: &File, name: &str) -> Result<Held> {
-        self.lock(store_dir, &account_lock(name), self.waits.account, name)
+        self.lock(store_dir, &home_lock(name), self.waits.account, name)
     }
 
     pub(super) fn lock_file(&mut self, home: &File, name: &str) -> Result<Held> {
@@ -133,13 +133,13 @@ enum State {
 }
 
 impl State {
-    fn of(auth: Option<&Auth>, ready: bool) -> Self {
-        let Some(auth) = auth.filter(|_| ready) else {
+    fn of(login: Option<&Auth>, ready: bool) -> Self {
+        let Some(login) = login.filter(|_| ready) else {
             return Self::NotSignedIn;
         };
         let now = jiff::Timestamp::now().as_millisecond();
-        if i64::try_from(auth.stored.expires).is_ok_and(|expires| expires <= now) {
-            if auth.stored.refresh.is_empty() {
+        if i64::try_from(login.stored.expires).is_ok_and(|expires| expires <= now) {
+            if login.stored.refresh.is_empty() {
                 Self::Expired
             } else {
                 Self::RefreshesOnUse
@@ -174,11 +174,11 @@ struct Row {
 }
 
 impl Row {
-    fn new(name: &str, auth: Option<&Auth>, state: State) -> Self {
+    fn new(name: &str, login: Option<&Auth>, state: State) -> Self {
         Self {
             name: name.to_owned(),
-            email: auth.and_then(|auth| auth.email.clone()),
-            account: auth.and_then(|auth| auth.stored.account_id.clone()),
+            email: login.and_then(|login| login.email.clone()),
+            account: login.and_then(|login| login.stored.account_id.clone()),
             state,
             failure: None,
         }
@@ -193,15 +193,15 @@ impl Row {
 }
 
 fn default_row() -> Row {
-    match default_login().map(|path| default_auth(&path)) {
+    match default_login().map(|path| read_default_login(&path)) {
         Some(Err(_)) => Row::new("default", None, State::Unsafe),
-        Some(Ok(auth)) => Row::new("default", auth.as_ref(), State::of(auth.as_ref(), true)),
+        Some(Ok(login)) => Row::new("default", login.as_ref(), State::of(login.as_ref(), true)),
         None => Row::new("default", None, State::NotSignedIn),
     }
 }
 
-fn named_row(accounts: &Store, name: &str) -> Row {
-    let _lock = match store::try_lock_shared(&accounts.dir, &account_lock(name)) {
+fn named_row(homes: &Store, name: &str) -> Row {
+    let _lock = match store::try_lock_shared(&homes.dir, &home_lock(name)) {
         Ok(Some(lock)) => lock,
         locked => {
             let state = if locked.is_ok() {
@@ -210,16 +210,16 @@ fn named_row(accounts: &Store, name: &str) -> Row {
                 State::Unsafe
             };
             let mut row = Row::new(name, None, state);
-            row.failure = unregistered(accounts, name);
+            row.failure = unregistered(homes, name);
             return row;
         }
     };
-    match accounts.home(name) {
+    match homes.home(name) {
         Ok(home) => {
-            let auth = home.as_ref().and_then(|home| home.auth.as_ref());
+            let login = home.as_ref().and_then(|home| home.login.as_ref());
             let ready = home.as_ref().is_some_and(|home| home.ready);
-            let mut row = Row::new(name, auth, State::of(auth, ready));
-            row.failure = accounts.require_registered(name, home).err();
+            let mut row = Row::new(name, login, State::of(login, ready));
+            row.failure = homes.require_registered(name, home).err();
             row
         }
         Err(failure) => {
@@ -230,30 +230,30 @@ fn named_row(accounts: &Store, name: &str) -> Row {
     }
 }
 
-fn unregistered(accounts: &Store, name: &str) -> Option<String> {
-    match accounts.open_home(name, false) {
+fn unregistered(homes: &Store, name: &str) -> Option<String> {
+    match homes.open_home(name, false) {
         Ok(Some(home)) if matches!(present(&home, READY), Ok(true)) => None,
         Ok(_) => Some(not_signed_in(name)),
         Err(failure) => Some(failure),
     }
 }
 
-pub(super) fn twin(accounts: &Store, name: &str, auth: &Auth) -> Option<String> {
-    let added = Row::new(name, Some(auth), State::SignedIn);
+pub(super) fn twin(homes: &Store, name: &str, login: &Auth) -> Option<String> {
+    let added = Row::new(name, Some(login), State::SignedIn);
     let identity = added.identity()?;
-    let others = accounts.names().unwrap_or_default();
+    let others = homes.names().unwrap_or_default();
     std::iter::once(default_row())
         .chain(
             others
                 .iter()
                 .filter(|other| *other != name)
-                .map(|other| named_row(accounts, other)),
+                .map(|other| named_row(homes, other)),
         )
         .find(|row| row.identity().as_ref() == Some(&identity))
         .map(|row| row.name)
 }
 
-pub(super) fn account_lock(name: &str) -> String {
+pub(super) fn home_lock(name: &str) -> String {
     format!(".account-{name}.lock")
 }
 
@@ -324,10 +324,10 @@ pub fn list() -> Result<()> {
             selected = None;
             failures.push(failure);
         }
-        Ok(Some(accounts)) => {
-            let listed = match accounts.names() {
+        Ok(Some(homes)) => {
+            let listed = match homes.names() {
                 Ok(names) => {
-                    rows.extend(names.iter().map(|name| named_row(&accounts, name)));
+                    rows.extend(names.iter().map(|name| named_row(&homes, name)));
                     true
                 }
                 Err(failure) => {
@@ -335,7 +335,7 @@ pub fn list() -> Result<()> {
                     false
                 }
             };
-            match accounts.saved() {
+            match homes.saved() {
                 Ok(saved) => {
                     let saved = saved.unwrap_or_else(|| "default".into());
                     if ignored.is_none() && saved != "default" {
@@ -382,8 +382,8 @@ pub(super) fn select_in(
     cancelled: &AtomicBool,
     saved: impl FnOnce(),
 ) -> Result<()> {
-    let accounts = Store::open_in(config).map_err(|failure| anyhow!(failure))?;
-    let Some(accounts) = accounts else {
+    let homes = Store::open_in(config).map_err(|failure| anyhow!(failure))?;
+    let Some(homes) = homes else {
         if name == "default" {
             return Ok(());
         }
@@ -392,21 +392,19 @@ pub(super) fn select_in(
     let _account = if name == "default" {
         None
     } else {
-        let lock = store::try_lock_shared(&accounts.dir, &account_lock(name))?
-            .with_context(|| busy(name))?;
-        let home = accounts
-            .registered(name)
-            .map_err(|failure| anyhow!(failure))?;
-        if !State::of(home.auth.as_ref(), true).usable() {
+        let lock =
+            store::try_lock_shared(&homes.dir, &home_lock(name))?.with_context(|| busy(name))?;
+        let home = homes.registered(name).map_err(|failure| anyhow!(failure))?;
+        if !State::of(home.login.as_ref(), true).usable() {
             bail!(not_signed_in(name));
         }
         Some(lock)
     };
     let deadline = Instant::now() + wait;
-    let _selector = store::lock_until(&accounts.dir, SELECTOR_LOCK, deadline, cancelled)?
+    let _selector = store::lock_until(&homes.dir, SELECTOR_LOCK, deadline, cancelled)?
         .context(SELECTOR_BUSY)?;
-    store::private_replace(&accounts.dir, ".selected", format!("{name}\n").as_bytes())
-        .map_err(|error| anyhow!(explain_file(error, &accounts.selected_path())))?;
+    store::private_replace(&homes.dir, ".selected", format!("{name}\n").as_bytes())
+        .map_err(|error| anyhow!(explain_file(error, &homes.selected_path())))?;
     saved();
     Ok(())
 }

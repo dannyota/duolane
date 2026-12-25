@@ -132,7 +132,7 @@ pub(crate) fn selected() -> Selected {
                 Ok(home) => Login::Named {
                     name,
                     path: home.auth_path,
-                    auth: home.auth.map(|auth| auth.stored),
+                    auth: home.login.map(|login| login.stored),
                 },
                 Err(failure) => Login::Failed(failure),
             },

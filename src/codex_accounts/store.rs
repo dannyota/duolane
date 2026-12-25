@@ -33,7 +33,7 @@ pub(super) struct Auth {
 
 pub(super) struct Home {
     pub(super) ready: bool,
-    pub(super) auth: Option<Auth>,
+    pub(super) login: Option<Auth>,
     pub(super) auth_path: PathBuf,
     pub(super) dir: File,
 }
@@ -65,7 +65,7 @@ pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
     explain(error, path, 0o600, "<file>")
 }
 
-pub(super) fn parse_auth(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
+pub(super) fn parse_login(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
     Ok(parse_tokens(bytes)?.map(|tokens| Auth {
         email: tokens.email(),
         stored: tokens.auth,
@@ -78,9 +78,9 @@ pub(super) fn parse_tokens(bytes: &[u8]) -> Result<Option<TokenSet>, serde_json:
     Ok(tokens_from_document(&doc))
 }
 
-pub(super) fn read_auth(home: &File) -> anyhow::Result<Option<Auth>> {
+pub(super) fn read_login(home: &File) -> anyhow::Result<Option<Auth>> {
     match store::private_read(home, AUTH, AUTH_LIMIT)? {
-        Some(bytes) => Ok(parse_auth(&bytes)?),
+        Some(bytes) => Ok(parse_login(&bytes)?),
         None => Ok(None),
     }
 }
@@ -102,7 +102,7 @@ pub(super) fn unlink(dir: &File, name: &str) -> anyhow::Result<()> {
     }
 }
 
-pub(super) fn default_auth(path: &Path) -> anyhow::Result<Option<Auth>> {
+pub(super) fn read_default_login(path: &Path) -> anyhow::Result<Option<Auth>> {
     let target = match std::fs::canonicalize(path) {
         Ok(target) => target,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -117,7 +117,7 @@ pub(super) fn default_auth(path: &Path) -> anyhow::Result<Option<Auth>> {
     let mut bytes = Vec::new();
     file.take(AUTH_LIMIT + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(bytes.len() as u64 <= AUTH_LIMIT, "file exceeds size limit");
-    Ok(parse_auth(&bytes)?)
+    Ok(parse_login(&bytes)?)
 }
 
 impl Store {
@@ -207,9 +207,9 @@ impl Store {
             return Ok(None);
         };
         let auth_path = path.join(AUTH);
-        let auth = store::private_read(&dir, AUTH, AUTH_LIMIT)
+        let login = store::private_read(&dir, AUTH, AUTH_LIMIT)
             .map_err(|error| explain_file(error, &auth_path))?
-            .map(|bytes| parse_auth(&bytes))
+            .map(|bytes| parse_login(&bytes))
             .transpose()
             .map_err(|_| format!("{auth_path:?} is not valid JSON"))?
             .flatten();
@@ -218,7 +218,7 @@ impl Store {
             .is_some();
         Ok(Some(Home {
             ready,
-            auth,
+            login,
             auth_path,
             dir,
         }))
