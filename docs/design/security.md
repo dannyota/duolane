@@ -182,7 +182,8 @@ accepted under the single-user threat model in
 - `codex accounts login` and `remove` delete a named account's login, only from
   a terminal and under its locks ([commands](codex-accounts.md#commands)).
 - Writes to a Codex login file are atomic, flushed to disk, readable only by the
-  user, and keep every field duolane does not own, so each re-reads the file.
+  user, and write only the token fields and `last_refresh`, which Codex CLI
+  defines. They keep every other field, so each re-reads the file.
 - `codex accounts list` and `use`, `codex auth status`, `serve` startup, and the
   account reader and `use` of the slice 6d monitor read homes with the
   [store checks](codex-accounts.md#store), print no token, and write at most
@@ -348,8 +349,7 @@ reads keep the checks that their own design states.
   2026-12-07); a path owned by root never gets this exception. An ancestor
   directory with the sticky bit that belongs to root or the current user may
   have any write bits, as `/tmp` does. A regular file has no setuid, setgid, or
-  sticky bit. Special bits on a directory are not checked, so a setgid directory
-  passes.
+  sticky bit. Special bits on directories are not checked, so setgid ones pass.
 - Symlinks: a symlink that a design allows is judged by its owner only, as that
   design states. The safe mode applies to the directory or regular file that
   duolane opens.

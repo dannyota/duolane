@@ -195,6 +195,37 @@ fn capture_rejects_excess_output_from_exited_child() {
 
 #[cfg(unix)]
 #[test]
+fn capture_reaches_a_member_that_joins_after_the_first_kill() {
+    let late = crate::process_group::probe::LateMembers::join(1);
+    assert!(shell("exit 0", CAPTURE_TIMEOUT).ok);
+    late.assert_killed();
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
+    use crate::process_group::{Leader, leader, stop_group};
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "kill -STOP $$; exit 3"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+    let (send, done) = mpsc::channel();
+    std::thread::spawn(move || send.send(continue_until_exit(pid)));
+    let finished = done.recv_timeout(Duration::from_secs(60));
+    if finished.is_err() {
+        child.kill().unwrap();
+    }
+    assert_eq!(finished.unwrap().summary, "failed with exit status 3");
+    assert_eq!(leader(child.id()), Leader::Exited);
+    stop_group(child.id());
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn stopping_runner_stops_and_reaps_child() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pid");
@@ -274,18 +305,41 @@ fn handoff_terminal_probe() {
 
 #[cfg(unix)]
 #[test]
+#[ignore]
+fn handoff_kill_probe() {
+    let late = crate::process_group::probe::LateMembers::join_after_exit(2);
+    let terminal = open_terminal().unwrap();
+    let finished = handoff(
+        Path::new("/bin/sh"),
+        &["-c".into(), "exit 0".into()],
+        &terminal,
+    )
+    .unwrap();
+    assert!(finished.ok);
+    assert_eq!(late.count(), 2);
+    late.assert_killed();
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_kills_the_group_when_taking_the_terminal_back_and_before_reaping() {
+    run_handoff_terminal_probe("handoff_kill_probe", false);
+}
+
+#[cfg(unix)]
+#[test]
 fn handoff_gives_the_terminal_device_instead_of_the_dev_tty_alias() {
-    run_handoff_terminal_probe(false);
+    run_handoff_terminal_probe("handoff_terminal_probe", false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_skips_stdin_opened_through_dev_tty() {
-    run_handoff_terminal_probe(true);
+    run_handoff_terminal_probe("handoff_terminal_probe", true);
 }
 
 #[cfg(unix)]
-fn run_handoff_terminal_probe(alias_stdin: bool) {
+fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
@@ -315,11 +369,10 @@ fn run_handoff_terminal_probe(alias_stdin: bool) {
         (master, slave)
     };
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.env_clear().args([
-        "--exact",
-        "--ignored",
-        "tui::actions::tests::handoff_terminal_probe",
-    ]);
+    command
+        .env_clear()
+        .args(["--exact", "--ignored"])
+        .arg(format!("tui::actions::tests::{probe}"));
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() < 0 {

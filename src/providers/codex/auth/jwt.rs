@@ -95,12 +95,14 @@ fn chatgpt_account_id(claims: &IdTokenClaims) -> Option<String> {
         .or_else(|| claims.openai_chatgpt_account_id.clone())
 }
 
-fn extract_account_id_from_claims(claims: &IdTokenClaims) -> Option<String> {
-    chatgpt_account_id(claims).or_else(|| claims.organizations.as_ref()?.first()?.id.clone().into())
-}
-
 pub(crate) fn extract_chatgpt_account_id(token: &str) -> Option<String> {
     chatgpt_account_id(&parse_jwt_claims(token)?).filter(|id| !id.is_empty())
+}
+
+pub(crate) fn extract_organization_id(token: &str) -> Option<String> {
+    let listed = parse_jwt_claims(token)?.organizations?;
+    let first = listed.into_iter().next()?;
+    Some(first.id).filter(|id| !id.is_empty())
 }
 
 pub(crate) fn lists_organization(token: &str, id: &str) -> bool {
@@ -121,56 +123,15 @@ pub fn validate_token_response(tokens: &TokenResponse) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn extract_account_id(tokens: &TokenResponse) -> Option<String> {
-    if let Some(ref id_token) = tokens.id_token
-        && let Some(claims) = parse_jwt_claims(id_token)
-        && let Some(account_id) = extract_account_id_from_claims(&claims)
-    {
-        return Some(account_id);
-    }
-    let claims = parse_jwt_claims(&tokens.access_token)?;
-    extract_account_id_from_claims(&claims)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn extract_account_id_from_access_token() {
-        let token = TokenResponse {
-            id_token: None,
-            access_token: "eyJhbGciOiJIUzI1NiJ9.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0XzEyMyJ9.sig"
-                .into(),
-            refresh_token: "r".into(),
-            expires_in: Some(3600),
-        };
-        assert_eq!(extract_account_id(&token), Some("acct_123".into()));
-    }
-
-    #[test]
-    fn extract_account_id_from_id_token_takes_precedence() {
-        let token = TokenResponse {
-            id_token: Some(
-                "eyJhbGciOiJIUzI1NiJ9.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJpZF9hY2N0In0.sig".into(),
-            ),
-            access_token: "eyJhbGciOiJIUzI1NiJ9.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2NfYWNjIn0.sig"
-                .into(),
-            refresh_token: "r".into(),
-            expires_in: Some(3600),
-        };
-        assert_eq!(extract_account_id(&token), Some("id_acct".into()));
-    }
-
-    #[test]
-    fn extract_account_id_returns_none_for_invalid_token() {
-        let token = TokenResponse {
-            id_token: None,
-            access_token: "invalid".into(),
-            refresh_token: "r".into(),
-            expires_in: None,
-        };
-        assert_eq!(extract_account_id(&token), None);
+    fn extract_chatgpt_account_id_reads_only_a_valid_token() {
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0XzEyMyJ9.sig";
+        assert_eq!(extract_chatgpt_account_id(token), Some("acct_123".into()));
+        assert_eq!(extract_chatgpt_account_id("invalid"), None);
     }
 
     #[test]

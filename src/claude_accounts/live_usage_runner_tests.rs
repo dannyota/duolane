@@ -70,7 +70,11 @@ fn claude_accounts_live_runner_probe() {
             Err(rustix::io::Errno::CHILD)
         ));
     } else {
+        let late = (mode == "ok").then(|| crate::process_group::probe::LateMembers::join(1));
         let result = run_usage(None, &cancel);
+        if let Some(late) = late {
+            late.assert_killed();
+        }
         match mode.as_str() {
             "ok" | "limit" | "grandchild" => assert!(result.is_ok()),
             "project" => {

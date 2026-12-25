@@ -1,3 +1,4 @@
+use crate::process_group::{kill_group_after_exit, kill_groups};
 use serde_json::Value;
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
@@ -290,10 +291,9 @@ fn run_usage_with(
     let child_id = child.id();
     let pid = rustix::process::Pid::from_raw(child_id as i32);
     let Some(slot) = children.insert(child_id) else {
-        if let Some(pid) = pid {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        kill_groups(&[child_id]);
         let _ = child.kill();
+        kill_group_after_exit(child_id);
         let _ = child.wait();
         return Err(LiveAgyFailure::Failed);
     };
@@ -351,23 +351,14 @@ fn run_usage_with(
             }
         }
     })();
-    if let Some(pid) = pid {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    } else {
-        let _ = child.kill();
-    }
-    loop {
-        if children.poll(slot, child_id, || match child.try_wait() {
-            Ok(Some(_)) => true,
-            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => true,
-            _ => false,
-        }) {
-            break;
-        }
-        if let Some(pid) = pid {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        let _ = child.kill();
+    kill_groups(&[child_id]);
+    let _ = child.kill();
+    kill_group_after_exit(child_id);
+    while !children.poll(slot, child_id, || match child.try_wait() {
+        Ok(Some(_)) => true,
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => true,
+        _ => false,
+    }) {
         std::thread::sleep(Duration::from_millis(10));
     }
     result

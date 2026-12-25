@@ -35,7 +35,7 @@ pub(crate) fn run_bounded(
         cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline
     });
     if !matches!(status, Ok(Some(_))) {
-        signal_group(&child, rustix::process::Signal::KILL);
+        crate::process_group::stop_group(child.id());
         child.wait()?;
     }
     status
@@ -75,13 +75,6 @@ fn poll(child: &mut Child, stop: impl Fn() -> bool) -> Result<Option<ExitStatus>
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn signal_group(child: &Child, signal: rustix::process::Signal) {
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, signal);
     }
 }
 
@@ -127,6 +120,17 @@ mod tests {
         drop(command);
         assert!(status.is_none());
         assert_group_gone(reader);
+    }
+
+    #[test]
+    fn bounded_run_reaches_a_member_that_joins_after_the_first_kill() {
+        let (mut command, _reader) = shell("exec sleep 90");
+        let cancelled = AtomicBool::new(false);
+        let late = crate::process_group::probe::LateMembers::join(1);
+        let started = Instant::now();
+        run_bounded(&mut command, Duration::from_millis(100), &cancelled).unwrap();
+        assert!(started.elapsed() < crate::process_group::probe::WATCHDOG);
+        late.assert_killed();
     }
 
     #[test]

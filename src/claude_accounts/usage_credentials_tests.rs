@@ -125,6 +125,7 @@ fn keychain_cancellation_kills_running_child() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cancelled = AtomicBool::new(false);
     let observed = Cell::new(None);
+    let late = crate::process_group::probe::LateMembers::join(1);
     let result = keychain_with(
         &path,
         "tester",
@@ -157,6 +158,7 @@ fn keychain_cancellation_kills_running_child() {
         ),
         Err(rustix::io::Errno::CHILD)
     ));
+    late.assert_killed();
 }
 
 #[test]
