@@ -1,7 +1,6 @@
 use super::codex_cli::{self, Codex};
-use super::commands::{self, Host, interrupted};
+use super::commands::{self, Held, Host, WAITS, interrupted};
 use super::store::{AUTH, FILE_LOCK, READY, Store, explain_file, present, unlink};
-use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
 use crate::account_store::{identity::identity, store, tree};
 use crate::paths;
@@ -11,9 +10,8 @@ use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-const FILE_WAIT: Duration = Duration::from_secs(40);
+const KEPT: &str = "Codex logout failed; account kept";
 const CHANGED: &str = "account changed or identity unknown; reload and retry";
 
 pub(super) struct Target {
@@ -36,6 +34,7 @@ pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<()> {
         limit: codex_cli::RUN_LIMIT,
         cancelled: signals.cancel_flag(),
         on_wait: &mut || {},
+        waits: WAITS,
     };
     let reset = remove_in(&mut host, codex_cli::find, &target)?;
     println!("Removed {name}.");
@@ -90,7 +89,7 @@ pub(super) fn remove_in(
     } = target;
     let account = host.lock_account(&accounts.dir, name)?;
     let file = match store::open_existing_private_readonly(home, FILE_LOCK) {
-        Ok(Some(_)) => Some(host.lock(home, FILE_LOCK, FILE_WAIT, name)?),
+        Ok(Some(_)) => Some(host.lock_file(home, name)?),
         Ok(None) | Err(_) => None,
     };
     let current = tree::open_owned_child(&accounts.dir, name)?.context(CHANGED)?;
@@ -109,19 +108,19 @@ pub(super) fn remove_in(
             eprintln!("skipped codex logout because {unsafe_path:?} is unsafe");
         } else {
             let program = find()?;
-            let locks: Vec<&File> = std::iter::once(&*account).chain(file.as_deref()).collect();
+            let locks: Vec<&Held> = std::iter::once(&account).chain(&file).collect();
             let codex = Codex {
                 program: &program,
                 home,
                 path,
                 locks: &locks,
             };
-            let mut logout = codex.quiet(&["logout"])?;
-            let status = run_bounded(&mut logout, host.limit, host.cancelled);
+            let logout = codex.quiet(&["logout"])?;
+            let status = codex.run_bounded(logout, host.limit, host.cancelled);
             interrupted(host.cancelled)?;
             ensure!(
-                status?.is_some_and(|status| status.success()),
-                "Codex logout failed; account kept"
+                status.context(KEPT)?.is_some_and(|status| status.success()),
+                KEPT
             );
         }
     }

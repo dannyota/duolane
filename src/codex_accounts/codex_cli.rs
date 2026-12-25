@@ -1,4 +1,5 @@
-use crate::account_store::process::inherit_login_lock;
+use super::commands::Held;
+use crate::account_store::process::{inherit_login_lock, run_bounded, run_in_terminal};
 use crate::account_store::store;
 use crate::account_store::tree::list_entries_nofollow;
 use anyhow::{Context, Result, bail};
@@ -8,10 +9,12 @@ use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(super) const RUN_LIMIT: Duration = Duration::from_secs(30);
+const STOP_GRACE: Duration = Duration::from_secs(5);
 const CONFIG: &[u8] = b"cli_auth_credentials_store = \"file\"\n";
 const KEPT_VARIABLE: &str = "CODEX_CA_CERTIFICATE";
 const DROPPED_PREFIXES: [&str; 3] = ["CODEX_", "OPENAI_", "DUOLANE_"];
@@ -51,7 +54,7 @@ pub(super) struct Codex<'a> {
     pub(super) program: &'a Path,
     pub(super) home: &'a File,
     pub(super) path: &'a Path,
-    pub(super) locks: &'a [&'a File],
+    pub(super) locks: &'a [&'a Held],
 }
 
 impl Codex<'_> {
@@ -96,5 +99,37 @@ impl Codex<'_> {
         let mut command = self.command(args)?;
         command.stdout(Stdio::null()).stderr(Stdio::null());
         Ok(command)
+    }
+
+    pub(super) fn run_bounded(
+        &self,
+        mut command: Command,
+        limit: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ExitStatus>> {
+        let status = run_bounded(&mut command, limit, cancelled);
+        self.settle(status, cancelled)
+    }
+
+    pub(super) fn run_in_terminal(
+        &self,
+        mut command: Command,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ExitStatus>> {
+        let status = run_in_terminal(&mut command, cancelled, STOP_GRACE);
+        self.settle(status, cancelled)
+    }
+
+    fn settle(
+        &self,
+        status: Result<Option<ExitStatus>>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ExitStatus>> {
+        let finished = !cancelled.load(Ordering::Relaxed)
+            && matches!(&status, Ok(Some(status)) if status.code().is_some());
+        if !finished {
+            self.locks.iter().for_each(|lock| lock.keep_locked());
+        }
+        status
     }
 }

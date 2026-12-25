@@ -103,11 +103,10 @@ Otherwise these states are a selection failure:
 | The home is missing or has no `.duolane-ready`                                                                 | `Codex account <name> is not signed in; run duolane codex accounts login <name>`      |
 | The store, `.selected`, the home, its `auth.json`, or its file lock fails a check, or the file lock is missing | The error, which names the path and any `chmod` fix                                   |
 
-For a request, a registered home without `auth.json` is a missing login.
-
-`use` writes `.selected` through the store's atomic replace. It does not parse
-the old content, so it repairs an invalid name, but it refuses an old file that
-is not a private file.
+For a request, a registered home without `auth.json` is a missing login. `use`
+writes `.selected` through the store's atomic replace. It does not parse the old
+content, so it repairs an invalid name, but it refuses an old file that is not a
+private file.
 
 ## Commands
 
@@ -118,9 +117,9 @@ on standard error. Under an override, `login` and `use` continue after
 standard error, and `list` prints that sentence after its rows.
 
 `login` and `remove` require standard input and standard error to be terminals,
-and otherwise fail before they take a lock or change a file, so a process
-without one cannot sign an account out. Ctrl-C or a signal stops the command and
-its child at any step; running it again recovers.
+and otherwise fail before they lock or change anything, so a process without one
+cannot sign an account out. Ctrl-C or a signal stops the command and its child
+until [`remove` step 6](#remove) holds its lock; running it again recovers.
 
 ### Running Codex CLI
 
@@ -140,8 +139,10 @@ its child at any step; running it again recovers.
   This drops variables that select another login or state directory.
 - Use the home as the working directory and umask `077`.
 - Let the child inherit the account and file locks, so they outlive a killed
-  duolane until the child and its descendants exit. On normal completion duolane
-  unlocks explicitly, so a browser that inherited a handle keeps no lock.
+  duolane until the child and its descendants exit. duolane unlocks explicitly,
+  so a browser that inherited a handle keeps no lock. After it stops a child, or
+  a signal ends a run, it only closes its handles, and the account stays busy
+  while a surviving descendant runs.
 - `codex login` uses the terminal and has no time limit; on a signal it gets
   SIGTERM, then SIGKILL after 5 seconds. `codex debug models` and `codex logout`
   get no input and 30 seconds, and their output is discarded.
@@ -224,9 +225,9 @@ text after the rows, and `list` still exits 0.
    `the default login cannot be removed`, and an absent home with
    `unknown Codex account <name>`. Accept a home without `.duolane-ready`.
 2. Open the home without following a symlink, whatever its mode, and compare
-   `--expect`. Walk it read-only and refuse, changing nothing, when the home or
-   a directory in it cannot be read, belongs to another user, or lies deeper
-   than 128 levels.
+   `--expect`. Walk it read-only and refuse, changing nothing, a home with an
+   allowing ACL, or a home or directory in it that cannot be read, belongs to
+   another user, or lies deeper than 128 levels.
 3. Without `--yes`, ask for the answer `yes`. Any other answer prints
    `Kept <name>.` and exits 0. The prompt holds no lock.
 4. Take the account lock, then the file lock. Skip a missing or unsafe file
@@ -238,8 +239,9 @@ text after the rows, and `list` still exits 0.
    `Codex logout failed; account kept`. If the home, `auth.json`, or another
    entry fails its check, skip the run and print
    `skipped codex logout because <path> is unsafe`. Only a run needs `codex`.
-6. Take `.selector.lock`, write `default` if `.selected` names this account, and
-   unlock.
+6. Take `.selector.lock`. With it held, `remove` ignores signals and runs to the
+   end, because a half-deleted home helps nobody. Write `default` if `.selected`
+   names this account, and unlock.
 7. Set the home to `0700` if needed. Delete `.duolane-ready`, then the rest of
    the home without following links.
 8. Unlock and print `Removed <name>.`, and say so if `default` is now selected.
@@ -298,7 +300,6 @@ If `auth.json` of a named home fails its check or cannot be parsed on a read
 after binding, duolane tries the shared account lock without waiting. If a
 command holds it exclusively, the request retries within its recovery budget. If
 the lock is free or the budget ends, the error is a selection failure and final.
-
 Login errors sent to the client name the account's login command. The monitor
 records `ChatGPT login unavailable`, because HTTP `/monitor` must not show
 account names.
@@ -318,11 +319,10 @@ the login it was translated for. A later read, on every route and including the
 credential ID is the bound one or descends from it through exchanges in this
 process. Any other credential changed outside the process, also when a refresh
 read it from disk instead of exchanging, and is the same login only if both
-account IDs and both users are known and equal.
-
-For another login the [credential rules](security.md#credentials) apply on the
-pinned home: one new translation where the route supports it, then HTTP 409. If
-either login has no account ID, the request ends with HTTP 409 at once.
+account IDs and both users are known and equal. For another login the
+[credential rules](security.md#credentials) apply on the pinned home: one new
+translation where the route supports it, then HTTP 409. If either login has no
+account ID, the request ends with HTTP 409 at once.
 
 [Codex continuation](continuation.md) owns which account may reuse continuation
 and compaction state. `PoolKey` and `ContinuationState` also hold the home

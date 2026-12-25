@@ -1,4 +1,4 @@
-use super::support::{Gate, identity};
+use super::support::{Gate, busy, identity, wait_free};
 use super::{FUTURE, Fixture, SECRET, chmod, login, private_dir, private_file};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -104,9 +104,12 @@ fn remove_does_not_follow_links() {
     )));
     assert!(fixture.calls().is_empty() && outside.join("keep").exists());
 
+    private_file(&outside.join(".duolane-ready"), b"ready\n");
+    fixture.selected(b"work\n");
     symlink(&outside, &home).unwrap();
     let run = fixture.run_tty(&["remove", "work", "--yes"]);
     assert!(run.code == Some(1) && outside.join("keep").exists());
+    assert!(outside.join(".duolane-ready").exists() && fixture.saved() == b"work\n");
 }
 
 #[test]
@@ -212,4 +215,52 @@ fn a_signal_during_logout_keeps_the_account_until_the_next_run() {
     assert!(home.join(".duolane-ready").exists());
     fixture.on("logout", "");
     assert!(fixture.run_tty(&["remove", "work", "--yes"]).code == Some(0));
+}
+
+#[test]
+fn a_public_login_file_skips_the_logout() {
+    let (fixture, home) = account("work");
+    chmod(&home.join("auth.json"), 0o644);
+    let run = fixture.run_tty(&["remove", "work", "--yes"]);
+    assert!(run.code == Some(0) && !home.exists() && fixture.calls().is_empty());
+    assert!(run.err.contains(&format!(
+        "skipped codex logout because {:?} is unsafe\n",
+        home.join("auth.json")
+    )));
+}
+
+#[test]
+fn the_remove_prompt_holds_no_lock() {
+    let (fixture, home) = account("work");
+    let mut tty = fixture.tty(&["remove", "work"], &[]);
+    tty.wait_for("Type yes to confirm: ");
+    for lock in [
+        fixture.store().join(".account-work.lock"),
+        fixture.store().join(".selector.lock"),
+        home.join("auth.json.duolane.lock"),
+    ] {
+        assert!(!lock.exists() || !busy(&lock));
+    }
+    tty.answer("no\n");
+    assert!(tty.finish().code == Some(0));
+}
+
+#[test]
+fn a_killed_remove_leaves_both_locks_with_codex_logout() {
+    let (fixture, home) = account("work");
+    let locks = [
+        fixture.store().join(".account-work.lock"),
+        home.join("auth.json.duolane.lock"),
+    ];
+    let started = Gate::new(fixture.fake().join("ready"));
+    let go = Gate::new(fixture.fake().join("go"));
+    fixture.on("logout", ": > \"$dir/ready\"; read line < \"$dir/go\"");
+    let tty = fixture.tty(&["remove", "work", "--yes"], &[]);
+    started.wait();
+    tty.kill();
+    assert!(locks.iter().all(|lock| busy(lock)));
+    go.open();
+    for lock in &locks {
+        wait_free(lock);
+    }
 }

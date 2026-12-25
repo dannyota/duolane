@@ -177,8 +177,10 @@ accepted under the single-user threat model in
   running as that owner and grants no account access to another OS user.
 - An OpenAI API key follows
   [OpenAI API key storage](openai-api-key.md#key-storage).
-- The Codex login is read from `$CODEX_HOME/auth.json`, by default
-  `~/.codex/auth.json`, and is never deleted, even after a rejected refresh.
+- The default Codex login, `$CODEX_HOME/auth.json` or `~/.codex/auth.json`, and
+  an override file are never deleted, even after a rejected refresh.
+- `codex accounts login` and `remove` delete a named account's login, only from
+  a terminal and under its locks ([commands](codex-accounts.md#commands)).
 - Writes to that file are atomic, flushed to disk, readable only by the user,
   and keep every field duolane does not own. duolane re-reads the file before
   each write for that reason.
@@ -322,11 +324,10 @@ Linux execution and newer formats remain unverified.
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged
 string limit, and opt-in traffic captures have no total size limit, because both
-are debugging aids the owner turns on deliberately.
-
-A streamed Claude response has no total size limit, because duolane forwards it
-without buffering. The limit on idle time between bytes still applies. Text is
-truncated on a character boundary.
+are debugging aids the owner turns on deliberately. A streamed Claude response
+has no total size limit, because duolane forwards it without buffering. The
+limit on idle time between bytes still applies. Text is truncated on a character
+boundary.
 
 The idle Codex WebSocket limit is lower when descriptors are short: at most half
 of what the soft open-file limit leaves after the
@@ -362,10 +363,9 @@ reads keep the checks that their own design states.
 One predicate decides the safe mode from the path's type, owner, group, and
 mode, whether it is an ancestor, and the process's real user and group IDs.
 Tests pass fake IDs to it, because a hermetic test cannot rely on creating a
-path whose group is not the process's group.
-
-A design that requires a stricter mode for a path, such as `0700` for a profile
-root or `0600` for a credential file, keeps that rule.
+path whose group is not the process's group. A design that requires a stricter
+mode for a path, such as `0700` for a profile root or `0600` for a credential
+file, keeps that rule.
 
 Ubuntu gives each user a private primary group, and `pam_umask` then copies the
 owner bits of the umask to the group bits, so `022` becomes `002`

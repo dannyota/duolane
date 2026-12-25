@@ -1,7 +1,8 @@
-use super::commands::{Host, select_in};
+use super::commands::{Host, WAITS, Waits, select_in};
 use super::login::login_in;
 use super::remove::{delete_home, open_target, remove_in};
 use std::fs::{File, Permissions};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -108,12 +109,14 @@ fn use_reports_a_busy_selector_lock() {
 
 #[test]
 fn login_and_remove_wait_for_their_locks_before_changing_anything() {
-    for (remove, lock, logged) in [
-        (false, ".account-work.lock", ""),
-        (false, "work/auth.json.duolane.lock", ""),
-        (true, ".account-work.lock", ""),
-        (true, "work/auth.json.duolane.lock", ""),
-        (true, ".selector.lock", "logout\n"),
+    const ACCOUNT: &str = ".account-work.lock";
+    const FILE: &str = "work/auth.json.duolane.lock";
+    for (remove, lock, logged, taken) in [
+        (false, ACCOUNT, "", &[][..]),
+        (false, FILE, "", &[ACCOUNT]),
+        (true, ACCOUNT, "", &[]),
+        (true, FILE, "", &[ACCOUNT]),
+        (true, ".selector.lock", "logout\n", &[ACCOUNT, FILE]),
     ] {
         let fixture = Fixture::new();
         let codex = fixture.codex(
@@ -131,6 +134,9 @@ fn login_and_remove_wait_for_their_locks_before_changing_anything() {
             if held.take().is_some() {
                 waited = true;
                 assert!(fixture.log() == logged);
+                for name in taken {
+                    assert!(!fixture.free(&fixture.store().join(name)));
+                }
                 assert!(fixture.home().join(".duolane-ready").exists());
                 assert!(fixture.home().join("auth.json").exists());
                 assert!(!fixture.store().join(".selected").exists());
@@ -141,6 +147,7 @@ fn login_and_remove_wait_for_their_locks_before_changing_anything() {
             limit: LONG,
             cancelled: &cancelled,
             on_wait: &mut on_wait,
+            waits: WAITS,
         };
         if remove {
             let target = open_target(fixture.temp.path(), "work", None).unwrap();
@@ -166,6 +173,7 @@ fn a_hanging_model_list_does_not_stop_login() {
         limit: Duration::from_secs(2),
         cancelled: &cancelled,
         on_wait: &mut || {},
+        waits: WAITS,
     };
     login_in(&mut host, &codex, "work", None, false).unwrap();
     assert!(fixture.home().join(".duolane-ready").exists());
@@ -184,4 +192,98 @@ fn remove_unregisters_the_home_before_deleting_it() {
     })
     .unwrap();
     assert!(observed && !fixture.home().exists());
+}
+
+#[test]
+fn a_logout_timeout_keeps_the_account() {
+    let fixture = Fixture::new();
+    let codex = fixture.codex("exec /bin/sleep 600");
+    let cancelled = AtomicBool::new(false);
+    let mut host = Host {
+        config: fixture.temp.path(),
+        limit: Duration::ZERO,
+        cancelled: &cancelled,
+        on_wait: &mut || {},
+        waits: WAITS,
+    };
+    let target = open_target(fixture.temp.path(), "work", None).unwrap();
+    let failed = remove_in(&mut host, || Ok(codex), &target).unwrap_err();
+    assert!(failed.to_string() == "Codex logout failed; account kept");
+    assert!(fixture.home().join(".duolane-ready").exists());
+}
+
+#[test]
+fn remove_is_busy_while_login_runs() {
+    let fixture = Fixture::new();
+    let [ready, go] = ["ready", "go"].map(|name| {
+        let path = fixture.temp.path().join(name);
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) } == 0);
+        path
+    });
+    let codex = fixture
+        .codex("[ \"$1\" != login ] || { : > \"$dir/ready\"; read line < \"$dir/go\"; exit 1; }");
+    let config = fixture.temp.path().to_path_buf();
+    let program = codex.clone();
+    let login = std::thread::spawn(move || {
+        let cancelled = AtomicBool::new(false);
+        let mut host = Host {
+            config: &config,
+            limit: LONG,
+            cancelled: &cancelled,
+            on_wait: &mut || {},
+            waits: WAITS,
+        };
+        login_in(&mut host, &program, "work", None, false).is_err()
+    });
+    let (send, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(std::fs::read(ready).is_ok()));
+    assert!(started.recv_timeout(LONG).unwrap());
+
+    let cancelled = AtomicBool::new(false);
+    let mut host = Host {
+        config: fixture.temp.path(),
+        limit: LONG,
+        cancelled: &cancelled,
+        on_wait: &mut || {},
+        waits: Waits {
+            account: Duration::ZERO,
+            file: Duration::ZERO,
+            selector: Duration::ZERO,
+        },
+    };
+    let target = open_target(fixture.temp.path(), "work", None).unwrap();
+    let busy = remove_in(&mut host, || Ok(codex.clone()), &target).unwrap_err();
+    assert!(
+        busy.to_string()
+            == "account work is in use by another duolane process; retry when it finishes"
+    );
+    std::fs::write(go, b"go\n").unwrap();
+    assert!(login.join().unwrap());
+}
+
+#[test]
+fn each_walk_refuses_a_directory_it_cannot_read() {
+    let fixture = Fixture::new();
+    let closed = fixture.home().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    chmod(&closed, 0);
+    let first = open_target(fixture.temp.path(), "work", None);
+    assert!(first.is_err());
+    chmod(&closed, 0o700);
+    let target = open_target(fixture.temp.path(), "work", None).unwrap();
+    chmod(&closed, 0);
+    let codex = fixture.codex("");
+    let cancelled = AtomicBool::new(false);
+    let mut host = Host {
+        config: fixture.temp.path(),
+        limit: LONG,
+        cancelled: &cancelled,
+        on_wait: &mut || {},
+        waits: WAITS,
+    };
+    let second = remove_in(&mut host, || Ok(codex), &target);
+    chmod(&closed, 0o700);
+    assert!(second.unwrap_err().to_string().contains("nothing changed"));
+    assert!(fixture.log().is_empty() && fixture.home().join(".duolane-ready").exists());
 }
