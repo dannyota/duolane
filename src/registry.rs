@@ -1,4 +1,4 @@
-use crate::{config::AliasProvider, provider::Provider};
+use crate::{codex_accounts::CatalogUse, config::AliasProvider, provider::Provider};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -62,6 +62,25 @@ impl Registry {
         &self,
     ) -> Option<&Arc<crate::providers::codex::source_startup::SourceStartup>> {
         self.source_startup.as_ref()
+    }
+
+    pub(crate) fn catalog_use(&self, count_tokens: bool) -> CatalogUse {
+        use crate::config::codex_auth::AuthSource;
+        let Some(startup) = &self.source_startup else {
+            return CatalogUse::Selected;
+        };
+        let sources = startup.sources().order().sources();
+        if count_tokens {
+            if sources.first() == Some(&AuthSource::ChatGpt) {
+                CatalogUse::Selected
+            } else {
+                CatalogUse::Unselected
+            }
+        } else if sources.contains(&AuthSource::ChatGpt) {
+            CatalogUse::Selected
+        } else {
+            CatalogUse::None
+        }
     }
 
     pub fn resolve_api_model(
@@ -197,8 +216,16 @@ impl Registry {
         use crate::config::codex_auth::AuthSource;
         use crate::providers::codex::translate::{model_allowlist::MODEL_ALIASES, model_api};
 
+        crate::codex_accounts::load().await;
+        let failed = crate::codex_accounts::request_failure().await.is_some();
+        let subscription = |mut models: Vec<(String, String)>| {
+            if failed {
+                models.retain(|(_, provider)| provider != "codex");
+            }
+            models
+        };
         let Some(startup) = &self.source_startup else {
-            return self.all_supported_models();
+            return subscription(self.all_supported_models());
         };
         if !startup
             .sources()
@@ -206,7 +233,7 @@ impl Registry {
             .sources()
             .contains(&AuthSource::ApiKey)
         {
-            return self.all_supported_models();
+            return subscription(self.all_supported_models());
         }
         if let Some(api) = startup.api_client() {
             api.refresh_models().await;
@@ -224,9 +251,9 @@ impl Registry {
                 .flatten()
                 .is_some()
         {
-            tokio::task::spawn_blocking(
+            tokio::task::spawn_blocking(crate::codex_accounts::inherit(
                 crate::providers::codex::translate::model_allowlist::listed_models,
-            )
+            ))
             .await
             .ok()
         } else {
@@ -381,9 +408,9 @@ impl Registry {
 
     async fn unknown_model_message_off_thread(self: &Arc<Self>, codex_only: bool) -> String {
         let registry = self.clone();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(crate::codex_accounts::inherit(move || {
             registry.unknown_model_message_for(|provider| !codex_only || provider == "codex")
-        })
+        }))
         .await
         .unwrap_or_default()
     }

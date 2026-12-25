@@ -10,9 +10,9 @@ reasoning, [Security](security.md) owns credentials and limits, and
 - The Codex CLI's `models_cache.json`, in the same Codex home as `auth.json`,
   extends the built-in model list. duolane reads no credential from it and makes
   no network request for it, and the backend still decides access.
-- duolane checks the file at most once per second and parses it only when its
-  metadata changes. A missing or invalid file removes the extension, never the
-  built-in list.
+- duolane checks each [home's file](codex-accounts.md#model-catalog) at most
+  once per second and parses it only when its metadata changes. A missing or
+  invalid file removes the extension, never the built-in list.
 - A catalog entry is skipped when it is malformed, or when its id could be
   mistaken for a Claude or Codex family alias, a tier suffix, or provider
   syntax.

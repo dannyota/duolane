@@ -213,6 +213,9 @@ fn offered(
     {
         return Err(format!("{} sets {KEY}", path.display()));
     }
+    if let Some(failure) = crate::codex_accounts::selection_failure() {
+        return Err(failure);
+    }
     lineup()
         .ok_or_else(|| "there is no Codex model lineup".to_string())?
         .settings()

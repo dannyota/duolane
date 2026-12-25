@@ -5,8 +5,8 @@ and saves which one the Codex route uses.
 [ADR 0008](../adr/0008-codex-accounts.md) records the decision and its reasons.
 This design owns the store, the locks, the commands, and request binding.
 
-Slices 6a (store, commands) and 6b (request binding, refresh, connection state)
-are implemented. Slices 6c (model catalog) and 6d (monitor) are not.
+Slices 6a (store, commands), 6b (request binding, refresh, connection state),
+and 6c (model catalog) are implemented. Slice 6d (monitor) is not.
 
 ## Store
 
@@ -262,9 +262,9 @@ selection failure and starts.
 
 ## Request binding
 
-Slice 6b. One resolver serves every Codex route. It runs when a request first
-uses the `chatgpt` source and returns an immutable handle that the request keeps
-through retries, refreshes, and streaming:
+Slice 6b. One resolver serves every Codex route, once: before routing if a
+catalog may know the model, else at first `chatgpt` use, and only that use
+reports a failure. The request keeps its handle through retries and streams:
 
 - the account name, for messages only, and the request identity of the home: its
   canonical path, device, inode, and birth time if known;
@@ -352,12 +352,12 @@ Only a request refreshes, and only its own home.
 
 ## Model catalog
 
-Slice 6c. Until it lands, a named account reads the `default` home's catalog.
-The [catalog rules](codex.md#model-catalog) stay, with one cache slot in each
-identity's shared state, read through `home_fd` at most once per second. Without
-a file only the built-in models apply, never another home's. A request takes one
-snapshot when it binds, for every catalog decision. Selecting another home
-clears the four ChatGPT entries of the pin fallback log.
+Slice 6c. The [catalog rules](codex.md#model-catalog) stay, with one cache slot
+in each identity's shared state, read through `home_fd` at most once per second.
+The `default` or override home is read also when its login is missing or
+unreadable. Without a file only the built-in models apply, never another home's.
+A request takes one snapshot when it binds, for every catalog decision.
+Selecting another home clears the four ChatGPT entries of the pin fallback log.
 
 On a selection failure, `GET /v1/models` leaves out the subscription's models,
 also when `api-key` is not in `authOrder`, and still lists Claude models.

@@ -6,6 +6,8 @@ mod binding;
 #[path = "path_binding.rs"]
 mod binding;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod catalog_file;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod codex_cli;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod commands;
@@ -16,6 +18,7 @@ mod login;
 mod login_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod remove;
+mod request_catalog;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
@@ -23,8 +26,11 @@ pub(crate) mod test_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 
-pub(crate) use binding::{Binding, HomeIdentity, bind};
+pub(crate) use binding::{Binding, HomeIdentity};
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
+pub(crate) use request_catalog::{
+    CatalogUse, bind, catalog, inherit, load, load_for, request_failure, scoped, without_catalog,
+};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
@@ -32,6 +38,21 @@ pub use commands::{list, select};
 pub use login::login;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use remove::remove;
+
+pub fn selection_failure() -> Option<String> {
+    use crate::config::codex_auth::{AuthSource, load_order};
+    let order = load_order(
+        &crate::paths::config_dir(),
+        std::env::var_os("DUOLANE_CODEX_AUTH_ORDER").as_deref(),
+    );
+    if order.is_ok_and(|order| !order.sources().contains(&AuthSource::ChatGpt)) {
+        return None;
+    }
+    match selected().login {
+        Login::Failed(failure) => Some(crate::text::terminal_text(&failure).to_string()),
+        _ => None,
+    }
+}
 
 pub fn valid_account(name: &str) -> bool {
     name == "default" || crate::account_store::valid_name(name)

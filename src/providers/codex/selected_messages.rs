@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     anthropic::{error::json_error, schema::MessagesRequest},
-    codex_accounts::SelectionFailure,
+    codex_accounts::{SelectionFailure, without_catalog},
     config::codex_auth::AuthSource,
     provider::RequestContext,
     registry::Registry,
@@ -139,11 +139,14 @@ pub(crate) async fn handle(
                         monitor.model_resolved(&attempt.context.req_id, &resolved.model);
                         monitor.upstream_started(&attempt.context.req_id);
                     }
-                    let result = if search::is_standalone_search_request(body) {
-                        api::search::handle(body, identity, &resolved, api, &attempt).await
-                    } else {
-                        api::messages::handle(body, identity, &resolved, api, &attempt).await
-                    };
+                    let result = without_catalog(async {
+                        if search::is_standalone_search_request(body) {
+                            api::search::handle(body, identity, &resolved, api, &attempt).await
+                        } else {
+                            api::messages::handle(body, identity, &resolved, api, &attempt).await
+                        }
+                    })
+                    .await;
                     result.map_err(|failure| AttemptFailure {
                         failure,
                         response: None::<Response>,
