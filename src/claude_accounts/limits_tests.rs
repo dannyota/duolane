@@ -1,6 +1,4 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
-use tempfile::TempDir;
 
 fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -287,6 +285,9 @@ fn selection_falls_back_to_saved_profile_and_to_none_without_roster() {
 #[cfg(unix)]
 #[test]
 fn legacy_and_current_claude_usage_files_remain_compatible() {
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
     #[derive(Deserialize)]
     struct LegacyDocument {
         #[serde(default)]

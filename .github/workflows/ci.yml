@@ -135,6 +135,27 @@ jobs:
             exit 1
           fi
 
+  windows:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.skip != 'true') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        shell: bash
+        run: |
+          version="$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"$/\1/p')"
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal --component rustfmt,clippy
+          test "$(rustc --version | cut -d ' ' -f 2)" = "$version"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: cargo check --locked --all-targets
+
   deny:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -195,7 +216,7 @@ jobs:
 
   ci:
     if: ${{ always() }}
-    needs: [changes, gates, rust, deny, gitleaks, crate-age]
+    needs: [changes, gates, rust, windows, deny, gitleaks, crate-age]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -210,7 +231,7 @@ jobs:
           import sys
 
           needs = json.loads(os.environ["NEEDS"])
-          expected = {"changes", "gates", "rust", "deny", "gitleaks", "crate-age"}
+          expected = {"changes", "gates", "rust", "windows", "deny", "gitleaks", "crate-age"}
           if set(needs) != expected:
               sys.exit(f"needed jobs {sorted(needs)} differ from {sorted(expected)}")
           failed = []
@@ -218,10 +239,10 @@ jobs:
               result = job["result"]
               event = os.environ["EVENT"]
               optional = name == "changes" or (name == "crate-age" and event != "pull_request" and result == "skipped")
-              skip_rust = (name == "rust" and event in ("push", "pull_request")
-                           and needs["changes"]["result"] == "success"
-                           and needs["changes"]["outputs"].get("skip") == "true")
-              if result != "success" and not (optional or (skip_rust and result == "skipped")):
+              skip_build = (name in ("rust", "windows") and event in ("push", "pull_request")
+                            and needs["changes"]["result"] == "success"
+                            and needs["changes"]["outputs"].get("skip") == "true")
+              if result != "success" and not (optional or (skip_build and result == "skipped")):
                   failed.append(f"{name}: {result}")
           if failed:
               sys.exit("required jobs did not succeed: " + ", ".join(failed))
