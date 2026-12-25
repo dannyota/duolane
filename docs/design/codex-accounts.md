@@ -143,9 +143,9 @@ after a stopped `codex login` once any surviving process has exited.
   so a browser that inherited a handle keeps no lock. Only when it stops
   `codex login`, or a signal ends that run, it just closes its handles, and the
   account stays busy while a surviving descendant runs.
-- `codex login` uses the terminal and has no time limit; on a signal it gets
-  SIGTERM, then SIGKILL after 5 seconds. `codex debug models` and `codex logout`
-  get no input and 30 seconds, and their output is discarded.
+- `codex login` uses the terminal, untimed; a signal sends it SIGTERM, then
+  SIGKILL after 5 seconds. `codex debug models` and `codex logout`, with no I/O,
+  are [group-killed](antigravity.md#sessions-and-tasks) at 30 seconds.
 
 ### Login
 

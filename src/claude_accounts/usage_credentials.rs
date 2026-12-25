@@ -319,9 +319,7 @@ fn keychain_with(
             wait(eof, child.id());
         }
     })();
-    if let Some(pid) = pid {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
+    crate::process_group::stop_group(child.id());
     let _ = child.wait();
     result
 }

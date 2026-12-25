@@ -1,4 +1,5 @@
 use super::*;
+use crate::process_group::probe::LateMembers;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
@@ -218,6 +219,30 @@ fn expired_run_times_out_and_kills_the_process_group() {
     );
     assert!(started.elapsed() < WATCHDOG);
     assert!(wait_process_gone(read_pid(&ready)));
+}
+
+fn finished_run(late: impl FnOnce() -> LateMembers) {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let script = fake_agy(
+        root.path(),
+        r##"#!/bin/sh
+printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"name":"Gemini"}]}}}'
+"##,
+    );
+    let late = late();
+    run_usage_with_timeout(&script, WATCHDOG, &cancel).unwrap();
+    late.assert_killed();
+}
+
+#[test]
+fn finished_run_reaches_a_member_that_joins_after_the_first_kill() {
+    finished_run(|| LateMembers::join(1));
+}
+
+#[test]
+fn finished_run_kills_again_after_the_leader_exits() {
+    finished_run(|| LateMembers::join_after_exit(1));
 }
 
 #[test]
@@ -441,6 +466,7 @@ fn usage_started_after_children_are_killed_fails() {
     let script = fake_agy(root.path(), "#!/bin/sh\nexec /bin/sleep 90\n");
     let bridge = crate::agy::Bridge::new(script.clone(), false, true);
     bridge.kill_children();
+    let late = LateMembers::join_after_exit(1);
     let started = Instant::now();
     assert_eq!(
         run_usage_with(
@@ -453,6 +479,7 @@ fn usage_started_after_children_are_killed_fails() {
         ),
         Err(LiveAgyFailure::Failed)
     );
+    late.assert_killed();
     let waited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
     let error = std::io::Error::last_os_error().raw_os_error();
     assert_eq!((waited, error), (-1, Some(libc::ECHILD)));

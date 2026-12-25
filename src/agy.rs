@@ -2,6 +2,8 @@ mod acp;
 mod bridge;
 mod children;
 mod cli;
+#[cfg(test)]
+mod group_kill_tests;
 mod hub;
 mod limits;
 pub(crate) mod live_usage;
