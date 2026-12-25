@@ -207,12 +207,7 @@ impl Store {
             return Ok(None);
         };
         let auth_path = path.join(AUTH);
-        let login = store::private_read(&dir, AUTH, AUTH_LIMIT)
-            .map_err(|error| explain_file(error, &auth_path))?
-            .map(|bytes| parse_login(&bytes))
-            .transpose()
-            .map_err(|_| format!("{auth_path:?} is not valid JSON"))?
-            .flatten();
+        let login = self.checked_login(&dir, name)?;
         let ready = self.marker(&dir, name)?;
         Ok(Some(Home {
             ready,
@@ -220,6 +215,16 @@ impl Store {
             auth_path,
             dir,
         }))
+    }
+
+    pub(super) fn checked_login(&self, dir: &File, name: &str) -> Checked<Option<Auth>> {
+        let path = self.home_path(name).join(AUTH);
+        Ok(store::private_read(dir, AUTH, AUTH_LIMIT)
+            .map_err(|error| explain_file(error, &path))?
+            .map(|bytes| parse_login(&bytes))
+            .transpose()
+            .map_err(|_| format!("{path:?} is not valid JSON"))?
+            .flatten())
     }
 
     pub(super) fn marker(&self, dir: &File, name: &str) -> Checked<bool> {

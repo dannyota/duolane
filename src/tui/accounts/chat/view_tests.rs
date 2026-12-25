@@ -1,5 +1,5 @@
 use super::test_support::*;
-use crate::codex_accounts::test_support::login;
+use crate::codex_accounts::test_support::{login, private_file};
 use crate::config::codex_auth::AuthSource;
 use crate::monitor::snapshot::MonitorSnapshot;
 use crate::tui::MonitorApp;
@@ -252,6 +252,28 @@ fn value_hides_when_binding_changes() {
     assert!(shown(&mut accounts) == (false, false));
     change(&mut accounts, "OPS@example.com");
     assert!(shown(&mut accounts) == (true, true));
+}
+
+#[test]
+fn value_hides_when_default_directory_is_replaced() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.select("default");
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let shown = |accounts: &mut Accounts| {
+        row_of(&chat(&render(accounts, 120, 30)), "default").contains("91%")
+    };
+    assert!(shown(&mut accounts));
+    let directory = fixture.root.join("home/.codex");
+    let path = directory.join("auth.json");
+    let kept = std::fs::read(&path).unwrap();
+    std::fs::rename(&directory, fixture.root.join("home/.codex.old")).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    private_file(&path, &kept);
+    accounts.expire_chat_check();
+    accounts.poll_live();
+    assert!(!shown(&mut accounts));
 }
 
 #[test]

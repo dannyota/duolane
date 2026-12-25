@@ -6,7 +6,7 @@ use super::client_headers::build_codex_headers;
 use super::client_proxy::{ProxyEnvironment, codex_http_client};
 use super::translate::reasoning_signature::ReasoningAccount;
 use crate::auth::AuthStorage;
-use crate::codex_accounts::HomeIdentity;
+use crate::codex_accounts::view::LoginBinding;
 use crate::config::codex_auth::AuthSource;
 use crate::provider::RequestContext;
 
@@ -49,14 +49,6 @@ impl From<LiveChatGptFailure> for LiveChatGptError {
             account_tag: None,
         }
     }
-}
-
-#[derive(Clone)]
-pub(crate) struct SentLogin {
-    pub(crate) home: Option<HomeIdentity>,
-    pub(crate) account: Option<String>,
-    pub(crate) email: Option<String>,
-    pub(crate) subject: Option<String>,
 }
 
 impl LiveChatGptFailure {
@@ -116,7 +108,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
     endpoint: &str,
     timeout: Duration,
     mut cancel: tokio::sync::watch::Receiver<bool>,
-    sent: &std::cell::RefCell<Option<SentLogin>>,
+    sent: &std::cell::RefCell<Option<LoginBinding>>,
 ) -> Result<LiveChatGptUsage, LiveChatGptError> {
     if !configured(sources, base_url) {
         return Err(LiveChatGptFailure::NotConfigured.into());
@@ -137,7 +129,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
                 return Err(LiveChatGptFailure::NotAvailable);
             }
         };
-        *sent.borrow_mut() = Some(SentLogin {
+        *sent.borrow_mut() = Some(LoginBinding {
             home: None,
             account: login.account_id().map(str::to_owned),
             email: login.email(),
@@ -257,7 +249,7 @@ impl super::CodexProvider {
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> (
         Result<LiveChatGptUsage, LiveChatGptError>,
-        Option<SentLogin>,
+        Option<LoginBinding>,
     ) {
         let client = codex_http_client(&ProxyEnvironment::from_env());
         self.send_as_bound(sources, &client, ENDPOINT, cancel).await
@@ -271,7 +263,7 @@ impl super::CodexProvider {
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> (
         Result<LiveChatGptUsage, LiveChatGptError>,
-        Option<SentLogin>,
+        Option<LoginBinding>,
     ) {
         if !configured(sources, &self.client.base_url) {
             return (Err(LiveChatGptFailure::NotConfigured.into()), None);
@@ -293,7 +285,9 @@ impl super::CodexProvider {
             &sent,
         )
         .await;
-        let sent = sent.into_inner().map(|login| SentLogin { home, ..login });
+        let sent = sent
+            .into_inner()
+            .map(|login| LoginBinding { home, ..login });
         (result, sent)
     }
 }
@@ -333,7 +327,7 @@ impl super::CodexProvider {
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> (
         Result<LiveChatGptUsage, LiveChatGptError>,
-        Option<SentLogin>,
+        Option<LoginBinding>,
     ) {
         let client = crate::tls::client_builder().build().unwrap();
         self.send_as_bound(sources, &client, endpoint, cancel).await

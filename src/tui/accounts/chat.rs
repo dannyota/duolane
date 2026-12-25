@@ -117,15 +117,7 @@ pub(super) fn reader(
         let (result, sent) = chat
             .runtime
             .block_on(chat.provider.read_live_usage_sent(&chat.sources, cancel));
-        super::live_usage::ChatReply {
-            result,
-            sent: sent.map(|login| LoginBinding {
-                home: login.home,
-                account: login.account,
-                email: login.email,
-                subject: login.subject,
-            }),
-        }
+        super::live_usage::ChatReply { result, sent }
     }
 }
 

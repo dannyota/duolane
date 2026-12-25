@@ -1,9 +1,6 @@
 use super::binding::HomeIdentity;
 use super::commands::home_lock;
-use super::store::{
-    AUTH, AUTH_LIMIT, Auth, Checked, Store, explain_file, not_signed_in, parse_login, present,
-    read_default_login,
-};
+use super::store::{AUTH, Auth, Checked, Store, not_signed_in, present, read_default_login};
 use super::view::{LoginBinding, OVERRIDE_ROW, Row, State, View};
 use super::{default_login, override_login};
 use crate::account_store::store;
@@ -227,15 +224,11 @@ impl Reader {
             .metadata()
             .ok()
             .map(|stat| HomeIdentity::new(homes.home_path(name), &stat));
-        let path = homes.home_path(name).join(AUTH);
         let stamp = Stamp::at(&dir, AUTH);
         let login = self.cached(name, stamp, || {
-            store::private_read(&dir, AUTH, AUTH_LIMIT)
-                .map_err(|error| explain_file(error, &path))?
-                .map(|bytes| parse_login(&bytes))
-                .transpose()
-                .map_err(|_| format!("{path:?} is not valid JSON"))
-                .map(|found| found.flatten().map(Parsed::from))
+            homes
+                .checked_login(&dir, name)
+                .map(|found| found.map(Parsed::from))
         });
         let (login, ready) = match login.and_then(|login| Ok((login, homes.marker(&dir, name)?))) {
             Ok(found) => found,
