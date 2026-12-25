@@ -179,11 +179,14 @@ changing another request's records.
 4. After publishing acceptance, wait at least 300 milliseconds and require
    acknowledgement before stopping. Cap this delivery phase at 1 second from
    publication, checking at most 50 milliseconds apart. Abort on `SIGTERM`,
-   `SIGHUP`, or child exit. On timeout or abort, release the target profile lock
-   and all preparation handles, remove this request and result under the mailbox
-   lock, and finish the attempt without another refusal reservation. A delivery
-   timeout leaves the child running and selection unchanged; shutdown or child
-   exit follows the normal supervisor exit path.
+   `SIGHUP`, or child exit. On timeout or abort after publication, first remove
+   the result under the mailbox lock, so that it can no longer be acknowledged;
+   a timeout that finds it already taken counts as acknowledged, while an abort
+   stands. Then release the target profile lock and all preparation handles,
+   remove this request under the mailbox lock, and finish the attempt without
+   another refusal reservation. A delivery timeout leaves the child running and
+   selection unchanged; shutdown or child exit follows the normal supervisor
+   exit path.
 5. On refusal, publish its result and remove the request immediately under the
    same mailbox lock, releasing all preparation locks. A later request may clear
    that result. An accepted request stays reserved through stop, preparation,
