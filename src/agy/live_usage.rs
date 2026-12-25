@@ -211,7 +211,22 @@ pub(crate) fn run_usage(
     shutdown: &AtomicBool,
     children: &super::children::Children,
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
-    run_usage_with(program, TIMEOUT, cancel, shutdown, children, || {})
+    run_usage_with(program, TIMEOUT, cancel, shutdown, children, Hooks::REAL)
+}
+
+#[derive(Clone, Copy)]
+struct Hooks<'a> {
+    now: &'a dyn Fn() -> Instant,
+    after_setup: &'a dyn Fn(),
+    before_spawn: &'a dyn Fn(),
+}
+
+impl Hooks<'_> {
+    const REAL: Hooks<'static> = Hooks {
+        now: &Instant::now,
+        after_setup: &|| {},
+        before_spawn: &|| {},
+    };
 }
 
 #[cfg(test)]
@@ -222,7 +237,7 @@ fn run_usage_with_timeout(
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     let shutdown = AtomicBool::new(false);
     let children = super::children::Children::new();
-    run_usage_with(program, timeout, cancel, &shutdown, &children, || {})
+    run_usage_with(program, timeout, cancel, &shutdown, &children, Hooks::REAL)
 }
 
 fn run_usage_with(
@@ -231,7 +246,7 @@ fn run_usage_with(
     cancel: &AtomicBool,
     shutdown: &AtomicBool,
     children: &super::children::Children,
-    after_setup: impl FnOnce(),
+    hooks: Hooks<'_>,
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     struct PrivateDir(PathBuf);
     impl Drop for PrivateDir {
@@ -239,12 +254,12 @@ fn run_usage_with(
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let deadline = Instant::now() + timeout;
+    let deadline = (hooks.now)() + timeout;
     let cancelled = || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire);
     if cancelled() || !program.is_absolute() {
         return Err(LiveAgyFailure::Failed);
     }
-    if Instant::now() >= deadline {
+    if (hooks.now)() >= deadline {
         return Err(LiveAgyFailure::TimedOut);
     }
     let path = std::env::temp_dir().join(format!("duolane-agy-usage-{}", uuid::Uuid::new_v4()));
@@ -253,13 +268,14 @@ fn run_usage_with(
         .create(&path)
         .map_err(|_| LiveAgyFailure::Failed)?;
     let dir = PrivateDir(path);
-    after_setup();
+    (hooks.after_setup)();
     if cancelled() {
         return Err(LiveAgyFailure::Failed);
     }
-    if Instant::now() >= deadline {
+    if (hooks.now)() >= deadline {
         return Err(LiveAgyFailure::TimedOut);
     }
+    (hooks.before_spawn)();
     let mut command = Command::new(program);
     super::apply_child_env(&mut command);
     let mut child = command
@@ -291,7 +307,7 @@ fn run_usage_with(
             if cancelled() {
                 return Err(LiveAgyFailure::Failed);
             }
-            if Instant::now() >= deadline {
+            if (hooks.now)() >= deadline {
                 return Err(LiveAgyFailure::TimedOut);
             }
             match stdout.read(&mut buffer) {
@@ -314,7 +330,7 @@ fn run_usage_with(
             if cancelled() {
                 return Err(LiveAgyFailure::Failed);
             }
-            if Instant::now() >= deadline {
+            if (hooks.now)() >= deadline {
                 return Err(LiveAgyFailure::TimedOut);
             }
             let pid = pid.ok_or(LiveAgyFailure::Failed)?;
