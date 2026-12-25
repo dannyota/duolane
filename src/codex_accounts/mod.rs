@@ -27,7 +27,7 @@ mod tests;
 pub(crate) use binding::Binding;
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 pub(crate) use request_catalog::{
-    bind, catalog, inherit, prime, prime_for, scoped, selection_failed,
+    CatalogUse, bind, catalog, inherit, load, load_for, request_failure, scoped, without_catalog,
 };
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -38,6 +38,14 @@ pub use login::login;
 pub use remove::remove;
 
 pub fn selection_failure() -> Option<String> {
+    use crate::config::codex_auth::{AuthSource, load_order};
+    let order = load_order(
+        &crate::paths::config_dir(),
+        std::env::var_os("DUOLANE_CODEX_AUTH_ORDER").as_deref(),
+    );
+    if order.is_ok_and(|order| !order.sources().contains(&AuthSource::ChatGpt)) {
+        return None;
+    }
     match selected().login {
         Login::Failed(failure) => Some(crate::text::terminal_text(&failure).to_string()),
         _ => None,

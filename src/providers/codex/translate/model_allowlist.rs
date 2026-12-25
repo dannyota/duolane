@@ -400,7 +400,7 @@ pub fn is_allowed_model_in(model: &str, catalog: &[CatalogModel]) -> bool {
 }
 
 pub fn is_allowed_model(model: &str) -> bool {
-    is_allowed_model_in(model, &catalog_models())
+    ALLOWED_MODELS.contains(&model) || is_allowed_model_in(model, &catalog_models())
 }
 
 pub fn allowed_models() -> Vec<String> {
@@ -501,10 +501,18 @@ pub fn family_alias_with_tier(model: &str) -> Option<(&str, Option<ServiceTier>)
     if is_family_alias(model) {
         Some((model, None))
     } else {
-        split_tier_suffix(model)
+        split_tier_suffix_with(model, |_| false, &[])
             .filter(|(base, _)| is_family_alias(base))
             .map(|(base, tier)| (base, Some(tier)))
     }
+}
+
+pub(crate) fn routing_needs_catalog(model: &str) -> bool {
+    let base = model.strip_suffix("-fast").unwrap_or(model);
+    !(model.starts_with("claude-")
+        || crate::registry::is_anthropic_alias(model)
+        || family_alias_with_tier(model).is_some()
+        || ALLOWED_MODELS.contains(&base))
 }
 
 fn resolve_family_with_tier_and_pin(model: &str, pins: &PinSet) -> Option<ResolvedModel> {

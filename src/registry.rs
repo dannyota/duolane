@@ -1,4 +1,4 @@
-use crate::{config::AliasProvider, provider::Provider};
+use crate::{codex_accounts::CatalogUse, config::AliasProvider, provider::Provider};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -64,16 +64,22 @@ impl Registry {
         self.source_startup.as_ref()
     }
 
-    pub(crate) fn catalog_uses_selection(&self, count_tokens: bool) -> bool {
+    pub(crate) fn catalog_use(&self, count_tokens: bool) -> CatalogUse {
         use crate::config::codex_auth::AuthSource;
         let Some(startup) = &self.source_startup else {
-            return true;
+            return CatalogUse::Selected;
         };
         let sources = startup.sources().order().sources();
         if count_tokens {
-            sources.first() == Some(&AuthSource::ChatGpt)
+            if sources.first() == Some(&AuthSource::ChatGpt) {
+                CatalogUse::Selected
+            } else {
+                CatalogUse::Unselected
+            }
+        } else if sources.contains(&AuthSource::ChatGpt) {
+            CatalogUse::Selected
         } else {
-            sources.contains(&AuthSource::ChatGpt)
+            CatalogUse::None
         }
     }
 
@@ -210,9 +216,10 @@ impl Registry {
         use crate::config::codex_auth::AuthSource;
         use crate::providers::codex::translate::{model_allowlist::MODEL_ALIASES, model_api};
 
-        crate::codex_accounts::prime().await;
+        crate::codex_accounts::load().await;
+        let failed = crate::codex_accounts::request_failure().await.is_some();
         let subscription = |mut models: Vec<(String, String)>| {
-            if crate::codex_accounts::selection_failed() {
+            if failed {
                 models.retain(|(_, provider)| provider != "codex");
             }
             models

@@ -25,6 +25,10 @@ impl CodexProvider {
         ctx: RequestContext,
         conversation_identity: Option<ConversationIdentity>,
     ) -> Response {
+        let bound = match self.bind().await {
+            Ok(bound) => bound,
+            Err(failure) => return map_codex_error_to_response(&CodexError::selection(&failure)),
+        };
         let model = body.model.as_deref().unwrap_or("opus");
         let mut resolved =
             super::translate::model_allowlist::resolve_model_request_for_codex_request(
@@ -61,10 +65,6 @@ impl CodexProvider {
         let selection = match super::access_program::snapshot().await {
             Ok(selection) => selection,
             Err(error) => return error.response(),
-        };
-        let bound = match self.bind().await {
-            Ok(bound) => bound,
-            Err(failure) => return map_codex_error_to_response(&CodexError::selection(&failure)),
         };
         bound
             .handle_messages_resolved(&body, ctx, conversation_identity, resolved, selection)

@@ -31,16 +31,16 @@ pub(super) async fn handler_messages(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> Response {
-    let uses_selection = state.registry.catalog_uses_selection(false);
-    crate::codex_accounts::scoped(uses_selection, dispatch_request(state, req, false)).await
+    let catalog = state.registry.catalog_use(false);
+    crate::codex_accounts::scoped(catalog, dispatch_request(state, req, false)).await
 }
 
 pub(super) async fn handler_count_tokens(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> Response {
-    let uses_selection = state.registry.catalog_uses_selection(true);
-    crate::codex_accounts::scoped(uses_selection, dispatch_request(state, req, true)).await
+    let catalog = state.registry.catalog_use(true);
+    crate::codex_accounts::scoped(catalog, dispatch_request(state, req, true)).await
 }
 
 async fn dispatch_request(
@@ -250,13 +250,14 @@ async fn dispatch_request(
             state.registry.provider_for_model(model, affinity)
         }
     };
-    crate::codex_accounts::prime_for(&normalized_model).await;
+    crate::codex_accounts::load_for(&normalized_model).await;
     let original_provider = lookup(&normalized_model, session_affinity);
-    if original_provider
-        .as_ref()
-        .is_some_and(|provider| provider.name() == "codex")
+    if !selected_sources
+        && original_provider
+            .as_ref()
+            .is_some_and(|provider| provider.name() == "codex")
     {
-        crate::codex_accounts::prime().await;
+        crate::codex_accounts::load().await;
     }
     let configured_auto_review_model = crate::config::auto_review_model();
     let auto_review_route = original_provider.as_ref().and_then(|provider| {
@@ -275,7 +276,7 @@ async fn dispatch_request(
     }
 
     let provider = if auto_review_route.is_some() {
-        crate::codex_accounts::prime_for(&normalized_model).await;
+        crate::codex_accounts::load_for(&normalized_model).await;
         lookup(&normalized_model, None)
     } else {
         original_provider
@@ -284,6 +285,31 @@ async fn dispatch_request(
     let provider = match provider {
         Some(provider) => provider,
         None => {
+            if let Some(failure) = crate::codex_accounts::request_failure().await {
+                let response = json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "api_error",
+                    failure.to_string(),
+                );
+                log_request_completed(
+                    &log,
+                    RequestLogContext {
+                        req_id: &req_id,
+                        provider: None,
+                        model: Some(&normalized_model),
+                        count_tokens,
+                        status: response.status(),
+                        started_at,
+                    },
+                );
+                monitor_failed(
+                    state.monitor.as_ref(),
+                    &req_id,
+                    Some(response.status()),
+                    crate::codex_accounts::LOGIN_UNAVAILABLE,
+                );
+                return with_request_id(response, &req_id);
+            }
             log.warn(
                 "unknown model",
                 Some(serde_json::Map::from_iter([
@@ -335,8 +361,8 @@ async fn dispatch_request(
         }
     };
 
-    if provider.name() == "codex" {
-        crate::codex_accounts::prime().await;
+    if !selected_sources && provider.name() == "codex" {
+        crate::codex_accounts::load().await;
     }
 
     if provider.name() != "anthropic"

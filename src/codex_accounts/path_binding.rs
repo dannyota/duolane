@@ -21,6 +21,10 @@ impl Binding {
         Ok(Self::unselected())
     }
 
+    pub(crate) fn resolve_unlogged() -> Result<Arc<Self>, String> {
+        Ok(Self::unselected())
+    }
+
     pub(crate) fn unselected() -> Arc<Self> {
         Arc::new(Self {
             path: codex_auth_file(),

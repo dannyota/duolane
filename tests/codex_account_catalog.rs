@@ -93,16 +93,26 @@ impl Fixture {
         }
         let models = Models::default();
         let chat_base = serve(Router::new().fallback(chat).with_state(models.clone())).await;
-        let api_base = serve(Router::new().route(
-            "/v1/models",
-            get(|| async { Json(json!({"data": [{"id": "gpt-5.4"}]})) }),
-        ))
+        let api_base = serve(
+            Router::new()
+                .route(
+                    "/v1/models",
+                    get(|| async { Json(json!({"data": [{"id": "gpt-5.4"}]})) }),
+                )
+                .route(
+                    "/v1/responses",
+                    axum::routing::post(|| async {
+                        ([("content-type", "text/event-stream")], SUCCESS)
+                    }),
+                ),
+        )
         .await;
         unsafe {
             for name in [
                 "CODEX_HOME",
                 "DUOLANE_CODEX_AUTH_FILE",
                 "DUOLANE_CODEX_PIN_VERSION",
+                "DUOLANE_CODEX_MODEL",
                 "REQUEST_METHOD",
             ] {
                 std::env::remove_var(name);
@@ -112,6 +122,7 @@ impl Fixture {
             std::env::set_var("DUOLANE_STATE_DIR", root.join("state"));
             std::env::set_var("DUOLANE_CODEX_BASE_URL", format!("{chat_base}/responses"));
             std::env::set_var("DUOLANE_CODEX_TRANSPORT", "http");
+            std::env::set_var("DUOLANE_ANTHROPIC_BASE_URL", &chat_base);
             for name in [
                 "HTTPS_PROXY",
                 "https_proxy",
@@ -270,9 +281,13 @@ async fn a_home_without_a_safe_catalog_uses_the_built_in_models() {
     let target = fixture.root.join("linked.json");
     catalog(&target, &["gpt-8.2-sol"]);
     symlink(&target, &linked).unwrap();
+    let hard = fixture.account("hard").join("models_cache.json");
+    let shared = fixture.root.join("shared.json");
+    catalog(&shared, &["gpt-8.5-sol"]);
+    std::fs::hard_link(&shared, &hard).unwrap();
     fixture.select("bare");
     let router = fixture.router("chatgpt", AliasProvider::Anthropic).await;
-    for name in ["bare", "writable", "linked"] {
+    for name in ["bare", "writable", "linked", "hard"] {
         fixture.select(name);
         assert_eq!(
             fixture.sent_model(&router, "sol").await,
@@ -365,4 +380,146 @@ async fn the_models_command_fails_on_a_selection_failure() {
     assert!(
         String::from_utf8_lossy(&failed.stderr).contains("Codex account gone is not signed in")
     );
+}
+
+const ROUTES: [&str; 4] = [
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/chat/completions",
+    "/v1/responses",
+];
+
+async fn call(router: &Router, route: &str, model: &str) -> (StatusCode, Value) {
+    let body = match route {
+        "/v1/responses" => json!({"model": model, "input": "hello"}),
+        "/v1/chat/completions" => {
+            json!({"model": model, "messages": [{"role": "user", "content": "hello"}]})
+        }
+        _ => {
+            json!({"model": model, "max_tokens": 32, "messages": [{"role": "user", "content": "hello"}]})
+        }
+    };
+    request(router, Request::post(route), body.to_string()).await
+}
+
+#[tokio::test]
+async fn a_selection_failure_is_answered_before_any_catalog_rejection() {
+    let fixture = Fixture::new().await;
+    fixture.account("work");
+    fixture.select("gone");
+    for order in ["chatgpt", "chatgpt,api-key"] {
+        let router = fixture.router(order, AliasProvider::Anthropic).await;
+        for (model, configured) in [
+            ("gpt-toy-only", None),
+            ("gpt-toy-only-ultrafast", None),
+            ("gpt-5.4", Some("gpt-toy-only")),
+        ] {
+            unsafe {
+                match configured {
+                    Some(value) => std::env::set_var("DUOLANE_CODEX_MODEL", value),
+                    None => std::env::remove_var("DUOLANE_CODEX_MODEL"),
+                }
+            }
+            for route in ROUTES {
+                if route == "/v1/messages/count_tokens" && order != "chatgpt" {
+                    continue;
+                }
+                let (status, body) = call(&router, route, model).await;
+                let label = format!("{order} {route} {model}");
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}");
+                assert_eq!(body["error"]["type"], "api_error", "{label}");
+                assert!(
+                    body["error"]["message"]
+                        == "The selected ChatGPT account is not usable. Run duolane codex accounts list.",
+                    "{label}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn requests_that_chatgpt_does_not_serve_log_no_selection_failure() {
+    let fixture = Fixture::new().await;
+    fixture.account("work");
+    fixture.select("gone");
+    let logged = || fixture.log().matches("codex_selection_failed").count();
+    for (order, alias) in [
+        ("chatgpt", AliasProvider::Anthropic),
+        ("api-key,chatgpt", AliasProvider::Anthropic),
+    ] {
+        let router = fixture.router(order, alias).await;
+        for model in ["claude-opus-5-5", "claude-opus-5-fast"] {
+            call(&router, "/v1/messages", model).await;
+        }
+    }
+    assert_eq!(logged(), 0);
+    let router = fixture
+        .router("api-key,chatgpt", AliasProvider::Anthropic)
+        .await;
+    for model in ["gpt-5.4", "gpt-5.4-fast"] {
+        assert_eq!(call(&router, "/v1/messages", model).await.0, StatusCode::OK);
+    }
+    assert_eq!(logged(), 0);
+}
+
+#[tokio::test]
+async fn the_default_login_keeps_a_linked_catalog() {
+    let fixture = Fixture::new().await;
+    let target = fixture.root.join("linked.json");
+    catalog(&target, &["gpt-8.1-sol"]);
+    symlink(&target, fixture.default_home().join("models_cache.json")).unwrap();
+    let router = fixture.router("chatgpt", AliasProvider::Anthropic).await;
+    assert_eq!(fixture.sent_model(&router, "sol").await, "gpt-8.1-sol");
+}
+
+#[tokio::test]
+async fn count_tokens_reads_the_catalog_its_source_order_names() {
+    let fixture = Fixture::new().await;
+    catalog(
+        &fixture.default_home().join("models_cache.json"),
+        &["gpt-toy-default"],
+    );
+    catalog(
+        &fixture.account("work").join("models_cache.json"),
+        &["gpt-toy-work"],
+    );
+    fixture.select("work");
+    for (order, known, unknown) in [
+        ("api-key,chatgpt", "gpt-toy-default", "gpt-toy-work"),
+        ("chatgpt,api-key", "gpt-toy-work", "gpt-toy-default"),
+    ] {
+        let router = fixture.router(order, AliasProvider::Anthropic).await;
+        let route = "/v1/messages/count_tokens";
+        assert_eq!(
+            call(&router, route, known).await.0,
+            StatusCode::OK,
+            "{order}"
+        );
+        assert_eq!(
+            call(&router, route, unknown).await.0,
+            StatusCode::BAD_REQUEST,
+            "{order}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_route_takes_its_catalog_from_the_request_scope() {
+    let fixture = Fixture::new().await;
+    fixture.account("one");
+    fixture.account("two");
+    unsafe { std::env::set_var("DUOLANE_CODEX_PIN_VERSION", "9.9") };
+    let router = fixture.router("chatgpt", AliasProvider::Anthropic).await;
+    let logged = || fixture.log().matches("codex_pin_version_fallback").count();
+    for route in &ROUTES[1..] {
+        fixture.select("one");
+        call(&router, route, "sol").await;
+        let before = logged();
+        call(&router, route, "sol").await;
+        assert_eq!(logged(), before, "{route}");
+        fixture.select("two");
+        call(&router, route, "sol").await;
+        assert_eq!(logged(), before + 1, "{route}");
+    }
 }

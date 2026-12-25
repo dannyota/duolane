@@ -215,9 +215,9 @@ async fn handler_models(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ModelsQuery>,
 ) -> Json<serde_json::Value> {
-    let uses_selection = state.registry.catalog_uses_selection(false);
+    let catalog = state.registry.catalog_use(false);
     let mut data: Vec<Value> =
-        crate::codex_accounts::scoped(uses_selection, state.registry.discovery_models())
+        crate::codex_accounts::scoped(catalog, state.registry.discovery_models())
             .await
             .into_iter()
             .map(|(model, provider)| {

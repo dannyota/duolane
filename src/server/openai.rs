@@ -26,6 +26,16 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+fn selection_error(failure: SelectionFailure) -> Response {
+    openai_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "api_error",
+        failure.to_string(),
+        None,
+        None,
+    )
+}
+
 #[allow(clippy::result_large_err)]
 pub(super) async fn native_login(
     registry: &crate::registry::Registry,
@@ -40,15 +50,7 @@ pub(super) async fn native_login(
         )
         .response()
     };
-    let unusable = |failure: SelectionFailure| {
-        openai_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "api_error",
-            failure.to_string(),
-            None,
-            None,
-        )
-    };
+    let unusable = selection_error;
     let startup = registry.source_startup();
     if startup.is_some_and(|startup| {
         !startup
@@ -79,8 +81,8 @@ pub(super) async fn handler_responses(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> Response {
-    let uses_selection = state.registry.catalog_uses_selection(false);
-    crate::codex_accounts::scoped(uses_selection, dispatch_responses(state, req)).await
+    let catalog = state.registry.catalog_use(false);
+    crate::codex_accounts::scoped(catalog, dispatch_responses(state, req)).await
 }
 
 async fn dispatch_responses(state: Arc<AppState>, req: Request<Body>) -> Response {
@@ -166,7 +168,7 @@ async fn dispatch_responses(state: Arc<AppState>, req: Request<Body>) -> Respons
     let affinity = session_state
         .as_ref()
         .and_then(|session| session.affinity_provider.as_ref());
-    crate::codex_accounts::prime_for(&normalized_model).await;
+    crate::codex_accounts::load_for(&normalized_model).await;
     let Some(provider) = state
         .registry
         .provider_for_model(&normalized_model, affinity)
@@ -194,7 +196,7 @@ async fn dispatch_responses(state: Arc<AppState>, req: Request<Body>) -> Respons
         );
         return monitor_response_body(response, request_guard);
     }
-    crate::codex_accounts::prime().await;
+    crate::codex_accounts::load().await;
     let prepared =
         match prepare_native_request(&body, crate::config::codex_full_lane().unwrap_or(false)) {
             Ok(prepared) => prepared,
@@ -281,8 +283,8 @@ pub(super) async fn handler_chat_completions(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> Response {
-    let uses_selection = state.registry.catalog_uses_selection(false);
-    crate::codex_accounts::scoped(uses_selection, dispatch_chat_completions(state, req)).await
+    let catalog = state.registry.catalog_use(false);
+    crate::codex_accounts::scoped(catalog, dispatch_chat_completions(state, req)).await
 }
 
 async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> Response {
@@ -361,7 +363,7 @@ async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> 
     let api_only = state.registry.source_startup().is_some_and(|startup| {
         startup.sources().order().sources() == [crate::config::codex_auth::AuthSource::ApiKey]
     });
-    crate::codex_accounts::prime_for(&normalized_model).await;
+    crate::codex_accounts::load_for(&normalized_model).await;
     let provider = if api_only {
         state
             .registry
@@ -372,6 +374,9 @@ async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> 
             .provider_for_model(&normalized_model, affinity)
     };
     let Some(provider) = provider else {
+        if let Some(failure) = codex_accounts::request_failure().await {
+            return monitor_response_body(selection_error(failure), request_guard);
+        }
         let response = OpenAiError::invalid(
             format!(
                 "Unknown model \"{normalized_model}\". {}",
@@ -395,7 +400,6 @@ async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> 
         );
         return monitor_response_body(response, request_guard);
     }
-    crate::codex_accounts::prime().await;
     if api_only {
         let current = session::record_session_request(
             session_id.as_deref(),
@@ -462,6 +466,9 @@ async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> 
             started_at,
         );
         return monitor_response_body(response, request_guard);
+    }
+    if let Some(failure) = codex_accounts::request_failure().await {
+        return monitor_response_body(selection_error(failure), request_guard);
     }
     let translated = match translate_request(body.clone()) {
         Ok(translated) => translated,

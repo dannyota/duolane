@@ -25,6 +25,18 @@ impl CodexProvider {
         body: MessagesRequest,
         ctx: RequestContext,
     ) -> Response {
+        let first = self.first_source;
+        let bound = if first == Some(config::codex_auth::AuthSource::ChatGpt) {
+            self.client.bind().await
+        } else {
+            self.client.bind_unselected().await
+        };
+        let client = match bound {
+            Ok(client) => client,
+            Err(failure) => {
+                return map_codex_error_to_response(&CodexError::selection(&failure));
+            }
+        };
         let model = body.model.as_deref().unwrap_or("opus");
         let override_model = (!body.bypass_provider_model_override)
             .then(config::codex_model)
@@ -61,18 +73,6 @@ impl CodexProvider {
             monitor.model_resolved(&ctx.req_id, &resolved.model);
         }
 
-        let first = self.first_source;
-        let bound = if first == Some(config::codex_auth::AuthSource::ChatGpt) {
-            self.client.bind().await
-        } else {
-            self.client.bind_unselected().await
-        };
-        let client = match bound {
-            Ok(client) => client,
-            Err(failure) => {
-                return map_codex_error_to_response(&CodexError::selection(&failure));
-            }
-        };
         let base = if count_base(config::codex_base_instructions(), first, Some(())).is_some() {
             super::translate::model_catalog::base_instructions(&resolved.model)
         } else {

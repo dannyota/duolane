@@ -101,13 +101,17 @@ pub(crate) async fn bind() -> Result<Arc<Binding>, SelectionFailure> {
 
 impl Binding {
     pub(crate) fn resolve() -> Result<Arc<Self>, SelectionFailure> {
+        Self::resolve_unlogged().map_err(|cause| SelectionFailure::new(&cause))
+    }
+
+    pub(crate) fn resolve_unlogged() -> Result<Arc<Self>, String> {
         if override_login().is_some() {
             return Ok(Self::unselected());
         }
         match Self::named(&paths::config_dir(), || {}) {
             Ok(Some(binding)) => Ok(Arc::new(binding)),
             Ok(None) => Ok(Self::unselected()),
-            Err(cause) => Err(SelectionFailure::new(&cause)),
+            Err(cause) => Err(cause),
         }
     }
 

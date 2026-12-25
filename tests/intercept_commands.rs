@@ -1084,3 +1084,26 @@ async fn claude_and_setup_add_no_codex_models_on_a_selection_failure() {
     assert!(text(&setup.stderr).contains("Codex account gone is not signed in"));
     assert!(sandbox.document().get("modelPicker").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_selection_keeps_the_picker_when_only_the_api_key_is_used() {
+    let (port, _) = listen().await;
+    let sandbox = Sandbox::new(hermetic_config());
+    codex_account(&sandbox, "gone");
+    let run = |arguments: &[&str]| {
+        let mut command = sandbox.command(port);
+        command
+            .env_remove("CODEX_HOME")
+            .env("DUOLANE_CODEX_AUTH_ORDER", "api-key")
+            .args(arguments);
+        output(command)
+    };
+    let launched = run(&["claude", "-p", "hi"]).await;
+    assert!(launched.status.success());
+    assert_eq!(received(&launched)[0], "--settings");
+    assert!(!text(&launched.stderr).contains("Codex account"));
+    let setup = run(&["intercept", "setup"]).await;
+    assert!(setup.status.success());
+    assert!(!text(&setup.stderr).contains("Codex account"));
+    assert!(sandbox.document().get("modelPicker").is_some());
+}
