@@ -305,18 +305,41 @@ fn handoff_terminal_probe() {
 
 #[cfg(unix)]
 #[test]
+#[ignore]
+fn handoff_kill_probe() {
+    let late = crate::process_group::probe::LateMembers::join_after_exit(2);
+    let terminal = open_terminal().unwrap();
+    let finished = handoff(
+        Path::new("/bin/sh"),
+        &["-c".into(), "exit 0".into()],
+        &terminal,
+    )
+    .unwrap();
+    assert!(finished.ok);
+    assert_eq!(late.count(), 2);
+    late.assert_killed();
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_kills_the_group_when_taking_the_terminal_back_and_before_reaping() {
+    run_handoff_terminal_probe("handoff_kill_probe", false);
+}
+
+#[cfg(unix)]
+#[test]
 fn handoff_gives_the_terminal_device_instead_of_the_dev_tty_alias() {
-    run_handoff_terminal_probe(false);
+    run_handoff_terminal_probe("handoff_terminal_probe", false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_skips_stdin_opened_through_dev_tty() {
-    run_handoff_terminal_probe(true);
+    run_handoff_terminal_probe("handoff_terminal_probe", true);
 }
 
 #[cfg(unix)]
-fn run_handoff_terminal_probe(alias_stdin: bool) {
+fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
@@ -346,11 +369,10 @@ fn run_handoff_terminal_probe(alias_stdin: bool) {
         (master, slave)
     };
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.env_clear().args([
-        "--exact",
-        "--ignored",
-        "tui::actions::tests::handoff_terminal_probe",
-    ]);
+    command
+        .env_clear()
+        .args(["--exact", "--ignored"])
+        .arg(format!("tui::actions::tests::{probe}"));
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() < 0 {

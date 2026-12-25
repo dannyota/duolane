@@ -193,8 +193,8 @@ an agent knows which project's Antigravity sessions it is using.
   time never exits with a failure. The kill pass excludes reaping and registers
   no new process, so the signal never reaches a reused process group ID. Every
   duolane group kill, of `agy` or of a Codex or Claude CLI run, keeps the leader
-  unreaped and repeats until two kills in a row find no live member, for at most
-  100 ms (Linux needs two), because macOS
+  unreaped and repeats until two kills in a row find no live member or 100 ms
+  pass, always at least two (Linux stops at two), because macOS
   [signals a snapshot of the group](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_proc.c#L4442-L4526)
   that misses a child still being forked. The forced exit tries to restore the
   terminal for at most half a second and never waits for it. Every terminal

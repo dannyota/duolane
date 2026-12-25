@@ -15,11 +15,21 @@ fn sleeping_leader() -> Child {
 fn one_empty_kill_does_not_end_the_pass() {
     let mut live = [false, true, false, false].into_iter();
     let mut sent = 0;
-    kill_until(&[2], false, |_| {
+    kill_until(&[2], Duration::from_secs(60), false, |_| {
         sent += 1;
         live.next().unwrap_or(false)
     });
     assert_eq!(sent, 4);
+}
+
+#[test]
+fn a_round_that_outlasts_the_bound_is_followed_by_another() {
+    let mut sent = 0;
+    kill_until(&[2], Duration::ZERO, false, |_| {
+        sent += 1;
+        true
+    });
+    assert_eq!(sent, 2);
 }
 
 #[test]
@@ -34,7 +44,7 @@ fn stopping_a_group_reaches_a_member_that_joins_after_the_first_kill() {
 #[test]
 fn stopping_a_group_kills_again_after_the_leader_exits() {
     let mut child = sleeping_leader();
-    let late = LateMembers::join_after_exit();
+    let late = LateMembers::join_after_exit(1);
     stop_group(child.id());
     late.assert_killed();
     child.wait().unwrap();

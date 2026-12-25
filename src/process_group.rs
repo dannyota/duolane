@@ -7,32 +7,77 @@ const KILL_GAP: Duration = Duration::from_millis(2);
 const EMPTY_KILLS: u8 = 2;
 
 pub(crate) fn kill_groups(leaders: &[u32]) {
-    kill_until(leaders, cfg!(target_os = "linux"), |group| {
-        kill_process_group(group, Signal::KILL).is_ok()
-    });
+    kill_until(leaders, KILL_BOUND, cfg!(target_os = "linux"), signal);
 }
 
-fn kill_until(leaders: &[u32], two_passes: bool, mut send: impl FnMut(Pid) -> bool) {
-    let deadline = Instant::now() + KILL_BOUND;
-    let mut groups: Vec<(Pid, u8)> = leaders
-        .iter()
-        .filter_map(|leader| Some((Pid::from_raw(*leader as i32)?, 0)))
-        .collect();
-    let mut rounds = 0;
-    loop {
-        groups.retain_mut(|(group, empty)| {
+async fn kill_groups_paced(leaders: &[u32]) {
+    let mut pass = Pass::new(leaders, KILL_BOUND, cfg!(target_os = "linux"));
+    while pass.round(&mut signal) {
+        tokio::time::sleep(KILL_GAP).await;
+    }
+}
+
+fn signal(group: Pid) -> bool {
+    kill_process_group(group, Signal::KILL).is_ok()
+}
+
+fn kill_until(
+    leaders: &[u32],
+    bound: Duration,
+    two_passes: bool,
+    mut send: impl FnMut(Pid) -> bool,
+) {
+    let mut pass = Pass::new(leaders, bound, two_passes);
+    while pass.round(&mut send) {
+        std::thread::sleep(KILL_GAP);
+    }
+}
+
+struct Pass {
+    #[cfg(test)]
+    leaders: Vec<u32>,
+    groups: Vec<(Pid, u8)>,
+    deadline: Instant,
+    two_passes: bool,
+    rounds: u32,
+}
+
+impl Pass {
+    fn new(leaders: &[u32], bound: Duration, two_passes: bool) -> Self {
+        Self {
+            #[cfg(test)]
+            leaders: leaders.to_vec(),
+            groups: leaders
+                .iter()
+                .filter_map(|leader| Some((Pid::from_raw(*leader as i32)?, 0)))
+                .collect(),
+            deadline: Instant::now() + bound,
+            two_passes,
+            rounds: 0,
+        }
+    }
+
+    fn round(&mut self, send: &mut impl FnMut(Pid) -> bool) -> bool {
+        self.groups.retain_mut(|(group, empty)| {
             *empty = if send(*group) { 0 } else { *empty + 1 };
             *empty < EMPTY_KILLS
         });
-        rounds += 1;
+        self.rounds = self.rounds.saturating_add(1);
         #[cfg(test)]
-        probe::after_kill(leaders);
-        let passed = two_passes && rounds >= 2;
-        if groups.is_empty() || passed || Instant::now() >= deadline {
-            return;
-        }
-        std::thread::sleep(KILL_GAP);
+        probe::after_kill(&self.leaders);
+        let bounded = self.rounds >= 2 && (self.two_passes || Instant::now() >= self.deadline);
+        !(self.groups.is_empty() || bounded)
     }
+}
+
+pub(crate) async fn kill_group_paced(id: u32) {
+    kill_groups_paced(&[id]).await;
+}
+
+pub(crate) async fn kill_exited_group_paced(id: u32) {
+    #[cfg(test)]
+    probe::after_exit(id);
+    kill_groups_paced(&[id]).await;
 }
 
 #[derive(Debug, PartialEq)]
@@ -129,8 +174,8 @@ pub(crate) mod probe {
             Self::join_at(Point::Killed, most)
         }
 
-        pub(crate) fn join_after_exit() -> Self {
-            Self::join_at(Point::Exited, 1)
+        pub(crate) fn join_after_exit(most: usize) -> Self {
+            Self::join_at(Point::Exited, most)
         }
 
         fn join_at(joins: Point, most: usize) -> Self {

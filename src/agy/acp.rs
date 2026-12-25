@@ -3,7 +3,9 @@ use super::{
     review_tracker::{Answer, ReviewTracker, Violation},
     wire,
 };
-use crate::process_group::{Leader, kill_group_after_exit, kill_groups, leader};
+use crate::process_group::{
+    Leader, kill_exited_group_paced, kill_group_after_exit, kill_group_paced, kill_groups, leader,
+};
 #[path = "acp_review.rs"]
 mod review;
 use anyhow::{Result, anyhow, bail};
@@ -353,7 +355,7 @@ impl Client {
         loop {
             let state = leader(self.child_id);
             if state == Leader::Exited {
-                kill_group_after_exit(self.child_id);
+                kill_exited_group_paced(self.child_id).await;
             }
             let done = if state == Leader::Running {
                 false
@@ -399,7 +401,11 @@ impl Client {
     }
 
     async fn kill_and_reap(&mut self) -> Result<()> {
-        self.kill_group();
+        if let Some(pgid) = self.pgid {
+            kill_group_paced(pgid).await;
+            self.pgid = None;
+            let _ = self.child.kill();
+        }
         #[cfg(test)]
         {
             let gate = REAP_GATE.lock().unwrap().take();
