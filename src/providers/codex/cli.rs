@@ -46,7 +46,7 @@ impl CliHandlers for CodexCli {
             Ok(Some(auth)) => {
                 println!(
                     "Account: {}",
-                    terminal_text(auth.account_id.as_deref().unwrap_or("(none)"))
+                    crate::account_store::clean(auth.account_id.as_deref().unwrap_or("(none)"))
                 );
                 println!("{}", format_expiry(auth.expires, now_ms()));
                 println!("Storage: {} (Codex CLI)", shown.unwrap_or_default());

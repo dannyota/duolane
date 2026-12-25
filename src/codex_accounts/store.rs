@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const STORE: &str = "codex-accounts";
-const READY: &str = ".duolane-ready";
+pub(super) const READY: &str = ".duolane-ready";
 const SELECTED: &str = ".selected";
 pub(super) const AUTH: &str = "auth.json";
 pub(super) const FILE_LOCK: &str = "auth.json.duolane.lock";
@@ -77,6 +77,30 @@ pub(super) fn parse_auth(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error
     }))
 }
 
+pub(super) fn read_auth(home: &File) -> anyhow::Result<Option<Auth>> {
+    match store::private_read(home, AUTH, AUTH_LIMIT)? {
+        Some(bytes) => Ok(parse_auth(&bytes)?),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn present(dir: &File, name: &str) -> anyhow::Result<bool> {
+    match rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn unlink(dir: &File, name: &str) -> anyhow::Result<()> {
+    match rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty()) {
+        Ok(()) => Ok(rustix::fs::fsync(dir)?),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(anyhow::Error::new(std::io::Error::from(error))
+            .context(format!("cannot delete {name}"))),
+    }
+}
+
 pub(super) fn default_auth(path: &Path) -> anyhow::Result<Option<Auth>> {
     let target = match std::fs::canonicalize(path) {
         Ok(target) => target,
@@ -119,6 +143,31 @@ impl Store {
         Ok(dir.map(|dir| Self { dir, parent, path }))
     }
 
+    pub(super) fn create_in(config: &Path) -> Checked<Self> {
+        let show = |error: anyhow::Error| format!("{error:#}");
+        let missing = || "cannot create the config directory".to_owned();
+        let config = store::checked_canonical_dir(config, true)
+            .map_err(show)?
+            .ok_or_else(missing)?;
+        let parent = store::checked_dir(&config, false)
+            .map_err(show)?
+            .ok_or_else(missing)?;
+        let path = config.join(STORE);
+        let dir = store::checked_private_child(&parent, STORE, true)
+            .map_err(|error| explain_dir(error, &path))?
+            .ok_or_else(missing)?;
+        Ok(Self { dir, parent, path })
+    }
+
+    pub(super) fn home_path(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    pub(super) fn open_home(&self, name: &str, create: bool) -> Checked<Option<File>> {
+        store::checked_private_child(&self.dir, name, create)
+            .map_err(|error| explain_dir(error, &self.home_path(name)))
+    }
+
     pub(super) fn names(&self) -> Checked<Vec<String>> {
         let mut names: Vec<String> = store::list_private_child(&self.parent, STORE)
             .map_err(|error| explain_dir(error, &self.path))?
@@ -152,10 +201,8 @@ impl Store {
     }
 
     pub(super) fn home(&self, name: &str) -> Checked<Option<Home>> {
-        let path = self.path.join(name);
-        let dir = store::checked_private_child(&self.dir, name, false)
-            .map_err(|error| explain_dir(error, &path))?;
-        let Some(dir) = dir else {
+        let path = self.home_path(name);
+        let Some(dir) = self.open_home(name, false)? else {
             return Ok(None);
         };
         let auth_path = path.join(AUTH);
@@ -177,8 +224,11 @@ impl Store {
     }
 
     pub(super) fn registered(&self, name: &str) -> Checked<Home> {
-        let home = self
-            .home(name)?
+        self.require_registered(name, self.home(name)?)
+    }
+
+    pub(super) fn require_registered(&self, name: &str, home: Option<Home>) -> Checked<Home> {
+        let home = home
             .filter(|home| home.ready)
             .ok_or_else(|| not_signed_in(name))?;
         let path = self.path.join(name).join(FILE_LOCK);

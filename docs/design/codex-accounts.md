@@ -6,10 +6,9 @@ and saves which one the Codex route uses.
 This design owns the store, the locks, the commands, and how a request binds to
 an account.
 
-No code implements this design yet. Each section names the slice that adds it:
-6a the store, selection, and commands; 6b request binding and refresh; 6c the
-model catalog; 6d the monitor. Until 6b lands the proxy ignores the saved
-selection, so 6a and 6b ship in one release.
+Slice 6a has landed: the store, selection, commands, and `auth status`. Until 6b
+lands the proxy ignores the saved selection, so 6a and 6b ship in one release.
+Sections name their slice: 6b request binding, 6c model catalog, 6d monitor.
 
 ## Store
 
@@ -143,8 +142,9 @@ its child at any step; running it again recovers.
 - Let the child inherit the account and file locks, so they outlive a killed
   duolane until the child and its descendants exit. On normal completion duolane
   unlocks explicitly, so a browser that inherited a handle keeps no lock.
-- `codex login` uses the terminal and has no time limit. `codex debug models`
-  and `codex logout` get no input and 30 seconds, and their output is discarded.
+- `codex login` uses the terminal and has no time limit; on a signal it gets
+  SIGTERM, then SIGKILL after 5 seconds. `codex debug models` and `codex logout`
+  get no input and 30 seconds, and their output is discarded.
 
 ### Login
 
@@ -188,8 +188,8 @@ account. It ignores store entries without a valid name. It runs no Codex CLI,
 sends nothing, and writes nothing but a missing lock file. `ACCOUNT` is the
 [email](#account-and-user) or `unknown`, filtered and cut like
 [Claude account details](claude-accounts.md#account-details). `default` gets
-only the checks of [request binding](#request-binding). `LOGIN` is the first
-match:
+only the checks of [request binding](#request-binding), among them a regular
+`auth.json` of at most 256 KiB. `LOGIN` is the first match:
 
 | `LOGIN`            | Meaning                                                   |
 | ------------------ | --------------------------------------------------------- |
@@ -209,10 +209,10 @@ text after the rows, and `list` still exits 0.
 `duolane codex accounts use <name>`
 
 1. Check the name and print any override warning.
-2. For a named account, take the shared lock and require a home without a
-   [selection failure](#selection) whose login is `signed in` or
-   `refreshes on use`; otherwise fail with the `is not signed in` text. Without
-   a store, `use default` succeeds and creates nothing.
+2. For a named account, take the shared lock. A [selection failure](#selection)
+   fails with its text; a home that is missing, unregistered, without a login,
+   or expired fails with the `is not signed in` text. Without a store,
+   `use default` succeeds and creates nothing.
 3. Take `.selector.lock`, replace `.selected`, and only then release all locks.
 4. Print `Codex requests now use <name>.`
 
@@ -255,9 +255,8 @@ Otherwise the output is unchanged. A missing login names
 otherwise. A selection failure prints its text once in place of the login lines,
 keeps the API key lines, and exits 1. `duolane codex auth login`, `device`, and
 `logout` still only point to Codex CLI for the default login or the override,
-and print the path of that login.
-
-From slice 6b, `duolane serve` warns about a selection failure and starts.
+and print the path of that login. From slice 6a, `duolane serve` warns about a
+selection failure and starts.
 
 ## Request binding
 
@@ -279,12 +278,13 @@ once.
 
 `default` and an override keep every setup that works today. They get no new
 owner, mode, or link check, and their directory, `auth.json`, and
-`models_cache.json` may be symlinks. The resolver resolves a file's links once,
-opens the target's directory, and opens the final file with `O_NOFOLLOW`. An
-override file may have another name, which its lock and temporary files then
-use. Its home is the directory in the variable, before links of the file are
-resolved, and `models_cache.json` is read there. An absent directory, file, or
-link target is a missing login, and nothing is created.
+`models_cache.json` may be symlinks. `auth.json` must be a regular file of at
+most 256 KiB. The resolver resolves a file's links once, opens the target's
+directory, and opens the final file with `O_NOFOLLOW`. An override file may have
+another name, which its lock and temporary files then use. Its home is the
+directory in the variable, before links of the file are resolved, and
+`models_cache.json` is read there. An absent directory, file, or link target is
+a missing login, and nothing is created.
 
 ### Failures
 

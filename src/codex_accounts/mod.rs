@@ -6,18 +6,30 @@ mod binding;
 #[path = "path_binding.rs"]
 mod binding;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod codex_cli;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod commands;
 mod failure;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod login;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod login_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod remove;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests;
 
 pub(crate) use binding::{Binding, bind};
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use login::login;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use remove::remove;
 
 pub fn valid_account(name: &str) -> bool {
     name == "default" || crate::account_store::valid_name(name)
@@ -63,8 +75,14 @@ pub(crate) fn unselected_login() -> Option<PathBuf> {
         .or_else(default_login)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn login_path() -> PathBuf {
     unselected_login().unwrap_or_else(|| PathBuf::from("~/.codex/auth.json"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn login_path() -> PathBuf {
+    crate::providers::codex::auth::token_store::codex_auth_file()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -112,7 +130,7 @@ pub fn warn_selection() {
 pub(crate) fn selected() -> Selected {
     Selected {
         header: None,
-        login: Login::Path(unselected_login()),
+        login: Login::Path(Some(login_path())),
     }
 }
 
@@ -126,5 +144,15 @@ pub fn list() -> anyhow::Result<()> {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn select(_: &str) -> anyhow::Result<()> {
+    anyhow::bail!("ChatGPT accounts are unavailable on this platform")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn login(_: &str, _: Option<&str>, _: bool) -> anyhow::Result<()> {
+    anyhow::bail!("ChatGPT accounts are unavailable on this platform")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<()> {
     anyhow::bail!("ChatGPT accounts are unavailable on this platform")
 }
