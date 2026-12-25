@@ -2,7 +2,9 @@ use crate::tui::accounts::cards::{CardContent, CardHeaderRight, CardWindow};
 use crate::tui::usage_limits::display::UsageDisplay;
 use crate::tui::usage_limits::pace::{self, PaceWindow};
 use crate::tui::usage_limits::relative_span;
-use crate::tui::{DIM, DIM_WHITE, PANEL_BG, SEPARATOR, TEAL, WHITE, YELLOW, cells, usage_limits};
+use crate::tui::{
+    DIM, DIM_WHITE, PANEL_BG, RED, SEPARATOR, TEAL, WHITE, YELLOW, cells, usage_limits,
+};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -269,6 +271,13 @@ pub(in crate::tui) fn render_full_band<K: Copy, R: Clone>(
                     render_slot(&windows[1], card.window_fallbacks[1]),
                 )
             }
+            CardContent::Unusable(text) => (
+                Line::from(Span::styled(
+                    cells::ellipsize(text, inner_w),
+                    Style::default().fg(RED),
+                )),
+                Line::default(),
+            ),
             CardContent::State { text, warning } => (
                 Line::from(Span::styled(
                     cells::ellipsize(text, inner_w),

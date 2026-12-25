@@ -82,6 +82,13 @@ impl Accounts {
 
     #[cfg(unix)]
     pub(super) fn poll_live_at(&mut self, now: SystemTime) {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.is_active() && !live.is_paused())
+        {
+            self.poll_chat();
+        }
         let overview = self.summary_profile();
         let skip_disk = {
             #[cfg(test)]
@@ -485,11 +492,14 @@ impl Accounts {
         now: SystemTime,
         zone: jiff::tz::TimeZone,
     ) -> u16 {
-        let horizontal = area.width >= if self.local { 180 } else { 90 };
-        let width = match (horizontal, self.local) {
-            (false, _) => area.width,
-            (true, true) => 52,
-            (true, false) => area.width / 2,
+        if let Some(chat) = &self.chat {
+            let claude = u16::try_from(self.count().saturating_add(5)).unwrap_or(u16::MAX);
+            return claude.saturating_add(chat.height());
+        }
+        let width = if !self.local && area.width >= 90 {
+            area.width / 2
+        } else {
+            area.width
         };
         let (local_snapshot, live_status) = self.chatgpt_view(snapshot, now);
         let chatgpt = crate::tui::subscription::chatgpt_height(

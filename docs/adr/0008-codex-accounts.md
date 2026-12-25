@@ -223,3 +223,6 @@ stripped env variables, `--expect` identity checks, preflight depth limits,
   `remove` take both, so no token exchange overlaps a sign-out. `use default`
   takes no account lock, because nothing takes that lock exclusively. `default`
   and overrides may keep a symlinked `models_cache.json`, as they can today.
+- 2026-12-25: the layout, keys, and glyphs of the monitor's ChatGPT views live
+  in [Monitor Codex accounts](../design/monitor-codex-accounts.md), because
+  `monitor-accounts.md` has no room for them.

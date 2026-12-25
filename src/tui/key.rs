@@ -214,6 +214,7 @@ impl MonitorApp {
                             self.detail = None;
                             self.accounts.open();
                         }
+                        self.accounts.focus_claude();
                         self.accounts.action_key('a');
                     }
                     accounts::PickerAction::Login(name) => {

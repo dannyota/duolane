@@ -1,4 +1,5 @@
 pub(super) mod cards;
+mod chat;
 mod controls;
 #[cfg(unix)]
 mod live_usage;
@@ -23,6 +24,13 @@ pub(super) fn picker_bar(
     picker::bar(percent, 6, display, true)
 }
 
+type LoadedProfiles = anyhow::Result<(
+    Vec<String>,
+    std::collections::BTreeMap<String, String>,
+    String,
+    bool,
+)>;
+
 pub(super) struct ChatContext {
     pub(super) runtime: tokio::runtime::Handle,
     pub(super) provider: std::sync::Arc<crate::providers::codex::CodexProvider>,
@@ -38,6 +46,7 @@ pub(super) struct Accounts {
     #[cfg(unix)]
     chat_configured: bool,
     controls: controls::Controls,
+    chat: Option<chat::Chat>,
     #[cfg(unix)]
     live: Option<live_usage::LiveUsage>,
     pub(super) local: bool,
@@ -111,6 +120,7 @@ impl Accounts {
                 .with_chat_enabled(false)
             }),
             controls: Default::default(),
+            chat: None,
             limits: Default::default(),
             used: Default::default(),
             details: Default::default(),
@@ -165,6 +175,9 @@ impl Accounts {
         }
         #[cfg(unix)]
         if let Some(chat) = chat {
+            let views = chat
+                .sources
+                .contains(&crate::config::codex_auth::AuthSource::ChatGpt);
             let monitor = chat.monitor.clone();
             self.chat_monitor = Some(monitor.clone());
             self.chat_configured = {
@@ -180,21 +193,17 @@ impl Accounts {
             let live = live_usage::LiveUsage::new_with_start(
                 crate::claude_accounts::live_usage::check_profile,
                 crate::claude_accounts::live_usage::refresh_profile_for_with_start,
-                move |cancel| {
-                    #[cfg(test)]
-                    if let Some(endpoint) = &chat.endpoint {
-                        return chat.runtime.block_on(chat.provider.read_live_usage_at(
-                            &chat.sources,
-                            endpoint,
-                            cancel,
-                        ));
-                    }
-                    chat.runtime
-                        .block_on(chat.provider.read_live_usage(&chat.sources, cancel))
+                |_| {
+                    Err(
+                        crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured
+                            .into(),
+                    )
                 },
             )
+            .with_chat_reader(chat::reader(chat))
             .with_chat_enabled(self.chat_configured);
             self.live = Some(live);
+            self.show_chat_accounts(views);
         }
         #[cfg(not(unix))]
         let _ = chat;
@@ -481,6 +490,12 @@ impl Accounts {
     }
 
     fn load_roster(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
+        let loaded = self.load_profiles(clamp_panes, policy);
+        self.reload_chat();
+        loaded
+    }
+
+    fn load_profiles(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
         #[cfg(unix)]
         {
             #[cfg(test)]
@@ -506,16 +521,7 @@ impl Accounts {
     }
 
     #[cfg(all(test, unix))]
-    fn load_roster_with(
-        &mut self,
-        clamp_panes: bool,
-        load: impl FnOnce() -> anyhow::Result<(
-            Vec<String>,
-            std::collections::BTreeMap<String, String>,
-            String,
-            bool,
-        )>,
-    ) {
+    fn load_roster_with(&mut self, clamp_panes: bool, load: impl FnOnce() -> LoadedProfiles) {
         let policy = if clamp_panes {
             quick::StatusPolicy::Clear
         } else {
@@ -529,12 +535,17 @@ impl Accounts {
         &mut self,
         clamp_panes: bool,
         policy: quick::StatusPolicy,
-        load: impl FnOnce() -> anyhow::Result<(
-            Vec<String>,
-            std::collections::BTreeMap<String, String>,
-            String,
-            bool,
-        )>,
+        load: impl FnOnce() -> LoadedProfiles,
+    ) -> bool {
+        self.keeping_focus(|accounts| accounts.replace_loaded(clamp_panes, policy, load))
+    }
+
+    #[cfg(unix)]
+    fn replace_loaded(
+        &mut self,
+        clamp_panes: bool,
+        policy: quick::StatusPolicy,
+        load: impl FnOnce() -> LoadedProfiles,
     ) -> bool {
         self.cancel();
         if !self.local {
@@ -639,9 +650,15 @@ impl Accounts {
         self.confirmation_visible = false;
     }
     pub(super) fn down(&mut self) {
+        if self.chat_down() {
+            return;
+        }
         self.focus = self.focus.saturating_add(1).min(self.max_focus());
     }
     pub(super) fn up(&mut self) {
+        if self.chat_up() {
+            return;
+        }
         self.focus = self.focus.saturating_sub(1);
     }
 }

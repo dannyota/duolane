@@ -129,7 +129,8 @@ fails without a decision counts as harmless, and a denied call that ends
 the effective policy. The bridge cannot undo actions already taken, prevent
 writes by trusted global extensions or other local processes, or detect
 unreported actions. Run the
-[review release checks](agy-release-checks.md#checks) before shipping it.
+[review release checks](agy-release-checks.md#checks) before shipping this
+policy.
 
 ## Session switching
 
@@ -181,15 +182,14 @@ accepted under the single-user threat model in
 - `codex accounts login` and `remove` delete a named account's login, only from
   a terminal and under its locks ([commands](codex-accounts.md#commands)).
 - Writes to a Codex login file are atomic, flushed to disk, readable only by the
-  user, and keep every field duolane does not own, so each re-reads the file.
-  duolane writes only the token fields and `last_refresh`, which Codex CLI
-  defines, and never adds a field.
-- `codex accounts list` and `use`, `codex auth status`, and `serve` startup read
-  account homes with the [store checks](codex-accounts.md#store), print no
-  token, and write at most `.selected` and lock files.
-- duolane takes the access token's expiry from its JWT `exp` claim. When the
-  claim cannot be read, it assumes one hour, so a stale token surfaces as a 401
-  and a forced refresh rather than being trusted indefinitely.
+  user, and change only the token fields and `last_refresh`. They keep every
+  other field, so each re-reads the file, and never add one.
+- `codex accounts list` and `use`, `codex auth status`, `serve` startup, and the
+  account reader and `use` of the slice 6d monitor read homes with the
+  [store checks](codex-accounts.md#store), print no token, and write at most
+  `.selected` and lock files. Live usage may refresh the login in use.
+- duolane takes the access token's expiry from its JWT `exp` claim. Without a
+  readable claim it assumes one hour, so a stale token ends in a forced refresh.
 - duolane processes serialize a refresh with an exclusive lock on
   `auth.json.duolane.lock` beside the auth file, with a 10 second timeout. Under
   the lock, duolane re-reads the file before spending a refresh token.
@@ -253,7 +253,8 @@ Linux execution and newer formats remain unverified.
 
 ## Upstream connections
 
-- Clients that send a credential disable redirects and set a connect timeout.
+- Every client that sends a credential disables redirects and sets a connect
+  timeout.
 - Requests to a loopback host never go through a proxy.
 - Upstream URLs use HTTPS, and WebSocket URLs use WSS. Plain HTTP and WS are
   allowed only for a loopback host, for tests and local development. The Codex,
@@ -348,8 +349,7 @@ reads keep the checks that their own design states.
   2026-12-07); a path owned by root never gets this exception. An ancestor
   directory with the sticky bit that belongs to root or the current user may
   have any write bits, as `/tmp` does. A regular file has no setuid, setgid, or
-  sticky bit. Special bits on a directory are not checked, so a setgid directory
-  passes.
+  sticky bit. Special bits on directories are not checked, so setgid ones pass.
 - Symlinks: a symlink that a design allows is judged by its owner only, as that
   design states. The safe mode applies to the directory or regular file that
   duolane opens.

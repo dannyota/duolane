@@ -2,12 +2,16 @@
 #![allow(dead_code)]
 
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
+use crate::codex_accounts::view::LoginBinding;
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptFailure, LiveChatGptUsage};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
+
+mod chat;
+pub(super) use chat::ChatReply;
 
 const COOLDOWN: Duration = Duration::from_secs(30);
 const PERIOD: Duration = Duration::from_secs(300);
@@ -22,8 +26,7 @@ type ReadClaude = dyn Fn(
     ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
     + Send
     + Sync;
-type ReadChat =
-    dyn Fn(watch::Receiver<bool>) -> Result<LiveChatGptUsage, LiveChatGptError> + Send + Sync;
+type ReadChat = dyn Fn(watch::Receiver<bool>) -> ChatReply + Send + Sync;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ResultState<T, A, E> {
@@ -164,7 +167,7 @@ enum Event {
         id: u64,
         started_at: Instant,
         cancelled: bool,
-        result: Result<LiveChatGptUsage, LiveChatGptError>,
+        reply: ChatReply,
     },
 }
 
@@ -193,6 +196,9 @@ pub(super) struct LiveUsage {
     paused_at: Option<Instant>,
     open_epoch: u64,
     chat_enabled: bool,
+    chat_login: Option<Option<LoginBinding>>,
+    chat_bound: Option<LoginBinding>,
+    previous_bound: Option<LoginBinding>,
     chat_running: Option<RunningChat>,
     finishing_chats: Vec<std::thread::JoinHandle<()>>,
     chat_attempt: Option<Instant>,
@@ -282,7 +288,10 @@ impl LiveUsage {
         Self {
             check: Arc::new(check),
             read: Arc::new(read),
-            chat: Arc::new(chat),
+            chat: Arc::new(move |cancel| ChatReply {
+                result: chat(cancel),
+                sent: None,
+            }),
             profiles: HashMap::new(),
             selected: Vec::new(),
             identities: BTreeMap::new(),
@@ -304,6 +313,9 @@ impl LiveUsage {
             paused_at: None,
             open_epoch: 0,
             chat_enabled: true,
+            chat_login: None,
+            chat_bound: None,
+            previous_bound: None,
             chat_running: None,
             finishing_chats: Vec::new(),
             chat_attempt: None,

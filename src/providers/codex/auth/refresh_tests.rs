@@ -280,6 +280,12 @@ async fn an_organization_id_is_never_saved() {
             "toy-account",
             [(neither, "toy-account"), ([&other, &none], "refused")],
         ),
+        (
+            Some(""),
+            both,
+            "toy-account",
+            [(neither, "toy-account"), (neither, "toy-account")],
+        ),
     ]
     .into_iter()
     .enumerate()

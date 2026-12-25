@@ -9,7 +9,7 @@ pub(super) fn needed_height(
     } else {
         4
     };
-    let horizontal = area.width >= if local { 180 } else { 90 };
+    let horizontal = !local && area.width >= 90;
     let right = chatgpt;
     if horizontal {
         claude.max(right)

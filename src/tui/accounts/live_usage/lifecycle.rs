@@ -65,10 +65,16 @@ impl LiveUsage {
         {
             return;
         }
+        if matches!(self.chat_login, Some(None)) {
+            self.chat_due = Some(Instant::now() + PERIOD);
+            return;
+        }
         self.reap_finishing();
         let id = self.next_id();
         let (sender, receiver) = watch::channel(false);
         let cancel = receiver.clone();
+        self.previous_bound = self.chat_bound.take();
+        self.chat_bound = self.chat_login.clone().flatten();
         self.chat_previous = match self.chat_state.take() {
             Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
             _ => None,
@@ -78,13 +84,13 @@ impl LiveUsage {
         let (chat, tx) = (self.chat.clone(), self.tx.clone());
         let started_at = Instant::now();
         let handle = std::thread::spawn(move || {
-            let result = chat(receiver);
+            let reply = chat(receiver);
             let cancelled = *cancel.borrow() || cancel.has_changed().is_err();
             let _ = tx.send(Event::Chat {
                 id,
                 started_at,
                 cancelled,
-                result,
+                reply,
             });
         });
         self.chat_running = Some(RunningChat {
@@ -406,6 +412,9 @@ impl LiveUsage {
         {
             return Row::Unknown;
         }
+        if !self.chat_bound_holds(self.chat_bound.as_ref(), self.chat_tag.as_deref()) {
+            return Row::Unknown;
+        }
         match self.chat_state.as_ref() {
             Some(ResultState::Refreshing) => Row::Refreshing,
             Some(ResultState::Failed(error)) => Row::Failed(*error),
@@ -469,8 +478,12 @@ impl LiveUsage {
         now: SystemTime,
     ) -> CardRow<LiveChatGptUsage, String, LiveChatGptFailure> {
         if matches!(self.chat_state, Some(ResultState::Refreshing)) {
+            if !self.chat_bound_holds(self.chat_bound.as_ref(), None) {
+                return CardRow::Unknown;
+            }
             if let Some((value, tag, observed)) = &self.chat_previous
                 && (current_tag.is_none() || current_tag == Some(tag.as_str()))
+                && self.chat_bound_holds(self.previous_bound.as_ref(), Some(tag))
                 && chatgpt_is_fresh(value, *observed, now)
             {
                 return CardRow::Fresh {

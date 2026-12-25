@@ -1,0 +1,127 @@
+use crate::codex_accounts::HomeIdentity;
+use crate::providers::codex::sources::CredentialId;
+
+pub(crate) const OVERRIDE_ROW: &str = "(override)";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum State {
+    Busy,
+    Unsafe,
+    #[default]
+    NotSignedIn,
+    SignedIn,
+    RefreshesOnUse,
+    Expired,
+}
+
+impl State {
+    pub(crate) fn usable(self) -> bool {
+        matches!(self, Self::SignedIn | Self::RefreshesOnUse)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Unsafe => "unsafe",
+            Self::NotSignedIn => "not signed in",
+            Self::SignedIn => "signed in",
+            Self::RefreshesOnUse => "refreshes on use",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LoginBinding {
+    pub(crate) home: Option<HomeIdentity>,
+    pub(crate) account: Option<String>,
+    pub(crate) email: Option<String>,
+    pub(crate) subject: Option<String>,
+}
+
+impl PartialEq for LoginBinding {
+    fn eq(&self, other: &Self) -> bool {
+        let same_user = match (&self.email, &other.email) {
+            (Some(email), Some(other)) => email.to_lowercase() == other.to_lowercase(),
+            _ => {
+                self.subject == other.subject
+                    && (self.subject.is_some() || (self.email.is_none() && other.email.is_none()))
+            }
+        };
+        self.home == other.home && self.account == other.account && same_user
+    }
+}
+
+impl Eq for LoginBinding {}
+
+#[derive(Clone)]
+pub(crate) struct Row {
+    pub(crate) name: String,
+    pub(crate) binding: LoginBinding,
+    pub(crate) expires: Option<u64>,
+    pub(crate) credential: Option<CredentialId>,
+    pub(crate) state: State,
+    pub(crate) failure: Option<String>,
+    pub(crate) same_as: Option<String>,
+}
+
+impl Row {
+    pub(crate) fn email(&self) -> Option<&str> {
+        self.binding.email.as_deref()
+    }
+
+    pub(crate) fn identity(&self) -> Option<(&str, String)> {
+        Some((
+            self.binding.account.as_deref()?,
+            self.email()?.to_lowercase(),
+        ))
+    }
+}
+
+impl PartialEq for Row {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.binding == other.binding
+            && self.expires == other.expires
+            && self.credential == other.credential
+            && self.state == other.state
+            && self.failure == other.failure
+            && self.same_as == other.same_as
+    }
+}
+
+impl std::fmt::Debug for Row {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Row")
+            .field("name", &self.name)
+            .field("binding", &self.binding)
+            .field("expires", &self.expires)
+            .field("state", &self.state)
+            .field("failure", &self.failure)
+            .field("same_as", &self.same_as)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct View {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) selected: Option<String>,
+    pub(crate) overridden: Option<&'static str>,
+    pub(crate) failure: Option<String>,
+    pub(crate) login: Option<usize>,
+}
+
+impl View {
+    pub(crate) fn login_row(&self) -> Option<&Row> {
+        self.rows.get(self.login?)
+    }
+
+    pub(crate) fn row(&self, name: &str) -> Option<&Row> {
+        self.rows.iter().find(|row| row.name == name)
+    }
+}
+
+pub(crate) fn override_sentence(variable: &str) -> String {
+    format!("{variable} is set, so duolane ignores the selected account")
+}

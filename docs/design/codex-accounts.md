@@ -46,20 +46,20 @@ Slice 6a. macOS and Linux only. Elsewhere every accounts command fails with
 
 The account ID is `tokens.account_id`, else a ChatGPT account claim of the ID
 token, then the access token. A refresh changes this known account ID only to
-such a claim. Without one, each read takes the first organization in the ID
-token, then the access token; duolane never saves that ID, and it never makes a
-refreshed login another account. With neither, there is no account ID or account
-header. The user is the email and the `sub` claim, each from the ID token, then
-the access token. The email is `email`, then `email` in
-`https://api.openai.com/profile`. Users are equal when their unfiltered emails
-match without case or, if one has no email, their `sub` values match exactly.
+such a claim. Without one, each read takes the first organization ID, in the
+same token order; it is never saved and never makes a refreshed login another
+account. With neither, there is no account ID or account header. The user is the
+email and the `sub` claim, each from the ID token, then the access token. The
+email is `email`, then `email` in `https://api.openai.com/profile`. Users are
+equal when their emails match without case, or, if either login has no email,
+when their `sub` values match exactly. Comparisons use the unfiltered values.
 
 A saved `tokens.account_id` that a saved token lists as an organization and
-neither claims is from an earlier version; the next refresh restores the `null`
-that Codex CLI wrote. Codex CLI 0.177.4 sets the field only from the
-`chatgpt_account_id` claim, at login and on a workspace switch. Without it,
-Codex CLI sends no account header and its automatic refresh fails. It ignores
-unknown top-level fields but drops them on rewrite
+neither claims is from an earlier version; the next refresh replaces it with a
+ChatGPT account claim, else the `null` that Codex CLI wrote. Codex CLI 0.177.4
+sets the field only from the `chatgpt_account_id` claim, at login and workspace
+switch. Without it, Codex CLI sends no account header and its automatic refresh
+fails. It ignores unknown top-level fields but drops them on rewrite
 ([login](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/server.rs),
 [workspace switch](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/manager/workspace_switching.rs),
 [header and refresh](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/manager.rs),
@@ -351,7 +351,7 @@ unsafe file is a [selection failure](#failures), so a sign-in or `remove` never
 moves a running request to another source. A refresh creates no file lock here.
 
 `default` and overrides skip the marker and create their lock file as today.
-Only a request refreshes, and only its own home.
+Only a request, or live usage of the login in use, refreshes, and only its home.
 
 ## Model catalog
 
@@ -369,12 +369,12 @@ also when `api-key` is not in `authOrder`, and still lists Claude models.
 
 ## Monitor
 
-Slice 6d. [Monitor accounts](monitor-accounts.md) will own the views. The
-monitor selects through the steps of [use](#use), and under `.selector.lock`
-also requires an unchanged `.selected` and the expected identity. It refuses
-under an override. It runs `login` and `remove --yes` with `--expect` or
-`--expect-absent` as [terminal handoffs](monitor-accounts.md#account-actions).
-It opens unselected homes only to read, without a lock.
+Slice 6d. [Monitor Codex accounts](monitor-codex-accounts.md) owns the views and
+live usage. The monitor selects through the steps of [use](#use), and under
+`.selector.lock` also requires an unchanged `.selected`, home identity, account
+ID, and user. It refuses under an override. It runs `login` and `remove --yes`
+with `--expect` or `--expect-absent` as terminal handoffs. It opens unselected
+homes only to read, without a lock.
 
 ## Unverified behavior
 

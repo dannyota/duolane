@@ -109,9 +109,9 @@ value is stale.
 ## Pace tick and marks
 
 A usage bar shows how much of its window has passed, on the cards and in the
-usage details: the Claude profile table, the ChatGPT pane, and the Antigravity
-plan pane. A window has a pace when its length is known and its reset time is
-after now.
+usage details: the Claude profile table, the ChatGPT accounts table or pane, and
+the Antigravity plan pane. A window has a pace when its length is known and its
+reset time is after now.
 
 - `used` is the percent used as the line shows it, with the screen's rounding,
   and `left = 100 − used`. The fill, the tick, and `▲` all come from this one

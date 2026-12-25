@@ -33,6 +33,8 @@ pub(super) enum RegionId {
     Claude,
     Message,
     Chat,
+    ChatRows(Vec<(String, crate::codex_accounts::view::LoginBinding)>),
+    ChatMessage,
     Session(Option<String>),
     Request(String),
     Card(super::mouse::CardKind),
@@ -44,6 +46,9 @@ pub(super) enum RegionId {
 pub(super) enum Action {
     Profile(String, String),
     Chat,
+    ChatRow(String, crate::codex_accounts::view::LoginBinding),
+    ChatPane,
+    ClaudePane,
     OpenUsage(super::mouse::CardKind),
 }
 

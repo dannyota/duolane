@@ -12,7 +12,7 @@ use crate::providers::codex::translate::model_catalog::{Slot, Snapshot};
 use anyhow::anyhow;
 use serde_json::{Map, Value, json};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -22,12 +22,31 @@ const MAX_IDLE_HOMES: usize = 4;
 
 static HOMES: Mutex<Homes> = Mutex::new(Homes(Vec::new()));
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HomeIdentity {
     path: PathBuf,
     device: u64,
     inode: u64,
     birth: Option<SystemTime>,
+}
+
+impl HomeIdentity {
+    pub(super) fn new(path: PathBuf, stat: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            path,
+            device: stat.dev(),
+            inode: stat.ino(),
+            birth: stat.created().ok(),
+        }
+    }
+
+    pub(super) fn of_login_file(path: &Path) -> Option<Self> {
+        std::fs::canonicalize(path).ok()?;
+        let directory = std::fs::canonicalize(directory(path)?).ok()?;
+        let stat = std::fs::metadata(&directory).ok()?;
+        Some(Self::new(directory, &stat))
+    }
 }
 
 pub(crate) struct Home {
@@ -42,13 +61,7 @@ struct Homes(Vec<Arc<Home>>);
 impl Homes {
     fn shared(&mut self, dir: File, path: PathBuf) -> io::Result<Arc<Home>> {
         use std::os::unix::fs::MetadataExt;
-        let stat = dir.metadata()?;
-        let identity = HomeIdentity {
-            path,
-            device: stat.dev(),
-            inode: stat.ino(),
-            birth: stat.created().ok(),
-        };
+        let identity = HomeIdentity::new(path, &dir.metadata()?);
         let homes = &mut self.0;
         homes.retain(|home| home.dir.metadata().is_ok_and(|stat| stat.nlink() > 0));
         let home = match homes.iter().position(|home| home.identity == identity) {

@@ -5,7 +5,7 @@ use crate::tui::accounts::cards::{CardContent, CardHeaderRight};
 use crate::tui::usage_limits::display::UsageDisplay;
 use crate::tui::usage_limits::pace::{self, PaceWindow};
 use crate::tui::usage_limits::relative_span;
-use crate::tui::{BG, DIM, DIM_WHITE, TEAL, WHITE, YELLOW, cells, usage_limits};
+use crate::tui::{BG, DIM, DIM_WHITE, RED, TEAL, WHITE, YELLOW, cells, usage_limits};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -70,6 +70,9 @@ fn plan_segment<K, R>(
                     Style::default().fg(YELLOW),
                 ));
             }
+        }
+        CardContent::Unusable(text) => {
+            spans.push(Span::styled(format!(" {text}"), Style::default().fg(RED)));
         }
         CardContent::State { text, warning } => {
             spans.push(Span::styled(

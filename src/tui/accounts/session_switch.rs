@@ -110,8 +110,28 @@ impl Accounts {
         ANSWER_WAIT
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn apply_test_roster(
+        &mut self,
+        names: Vec<String>,
+        identities: std::collections::BTreeMap<String, String>,
+        selected: &str,
+    ) {
+        self.apply_loaded_roster(LoadedRoster {
+            names,
+            identities,
+            selected: selected.into(),
+            overridden: false,
+        });
+    }
+
     #[cfg(unix)]
     fn apply_loaded_roster(&mut self, roster: LoadedRoster) {
+        self.keeping_focus(|accounts| accounts.replace_roster(roster));
+    }
+
+    #[cfg(unix)]
+    fn replace_roster(&mut self, roster: LoadedRoster) {
         let previous_selected = self.selected.clone();
         if let Some(live) = &mut self.live {
             for (name, identity) in &self.identities {

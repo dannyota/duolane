@@ -30,6 +30,10 @@ impl TokenSet {
         self.claim(extract_email)
     }
 
+    pub(crate) fn subject(&self) -> Option<String> {
+        self.claim(extract_subject)
+    }
+
     pub(crate) fn is_known_other_account(&self, other: &Self) -> bool {
         let accounts = self.known_account().zip(other.known_account());
         accounts.is_some_and(|(account, other)| account != other)
@@ -64,7 +68,7 @@ impl TokenSet {
         })
     }
 
-    fn account_id(&self) -> Option<&str> {
+    pub(crate) fn account_id(&self) -> Option<&str> {
         let account = self.auth.account_id.as_deref();
         account.filter(|id| !id.is_empty())
     }
@@ -99,7 +103,7 @@ impl LoginIdentity {
             account: login.account_id().map(str::to_owned),
             has_organization_id: login.has_organization_id(),
             email: login.email(),
-            subject: login.claim(extract_subject),
+            subject: login.subject(),
         }
     }
 

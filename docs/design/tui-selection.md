@@ -10,19 +10,21 @@ document owns [monitor](monitor.md#mouse) and
 
 Only these visible regions register text targets:
 
-| Screen              | Selectable region                                  | Boundary                                                                         |
-| ------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Both dashboards     | Usage cards                                        | Each card's inner rectangle                                                      |
-| Both dashboards     | One-line usage band                                | The line without its right-end slot                                              |
-| Monitor Overview    | Session detail, Request detail                     | Each detail panel's inner rectangle                                              |
-| Monitor Overview    | Drawer, titled `Detail`                            | The drawer's text rectangle                                                      |
-| Monitor Usage       | Claude profiles and account text, including emails | Visible profile rows as one region; read-only Claude text in its inner rectangle |
-| Monitor Usage       | Profile/account message line                       | Its visible row, separate from profile rows and buttons                          |
-| Monitor Usage       | ChatGPT subscription                               | The pane's inner rectangle                                                       |
-| Bridge Usage        | Antigravity plan                                   | The pane's inner rectangle                                                       |
-| Bridge dashboard    | Live drawer, titled `Live`                         | The drawer's text rectangle                                                      |
-| Bridge Task details | Project, Model, Started, Task ID, Session metadata | The five metadata rows as one rectangle                                          |
-| Bridge Task details | Outcome, Events                                    | Each panel's inner rectangle                                                     |
+| Screen              | Selectable region                                        | Boundary                                                                         |
+| ------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Both dashboards     | Usage cards                                              | Each card's inner rectangle                                                      |
+| Both dashboards     | One-line usage band                                      | The line without its right-end slot                                              |
+| Monitor Overview    | Session detail, Request detail                           | Each detail panel's inner rectangle                                              |
+| Monitor Overview    | Drawer, titled `Detail`                                  | The drawer's text rectangle                                                      |
+| Monitor Usage       | Claude profiles and account text, including emails       | Visible profile rows as one region; read-only Claude text in its inner rectangle |
+| Monitor Usage       | Profile/account message line                             | Its visible row, separate from profile rows and buttons                          |
+| Monitor Usage       | ChatGPT accounts, including emails                       | Visible table rows as one region                                                 |
+| Monitor Usage       | ChatGPT accounts message line                            | Its visible row, separate from table rows and buttons                            |
+| Monitor Usage       | ChatGPT subscription pane, where no accounts table shows | The pane's inner rectangle                                                       |
+| Bridge Usage        | Antigravity plan                                         | The pane's inner rectangle                                                       |
+| Bridge dashboard    | Live drawer, titled `Live`                               | The drawer's text rectangle                                                      |
+| Bridge Task details | Project, Model, Started, Task ID, Session metadata       | The five metadata rows as one rectangle                                          |
+| Bridge Task details | Outcome, Events                                          | Each panel's inner rectangle                                                     |
 
 Each region is separate. Padding inside it is selectable; dragging never crosses
 into another region. Missing regions have no target. Usage text includes plan,
