@@ -1,6 +1,6 @@
 # ADR 0008: Manage several ChatGPT accounts in isolated Codex homes
 
-Status: proposed 2026-12-24; waiting for owner acceptance.
+Status: accepted 2026-12-25 by the owner.
 
 ## Context
 
@@ -65,11 +65,11 @@ Checked against OpenAI docs, codex-cli 0.177.4, and this repository on
   [Usage Policies](https://openai.com/policies/usage-policies/), effective
   2026-12-17, limit how many accounts one person may hold or mention switching
   between them.
-- **Open risk:** switching to a second subscription because the first reached
-  its limit can be read as circumventing a rate limit, and OpenAI may suspend an
-  account for a breach. The text does not settle it. Manual selection without
-  rotation or fallback narrows the risk and does not remove it. The owner
-  decides whether to accept it.
+- **Accepted risk:** switching to a second subscription because the first
+  reached its limit can be read as circumventing a rate limit, and OpenAI may
+  suspend an account for a breach. The text does not settle it. Manual selection
+  without rotation or fallback narrows the risk and does not remove it. The
+  owner accepted it on 2026-12-25.
 - Not read: the Business Terms, which cover business plans, the terms for the
   EEA, Switzerland, and the UK, and any Help Center article on this topic.
 
@@ -159,11 +159,11 @@ stripped env variables, `--expect` identity checks, preflight depth limits,
   or `duolane claude`, while in-flight requests finish cleanly on their pinned
   home. Concurrent refreshes against `~/.codex/auth.json` while `default` is
   selected remain best-effort against an external Codex CLI, as today.
-- Defaults set here (owner may override before accepting): unselected accounts
-  stay read-only everywhere including named homes (`refreshes on use` once an
-  access token expires); `~/.codex/config.toml` copying is dropped; `login`
-  populates `models_cache.json` via `codex debug models`; one two-section `n`
-  switcher and one chip per provider (Claude first).
+- Defaults set here and accepted with this ADR: unselected accounts stay
+  read-only everywhere including named homes (`refreshes on use` once an access
+  token expires); `~/.codex/config.toml` copying is dropped; `login` populates
+  `models_cache.json` via `codex debug models`; one two-section `n` switcher and
+  one chip per provider (Claude first).
 - If the spike shows `codex debug models` writes no `models_cache.json`, fresh
   named homes fall back to built-in models and pins until Codex CLI populates
   the cache: newer catalog-only versions are absent from family aliases,
@@ -216,5 +216,5 @@ stripped env variables, `--expect` identity checks, preflight depth limits,
 
 ## History
 
-- 2026-12-24: proposed for issue #149; revised after design review; waiting for
-  owner acceptance.
+- 2026-12-24: proposed for issue #149; revised after design review.
+- 2026-12-25: accepted by the owner, with the OpenAI terms risk above.
