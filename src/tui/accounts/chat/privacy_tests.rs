@@ -140,7 +140,7 @@ fn monitor_snapshot_json_names_no_chatgpt_account() {
     let mut accounts = crate::tui::accounts::Accounts::new(true);
     accounts.configure_chat(Some(ChatContext {
         runtime: fixture.runtime.handle().clone(),
-        provider: fixture.provider(ACCOUNT),
+        provider: fixture.provider(&usage),
         sources: vec![crate::config::codex_auth::AuthSource::ChatGpt],
         monitor: monitor.clone(),
         endpoint: Some(usage.endpoint.clone()),

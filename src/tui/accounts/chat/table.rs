@@ -1,12 +1,12 @@
 use super::super::Accounts;
 use crate::account_store::clean;
 use crate::claude_accounts::profile_state::{NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView};
-use crate::claude_accounts::roster::span;
 use crate::codex_accounts::view::{Row, State, override_sentence};
 use crate::text::terminal_text;
 use crate::tui::profile_table::{Columns, Row as TableRow, RowLabel};
 use crate::tui::usage_limits::display::UsageDisplay;
 use crate::tui::usage_limits::pace::{FIVE_HOUR_SECONDS, SEVEN_DAY_SECONDS};
+use crate::tui::usage_limits::relative_span;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -33,7 +33,7 @@ impl Usage {
         let reset_in = (window.reset_at > now).then(|| window.reset_at - now);
         Some(WindowView {
             percent: window.percent,
-            reset: reset_in.map(span),
+            reset: reset_in.map(relative_span),
             reset_in,
         })
     }
@@ -50,7 +50,7 @@ impl Usage {
             _ if limited.is_some() => (
                 limited.map_or_else(
                     || "limited".into(),
-                    |left| format!("limited {}", span(left)),
+                    |left| format!("limited {}", relative_span(left)),
                 ),
                 Tone::Bad,
             ),
@@ -364,7 +364,7 @@ fn seen(age: u64) -> String {
     if age < 60 {
         return "now".into();
     }
-    let text = span(age);
+    let text = relative_span(age);
     let first = text.split_inclusive(['m', 'h', 'd']).next().unwrap_or("");
     format!("{first} ago")
 }

@@ -417,6 +417,14 @@ pub(crate) fn unbound_store() -> CodexTokenStore<DefaultCodexAuthStore> {
 }
 
 impl CodexTokenStore<DefaultCodexAuthStore> {
+    pub(crate) fn home_identity(&self) -> Option<String> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Location::Bound(binding) = &self.store.location {
+            return binding.home_identity();
+        }
+        None
+    }
+
     pub(crate) fn is_bound(&self) -> bool {
         self.store.is_bound()
     }

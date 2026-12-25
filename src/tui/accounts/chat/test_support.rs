@@ -40,8 +40,13 @@ impl Usage {
                 let mut socket = socket.unwrap();
                 let mut request = [0; 8192];
                 let _ = socket.read(&mut request);
-                count.fetch_add(1, Ordering::SeqCst);
-                let body = reply.to_string();
+                let body = if request.starts_with(b"POST") {
+                    let access = jwt(&json!({"exp": 1}));
+                    json!({"access_token": access, "refresh_token": "toy-refresh"}).to_string()
+                } else {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    reply.to_string()
+                };
                 let _ = write!(
                     socket,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -132,15 +137,8 @@ impl Fixture {
         self.select("work");
     }
 
-    pub(super) fn provider(&self, account: &str) -> Arc<CodexProvider> {
-        let path = self.root.join("provider-auth.json");
-        private_file(
-            &path,
-            login("provider", Some(account), None)
-                .to_string()
-                .as_bytes(),
-        );
-        Arc::new(CodexProvider::live_test_provider(path))
+    pub(super) fn provider(&self, usage: &Usage) -> Arc<CodexProvider> {
+        Arc::new(CodexProvider::live_resolving_test_provider(&usage.endpoint))
     }
 
     pub(super) fn accounts(&self, provider: Arc<CodexProvider>, usage: &Usage) -> Accounts {

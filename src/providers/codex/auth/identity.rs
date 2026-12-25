@@ -27,6 +27,10 @@ impl TokenSet {
         self.claim(extract_email)
     }
 
+    pub(crate) fn subject(&self) -> Option<String> {
+        self.claim(extract_subject)
+    }
+
     fn claim(&self, extract: fn(&str) -> Option<String>) -> Option<String> {
         self.id_token
             .as_deref()

@@ -149,7 +149,7 @@ impl LiveUsage {
                     id,
                     started_at,
                     cancelled,
-                    result,
+                    reply,
                 } => {
                     let active = self.take_active_chat(id);
                     if active && !cancelled && !self.paused {
@@ -159,7 +159,10 @@ impl LiveUsage {
                         );
                         self.chat_due = Some(started_at + PERIOD);
                         self.chat_previous = None;
-                        match result {
+                        if reply.sent.is_some() {
+                            self.chat_bound = reply.sent;
+                        }
+                        match reply.result {
                             Ok(usage) => {
                                 self.chat_tag = Some(usage.account_tag.clone());
                                 self.chat_state = Some(ResultState::Value(

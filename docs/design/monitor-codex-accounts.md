@@ -88,8 +88,8 @@ columns. At 80 columns it looks as at 60 but keeps the reset times and
   such as `120m 12% used`, and `STATUS` still counts it.
 - Columns give way in this order: the note, the account beyond 16 cells, `SEEN`,
   the bars, `ACCOUNT`, the name beyond 8 cells, and the reset times. Without
-  reset times a window takes 9 cells, and the name takes back the free room. The
-  marks, name, both percents, and `STATUS` always show.
+  reset times a window takes 9 cells, or 11 when a row reads `not checked` and
+  it fits; the name takes the free room. Marks, name, percents, `STATUS` stay.
 
 `STATUS` is the first match:
 

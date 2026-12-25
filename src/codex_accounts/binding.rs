@@ -3,6 +3,7 @@ use super::failure::{LoginBusy, SelectionFailure};
 use super::login_file::{self, ReadError};
 use super::store::{self, Checked, Store};
 use super::{login_path, override_login, unselected_login};
+use crate::account_store::identity::identity_from_metadata;
 use crate::account_store::store as private;
 use crate::logging::create_logger;
 use crate::paths;
@@ -202,6 +203,13 @@ impl Binding {
             Login::Named { name, .. } => Some(name),
             _ => None,
         }
+    }
+
+    pub(crate) fn home_identity(&self) -> Option<String> {
+        let Login::Named { home, .. } = &self.login else {
+            return None;
+        };
+        identity_from_metadata(&home.dir.metadata().ok()?)
     }
 
     pub(crate) fn missing_login(&self) -> Option<String> {

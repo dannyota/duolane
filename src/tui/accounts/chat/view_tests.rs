@@ -12,7 +12,7 @@ fn usage() -> Usage {
 }
 
 fn opened(fixture: &Fixture, usage: &Usage) -> Accounts {
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), usage);
+    let mut accounts = fixture.accounts(fixture.provider(usage), usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
         chat(buffer).iter().any(|line| line.contains("91%"))
@@ -290,4 +290,172 @@ fn selection_from_another_terminal_appears() {
     assert!(!row_of(&pane, "work").starts_with("│●"));
     assert!(pane[0].contains("● Selected: backup"));
     assert!(accounts.typing());
+}
+
+#[test]
+fn usage_starts_after_the_login_is_repaired() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.home("work", &lapsed("acct-work", "ops@example.com", false));
+    let usage = usage();
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
+    open(&mut accounts);
+    accounts.poll_live();
+    assert!(usage.calls.load(Ordering::SeqCst) == 0);
+
+    fixture.home(
+        "work",
+        &login("work", Some("acct-work"), Some("ops@example.com")),
+    );
+    accounts.expire_chat_check();
+    accounts.live.as_mut().unwrap().expire_chat_timers();
+
+    assert!(settle(&mut accounts, |buffer| {
+        row_of(&chat(buffer), "work").contains("91%")
+    }));
+}
+
+#[test]
+fn claude_focus_survives_failed_load_and_session_switch() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let identities = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), format!("id-{name}")))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let load = |accounts: &mut Accounts, names: &[&str]| {
+        accounts.load_roster_with(false, || {
+            Ok((
+                names.iter().map(|name| (*name).to_owned()).collect(),
+                identities(names),
+                "default".into(),
+                false,
+            ))
+        });
+    };
+    load(&mut accounts, &["default", "backup"]);
+    accounts.down();
+    assert!(focused_name(&mut accounts).0 == "backup");
+
+    accounts.load_roster_with(false, || Err(anyhow::anyhow!("toy")));
+    load(&mut accounts, &["added", "default", "backup"]);
+    assert!(focused_name(&mut accounts).0 == "backup");
+
+    let names = ["default", "added", "late", "backup"];
+    accounts.apply_test_roster(
+        names.map(str::to_owned).to_vec(),
+        identities(&names),
+        "default",
+    );
+    assert!(focused_name(&mut accounts).0 == "backup");
+
+    for _ in 0..2 {
+        accounts.down();
+    }
+    let held = focused_name(&mut accounts);
+    assert!(held.0.is_empty() && !held.1.is_empty());
+    accounts.apply_test_roster(
+        (0..8).map(|n| format!("p{n}")).collect(),
+        Default::default(),
+        "p0",
+    );
+    assert!(focused_name(&mut accounts) == held);
+}
+
+fn mouse(
+    app: &mut MonitorApp,
+    kind: MouseEventKind,
+    at: (u16, u16),
+    targets: &crate::tui::mouse::MouseTargets,
+) {
+    let state: MonitorSnapshot = crate::monitor::mock_state().into();
+    app.handle_mouse(
+        MouseEvent {
+            kind,
+            column: at.0,
+            row: at.1,
+            modifiers: KeyModifiers::NONE,
+        },
+        &state,
+        targets,
+    );
+}
+
+#[test]
+fn row_click_release_checks_the_binding_again() {
+    for changed in [false, true] {
+        let fixture = Fixture::new();
+        fixture.standard();
+        let usage = usage();
+        let accounts = opened(&fixture, &usage);
+        let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+        let state: MonitorSnapshot = crate::monitor::mock_state().into();
+        let mut targets = Default::default();
+        let buffer = crate::tui::tests::draw(120, 44, |frame| {
+            targets = crate::tui::render_at(
+                frame,
+                &mut app,
+                &state,
+                SystemTime::now(),
+                jiff::tz::TimeZone::UTC,
+            );
+        });
+        let y = lines(&buffer)
+            .iter()
+            .position(|line| line.contains("backup") && line.contains("lab@example.com"))
+            .unwrap_or_default() as u16;
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            (6, y),
+            &targets,
+        );
+        if changed {
+            fixture.home(
+                "backup",
+                &login("backup", Some("acct-other"), Some("lab@example.com")),
+            );
+            app.accounts.expire_chat_check();
+            app.accounts.poll_live();
+        }
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            (6, y),
+            &targets,
+        );
+        let moved = focused_name(&mut app.accounts).1 == "backup";
+        assert!(moved != changed, "{changed}");
+    }
+}
+
+#[test]
+fn chat_rows_and_message_line_are_separate_selectable_regions() {
+    use crate::tui::monitor_selection::RegionId;
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let buffer = render(&mut accounts, 120, 30);
+    let lines = lines(&buffer);
+    let regions = accounts.selection_regions();
+    let rows = regions.iter().find_map(|(id, area, _)| match id {
+        RegionId::ChatRows(rows) => Some((rows.len(), *area)),
+        _ => None,
+    });
+    let message = regions
+        .iter()
+        .find(|(id, ..)| *id == RegionId::ChatMessage)
+        .map(|(_, area, _)| *area);
+
+    assert!(rows.is_some_and(|(count, area)| {
+        count == 4 && area.height == 4 && lines[usize::from(area.y)].contains("default")
+    }));
+    assert!(message.is_some_and(|area| {
+        area.height == 1 && lines[usize::from(area.y)].contains("work · ops@example.com")
+    }));
 }

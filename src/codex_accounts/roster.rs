@@ -7,9 +7,10 @@ use super::view::{LoginBinding, OVERRIDE_ROW, Row, State, View};
 use super::{default_login, override_login};
 use crate::account_store::identity::identity_from_metadata;
 use crate::account_store::store;
-use crate::providers::codex::auth::jwt::extract_subject;
+use crate::providers::codex::auth::jwt::{extract_subject, token_exp_ms};
 use crate::providers::codex::sources::CredentialId;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -21,13 +22,13 @@ pub(super) enum Locks {
 }
 
 #[derive(Clone)]
-struct Parsed {
-    email: Option<String>,
-    account: Option<String>,
-    subject: Option<String>,
-    expires: u64,
-    refreshable: bool,
-    credential: CredentialId,
+pub(super) struct Parsed {
+    pub(super) email: Option<String>,
+    pub(super) account: Option<String>,
+    pub(super) subject: Option<String>,
+    pub(super) expires: Option<u64>,
+    pub(super) refreshable: bool,
+    pub(super) credential: CredentialId,
 }
 
 impl From<Auth> for Parsed {
@@ -41,7 +42,7 @@ impl From<Auth> for Parsed {
             email: auth.email,
             account: auth.stored.account_id.clone().filter(|id| !id.is_empty()),
             subject,
-            expires: auth.stored.expires,
+            expires: token_exp_ms(&auth.stored.access),
             refreshable: !auth.stored.refresh.is_empty(),
             credential: CredentialId::for_chatgpt_auth(&auth.stored),
         }
@@ -59,10 +60,10 @@ impl std::fmt::Debug for Parsed {
     }
 }
 
-type Login = Checked<Option<Parsed>>;
+pub(super) type Login = Checked<Option<Parsed>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     device: u64,
     inode: u64,
     size: u64,
@@ -93,7 +94,7 @@ impl Stamp {
 
 #[derive(Debug, Default)]
 pub(crate) struct Reader {
-    cache: HashMap<String, (Stamp, Login)>,
+    pub(super) cache: HashMap<String, (Stamp, Login)>,
 }
 
 pub(super) struct Listing {
@@ -107,7 +108,10 @@ fn state(login: Option<&Parsed>) -> State {
         return State::NotSignedIn;
     };
     let now = jiff::Timestamp::now().as_millisecond();
-    if i64::try_from(login.expires).is_ok_and(|expires| expires <= now) {
+    let expired = login
+        .expires
+        .is_some_and(|expires| i64::try_from(expires).is_ok_and(|expires| expires <= now));
+    if expired {
         if login.refreshable {
             State::RefreshesOnUse
         } else {
@@ -127,7 +131,7 @@ fn row(name: &str, home: Option<String>, login: Option<&Parsed>, state: State) -
             email: login.and_then(|login| login.email.clone()),
             subject: login.and_then(|login| login.subject.clone()),
         },
-        expires: login.map(|login| login.expires),
+        expires: login.and_then(|login| login.expires),
         credential: login.map(|login| login.credential),
         state,
         failure: None,
@@ -136,19 +140,18 @@ fn row(name: &str, home: Option<String>, login: Option<&Parsed>, state: State) -
 }
 
 pub(super) fn mark_same_accounts(rows: &mut [Row]) {
-    for index in 1..rows.len() {
-        let identity = rows[index].identity().map(|(a, e)| (a.to_owned(), e));
-        let first = identity.and_then(|identity| {
-            rows[..index]
-                .iter()
-                .find(|other| {
-                    other
-                        .identity()
-                        .is_some_and(|(a, e)| a == identity.0 && e == identity.1)
-                })
-                .map(|other| other.name.clone())
-        });
-        rows[index].same_as = first;
+    let mut first = HashMap::new();
+    for row in rows {
+        row.same_as = row
+            .identity()
+            .map(|(account, email)| (account.to_owned(), email))
+            .and_then(|identity| match first.entry(identity) {
+                Entry::Occupied(found) => Some(String::clone(found.get())),
+                Entry::Vacant(empty) => {
+                    empty.insert(row.name.clone());
+                    None
+                }
+            });
     }
 }
 
@@ -177,14 +180,13 @@ impl Reader {
             return row(name, None, None, State::NotSignedIn);
         };
         let stamp = std::fs::metadata(path).ok().map(|stat| Stamp::of(&stat));
-        let key = format!("{name}\0{}", path.display());
-        let login = self.cached(&key, stamp, || {
+        let login = self.cached(name, stamp, || {
             default_auth(path)
                 .map(|auth| auth.map(Parsed::from))
-                .map_err(|_| String::new())
+                .map_err(|error| format!("cannot read {path:?}: {error:#}"))
         });
         match login {
-            Err(_) => row(name, None, None, State::Unsafe),
+            Err(failure) => unsafe_row(name, None, failure),
             Ok(login) => row(name, None, login.as_ref(), state(login.as_ref())),
         }
     }
@@ -313,7 +315,8 @@ impl Reader {
         let overridden = override_login();
         let (failure, login) = match &overridden {
             Some((_, path)) => {
-                let row = self.file_row(OVERRIDE_ROW, Some(path));
+                let mut row = self.file_row(OVERRIDE_ROW, Some(path));
+                row.failure = None;
                 rows.insert(0, row);
                 (None, Some(0))
             }
@@ -326,6 +329,8 @@ impl Reader {
                 (failure, login)
             }
         };
+        self.cache
+            .retain(|name, _| rows.iter().any(|row| row.name == *name));
         mark_same_accounts(&mut rows);
         View {
             rows,

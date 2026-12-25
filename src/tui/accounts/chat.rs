@@ -14,6 +14,7 @@ pub(super) struct Chat {
     reader: crate::codex_accounts::Reader,
     pub(super) view: View,
     focus: Option<String>,
+    claude_held: Option<String>,
     checked: Option<Instant>,
     pub(super) configured: bool,
     pub(super) area: Rect,
@@ -29,6 +30,7 @@ impl Chat {
             reader: Default::default(),
             view: Default::default(),
             focus: None,
+            claude_held: None,
             checked: None,
             configured,
             area: Default::default(),
@@ -92,6 +94,38 @@ impl Chat {
 
     pub(super) fn height(&self) -> u16 {
         u16::try_from(self.view.rows.len().saturating_add(5)).unwrap_or(u16::MAX)
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn reader(
+    chat: super::ChatContext,
+) -> impl Fn(tokio::sync::watch::Receiver<bool>) -> super::live_usage::ChatReply {
+    move |cancel| {
+        #[cfg(test)]
+        let (result, sent) = match &chat.endpoint {
+            Some(endpoint) => chat.runtime.block_on(chat.provider.read_live_usage_at(
+                &chat.sources,
+                endpoint,
+                cancel,
+            )),
+            None => chat
+                .runtime
+                .block_on(chat.provider.read_live_usage_sent(&chat.sources, cancel)),
+        };
+        #[cfg(not(test))]
+        let (result, sent) = chat
+            .runtime
+            .block_on(chat.provider.read_live_usage_sent(&chat.sources, cancel));
+        super::live_usage::ChatReply {
+            result,
+            sent: sent.map(|login| LoginBinding {
+                home: login.home,
+                account: login.account,
+                email: login.email,
+                subject: login.subject,
+            }),
+        }
     }
 }
 
@@ -204,20 +238,40 @@ impl Accounts {
         card
     }
 
-    pub(super) fn held_claude_row(&self) -> Option<String> {
-        self.chat.as_ref()?;
-        self.names.get(self.focus).cloned()
+    pub(super) fn keeping_focus<T>(&mut self, apply: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(chat) = &self.chat else {
+            return apply(self);
+        };
+        let held = if self.focus < self.names.len() {
+            Some(self.names[self.focus].clone())
+        } else {
+            chat.claude_held.clone()
+        };
+        let result = apply(self);
+        let names_empty = self.names.is_empty();
+        match held {
+            Some(held) if !names_empty => {
+                self.focus = self
+                    .names
+                    .iter()
+                    .position(|name| *name == held)
+                    .unwrap_or_else(|| self.selected_index());
+                self.forget_claude_row();
+            }
+            Some(held) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.claude_held = Some(held);
+                }
+            }
+            None => self.focus = self.names.len(),
+        }
+        result
     }
 
-    pub(super) fn hold_claude_row(&mut self, held: Option<String>) {
-        let Some(held) = held.filter(|_| !self.names.is_empty()) else {
-            return;
-        };
-        self.focus = self
-            .names
-            .iter()
-            .position(|name| *name == held)
-            .unwrap_or_else(|| self.selected_index());
+    fn forget_claude_row(&mut self) {
+        if let Some(chat) = &mut self.chat {
+            chat.claude_held = None;
+        }
     }
 
     pub(super) fn chat_down(&mut self) -> bool {
@@ -227,6 +281,7 @@ impl Accounts {
             return false;
         };
         if focused {
+            chat.claude_held = None;
             let next = chat.focused_index().saturating_add(1);
             chat.focus_index(next.min(chat.view.rows.len().saturating_sub(1)));
         } else if self.focus.saturating_add(1) >= claude && !chat.view.rows.is_empty() {
@@ -246,6 +301,7 @@ impl Accounts {
         let Some(chat) = &mut self.chat else {
             return false;
         };
+        chat.claude_held = None;
         match chat.focused_index() {
             0 if claude > 0 => self.focus = claude - 1,
             index => chat.focus_index(index.saturating_sub(1)),
@@ -273,6 +329,7 @@ impl Accounts {
             return;
         };
         if chat.area.contains(at) {
+            chat.claude_held = None;
             if let Some((name, _)) = chat.row_at(at) {
                 chat.focus = Some(name.to_owned());
                 self.focus = claude;

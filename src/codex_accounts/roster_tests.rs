@@ -1,6 +1,6 @@
-use super::roster::{Locks, Reader, mark_same_accounts};
+use super::roster::{Locks, Parsed, Reader, mark_same_accounts};
 use super::test_support::{chmod, jwt, login, private_file};
-use super::view::State;
+use super::view::{LoginBinding, Row, State};
 use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -103,10 +103,6 @@ fn monitor_rows_match_codex_accounts_list() {
     let view = Reader::default().read();
     let mut listed = Reader::default().listing(Locks::Shared);
     mark_same_accounts(&mut listed.rows);
-    let mut view = view;
-    for row in view.rows.iter_mut().chain(&mut listed.rows) {
-        row.expires = None;
-    }
     assert!(view.rows == listed.rows);
     assert!(view.selected == listed.selected);
     assert!(view.failure.as_ref() == listed.failures.first());
@@ -175,10 +171,128 @@ fn account_reader_keeps_no_token() {
 
     let mut reader = Reader::default();
     let view = reader.read();
-    let held = format!("{reader:?} {view:?}");
+
+    let Reader { cache } = &reader;
+    let mut kept = Vec::new();
+    for (name, (_, login)) in cache {
+        kept.push(name.clone());
+        let Ok(Some(parsed)) = login else {
+            continue;
+        };
+        let Parsed {
+            email,
+            account,
+            subject,
+            expires: _,
+            refreshable: _,
+            credential: _,
+        } = parsed;
+        kept.extend([email, account, subject].into_iter().flatten().cloned());
+    }
+    for row in &view.rows {
+        let Row {
+            name,
+            binding,
+            expires: _,
+            credential: _,
+            state: _,
+            failure,
+            same_as,
+        } = row;
+        let LoginBinding {
+            home,
+            account,
+            email,
+            subject,
+        } = binding;
+        kept.push(name.clone());
+        kept.extend(
+            [home, account, email, subject, failure, same_as]
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+    }
+    let kept = kept.join(" ");
 
     assert!(view.rows.len() == 3);
-    assert!(held.contains("b@example.com"));
-    assert!(!held.contains("toy-default") && !held.contains("toy-work"));
-    assert!(!held.contains("toy-over") && !held.contains("toy-refresh"));
+    assert!(kept.contains("b@example.com"));
+    assert!(!kept.contains("toy-default") && !kept.contains("toy-work"));
+    assert!(!kept.contains("toy-over") && !kept.contains("toy-refresh"));
+}
+
+fn with_expiry(label: &str, expires: Option<u64>) -> Value {
+    let claims = expires.map_or_else(
+        || json!({"toy": label}),
+        |expires| json!({"toy": label, "exp": expires}),
+    );
+    json!({"tokens": {
+        "access_token": jwt(&claims),
+        "refresh_token": "toy-refresh",
+        "account_id": label,
+    }})
+}
+
+#[test]
+fn token_without_expiry_stays_signed_in() {
+    let store = Store::new();
+    store.home("work", &with_expiry("work", None));
+
+    let view = Reader::default().read();
+    let listed = Reader::default().listing(Locks::Shared);
+
+    for rows in [&view.rows, &listed.rows] {
+        let row = rows.iter().find(|row| row.name == "work").unwrap();
+        assert!(row.state == State::SignedIn && row.expires.is_none());
+    }
+}
+
+#[test]
+fn cached_login_turns_to_refreshes_on_use() {
+    let store = Store::new();
+    let now = u64::try_from(jiff::Timestamp::now().as_second()).unwrap();
+    store.home("work", &with_expiry("work", Some(now + 3)));
+    let mut reader = Reader::default();
+    let state = |reader: &mut Reader| reader.read().row("work").map(|row| row.state);
+
+    assert!(state(&mut reader) == Some(State::SignedIn));
+    std::thread::sleep(std::time::Duration::from_millis(3_100));
+    assert!(state(&mut reader) == Some(State::RefreshesOnUse));
+}
+
+#[test]
+fn unsafe_default_keeps_its_check_error() {
+    let store = Store::new();
+    store.default(&login("default", Some("one"), None));
+    let path = store.root.join("home/.codex/auth.json");
+    std::fs::write(&path, b"not json").unwrap();
+
+    let view = Reader::default().read();
+    let row = view.row("default").unwrap();
+    assert!(row.state == State::Unsafe);
+    assert!(
+        row.failure
+            .as_deref()
+            .is_some_and(|failure| failure.contains("auth.json"))
+    );
+
+    unsafe { std::env::set_var("CODEX_HOME", store.root.join("home/.codex")) };
+    let view = Reader::default().read();
+    let row = view.row("(override)").unwrap();
+    assert!(row.state == State::Unsafe && row.failure.is_none());
+}
+
+#[test]
+fn reader_forgets_removed_accounts() {
+    let store = Store::new();
+    store.home("gone", &login("gone", Some("one"), None));
+    store.home("work", &login("work", Some("two"), None));
+    let mut reader = Reader::default();
+    reader.read();
+    assert!(reader.cache.contains_key("gone"));
+
+    std::fs::remove_dir_all(store.store().join("gone")).unwrap();
+    reader.read();
+
+    assert!(!reader.cache.contains_key("gone") && reader.cache.contains_key("work"));
 }

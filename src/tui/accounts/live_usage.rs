@@ -4,12 +4,14 @@
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
 use crate::codex_accounts::view::LoginBinding;
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptFailure, LiveChatGptUsage};
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
+
+mod chat;
+pub(super) use chat::ChatReply;
 
 const COOLDOWN: Duration = Duration::from_secs(30);
 const PERIOD: Duration = Duration::from_secs(300);
@@ -24,8 +26,7 @@ type ReadClaude = dyn Fn(
     ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
     + Send
     + Sync;
-type ReadChat =
-    dyn Fn(watch::Receiver<bool>) -> Result<LiveChatGptUsage, LiveChatGptError> + Send + Sync;
+type ReadChat = dyn Fn(watch::Receiver<bool>) -> ChatReply + Send + Sync;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ResultState<T, A, E> {
@@ -166,7 +167,7 @@ enum Event {
         id: u64,
         started_at: Instant,
         cancelled: bool,
-        result: Result<LiveChatGptUsage, LiveChatGptError>,
+        reply: ChatReply,
     },
 }
 
@@ -287,7 +288,10 @@ impl LiveUsage {
         Self {
             check: Arc::new(check),
             read: Arc::new(read),
-            chat: Arc::new(chat),
+            chat: Arc::new(move |cancel| ChatReply {
+                result: chat(cancel),
+                sent: None,
+            }),
             profiles: HashMap::new(),
             selected: Vec::new(),
             identities: BTreeMap::new(),
@@ -321,22 +325,6 @@ impl LiveUsage {
             chat_previous: None,
             tx,
             rx,
-        }
-    }
-
-    pub(in crate::tui::accounts) fn set_chat_login(&mut self, login: Option<LoginBinding>) {
-        self.chat_login = Some(login);
-    }
-
-    fn chat_bound_holds(&self, bound: Option<&LoginBinding>, tag: Option<&str>) -> bool {
-        match &self.chat_login {
-            None => true,
-            Some(login) => login.as_ref().is_some_and(|login| {
-                bound == Some(login)
-                    && tag.is_none_or(|tag| {
-                        ReasoningAccount::new(login.account.as_deref()).tag() == Some(tag)
-                    })
-            }),
         }
     }
 

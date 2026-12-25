@@ -58,12 +58,15 @@ impl LiveUsage {
 
     pub(super) fn start_chat(&mut self) {
         if !self.chat_enabled
-            || matches!(self.chat_login, Some(None))
             || self.paused
             || !self.is_active()
             || self.chat_running.is_some()
             || self.chat_attempt.is_some_and(|at| at.elapsed() < COOLDOWN)
         {
+            return;
+        }
+        if matches!(self.chat_login, Some(None)) {
+            self.chat_due = Some(Instant::now() + PERIOD);
             return;
         }
         self.reap_finishing();
@@ -81,13 +84,13 @@ impl LiveUsage {
         let (chat, tx) = (self.chat.clone(), self.tx.clone());
         let started_at = Instant::now();
         let handle = std::thread::spawn(move || {
-            let result = chat(receiver);
+            let reply = chat(receiver);
             let cancelled = *cancel.borrow() || cancel.has_changed().is_err();
             let _ = tx.send(Event::Chat {
                 id,
                 started_at,
                 cancelled,
-                result,
+                reply,
             });
         });
         self.chat_running = Some(RunningChat {
@@ -409,9 +412,7 @@ impl LiveUsage {
         {
             return Row::Unknown;
         }
-        if !matches!(self.chat_state, Some(ResultState::Refreshing))
-            && !self.chat_bound_holds(self.chat_bound.as_ref(), self.chat_tag.as_deref())
-        {
+        if !self.chat_bound_holds(self.chat_bound.as_ref(), self.chat_tag.as_deref()) {
             return Row::Unknown;
         }
         match self.chat_state.as_ref() {
@@ -477,6 +478,9 @@ impl LiveUsage {
         now: SystemTime,
     ) -> CardRow<LiveChatGptUsage, String, LiveChatGptFailure> {
         if matches!(self.chat_state, Some(ResultState::Refreshing)) {
+            if !self.chat_bound_holds(self.chat_bound.as_ref(), None) {
+                return CardRow::Unknown;
+            }
             if let Some((value, tag, observed)) = &self.chat_previous
                 && (current_tag.is_none() || current_tag == Some(tag.as_str()))
                 && self.chat_bound_holds(self.previous_bound.as_ref(), Some(tag))

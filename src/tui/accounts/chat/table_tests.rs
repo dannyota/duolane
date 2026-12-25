@@ -12,7 +12,7 @@ fn table_at(width: u16) -> Vec<String> {
     let fixture = Fixture::new();
     fixture.standard();
     let usage = usage();
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), &usage);
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
         row_of(&chat(buffer), "work").contains("91%")
@@ -96,7 +96,7 @@ fn override_table_snapshot() {
     fixture.standard();
     fixture.override_home(&login("over", Some("acct-work"), Some("ops@example.com")));
     let usage = usage();
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), &usage);
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
         row_of(&chat(buffer), "(override)").contains("91%")
@@ -130,7 +130,7 @@ fn selection_failure_shows_its_text_and_no_numbers() {
     fixture.standard();
     fixture.select("ghost");
     let usage = usage();
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), &usage);
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     let buffer = render(&mut accounts, 120, 30);
     let pane = chat(&buffer);
@@ -154,6 +154,7 @@ fn selection_failure_shows_its_text_and_no_numbers() {
         card.content,
         crate::tui::accounts::cards::CardContent::Unusable(ref text) if text == "account not usable"
     ));
+    assert!(accounts.live.as_ref().unwrap().active_workers() == 0);
     assert!(usage.calls.load(Ordering::SeqCst) == 0);
 }
 
@@ -164,7 +165,7 @@ fn login_state_wins_over_usage_status() {
     fixture.home("work", &lapsed("acct-work", "ops@example.com", true));
     fixture.home("backup", &lapsed("acct-backup", "lab@example.com", false));
     let usage = Usage::serve(window(100.0, 18_000, 2_520), window(55.0, 604_800, 183_600));
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), &usage);
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
         row_of(&chat(buffer), "work").contains("100%")
@@ -190,7 +191,7 @@ fn other_window_length_shows_on_message_line_and_counts() {
     let fixture = Fixture::new();
     fixture.standard();
     let usage = Usage::serve(window(100.0, 7_200, 2_520), window(55.0, 604_800, 183_600));
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), &usage);
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
         row_of(&chat(buffer), "work").contains("55%")
@@ -222,6 +223,7 @@ fn custom_base_url_shows_no_usage() {
     let provider = std::sync::Arc::new(CodexProvider::with_client(std::sync::Arc::new(client)));
     let mut accounts = fixture.accounts_without_endpoint(provider);
     open(&mut accounts);
+    assert!(accounts.live.as_ref().unwrap().active_workers() == 0);
     accounts.poll_live();
     let pane = chat(&render(&mut accounts, 120, 30));
     for name in ["default", "work", "backup"] {
@@ -245,7 +247,7 @@ fn hostile_email_is_filtered_in_table() {
         }}),
     );
     let usage = usage();
-    let mut accounts = fixture.accounts(fixture.provider("acct-work"), &usage);
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     for _ in 0..3 {
         accounts.down();

@@ -50,6 +50,14 @@ impl From<LiveChatGptFailure> for LiveChatGptError {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct SentLogin {
+    pub(crate) home: Option<String>,
+    pub(crate) account: Option<String>,
+    pub(crate) email: Option<String>,
+    pub(crate) subject: Option<String>,
+}
+
 impl LiveChatGptFailure {
     pub fn reason(self) -> Option<&'static str> {
         match self {
@@ -104,7 +112,31 @@ async fn fetch_with<S: AuthStorage<StoredAuth> + 'static>(
     client: &reqwest::Client,
     endpoint: &str,
     timeout: Duration,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<LiveChatGptUsage, LiveChatGptError> {
+    fetch_sending(
+        manager,
+        sources,
+        base_url,
+        client,
+        endpoint,
+        timeout,
+        cancel,
+        &Default::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
+    manager: &CodexAuthManager<S>,
+    sources: &[AuthSource],
+    base_url: &str,
+    client: &reqwest::Client,
+    endpoint: &str,
+    timeout: Duration,
     mut cancel: tokio::sync::watch::Receiver<bool>,
+    sent: &std::cell::RefCell<Option<SentLogin>>,
 ) -> Result<LiveChatGptUsage, LiveChatGptError> {
     if !configured(sources, base_url) {
         return Err(LiveChatGptFailure::NotConfigured.into());
@@ -114,8 +146,8 @@ async fn fetch_with<S: AuthStorage<StoredAuth> + 'static>(
     }
     let account_tag = std::cell::RefCell::new(None);
     let task = async {
-        let auth = match manager.get_auth().await {
-            Ok(auth) => auth,
+        let login = match manager.get_tokens().await {
+            Ok(login) => login,
             Err(error) => {
                 if is_missing_auth(&error)
                     || matches!(classify_auth_failure(&error), AuthFailure::Rejected(_))
@@ -125,6 +157,13 @@ async fn fetch_with<S: AuthStorage<StoredAuth> + 'static>(
                 return Err(LiveChatGptFailure::NotAvailable);
             }
         };
+        *sent.borrow_mut() = Some(SentLogin {
+            home: None,
+            account: login.auth.account_id.clone().filter(|id| !id.is_empty()),
+            email: login.email(),
+            subject: login.subject(),
+        });
+        let auth = login.auth;
         if auth.access.is_empty() {
             return Err(LiveChatGptFailure::SignedOut);
         }
@@ -232,25 +271,50 @@ impl super::CodexProvider {
         configured(sources, &self.client.base_url)
     }
 
-    pub(crate) async fn read_live_usage(
+    pub(crate) async fn read_live_usage_sent(
         &self,
         sources: &[crate::config::codex_auth::AuthSource],
         cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<LiveChatGptUsage, LiveChatGptError> {
+    ) -> (
+        Result<LiveChatGptUsage, LiveChatGptError>,
+        Option<SentLogin>,
+    ) {
+        let client = codex_http_client(&ProxyEnvironment::from_env());
+        self.send_as_bound(sources, &client, ENDPOINT, cancel).await
+    }
+
+    async fn send_as_bound(
+        &self,
+        sources: &[AuthSource],
+        client: &reqwest::Client,
+        endpoint: &str,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> (
+        Result<LiveChatGptUsage, LiveChatGptError>,
+        Option<SentLogin>,
+    ) {
         if !configured(sources, &self.client.base_url) {
-            return Err(LiveChatGptFailure::NotConfigured.into());
+            return (Err(LiveChatGptFailure::NotConfigured.into()), None);
         }
-        let bound = self
-            .bind()
-            .await
-            .map_err(|_| LiveChatGptFailure::NotAvailable)?;
-        read_live_chatgpt_usage(
-            bound.client.auth_manager(),
+        let Ok(bound) = self.bind().await else {
+            return (Err(LiveChatGptFailure::NotAvailable.into()), None);
+        };
+        let manager = bound.client.auth_manager();
+        let home = manager.store.home_identity();
+        let sent = Default::default();
+        let result = fetch_sending(
+            manager,
             sources,
             &bound.client.base_url,
+            client,
+            endpoint,
+            Duration::from_secs(10),
             cancel,
+            &sent,
         )
-        .await
+        .await;
+        let sent = sent.into_inner().map(|login| SentLogin { home, ..login });
+        (result, sent)
     }
 }
 
@@ -268,21 +332,30 @@ impl super::CodexProvider {
         );
         Self::with_client(std::sync::Arc::new(client))
     }
+
+    pub(crate) fn live_resolving_test_provider(token_endpoint: &str) -> Self {
+        let manager = CodexAuthManager::new_with_token_endpoint(
+            super::auth::token_store::unbound_store(),
+            token_endpoint.into(),
+        );
+        let client = super::client::CodexHttpClient::new_with_client(
+            crate::tls::client_builder().build().unwrap(),
+            manager,
+            "https://chatgpt.com/backend-api".into(),
+        );
+        Self::with_client(std::sync::Arc::new(client))
+    }
+
     pub(crate) async fn read_live_usage_at(
         &self,
         sources: &[AuthSource],
         endpoint: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<LiveChatGptUsage, LiveChatGptError> {
-        fetch_with(
-            self.client.auth_manager(),
-            sources,
-            &self.client.base_url,
-            &crate::tls::client_builder().build().unwrap(),
-            endpoint,
-            Duration::from_secs(10),
-            cancel,
-        )
-        .await
+    ) -> (
+        Result<LiveChatGptUsage, LiveChatGptError>,
+        Option<SentLogin>,
+    ) {
+        let client = crate::tls::client_builder().build().unwrap();
+        self.send_as_bound(sources, &client, endpoint, cancel).await
     }
 }
