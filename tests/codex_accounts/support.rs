@@ -103,6 +103,13 @@ impl Tty {
     }
 }
 
+impl Drop for Tty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub struct Gate(PathBuf);
 
 impl Gate {
@@ -162,6 +169,7 @@ impl Fixture {
             private_dir(&bin);
             std::fs::write(bin.join("codex"), FAKE).unwrap();
             chmod(&bin.join("codex"), 0o700);
+            Gate::new(bin.join("hold"));
         }
         bin
     }

@@ -81,14 +81,14 @@ fn selection_succeeds_during_live_usage_check_and_fails_during_exclusive_lock() 
 if [ "$1" = auth ] && [ "$2" = status ]; then
   if [ ! -e "$RELEASE_FILE" ]; then
     : > "$READY_FILE"
-    while [ ! -e "$RELEASE_FILE" ]; do /bin/sleep 0.01; done
+    while [ ! -e "$RELEASE_FILE" ] && [ -d "${RELEASE_FILE%/*}" ]; do /bin/sleep 0.01; done
   fi
   printf '%s' '{"loggedIn":true,"email":"a@example.test","orgId":"org"}'
 elif [ "$1" = auth ] && [ "$2" = logout ]; then
   exit 0
 elif [ "$1" = -p ] && [ "$2" = /usage ]; then
   : > "$USAGE_READY_FILE"
-  while [ ! -e "$USAGE_RELEASE_FILE" ]; do /bin/sleep 0.01; done
+  while [ ! -e "$USAGE_RELEASE_FILE" ] && [ -d "${USAGE_RELEASE_FILE%/*}" ]; do /bin/sleep 0.01; done
   printf '%s' '{"is_error":false,"num_turns":0,"result":"Current session: 42% used"}'
 else
   exit 1

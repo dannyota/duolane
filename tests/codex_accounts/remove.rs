@@ -221,7 +221,10 @@ fn a_gate_opens_on_a_line_while_the_writer_stays_open() {
 fn a_signal_during_logout_keeps_the_account_until_the_next_run() {
     let (fixture, home) = account("work");
     let gate = Gate::new(fixture.fake().join("ready"));
-    fixture.on("logout", "echo > \"$dir/ready\"; exec /bin/sleep 600");
+    fixture.on(
+        "logout",
+        "echo > \"$dir/ready\"; exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null",
+    );
     let tty = fixture.tty(&["remove", "work", "--yes"], &[]);
     gate.wait();
     tty.signal(libc::SIGINT);

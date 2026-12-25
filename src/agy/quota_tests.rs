@@ -6,7 +6,7 @@ fn program(dir: &Path) -> std::path::PathBuf {
     let script = dir.join("fake-agy");
     std::fs::write(&script, format!(r##"#!/bin/sh
 printf x >> '{0}/calls'
-while [ ! -f '{0}/release' ]; do /bin/sleep 0.02; done
+while [ ! -f '{0}/release' ] && [ -d '{0}' ]; do /bin/sleep 0.02; done
 if [ -f '{0}/fail' ]; then exit 1; fi
 printf '%s' '{{"status":"SUCCESS","num_turns":0,"command":{{"data":{{"groups":[{{"name":"Gemini Models"}}]}}}}}}'
 "##, dir.display())).unwrap();

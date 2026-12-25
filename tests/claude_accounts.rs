@@ -16,7 +16,7 @@ case "$*" in
     [ "$LOGOUT_FAIL" = 1 ] && exit 1
     if [ -n "$WAIT_DIR" ]; then
         : >"$WAIT_DIR/started"
-        while [ ! -e "$WAIT_DIR/release" ]; do /bin/sleep 0.05; done
+        while [ ! -e "$WAIT_DIR/release" ] && [ -d "$WAIT_DIR" ]; do /bin/sleep 0.05; done
     fi
     printf '%s' "$CLAUDE_CONFIG_DIR" >"$LOGOUT_FILE"
     ;;

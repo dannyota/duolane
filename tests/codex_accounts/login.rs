@@ -232,7 +232,7 @@ fn a_signal_during_login_stops_codex_and_registers_nothing() {
         let gate = Gate::new(fixture.fake().join("ready"));
         fixture.on(
             command,
-            "echo $$ > \"$dir/pid\"; echo > \"$dir/ready\"; exec /bin/sleep 600",
+            "echo $$ > \"$dir/pid\"; echo > \"$dir/ready\"; exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null",
         );
         let tty = fixture.tty(&["login", "work"], &[]);
         gate.wait();
@@ -378,7 +378,7 @@ fn a_descendant_of_a_stopped_codex_keeps_the_locks() {
     let go = Gate::new(fixture.fake().join("go"));
     fixture.on(
         "login",
-        "(trap '' TERM; read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & echo > \"$dir/ready\"; exec /bin/sleep 600",
+        "(trap '' TERM; read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & echo > \"$dir/ready\"; exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null",
     );
     let tty = fixture.tty(&["login", "work"], &[]);
     started.wait();

@@ -11,8 +11,17 @@ use std::time::Duration;
 
 const LONG: Duration = Duration::from_secs(60);
 
+#[path = "../../tests/support/fifos.rs"]
+mod fifos;
+
 struct Fixture {
     temp: tempfile::TempDir,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fifos::release(self.temp.path());
+    }
 }
 
 fn chmod(path: &Path, mode: u32) {
@@ -40,6 +49,7 @@ impl Fixture {
             chmod(&path, 0o600);
         }
         chmod(fixture.temp.path(), 0o700);
+        fixture.fifo("hold");
         fixture
     }
 
@@ -174,7 +184,7 @@ fn a_hanging_model_list_does_not_stop_login_or_keep_its_locks() {
     let fixture = Fixture::new();
     let go = fixture.fifo("go");
     let codex = fixture.codex(
-        "case \"$1\" in login) echo '{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"b\"}}' > auth.json; (read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & ;; debug) exec /bin/sleep 600 ;; esac",
+        "case \"$1\" in login) echo '{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"b\"}}' > auth.json; (read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & ;; debug) exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null ;; esac",
     );
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
@@ -210,7 +220,7 @@ fn remove_unregisters_the_home_before_deleting_it() {
 #[test]
 fn a_logout_timeout_keeps_the_account() {
     let fixture = Fixture::new();
-    let codex = fixture.codex("exec /bin/sleep 600");
+    let codex = fixture.codex("exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null");
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
         config: fixture.temp.path(),
