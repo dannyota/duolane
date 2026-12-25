@@ -7,7 +7,6 @@ use crate::anthropic::sse::parse_sse_events;
 use crate::provider::RequestContext;
 use crate::providers::codex::client::{CodexError, CodexHttpClient};
 
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::{
     ResponsesContentPart, ResponsesInputItem, ResponsesRequest, is_compact_message_text,
 };
@@ -43,7 +42,6 @@ enum CompactionPhase {
 struct CompactionState {
     attempt: CompactionAttempt,
     model: String,
-    account: ReasoningAccount,
     access_programs: Option<super::translate::request::AccessPrograms>,
     native_history: Vec<ResponsesInputItem>,
     phase: CompactionPhase,
@@ -58,9 +56,38 @@ pub struct CompactionReplay {
     pub attempt: CompactionAttempt,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct StateKey {
+    session_id: String,
+    account: String,
+}
+
+impl StateKey {
+    fn new(session_id: &str, request: &ResponsesRequest) -> Option<Self> {
+        Some(Self {
+            session_id: session_id.to_string(),
+            account: request.reasoning_account.state_key()?.to_string(),
+        })
+    }
+}
+
+impl CompactionRegistry {
+    fn key_of(&self, session_id: &str, attempt: CompactionAttempt) -> Option<StateKey> {
+        self.states
+            .iter()
+            .find(|(key, state)| key.session_id == session_id && state.attempt == attempt)
+            .map(|(key, _)| key.clone())
+    }
+
+    fn remove(&mut self, key: &StateKey) {
+        self.states.remove(key);
+        update_total_bytes(self);
+    }
+}
+
 #[derive(Default)]
 struct CompactionRegistry {
-    states: HashMap<String, CompactionState>,
+    states: HashMap<StateKey, CompactionState>,
     total_bytes: usize,
 }
 
@@ -148,12 +175,12 @@ pub(super) async fn request_compaction_for_turn(
     Ok(build_compacted_history(&conversation, compaction))
 }
 
-pub fn begin_compaction(session_id: &str, request: &ResponsesRequest) -> CompactionAttempt {
+pub fn begin_compaction(session_id: &str, request: &ResponsesRequest) -> Option<CompactionAttempt> {
+    let key = StateKey::new(session_id, request)?;
     let attempt = CompactionAttempt(NEXT_ATTEMPT_ID.fetch_add(1, Ordering::Relaxed));
     let state = CompactionState {
         attempt,
         model: request.model.clone(),
-        account: request.reasoning_account.clone(),
         access_programs: request.access_programs,
         native_history: Vec::new(),
         phase: CompactionPhase::Preparing,
@@ -163,9 +190,9 @@ pub fn begin_compaction(session_id: &str, request: &ResponsesRequest) -> Compact
     let mut guard = REGISTRY.lock().unwrap();
     let registry = guard.get_or_insert_with(CompactionRegistry::default);
     evict_states(registry, now);
-    registry.states.insert(session_id.to_string(), state);
+    registry.states.insert(key, state);
     evict_states(registry, now);
-    attempt
+    Some(attempt)
 }
 
 pub fn store_compaction(
@@ -179,24 +206,26 @@ pub fn store_compaction(
         return false;
     };
     evict_states(registry, now);
-    let Some(state) = registry.states.get_mut(session_id) else {
+    let Some(key) = registry.key_of(session_id, attempt) else {
         return false;
     };
-    if state.attempt != attempt || !matches!(state.phase, CompactionPhase::Preparing) {
+    let Some(state) = registry.states.get_mut(&key) else {
+        return false;
+    };
+    if !matches!(state.phase, CompactionPhase::Preparing) {
         return false;
     }
     state.native_history = native_history;
     state.phase = CompactionPhase::Unconfirmed;
     state.updated_at = now;
-    if state_size(session_id, state) > MAX_STATE_BYTES {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+    if state_size(&key, state) > MAX_STATE_BYTES {
+        registry.remove(&key);
         return false;
     }
     evict_states(registry, now);
     registry
         .states
-        .get(session_id)
+        .get(&key)
         .is_some_and(|state| state.attempt == attempt)
 }
 
@@ -220,47 +249,41 @@ pub fn activate_compaction(
         return false;
     };
     evict_states(registry, now);
-    let Some(state) = registry.states.get_mut(session_id) else {
+    let Some(key) = registry.key_of(session_id, attempt) else {
         return false;
     };
-    if state.attempt != attempt {
+    let Some(state) = registry.states.get_mut(&key) else {
         return false;
-    }
+    };
     if state.model != model || !matches!(state.phase, CompactionPhase::Unconfirmed) {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+        registry.remove(&key);
         return false;
     }
     state.phase = CompactionPhase::Anchored { portable_summary };
     state.updated_at = now;
-    if state_size(session_id, state) > MAX_STATE_BYTES {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+    if state_size(&key, state) > MAX_STATE_BYTES {
+        registry.remove(&key);
         return false;
     }
     evict_states(registry, now);
-    registry.states.contains_key(session_id)
+    registry.states.contains_key(&key)
 }
 
 pub fn apply_compaction_replay(
     session_id: Option<&str>,
     request: &ResponsesRequest,
 ) -> Option<CompactionReplay> {
-    let session_id = session_id?;
+    let key = StateKey::new(session_id?, request)?;
     let now = now_ms();
     let mut guard = REGISTRY.lock().unwrap();
     let registry = guard.as_mut()?;
     evict_states(registry, now);
-    let state = registry.states.get_mut(session_id)?;
+    let state = registry.states.get_mut(&key)?;
     if !matches!(state.phase, CompactionPhase::Anchored { .. }) {
         return None;
     }
-    if state.model != request.model
-        || state.account != request.reasoning_account
-        || state.access_programs != request.access_programs
-    {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+    if state.model != request.model || state.access_programs != request.access_programs {
+        registry.remove(&key);
         return None;
     }
     let CompactionPhase::Anchored { portable_summary } = &state.phase else {
@@ -270,13 +293,11 @@ pub fn apply_compaction_replay(
     let (envelope, conversation) = split_input_envelope(&request.input);
     let summary_item = conversation.first()?;
     let Some(text) = message_text(summary_item) else {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+        registry.remove(&key);
         return None;
     };
     if text.match_indices(portable_summary).count() != 1 {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+        registry.remove(&key);
         return None;
     }
     if conversation.len() == 1 {
@@ -291,8 +312,7 @@ pub fn apply_compaction_replay(
         .chain(conversation[1..].iter().cloned())
         .collect();
     if serialized_size(&replay.input) > MAX_STATE_BYTES {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+        registry.remove(&key);
         return None;
     }
     state.updated_at = now;
@@ -310,20 +330,17 @@ pub fn abort_compaction_attempt(session_id: Option<&str>, attempt: Option<Compac
     let Some(registry) = guard.as_mut() else {
         return;
     };
-    if registry
-        .states
-        .get(session_id)
-        .is_some_and(|state| state.attempt == attempt)
-    {
-        registry.states.remove(session_id);
-        update_total_bytes(registry);
+    if let Some(key) = registry.key_of(session_id, attempt) {
+        registry.remove(&key);
     }
 }
 
 pub fn clear_compaction(session_id: &str) {
     let mut guard = REGISTRY.lock().unwrap();
     if let Some(registry) = guard.as_mut() {
-        registry.states.remove(session_id);
+        registry
+            .states
+            .retain(|key, _| key.session_id != session_id);
         update_total_bytes(registry);
     }
 }
@@ -576,12 +593,12 @@ fn serialized_size(items: &[ResponsesInputItem]) -> usize {
     serde_json::to_vec(items).map_or(usize::MAX, |value| value.len())
 }
 
-fn state_size(session_id: &str, state: &CompactionState) -> usize {
+fn state_size(key: &StateKey, state: &CompactionState) -> usize {
     let summary_len = match &state.phase {
         CompactionPhase::Preparing | CompactionPhase::Unconfirmed => 0,
         CompactionPhase::Anchored { portable_summary } => portable_summary.len(),
     };
-    session_id.len() + state.model.len() + summary_len + serialized_size(&state.native_history)
+    key.session_id.len() + state.model.len() + summary_len + serialized_size(&state.native_history)
 }
 
 fn now_ms() -> u64 {
@@ -595,7 +612,7 @@ fn update_total_bytes(registry: &mut CompactionRegistry) {
     registry.total_bytes = registry
         .states
         .iter()
-        .map(|(session_id, state)| state_size(session_id, state))
+        .map(|(key, state)| state_size(key, state))
         .sum();
 }
 
@@ -609,7 +626,7 @@ fn evict_states(registry: &mut CompactionRegistry, now: u64) {
             .states
             .iter()
             .min_by_key(|(_, state)| state.updated_at)
-            .map(|(session_id, _)| session_id.clone());
+            .map(|(key, _)| key.clone());
         let Some(oldest) = oldest else {
             break;
         };
@@ -624,6 +641,7 @@ pub fn clear_all_compactions_for_tests() {
 
 #[cfg(test)]
 mod tests {
+    use super::super::translate::reasoning_signature::ReasoningAccount;
     use super::*;
     use serde_json::json;
 
@@ -634,7 +652,7 @@ mod tests {
     static TEST_REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 
     fn request(input: serde_json::Value) -> ResponsesRequest {
-        serde_json::from_value(json!({
+        let mut request: ResponsesRequest = serde_json::from_value(json!({
             "model": "gpt-5.6-sol",
             "input": input,
             "store": false,
@@ -643,7 +661,92 @@ mod tests {
             "client_metadata": {"lite":"true"},
             "text": {"verbosity":"low"}
         }))
-        .unwrap()
+        .unwrap();
+        request.reasoning_account = ReasoningAccount::new(Some("account-a"));
+        request
+    }
+
+    fn account_request(account: Option<&str>, input: serde_json::Value) -> ResponsesRequest {
+        let mut request = request(input);
+        request.reasoning_account = ReasoningAccount::new(account);
+        request
+    }
+
+    fn anchor(session_id: &str, account: Option<&str>, native: &str) {
+        let original = account_request(account, json!([]));
+        let Some(attempt) = begin_compaction(session_id, &original) else {
+            return;
+        };
+        store_compaction(
+            session_id,
+            attempt,
+            vec![ResponsesInputItem::Compaction {
+                encrypted_content: native.into(),
+            }],
+        );
+        activate_compaction(
+            Some(session_id),
+            Some(attempt),
+            &original.model,
+            &output(SUMMARY),
+        );
+    }
+
+    fn replayed(session_id: &str, account: Option<&str>) -> Option<String> {
+        let next = account_request(
+            account,
+            json!([
+                {"type":"message","role":"user","content":[{"type":"input_text","text":SUMMARY}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}
+            ]),
+        );
+        apply_compaction_replay(Some(session_id), &next)?
+            .request
+            .input
+            .into_iter()
+            .find_map(|item| match item {
+                ResponsesInputItem::Compaction { encrypted_content } => Some(encrypted_content),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn compaction_needs_a_known_account() {
+        let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
+        clear_all_compactions_for_tests();
+        for unknown in [None, Some("")] {
+            anchor("session", unknown, "opaque");
+            assert!(replayed("session", unknown).is_none());
+        }
+        anchor("session", Some("account-a"), "opaque");
+        assert!(replayed("session", None).is_none());
+        assert!(replayed("session", Some("account-a")).is_some());
+    }
+
+    #[test]
+    fn compaction_state_is_separate_per_account() {
+        let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
+        clear_all_compactions_for_tests();
+        anchor("session", Some("account-a"), "native-a");
+        assert!(replayed("session", Some("account-b")).is_none());
+        anchor("session", Some("account-b"), "native-b");
+        assert!(replayed("session", Some("account-a")).as_deref() == Some("native-a"));
+        assert!(replayed("session", Some("account-b")).as_deref() == Some("native-b"));
+    }
+
+    #[test]
+    fn clearing_a_session_clears_every_account() {
+        let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
+        clear_all_compactions_for_tests();
+        anchor("session", Some("account-a"), "native-a");
+        anchor("session", Some("account-b"), "native-b");
+        anchor("other", Some("account-a"), "native-other");
+        assert!(replayed("session", Some("account-a")).is_some());
+        assert!(replayed("session", Some("account-b")).is_some());
+        clear_compaction("session");
+        assert!(replayed("session", Some("account-a")).is_none());
+        assert!(replayed("session", Some("account-b")).is_none());
+        assert!(replayed("other", Some("account-a")).is_some());
     }
 
     fn output(text: &str) -> Vec<ResponsesInputItem> {
@@ -659,7 +762,7 @@ mod tests {
         session_id: &str,
         native_history: Vec<ResponsesInputItem>,
     ) -> CompactionAttempt {
-        let attempt = begin_compaction(session_id, &request(json!([])));
+        let attempt = begin_compaction(session_id, &request(json!([]))).unwrap();
         assert!(store_compaction(session_id, attempt, native_history));
         attempt
     }
@@ -673,7 +776,7 @@ mod tests {
         original.access_programs = Some(AccessPrograms {
             cyber: CyberAccessProgram::Standard,
         });
-        let attempt = begin_compaction("program-session", &original);
+        let attempt = begin_compaction("program-session", &original).unwrap();
         assert!(store_compaction(
             "program-session",
             attempt,
@@ -816,7 +919,7 @@ mod tests {
     fn stale_store_cannot_replace_newer_compaction() {
         let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
         clear_all_compactions_for_tests();
-        let older = begin_compaction("session", &request(json!([])));
+        let older = begin_compaction("session", &request(json!([]))).unwrap();
         let newer = stored_compaction(
             "session",
             vec![ResponsesInputItem::Compaction {
@@ -855,7 +958,7 @@ mod tests {
     fn preparing_compaction_survives_model_mismatched_replay_check() {
         let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
         clear_all_compactions_for_tests();
-        let attempt = begin_compaction("session", &request(json!([])));
+        let attempt = begin_compaction("session", &request(json!([]))).unwrap();
         let mut mismatched = request(json!([
             {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}
         ]));
@@ -875,7 +978,7 @@ mod tests {
     fn stale_abort_cannot_clear_newer_compaction() {
         let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
         clear_all_compactions_for_tests();
-        let older = begin_compaction("session", &request(json!([])));
+        let older = begin_compaction("session", &request(json!([]))).unwrap();
         let newer = stored_compaction(
             "session",
             vec![ResponsesInputItem::Compaction {
@@ -948,7 +1051,7 @@ mod tests {
     fn invalid_stale_summary_cannot_clear_newer_compaction() {
         let _guard = TEST_REGISTRY_LOCK.lock().unwrap();
         clear_all_compactions_for_tests();
-        let older = begin_compaction("session", &request(json!([])));
+        let older = begin_compaction("session", &request(json!([]))).unwrap();
         let newer = stored_compaction(
             "session",
             vec![ResponsesInputItem::Compaction {

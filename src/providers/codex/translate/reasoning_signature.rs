@@ -53,6 +53,10 @@ impl ReasoningAccount {
         Self { tag: Some(tag) }
     }
 
+    pub(crate) fn state_key(&self) -> Option<&str> {
+        self.tag()
+    }
+
     pub(crate) fn tag(&self) -> Option<&str> {
         self.tag.as_deref()
     }
