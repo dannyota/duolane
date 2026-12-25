@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.27.0
+
+### Added
+
+- The monitor shows one notice when a Claude account reaches its plan limit,
+  with the reset time and a suggested profile. `n` opens the switcher and `Esc`
+  dismisses the notice on Overview.
+- After the saved Claude profile changes, the monitor lists the switchable
+  sessions that still run on the previous one. `o` opens the list and `S`
+  switches the focused session after a confirmation. Set
+  `monitor.sessionSwitchReminder` to `false` to turn the reminder off.
+- `duolane accounts quota-hook`, a Claude Code `Stop` or `UserPromptSubmit`
+  hook, warns a `duolane claude` session near its plan limit and names a profile
+  to switch to. It runs only when you add it to your Claude Code settings.
+  Contributed by @nnatuan03.
+- `agy_get_quota` shows Antigravity quota groups and reset times.
+  `agy_get_status` accepts a task ID prefix of 8 or more characters and can omit
+  events or include the sent prompt. `agy_get_session` answers while a turn
+  runs.
+- `agy_create_review_session` and `agy_get_review_session` open sessions for
+  read-only reviews.
+
+### Changed
+
+- Antigravity review turns run in a private profile that the bridge creates and
+  removes. Whatever your own Antigravity settings allow, the bridge approves
+  only file reads in the workspace and its linked worktrees and denies every
+  other request. If another tool runs without asking, other than a plan update,
+  the review fails with `review_policy_violation`. This is not a sandbox: global
+  `~/.gemini/` extensions still load, and such a tool can act before the bridge
+  stops the turn.
+- A review refuses to start while the workspace or any folder above it has
+  enabled Antigravity hooks or MCP servers, or any plugins, custom agents,
+  workflows, linked `.gemini` folder, or `.gemini/config.json`. The error names
+  the file or folder and how many levels above the workspace it is.
+- Reviews need the new binary, bridge, and plugin together. Upgrade `duolane`,
+  restart `duolane agy serve`, run `/plugin update duolane@duolane` in each
+  Claude profile that has the plugin, and start a new session.
+
+### Fixed
+
+- An Antigravity turn that ends on a confirmed quota notice is reported as
+  `failed` with `quota_exhausted` and the reset time, not as `completed`. When
+  account usage cannot confirm the notice, the reason is `quota_unconfirmed`.
+- Reviews complete with Antigravity 1.6 models, such as Gemini Helium, which
+  update a plan unprompted, read images with media options, and exit slowly when
+  several sessions run.
+
 ## 0.26.0
 
 ### Added
