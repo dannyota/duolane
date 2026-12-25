@@ -129,8 +129,7 @@ fails without a decision counts as harmless, and a denied call that ends
 the effective policy. The bridge cannot undo actions already taken, prevent
 writes by trusted global extensions or other local processes, or detect
 unreported actions. Run the
-[review release checks](agy-release-checks.md#checks) before shipping this
-policy.
+[review release checks](agy-release-checks.md#checks) before shipping it.
 
 ## Session switching
 
@@ -183,6 +182,8 @@ accepted under the single-user threat model in
   a terminal and under its locks ([commands](codex-accounts.md#commands)).
 - Writes to a Codex login file are atomic, flushed to disk, readable only by the
   user, and keep every field duolane does not own, so each re-reads the file.
+  duolane writes only the token fields and `last_refresh`, which Codex CLI
+  defines, and never adds a field.
 - `codex accounts list` and `use`, `codex auth status`, and `serve` startup read
   account homes with the [store checks](codex-accounts.md#store), print no
   token, and write at most `.selected` and lock files.
@@ -252,8 +253,7 @@ Linux execution and newer formats remain unverified.
 
 ## Upstream connections
 
-- Every client that sends a credential disables redirects and sets a connect
-  timeout.
+- Clients that send a credential disable redirects and set a connect timeout.
 - Requests to a loopback host never go through a proxy.
 - Upstream URLs use HTTPS, and WebSocket URLs use WSS. Plain HTTP and WS are
   allowed only for a loopback host, for tests and local development. The Codex,

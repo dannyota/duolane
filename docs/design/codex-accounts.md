@@ -11,8 +11,7 @@ and 6c (model catalog) are implemented. Slice 6d (monitor) is not.
 ## Store
 
 Slice 6a. macOS and Linux only. Elsewhere every accounts command fails with
-`ChatGPT accounts are unavailable on this platform`, and the proxy keeps today's
-login path.
+`ChatGPT accounts are unavailable on this platform`, and the proxy is unchanged.
 
 | Path under `<duolane config>/codex-accounts/` | Mode   | Content                                              |
 | --------------------------------------------- | ------ | ---------------------------------------------------- |
@@ -45,14 +44,26 @@ login path.
 
 ### Account and user
 
-The account ID comes from `tokens.account_id`, then the ID token, then the
-access token, as today. The user is the email and the `sub` claim, each from the
-ID token, then the access token. The email is `email`, then `email` in
-`https://api.openai.com/profile`. Users are equal when their emails match
-without case, or, if either login has no email, when their `sub` values match
-exactly. Comparisons use the unfiltered values. A refresh changes the ID only to
-a ChatGPT account claim. An ID known only from the organization list of a login
-does not make its refreshed login another account.
+The account ID is `tokens.account_id`, else a ChatGPT account claim of the ID
+token, then the access token. A refresh changes this known account ID only to
+such a claim. Without one, each read takes the first organization in the ID
+token, then the access token; duolane never saves that ID, and it never makes a
+refreshed login another account. With neither, there is no account ID or account
+header. The user is the email and the `sub` claim, each from the ID token, then
+the access token. The email is `email`, then `email` in
+`https://api.openai.com/profile`. Users are equal when their unfiltered emails
+match without case or, if one has no email, their `sub` values match exactly.
+
+A saved `tokens.account_id` that a saved token lists as an organization and
+neither claims is from an earlier version; the next refresh restores the `null`
+that Codex CLI wrote. Codex CLI 0.177.4 sets the field only from the
+`chatgpt_account_id` claim, at login and on a workspace switch. Without it,
+Codex CLI sends no account header and its automatic refresh fails. It ignores
+unknown top-level fields but drops them on rewrite
+([login](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/server.rs),
+[workspace switch](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/manager/workspace_switching.rs),
+[header and refresh](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/manager.rs),
+[login file](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/storage.rs)).
 
 ## Locks
 
@@ -92,9 +103,8 @@ Slice 6a for the commands, 6b for the proxy. The first match wins:
 4. No store or no `.selected`: `default`, which is `~/.codex`. Without a
    non-empty `HOME`, `default` has no login.
 
-Rules 1 and 2 are the override. Under an override duolane does not use
-`.selected` to choose a login, so a broken selection cannot fail a request.
-Otherwise these states are a selection failure:
+Rules 1 and 2 are the override. Under one, a broken `.selected` cannot fail a
+request. Otherwise these states are a selection failure:
 
 | State                                                                                                          | Text the commands print                                                               |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -103,9 +113,8 @@ Otherwise these states are a selection failure:
 | The store, `.selected`, the home, its `auth.json`, or its file lock fails a check, or the file lock is missing | The error, which names the path and any `chmod` fix                                   |
 
 For a request, a registered home without `auth.json` is a missing login. `use`
-writes `.selected` through the store's atomic replace. It does not parse the old
-content, so it repairs an invalid name, but it refuses an old file that is not a
-private file.
+replaces `.selected` atomically. It does not parse the old content, so it
+repairs an invalid name, but it refuses an old file that is not a private file.
 
 ## Commands
 
@@ -233,15 +242,13 @@ text after the rows, and `list` still exits 0.
 4. Take the account lock, then the file lock. Skip a missing or unsafe file
    lock, because no refresh can take it either. Refuse if the path no longer
    names the directory opened in step 2, and repeat the walk. Refuse if
-   `.selected` exists and is not a private file; an invalid name in it does not
-   matter.
+   `.selected` exists and is not a private file; an invalid name there is fine.
 5. If `auth.json` exists, run `codex logout`; a failure or timeout stops with
    `Codex logout failed; account kept`. If the home, `auth.json`, or another
    entry fails its check, skip the run and print
    `skipped codex logout because <path> is unsafe`. Only a run needs `codex`.
-6. Take `.selector.lock`. With it held, `remove` ignores signals and runs to the
-   end, because a half-deleted home helps nobody. Write `default` if `.selected`
-   names this account, and unlock.
+6. Take `.selector.lock`. From then on ignore signals, so no home stays half
+   deleted. Write `default` if `.selected` names this account, and unlock.
 7. Set the home to `0700` if needed. Delete `.duolane-ready`, then the rest of
    the home without following links.
 8. Unlock and print `Removed <name>.`, and say so if `default` is now selected.
@@ -251,14 +258,13 @@ text after the rows, and `list` still exits 0.
 `duolane codex auth status` describes the login that [selection](#selection)
 chooses and never refreshes it. When `.selected` names a home, a first line
 reads `ChatGPT account: <name>`, plus `(ignored: <variable> is set)` under an
-override; a broken `.selected` under an override adds no line and no error.
-Otherwise the output is unchanged. A missing login names
-`duolane codex accounts login <name>` for a named account and `codex login`
-otherwise. A selection failure prints its text once in place of the login lines,
-keeps the API key lines, and exits 1. `duolane codex auth login`, `device`, and
-`logout` still only point to Codex CLI for the default login or the override,
-and print the path of that login. From slice 6a, `duolane serve` warns about a
-selection failure and starts.
+override; a broken `.selected` under an override adds no line and no error. A
+missing login names `duolane codex accounts login <name>` for a named account
+and `codex login` otherwise. A selection failure prints its text once in place
+of the login lines, keeps the API key lines, and exits 1.
+`duolane codex auth login`, `device`, and `logout` still only point to Codex CLI
+for the default login or the override, and print the path of that login.
+`duolane serve` warns about a selection failure and starts.
 
 ## Request binding
 
@@ -274,9 +280,8 @@ reports a failure. The request keeps its handle through retries and streams:
   homes and keeps only the 4 most recently used that no request holds.
 
 `count_tokens` resolves `.selected` only when `chatgpt` is first in `authOrder`.
-A named home must pass every [store](#store) check. If one fails and `.selected`
-has changed since it was read, as during `remove`, the resolver starts over
-once.
+Named homes get every [store](#store) check. If one fails and `.selected` has
+changed since it was read, as during `remove`, the resolver starts over once.
 
 `default` and an override keep every setup that works today. They get no new
 owner, mode, or link check, and their directory, `auth.json`, and
@@ -294,14 +299,13 @@ A [selection failure](#selection) answers HTTP 500 `api_error` with
 `The selected ChatGPT account is not usable. Run duolane codex accounts list.`
 Only the log has the cause. The request never moves to another source, and the
 500 also replaces an earlier failure of `api-key`. A missing login
-[moves on](openai-api-key.md#moving-to-the-next-source) as today. If `auth.json`
-of a named home fails its check or cannot be parsed on a read after binding,
-duolane tries the shared account lock without waiting. If a command holds it
-exclusively, the request retries within its recovery budget. If the lock is free
-or the budget ends, the error is a selection failure and final. Login errors
-sent to the client name the account's login command. For a named account the
-monitor records only `ChatGPT login unavailable`, because HTTP `/monitor` must
-not show account names.
+[moves on](openai-api-key.md#moving-to-the-next-source). If `auth.json` of a
+named home is unsafe or cannot be parsed on a later read, duolane tries the
+shared account lock without waiting. If a command holds it exclusively, the
+request retries in its recovery budget. If the lock is free or the budget ends,
+the selection failure is final. Login errors name the account's login command.
+For a named account the monitor records only `ChatGPT login unavailable`,
+because HTTP `/monitor` must not show account names.
 
 ### Account changes
 
@@ -316,9 +320,9 @@ A request keeps the credential ID, [account ID, and user](#account-and-user) of
 the login it was translated for. A later read, on every route and including the
 401 refresh of search, images, and transcription, is the same login when its
 credential ID is the bound one or descends from it through exchanges in this
-process that kept the account ID. Any other credential changed outside the
-process, also when a refresh read it from disk instead of exchanging, and is the
-same login only if both account IDs and both users are known and equal. For
+process that changed no known account ID. Any other credential changed outside
+the process, also when a refresh read it from disk instead of exchanging, and is
+the same login only if both account IDs and both users are known and equal. For
 another login the [credential rules](security.md#credentials) apply on the
 pinned home: one new translation where the route supports it, then HTTP 409. If
 either login has no account ID, the request ends with HTTP 409 at once.
@@ -331,15 +335,14 @@ request identity of every home. `CodexSources` keeps one skip mark per source.
 
 Slice 6b. [Credential rules](security.md#credentials) stay. For a named home:
 
-1. Take the home's async mutex, then its existing file lock. Check
-   `.duolane-ready` while the lock is busy, and stop waiting once it is gone.
+1. Take the home's async mutex, then its existing file lock, and hold both to
+   the end. While the lock is busy, stop waiting once `.duolane-ready` is gone.
 2. Through `home_fd`, check `.duolane-ready` and read `auth.json`. If the token
    was already replaced, use the one in the file.
 3. Exchange the refresh token. If the file no longer holds the spent one, use
    its login. Refuse tokens for another known account ID; the login is then a
    [rejected credential](openai-api-key.md#moving-to-the-next-source). Otherwise
    save the new tokens as today, with a non-empty new ID token.
-4. Release both.
 
 If step 1 cannot take a lock in time, or the marker, `auth.json`, or the file
 lock is gone or unsafe, the token in memory stays in use while it is unexpired
@@ -375,12 +378,10 @@ It opens unselected homes only to read, without a lock.
 
 ## Unverified behavior
 
-No signed-in check has run. The source of codex-cli 0.177.4 answers every
-question yes
+No signed-in check has run. Both answers work; codex-cli 0.177.4 says yes to all
 ([login file](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/storage.rs),
 [logout](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/revoke.rs),
-[catalog](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/models-manager/src/manager.rs)),
-and the design works for both answers:
+[catalog](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/models-manager/src/manager.rs)):
 
 | Question                                      | If yes                                   | If no                                                                   |
 | --------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------- |
@@ -395,6 +396,5 @@ claim, and whether members of one workspace share an account ID.
 
 ## Testing
 
-Hermetic tests use a fake `codex` on `PATH`, toy tokens, and a temporary config
-directory and `HOME`. They unset both override variables unless they test the
-override, and no test output contains a token.
+Tests use a fake `codex` on `PATH`, toy tokens, and a temporary config directory
+and `HOME`, unset any override variable they do not test, and print no token.

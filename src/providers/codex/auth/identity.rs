@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use super::jwt::{
-    TokenResponse, extract_account_id, extract_chatgpt_account_id, extract_email, extract_subject,
-    lists_organization,
+    TokenResponse, extract_chatgpt_account_id, extract_email, extract_organization_id,
+    extract_subject, lists_organization,
 };
 use super::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
@@ -31,33 +31,36 @@ impl TokenSet {
     }
 
     pub(crate) fn is_known_other_account(&self, other: &Self) -> bool {
-        let accounts = self.account_id().zip(other.account_id());
-        let known = !self.has_organization_id() && !other.has_organization_id();
-        known && accounts.is_some_and(|(account, other)| account != other)
+        let accounts = self.known_account().zip(other.known_account());
+        accounts.is_some_and(|(account, other)| account != other)
     }
 
     pub(crate) fn refreshed_account_id(&self, tokens: &TokenResponse) -> Option<String> {
-        let claimed = tokens
-            .id_token
-            .as_deref()
-            .and_then(extract_chatgpt_account_id);
-        let claimed = claimed.or_else(|| extract_chatgpt_account_id(&tokens.access_token));
-        let saved = self.account_id().map(str::to_owned);
-        claimed.or_else(|| {
-            if self.has_organization_id() {
-                extract_account_id(tokens).or(saved)
-            } else {
-                saved.or_else(|| extract_account_id(tokens))
-            }
-        })
+        let id_token = tokens.id_token.as_deref();
+        id_token
+            .and_then(extract_chatgpt_account_id)
+            .or_else(|| extract_chatgpt_account_id(&tokens.access_token))
+            .or_else(|| self.known_account().map(str::to_owned))
     }
 
-    fn has_organization_id(&self) -> bool {
+    pub(crate) fn with_derived_account_id(mut self) -> Self {
+        let known = self.known_account().map(str::to_owned);
+        self.auth.account_id = known
+            .or_else(|| self.claim(extract_chatgpt_account_id))
+            .or_else(|| self.claim(extract_organization_id));
+        self
+    }
+
+    pub(crate) fn known_account(&self) -> Option<&str> {
+        self.account_id().filter(|_| !self.has_organization_id())
+    }
+
+    pub(crate) fn has_organization_id(&self) -> bool {
         let tokens = [self.id_token.as_deref(), Some(&*self.auth.access)];
+        let mut held = tokens.into_iter().flatten();
         self.account_id().is_some_and(|id| {
-            let mut tokens = tokens.into_iter().flatten();
-            self.claim(extract_chatgpt_account_id).as_deref() != Some(id)
-                && tokens.any(|token| lists_organization(token, id))
+            let claims = |token| extract_chatgpt_account_id(token).as_deref() == Some(id);
+            held.clone().any(|token| lists_organization(token, id)) && !held.any(claims)
         })
     }
 
