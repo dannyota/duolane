@@ -429,57 +429,6 @@ fn codex_card_summary_names_fullest_other_account() {
 }
 
 #[test]
-fn rejection_is_filed_under_the_login_that_was_sent() {
-    let fixture = Fixture::new();
-    fixture.standard();
-    let mock = Mock::serve();
-    mock.refuse("toy-backup");
-    mock.refuse("toy-renewed-*");
-    let mut accounts = mock.production(&fixture);
-    fixture.select("backup");
-    overview(&mut accounts);
-    drain(&mut accounts);
-    assert!(mock.asked() == ["acct-backup", "acct-backup"]);
-
-    poll(&mut accounts);
-    quiet(&mut accounts);
-    assert!(shows(&mut accounts, "backup", "login rejected"));
-    assert!(!shows(&mut accounts, "work", "login rejected"));
-    open_usage(&mut accounts);
-    assert!(until(&mut accounts, |accounts| shows(
-        accounts,
-        "work",
-        "available"
-    )));
-    assert!(mock.count("acct-work") == 1);
-}
-
-#[test]
-fn success_of_another_login_keeps_the_rejection() {
-    let fixture = Fixture::new();
-    fixture.standard();
-    let mock = Mock::serve();
-    mock.refuse("toy-work");
-    mock.refuse("toy-renewed-*");
-    let mut accounts = mock.production(&fixture);
-    overview(&mut accounts);
-    drain(&mut accounts);
-    poll(&mut accounts);
-    quiet(&mut accounts);
-    assert!(shows(&mut accounts, "work", "login rejected"));
-
-    fixture.select("backup");
-    later(&mut accounts);
-    accounts.live.as_mut().unwrap().ask_by_key();
-    drain(&mut accounts);
-    assert!(mock.count("acct-backup") == 1);
-    poll(&mut accounts);
-    quiet(&mut accounts);
-    assert!(shows(&mut accounts, "work", "login rejected"));
-    assert!(shows(&mut accounts, "backup", "available"));
-}
-
-#[test]
 fn rejected_refresh_marks_the_login() {
     let fixture = Fixture::new();
     fixture.standard();

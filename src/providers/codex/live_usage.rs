@@ -78,12 +78,14 @@ pub(crate) struct LiveReply {
     pub(crate) sent: Option<LoginBinding>,
     pub(crate) rejected: Option<CredentialId>,
     pub(crate) home: Option<Option<HomeIdentity>>,
+    pub(crate) sent_with: Option<CredentialId>,
 }
 
 #[derive(Default)]
 struct Attempted {
     sent: std::cell::RefCell<Option<LoginBinding>>,
     rejected: std::cell::Cell<Option<CredentialId>>,
+    sent_with: std::cell::Cell<Option<CredentialId>>,
     tag: std::cell::RefCell<Option<String>>,
 }
 
@@ -96,6 +98,11 @@ impl Attempted {
             .to_owned();
         *self.tag.borrow_mut() = Some(tag.clone());
         Ok(tag)
+    }
+
+    fn sending(&self, login: &StoredAuth) {
+        self.sent_with
+            .set(Some(CredentialId::for_chatgpt_auth(login)));
     }
 
     fn refuse(&self, login: &StoredAuth) -> LiveChatGptFailure {
@@ -268,6 +275,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
             return Err(LiveChatGptFailure::SignedOut);
         }
         let tag = attempted.tag_of(&login.auth)?;
+        attempted.sending(&login.auth);
         if let Some(usage) = request_usage(client, endpoint, &login.auth, tag.clone()).await? {
             return Ok(usage);
         }
@@ -280,6 +288,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
         if manager.login_change(&account, &latest) != LoginChange::Same {
             return Err(LiveChatGptFailure::LoginChanged);
         }
+        attempted.sending(&latest.auth);
         request_usage(client, endpoint, &latest.auth, tag)
             .await?
             .ok_or_else(|| attempted.refuse(&latest.auth))
@@ -373,6 +382,7 @@ impl super::CodexProvider {
         *attempted.sent.borrow_mut() = Some(saved.binding);
         let task = async {
             let tag = attempted.tag_of(&saved.auth)?;
+            attempted.sending(&saved.auth);
             request_usage(&client, &endpoint, &saved.auth, tag)
                 .await?
                 .ok_or_else(|| attempted.refuse(&saved.auth))
@@ -391,6 +401,7 @@ fn reply(result: Result<LiveChatGptUsage, LiveChatGptError>, attempted: Attempte
         sent: attempted.sent.into_inner(),
         rejected: attempted.rejected.get(),
         home: None,
+        sent_with: attempted.sent_with.get(),
     }
 }
 

@@ -53,6 +53,7 @@ fn chat(account: &'static str, sent: Option<LoginBinding>) -> Chat {
             sent: sent.clone(),
             rejected: None,
             home: None,
+            sent_with: None,
         }
     });
     Chat { live, release }
@@ -175,6 +176,7 @@ fn refused() -> Chat {
             sent: None,
             rejected: Some(CredentialId::new(AuthSource::ChatGpt, b"toy-first")),
             home: None,
+            sent_with: None,
         }
     });
     Chat { live, release }
@@ -182,7 +184,7 @@ fn refused() -> Chat {
 
 fn marked(chat: &Chat, credential: &[u8]) -> bool {
     let credential = CredentialId::new(AuthSource::ChatGpt, credential);
-    chat.live.chat_rejected(&None, Some(credential))
+    chat.live.chat_rejected(Some(credential))
 }
 
 #[test]
@@ -235,4 +237,21 @@ fn entries_without_a_row_are_dropped() {
     assert!(chat.live.chats.slots.is_empty());
     assert!(chat.live.chats.clocks.is_empty());
     assert!(chat.live.chats.rejected.is_empty());
+}
+
+#[test]
+fn row_added_again_is_asked_after_its_floor() {
+    let mut chat = chat("one", None);
+    let row = || vec![target(None, State::SignedIn)];
+    chat.live.set_chat_targets(row());
+    chat.open();
+    chat.answer();
+
+    chat.live.set_chat_targets(Vec::new());
+    chat.live.set_chat_targets(row());
+    chat.live.expire_chat_floors();
+    chat.live.poll(SystemTime::now());
+
+    assert!(chat.live.chats.busy() == 1);
+    chat.answer();
 }

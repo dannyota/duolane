@@ -10,17 +10,18 @@ fn rejected(reply: &ChatReply) -> bool {
 }
 
 impl Chats {
-    fn mark(&mut self, home: &Option<HomeIdentity>, reply: &ChatReply) {
+    fn mark(&mut self, reply: &ChatReply) {
         if self.targets.is_none() {
             return;
         }
         if reply.result.is_ok() {
-            self.rejected.retain(|(marked, _)| marked != home);
+            self.rejected
+                .retain(|marked| Some(*marked) != reply.sent_with);
         } else if rejected(reply)
             && let Some(credential) = reply.rejected
-            && !self.is_rejected(home, Some(credential))
+            && !self.is_rejected(Some(credential))
         {
-            self.rejected.push((home.clone(), credential));
+            self.rejected.push(credential);
         }
     }
 
@@ -36,11 +37,12 @@ impl Chats {
             in_use: run.job.sender.in_use,
             since: run.started_at,
         });
-        let row = self
-            .targets
-            .iter()
-            .flatten()
-            .find(|target| target.binding.home == *home);
+        let targets = || self.targets.iter().flatten();
+        let row = reply
+            .sent
+            .as_ref()
+            .and_then(|sent| targets().find(|target| slot_key(&target.binding) == slot_key(sent)))
+            .or_else(|| targets().find(|target| target.binding.home == *home));
         let binding = reply
             .sent
             .clone()
@@ -52,7 +54,7 @@ impl Chats {
         };
         let job = Job {
             name: None,
-            shared: user_key(&sender.binding).filter(|_| !rejected(reply)),
+            shared: user_key(&sender.binding),
             members: vec![sender.clone()],
             sender,
         };
@@ -81,7 +83,7 @@ impl Chats {
             clock.due = if marked { None } else { due };
         }
         if reply.result.is_ok()
-            && let Some(key) = user_key(&job.sender.binding)
+            && let Some(key) = user_key(reply.sent.as_ref().unwrap_or(&job.sender.binding))
         {
             self.clocks.entry(key).or_default().due = due;
         }
@@ -142,18 +144,23 @@ impl Chats {
             )
             .chain(jobs().flat_map(Job::floors))
             .collect();
-        self.rejected.retain(|(home, id)| {
-            let rows = || targets.iter().filter(|target| target.binding.home == *home);
-            let replaced = rows().any(|row| row.credential.is_some_and(|found| found != *id));
-            !replaced && (rows().next().is_some() || jobs().any(|job| job.sender.slot.0 == *home))
-        });
+        if targets.iter().all(|target| target.credential.is_some()) {
+            self.rejected.retain(|marked| {
+                targets
+                    .iter()
+                    .any(|target| target.credential == Some(*marked))
+            });
+        }
         self.slots.retain(|key, _| slots.contains(key));
         self.by_key.retain(|key| slots.contains(key));
         self.clocks.retain(|key, clock| {
-            floors.contains(key)
-                || clock
-                    .asked
-                    .is_some_and(|asked| asked.elapsed() < super::super::COOLDOWN)
+            if floors.contains(key) {
+                return true;
+            }
+            clock.due = None;
+            clock
+                .asked
+                .is_some_and(|asked| asked.elapsed() < super::super::COOLDOWN)
         });
     }
 }
@@ -176,8 +183,12 @@ impl LiveUsage {
                 .home
                 .clone()
                 .unwrap_or_else(|| run.job.sender.slot.0.clone());
-            self.chats.mark(&home, &reply);
-            if self.chats.targets.is_some() && home != run.job.sender.slot.0 {
+            self.chats.mark(&reply);
+            let elsewhere = match &reply.sent {
+                Some(sent) => slot_key(sent) != run.job.sender.slot,
+                None => home != run.job.sender.slot.0,
+            };
+            if self.chats.targets.is_some() && elsewhere {
                 if let Some(job) = self.chats.refile(&run, &home, &reply) {
                     self.chats.file(&job, run.started_at, &reply);
                 }

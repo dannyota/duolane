@@ -1,0 +1,177 @@
+use super::test_support::*;
+use super::usage_mock::*;
+use crate::codex_accounts::test_support::{login, private_file};
+
+const OVERRIDE: &str = "(override)";
+
+fn override_beside_default(fixture: &Fixture, default: &serde_json::Value) {
+    fixture.standard();
+    fixture.default(default);
+    let path = fixture.root.join("home/.codex/other.json");
+    private_file(
+        &path,
+        login("override", Some("acct-over"), Some("over@example.com"))
+            .to_string()
+            .as_bytes(),
+    );
+    unsafe { std::env::set_var("DUOLANE_CODEX_AUTH_FILE", &path) };
+}
+
+#[test]
+fn rejection_is_filed_under_the_login_that_was_sent() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-backup");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    fixture.select("backup");
+    overview(&mut accounts);
+    drain(&mut accounts);
+    assert!(mock.asked() == ["acct-backup", "acct-backup"]);
+
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "backup", "login rejected"));
+    assert!(!shows(&mut accounts, "work", "login rejected"));
+    accounts.open_live();
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "work",
+        "available"
+    )));
+    assert!(mock.count("acct-work") == 1);
+}
+
+#[test]
+fn success_of_another_login_keeps_the_rejection() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+
+    fixture.select("backup");
+    later(&mut accounts);
+    accounts.live.as_mut().unwrap().ask_by_key();
+    drain(&mut accounts);
+    assert!(mock.count("acct-backup") == 1);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+    assert!(shows(&mut accounts, "backup", "available"));
+}
+
+#[test]
+fn mark_outlives_another_login_file_in_its_directory() {
+    let fixture = Fixture::new();
+    override_beside_default(&fixture, &lapsed("acct-default", "dev@example.com", true));
+    let mock = Mock::serve();
+    mock.refuse("toy-override");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    assert!(shows(&mut accounts, OVERRIDE, "login rejected"));
+    later(&mut accounts);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-over") == 2 && mock.refreshes() == 1);
+}
+
+#[test]
+fn success_of_another_login_file_keeps_the_mark() {
+    let fixture = Fixture::new();
+    override_beside_default(
+        &fixture,
+        &login("default", Some("acct-default"), Some("dev@example.com")),
+    );
+    let mock = Mock::serve();
+    mock.refuse("toy-override");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    accounts.open_live();
+    drain(&mut accounts);
+    assert!(mock.count("acct-default") == 1);
+    poll(&mut accounts);
+    assert!(shows(&mut accounts, OVERRIDE, "login rejected"));
+}
+
+#[test]
+fn twin_of_a_misfiled_rejection_waits_for_the_floor() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.default(&login(
+        "default",
+        Some("acct-backup"),
+        Some("lab@example.com"),
+    ));
+    let mock = Mock::serve();
+    mock.refuse("toy-backup");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    fixture.select("backup");
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    accounts.open_live();
+    quiet(&mut accounts);
+    assert!(mock.sent_as("toy-default") == 0);
+}
+
+#[test]
+fn another_account_in_the_same_home_is_not_asked_twice() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    save(
+        &fixture,
+        "work",
+        &login("other", Some("acct-other"), Some("other@example.com")),
+    );
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(mock.asked() == ["acct-other"]);
+    assert!(shows(&mut accounts, "work", "available"));
+}
+
+#[test]
+fn rejected_refresh_before_the_first_send_is_filed_under_its_login() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    save(
+        &fixture,
+        "backup",
+        &lapsed("acct-backup", "lab@example.com", true),
+    );
+    let mock = Mock::serve();
+    mock.reject_refresh();
+    let mut accounts = mock.production(&fixture);
+    fixture.select("backup");
+    overview(&mut accounts);
+    drain(&mut accounts);
+    assert!(mock.asked().is_empty() && mock.refreshes() == 1);
+
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "backup", "login rejected"));
+    assert!(!shows(&mut accounts, "work", "login rejected"));
+    accounts.open_live();
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "work",
+        "available"
+    )));
+    assert!(mock.count("acct-work") == 1);
+}

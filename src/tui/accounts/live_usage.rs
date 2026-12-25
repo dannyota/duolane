@@ -275,6 +275,7 @@ impl LiveUsage {
                 sent: None,
                 rejected: None,
                 home: None,
+                sent_with: None,
             })),
             profiles: HashMap::new(),
             selected: Vec::new(),

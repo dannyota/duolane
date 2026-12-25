@@ -101,7 +101,7 @@ pub(super) struct Chats {
     slots: HashMap<SlotKey, Slot>,
     clocks: HashMap<FloorKey, Clock>,
     by_key: HashSet<SlotKey>,
-    rejected: Vec<(Option<HomeIdentity>, CredentialId)>,
+    rejected: Vec<CredentialId>,
     held: Option<Held>,
     running: Vec<RunningChat>,
     finishing: Vec<std::thread::JoinHandle<()>>,
@@ -144,12 +144,8 @@ impl Chats {
         }
     }
 
-    fn is_rejected(&self, home: &Option<HomeIdentity>, credential: Option<CredentialId>) -> bool {
-        credential.is_some_and(|credential| {
-            self.rejected
-                .iter()
-                .any(|(marked, id)| marked == home && *id == credential)
-        })
+    fn is_rejected(&self, credential: Option<CredentialId>) -> bool {
+        credential.is_some_and(|credential| self.rejected.contains(&credential))
     }
 
     fn jobs(&self, rejected_too: bool) -> Vec<Job> {
@@ -182,7 +178,7 @@ impl Chats {
                 in_use: target.in_use,
             };
             let name = (!target.in_use).then(|| target.name.clone());
-            let rejected = self.is_rejected(&target.binding.home, target.credential);
+            let rejected = self.is_rejected(target.credential);
             if rejected && !rejected_too && !self.by_key.contains(&member.slot) {
                 continue;
             }
@@ -355,12 +351,8 @@ impl LiveUsage {
         }
     }
 
-    pub(in crate::tui::accounts) fn chat_rejected(
-        &self,
-        home: &Option<HomeIdentity>,
-        credential: Option<CredentialId>,
-    ) -> bool {
-        self.chats.is_rejected(home, credential)
+    pub(in crate::tui::accounts) fn chat_rejected(&self, credential: Option<CredentialId>) -> bool {
+        self.chats.is_rejected(credential)
     }
 
     pub(super) fn start_chat(&mut self) {

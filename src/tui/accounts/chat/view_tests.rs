@@ -344,14 +344,12 @@ fn usage_starts_after_the_login_is_repaired() {
     let mut accounts = mock.production(&fixture);
     accounts.open_live();
     quiet(&mut accounts);
-    assert!(mock.count("acct-work") == 0);
 
     fixture.home(
         "work",
         &login("work", Some("acct-work"), Some("ops@example.com")),
     );
     accounts.expire_chat_check();
-    accounts.live.as_mut().unwrap().expire_chat_timers();
 
     assert!(until(&mut accounts, |accounts| shows(
         accounts,

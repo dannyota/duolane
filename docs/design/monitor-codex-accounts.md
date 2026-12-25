@@ -176,27 +176,27 @@ owns which login a call uses and which row shows the result.
   expiry and drops it when the call ends. It never calls the auth manager, which
   refreshes a token close to its expiry, and never retries. Which row of the
   table applies is settled when the attempt starts.
-- **Value:** a value has the binding of the login that was sent, with the
-  account tag standing for the account ID, and is filed with its rejection under
-  that login's home. A row shows it only while its binding is unchanged. Without
-  an account ID it shows `unknown · not available`.
+- **Value:** a value has the binding of the login that was sent, the account tag
+  standing for the account ID, and is filed under that login. A row shows it
+  only while its binding is unchanged; without an account ID it shows
+  `unknown · not available`. After a reply for another login, the row that was
+  asked waits for the roster change, or 30 seconds.
 - **Rejected login:** for the login in use a second 401, a rejected refresh, or
   a 401 without a refresh token, and for another account any 401, marks that
-  credential ID of that home rejected, in memory only. A rejected login counts
-  as `not signed in` for the suggestion, for switcher targets, for the
-  same-account sender, and for every call the monitor starts itself: on the
-  timer, when Usage opens, and on a selection change. Only `r` and the card's
-  button ask it again. Its own success, or an `auth.json` with another
-  credential, clears the mark.
+  credential rejected, in memory only. The mark belongs to the credential, not a
+  home, and rejects every row that shows it. A rejected login counts as
+  `not signed in` for the suggestion, switcher targets, the same-account sender,
+  and every call the monitor starts itself (timer, opening Usage, selection
+  change). Only `r` and the card's button ask it again. Its success clears the
+  mark, as does a roster read where every row has a credential and none has it.
 - **Same account:** rows that `list` calls the same account share one attempt
   and one 30 second floor, and each stores the result under its own binding. The
   sender is the login in use when it is among them, otherwise the first
   `signed in` row.
-- **Timing:** the 5 minute due time, the 30 second floor, the 15 minute
-  freshness, and the handoff pause stay. Opening Usage asks every `signed in`
-  account that is not within its floor; the exception to the floor is for Claude
-  only. At most two ChatGPT calls run at once: the login in use, then table
-  order.
+- **Timing:** the 5 minute due time, 30 second floor, 15 minute freshness, and
+  handoff pause stay. Opening Usage asks every `signed in` account outside its
+  floor; only Claude has an exception to the floor. At most two ChatGPT calls
+  run at once: the login in use, then table order.
 - **Selection change:** the new login in use is asked at once, unless within its
   floor. A running attempt finishes on its own home.
 - **Closing Usage** cancels the attempts of every account but the login in use.

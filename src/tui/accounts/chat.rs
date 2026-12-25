@@ -256,7 +256,7 @@ impl Accounts {
     pub(super) fn login_rejected(&self, row: &crate::codex_accounts::view::Row) -> bool {
         #[cfg(unix)]
         if let Some(live) = &self.live {
-            return live.chat_rejected(&row.binding.home, row.credential);
+            return live.chat_rejected(row.credential);
         }
         let _ = row;
         false
@@ -500,6 +500,8 @@ impl Accounts {
     }
 }
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod filing_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod privacy_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
