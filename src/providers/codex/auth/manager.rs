@@ -6,8 +6,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::constants::{CLIENT_ID, REFRESH_MARGIN_MS, TOKEN_ENDPOINT};
 use super::jwt::{TokenResponse, extract_account_id, validate_token_response};
-use super::token_store::{CodexTokenStore, StoredAuth};
+use super::token_store::{CodexCliAuthStore, CodexTokenStore, StoredAuth};
 use crate::auth::AuthStorage;
+use crate::codex_accounts::{Binding, LoginBusy, SelectionFailure};
 use crate::config::codex_auth::AuthSource;
 use crate::providers::codex::sources::{CredentialId, CredentialObservation};
 use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
@@ -16,15 +17,17 @@ use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
 pub enum AuthFailure {
     Rejected(CredentialId),
     Transient,
+    Busy,
+    Selection,
     Other,
 }
 
 #[derive(Debug)]
-struct MissingAuth;
+struct MissingAuth(Option<String>);
 
 impl std::fmt::Display for MissingAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json")
+        f.write_str(self.0.as_deref().unwrap_or("No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json"))
     }
 }
 
@@ -62,6 +65,12 @@ pub(crate) fn test_transient_error() -> anyhow::Error {
 }
 
 pub fn classify_auth_failure(error: &anyhow::Error) -> AuthFailure {
+    if error.is::<SelectionFailure>() {
+        return AuthFailure::Selection;
+    }
+    if error.is::<LoginBusy>() {
+        return AuthFailure::Busy;
+    }
     error
         .downcast_ref::<AuthFailureContext>()
         .map_or(AuthFailure::Other, |context| context.kind)
@@ -89,6 +98,26 @@ pub struct CodexAuthManager<S: AuthStorage<StoredAuth>> {
     refresh_client: reqwest::Client,
     #[cfg(test)]
     token_endpoint: String,
+}
+
+impl CodexAuthManager<CodexCliAuthStore> {
+    pub(crate) fn is_bound(&self) -> bool {
+        self.store.is_bound()
+    }
+
+    pub(crate) fn bound(&self, binding: Arc<Binding>) -> Self {
+        Self {
+            refresh_lock: binding
+                .refresh_lock()
+                .unwrap_or_else(|| self.refresh_lock.clone()),
+            store: Arc::new(CodexTokenStore::new(CodexCliAuthStore::bound(binding))),
+            #[cfg(test)]
+            test_auth: self.test_auth.clone(),
+            refresh_client: self.refresh_client.clone(),
+            #[cfg(test)]
+            token_endpoint: self.token_endpoint.clone(),
+        }
+    }
 }
 
 impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
@@ -160,7 +189,7 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
         let stored = self
             .load_auth()
             .await?
-            .ok_or_else(|| anyhow::anyhow!(MissingAuth))?;
+            .ok_or_else(|| anyhow::anyhow!(MissingAuth(self.store.missing_login())))?;
 
         if stored.expires > now_ms() + REFRESH_MARGIN_MS {
             return Ok(stored);
@@ -179,6 +208,13 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
     }
 
     async fn load_auth(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
+        self.read_auth(CodexTokenStore::load_auth).await
+    }
+
+    async fn read_auth(
+        &self,
+        read: fn(&CodexTokenStore<S>) -> Result<Option<StoredAuth>, anyhow::Error>,
+    ) -> Result<Option<StoredAuth>, anyhow::Error> {
         #[cfg(test)]
         if let Some(auth) = self
             .test_auth
@@ -189,7 +225,14 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             return Ok(Some(auth));
         }
 
-        with_store(&self.store, |store| store.load_auth()).await
+        with_store(&self.store, read).await
+    }
+
+    async fn unexpired_or(&self, error: anyhow::Error) -> Result<StoredAuth, anyhow::Error> {
+        match self.load_auth().await {
+            Ok(Some(current)) if current.expires > now_ms() => Ok(current),
+            _ => Err(error),
+        }
     }
 
     async fn refresh(&self, force: bool, stale_access: &str) -> Result<StoredAuth, anyhow::Error> {
@@ -198,17 +241,25 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             Ok(file_lock) => file_lock,
             Err(err) if force => return Err(classified(err, AuthFailure::Transient)),
             Err(err) => {
-                return match self.load_auth().await {
-                    Ok(Some(current)) if current.expires > now_ms() => Ok(current),
-                    _ => Err(classified(err, AuthFailure::Transient)),
-                };
+                return self
+                    .unexpired_or(classified(err, AuthFailure::Transient))
+                    .await;
             }
         };
 
-        let current = self
-            .load_auth()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Not authenticated"))?;
+        let current = match self.read_auth(CodexTokenStore::reload_auth).await {
+            Ok(current) => current.ok_or_else(|| anyhow::anyhow!("Not authenticated"))?,
+            Err(err)
+                if !force
+                    && matches!(
+                        classify_auth_failure(&err),
+                        AuthFailure::Busy | AuthFailure::Selection
+                    ) =>
+            {
+                return self.unexpired_or(err).await;
+            }
+            Err(err) => return Err(err),
+        };
 
         if current.access != stale_access
             || (!force && current.expires > now_ms() + REFRESH_MARGIN_MS)
@@ -263,7 +314,10 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     current: StoredAuth,
 ) -> Result<StoredAuth, anyhow::Error> {
     if current.refresh.is_empty() {
-        anyhow::bail!("No refresh token stored; run `codex login` to sign in again");
+        anyhow::bail!(
+            "No refresh token stored; run `{}` to sign in again",
+            store.login_command()
+        );
     }
 
     let form = [
@@ -286,7 +340,7 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let status = resp.status().as_u16();
     if resp.status().is_client_error() {
         drop(resp);
-        if let Some(latest) = with_store(&store, |store| store.load_auth())
+        if let Some(latest) = with_store(&store, |store| store.reload_auth())
             .await
             .map_err(|error| {
                 if matches!(status, 408 | 429) {
@@ -308,7 +362,8 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
         let id = CredentialId::new(AuthSource::ChatGpt, current.refresh.as_bytes());
         return Err(classified(
             anyhow::anyhow!(
-                "Codex rejected the stored refresh token ({status}); run `codex login` to sign in again"
+                "Codex rejected the stored refresh token ({status}); run `{}` to sign in again",
+                store.login_command()
             ),
             AuthFailure::Rejected(id),
         ));
@@ -348,12 +403,14 @@ fn persist_refreshed<S: AuthStorage<StoredAuth>>(
 ) -> Result<StoredAuth, anyhow::Error> {
     let mut attempt = 1;
     loop {
-        let saved = match store.load_auth() {
+        let saved = match store.reload_auth() {
             Ok(Some(latest)) if latest.refresh != spent_refresh => return Ok(latest),
             Ok(Some(_)) => store.save_auth(next.clone()),
             Ok(None) => anyhow::bail!(
-                "the Codex login was removed during a token refresh; run `codex login` to sign in again"
+                "the Codex login was removed during a token refresh; run `{}` to sign in again",
+                store.login_command()
             ),
+            Err(err) if classify_auth_failure(&err) == AuthFailure::Selection => return Err(err),
             Err(err) => Err(err),
         };
         match saved {

@@ -1,9 +1,20 @@
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod binding;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[path = "path_binding.rs"]
+mod binding;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod commands;
+mod failure;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod login_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
+
+pub(crate) use binding::{Binding, bind};
+pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
@@ -46,11 +57,14 @@ fn default_login() -> Option<PathBuf> {
     set("HOME").map(|home| PathBuf::from(home).join(".codex").join("auth.json"))
 }
 
-pub(crate) fn login_path() -> PathBuf {
+pub(crate) fn unselected_login() -> Option<PathBuf> {
     override_login()
         .map(|(_, path)| path)
         .or_else(default_login)
-        .unwrap_or_else(|| PathBuf::from("~/.codex/auth.json"))
+}
+
+pub(crate) fn login_path() -> PathBuf {
+    unselected_login().unwrap_or_else(|| PathBuf::from("~/.codex/auth.json"))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -98,11 +112,7 @@ pub fn warn_selection() {
 pub(crate) fn selected() -> Selected {
     Selected {
         header: None,
-        login: Login::Path(
-            override_login()
-                .map(|(_, path)| path)
-                .or_else(default_login),
-        ),
+        login: Login::Path(unselected_login()),
     }
 }
 

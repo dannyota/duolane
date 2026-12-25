@@ -31,17 +31,14 @@ impl CodexHttpClient {
             ctx.recovery_budget.enable_typed_websocket();
             ctx.recovery_budget.begin_websocket();
         }
-        let mut auth = if transport == CodexTransport::Http || ctx.recovery_budget.is_tracked() {
-            self.auth_for_buffered_http(&body.reasoning_account, &ctx.recovery_budget)
-                .await
-        } else {
-            self.auth_for(&body.reasoning_account).await
-        }
-        .inspect_err(|error| {
-            if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                invalidate_live_continuation_pool(continuation);
-            }
-        })?;
+        let mut auth = self
+            .auth_for(&body.reasoning_account, &ctx.recovery_budget)
+            .await
+            .inspect_err(|error| {
+                if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+                    invalidate_live_continuation_pool(continuation);
+                }
+            })?;
         if transport == CodexTransport::Http || should_reset_websocket_pool(continuation) {
             invalidate_live_continuation_pool(continuation);
         }
@@ -285,13 +282,7 @@ impl CodexHttpClient {
             {
                 auth_refresh_attempted = true;
                 ctx.recovery_budget.start();
-                let refreshed =
-                    if transport == CodexTransport::Http || ctx.recovery_budget.is_tracked() {
-                        self.refreshed_auth_buffered_http(&auth, &ctx.recovery_budget)
-                            .await
-                    } else {
-                        self.refreshed_auth(&auth).await
-                    };
+                let refreshed = self.refreshed_auth(&auth, &ctx.recovery_budget).await;
                 auth = refreshed.inspect_err(|error| {
                     if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
                         ctx.recovery_budget.cancel_unspent_start();

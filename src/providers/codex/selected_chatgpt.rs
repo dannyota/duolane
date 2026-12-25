@@ -6,6 +6,7 @@ use super::{
     CodexAccountChanged, CodexProvider,
     api::SendEvidence,
     client::CodexError,
+    error_response::map_codex_error_to_response,
     request_state::apply_model_lane_for_request,
     search,
     source_selector::AttemptFailure,
@@ -61,7 +62,12 @@ impl CodexProvider {
             Ok(selection) => selection,
             Err(error) => return error.response(),
         };
-        self.handle_messages_resolved(&body, ctx, conversation_identity, resolved, selection)
+        let bound = match self.bind().await {
+            Ok(bound) => bound,
+            Err(failure) => return map_codex_error_to_response(&CodexError::selection(&failure)),
+        };
+        bound
+            .handle_messages_resolved(&body, ctx, conversation_identity, resolved, selection)
             .await
     }
 

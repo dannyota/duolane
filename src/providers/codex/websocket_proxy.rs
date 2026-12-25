@@ -25,8 +25,9 @@ use super::websocket_handshake::*;
 
 const MAX_CONNECT_RESPONSE_HEADER_BYTES: usize = 8 * 1024;
 
+#[derive(Clone)]
 pub(super) struct WebSocketProxyConfig {
-    matcher: ProxyMatcher,
+    matcher: Arc<ProxyMatcher>,
     pub(super) tls_config: Arc<rustls::ClientConfig>,
 }
 
@@ -57,7 +58,7 @@ impl WebSocketProxyConfig {
             builder = builder.no(no_proxy.to_string());
         }
         Self {
-            matcher: builder.build(),
+            matcher: Arc::new(builder.build()),
             tls_config: websocket_tls_config(),
         }
     }

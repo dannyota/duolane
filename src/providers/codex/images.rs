@@ -117,6 +117,14 @@ impl CodexImagesBackend {
         }
     }
 
+    pub(crate) fn bound(&self, binding: std::sync::Arc<crate::codex_accounts::Binding>) -> Self {
+        Self {
+            client: self.client.bound(binding),
+            base_url: self.base_url.clone(),
+            limiter: self.limiter.clone(),
+        }
+    }
+
     pub async fn handle(
         &self,
         operation: ImageOperation,
@@ -140,8 +148,15 @@ impl CodexImagesBackend {
             monitor.model_resolved(&ctx.req_id, &prepared.model);
             monitor.upstream_started(&ctx.req_id);
         }
-        let upstream = match self
-            .client
+        let client = match self.client.bind().await {
+            Ok(client) => client,
+            Err(failure) => {
+                return image_transport_error_response(super::client::CodexError::selection(
+                    &failure,
+                ));
+            }
+        };
+        let upstream = match client
             .post_image_json(&self.base_url, operation, &prepared.body, &ctx)
             .await
         {
@@ -173,13 +188,12 @@ impl CodexImagesBackend {
             copy_safe_image_headers(&headers, response.headers_mut());
             return response;
         }
-        let body =
-            match collect_image_response_body(upstream, self.client.body_idle_timeout_ms(), &ctx)
-                .await
-            {
-                Ok(body) => body,
-                Err(error) => return image_error_response(error),
-            };
+        let body = match collect_image_response_body(upstream, client.body_idle_timeout_ms(), &ctx)
+            .await
+        {
+            Ok(body) => body,
+            Err(error) => return image_error_response(error),
+        };
         let usage = match validate_success_response(&body) {
             Ok(usage) => usage,
             Err(error) => return image_error_response(error),
@@ -265,6 +279,9 @@ fn copy_safe_image_headers(source: &http::HeaderMap, target: &mut http::HeaderMa
 }
 
 fn image_transport_error_response(error: super::client::CodexError) -> axum::response::Response {
+    if error.is_selection_failure() || error.named_login_error().is_some() {
+        return super::native::local_codex_error(error);
+    }
     let exhausted = error.is_recovery_exhausted();
     let status = match error.status {
         401 => StatusCode::UNAUTHORIZED,

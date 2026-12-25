@@ -3,6 +3,7 @@ use super::request_monitor::{
 };
 use super::{AppState, current_millis};
 use crate::{
+    codex_accounts::{self, Binding, SelectionFailure},
     logging::{Logger, create_logger},
     monitor::EndpointKind,
     openai_compat::{MAX_OPENAI_REQUEST_BYTES, OpenAiError, request::extract_model},
@@ -25,30 +26,53 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
-pub(super) async fn native_source_error(registry: &crate::registry::Registry) -> Option<Response> {
-    let startup = registry.source_startup()?;
-    if startup
-        .sources()
-        .order()
-        .sources()
-        .contains(&crate::config::codex_auth::AuthSource::ChatGpt)
-        && let Some(provider) = registry.codex_provider()
-        && provider
-            .current_credential_snapshot()
-            .await
-            .ok()
-            .flatten()
-            .is_some()
-    {
-        return None;
-    }
-    Some(
+#[allow(clippy::result_large_err)]
+pub(super) async fn native_login(
+    registry: &crate::registry::Registry,
+) -> Result<Arc<Binding>, Response> {
+    let missing = |login: Option<String>| {
+        let login = login.map(|login| format!(". {login}")).unwrap_or_default();
         OpenAiError::invalid(
-            "This route needs a ChatGPT login and chatgpt in duolane codex auth order",
+            format!(
+                "This route needs a ChatGPT login and chatgpt in duolane codex auth order{login}"
+            ),
             None::<&str>,
         )
-        .response(),
-    )
+        .response()
+    };
+    let unusable = |failure: SelectionFailure| {
+        openai_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "api_error",
+            failure.to_string(),
+            None,
+            None,
+        )
+    };
+    let startup = registry.source_startup();
+    if startup.is_some_and(|startup| {
+        !startup
+            .sources()
+            .order()
+            .sources()
+            .contains(&crate::config::codex_auth::AuthSource::ChatGpt)
+    }) {
+        return Err(missing(None));
+    }
+    let binding = codex_accounts::bind().await.map_err(unusable)?;
+    if startup.is_none() {
+        return Ok(binding);
+    }
+    let Some(provider) = registry.codex_provider() else {
+        return Err(missing(None));
+    };
+    match provider.bound_credential(binding.clone()).await {
+        Ok(Some(_)) => Ok(binding),
+        Ok(None) => Err(missing(binding.missing_login())),
+        Err(error) => Err(error
+            .downcast()
+            .map_or_else(|_| missing(binding.missing_login()), unusable)),
+    }
 }
 
 pub(super) async fn handler_responses(
@@ -79,17 +103,20 @@ pub(super) async fn handler_responses(
         monitor.codex_source(&req_id, "chatgpt");
     }
     let request_guard = RequestMonitorGuard::new(state.monitor.clone(), req_id.clone());
-    if let Some(response) = native_source_error(&state.registry).await {
-        log_native_request_completed(
-            &log,
-            &req_id,
-            "responses",
-            None,
-            response.status(),
-            started_at,
-        );
-        return monitor_response_body(response, request_guard);
-    }
+    let login = match native_login(&state.registry).await {
+        Ok(login) => login,
+        Err(response) => {
+            log_native_request_completed(
+                &log,
+                &req_id,
+                "responses",
+                None,
+                response.status(),
+                started_at,
+            );
+            return monitor_response_body(response, request_guard);
+        }
+    };
     let body_bytes = match axum::body::to_bytes(req.into_body(), MAX_OPENAI_REQUEST_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -222,7 +249,7 @@ pub(super) async fn handler_responses(
         passthrough: None,
     };
     let response = match state.native_responses.as_ref() {
-        Some(backend) => backend.handle(body, prepared, context).await,
+        Some(backend) => backend.bound(login).handle(body, prepared, context).await,
         None => openai_error(
             StatusCode::NOT_FOUND,
             "not_found_error",

@@ -47,8 +47,11 @@ impl ChatCompletionsBackend {
             monitor.model_resolved(&ctx.req_id, &request.model);
             monitor.upstream_started(&ctx.req_id);
         }
-        let upstream = match self
-            .client
+        let client = match self.client.bind().await {
+            Ok(client) => client,
+            Err(failure) => return codex_error_response(CodexError::selection(&failure)),
+        };
+        let upstream = match client
             .post_native_responses(&request.upstream, &ctx, request.use_responses_lite, true)
             .await
         {
@@ -57,7 +60,7 @@ impl ChatCompletionsBackend {
         };
 
         if !upstream.status().is_success() {
-            return upstream_error_response(upstream, self.client.body_idle_timeout_ms()).await;
+            return upstream_error_response(upstream, client.body_idle_timeout_ms()).await;
         }
         if request.stream {
             return stream::streaming_response(
@@ -65,16 +68,15 @@ impl ChatCompletionsBackend {
                 ctx,
                 request.model,
                 request.include_usage,
-                self.client.body_idle_timeout_ms(),
+                client.body_idle_timeout_ms(),
             );
         }
 
         let headers = stream::response_headers(upstream.headers());
-        let bytes =
-            match collect_body(upstream, self.client.body_idle_timeout_ms(), Some(&ctx)).await {
-                Ok(bytes) => bytes,
-                Err(error) => return error.response(),
-            };
+        let bytes = match collect_body(upstream, client.body_idle_timeout_ms(), Some(&ctx)).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error.response(),
+        };
         let completion = match response::aggregate_sse(&bytes, &request.model) {
             Ok(completion) => completion,
             Err(error) => return error.response(),
@@ -307,6 +309,7 @@ impl ChatError {
             );
         }
         let status = match error.status {
+            _ if error.is_selection_failure() => StatusCode::INTERNAL_SERVER_ERROR,
             401 => StatusCode::UNAUTHORIZED,
             403 => StatusCode::FORBIDDEN,
             429 => StatusCode::TOO_MANY_REQUESTS,

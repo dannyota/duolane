@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 const STORE: &str = "codex-accounts";
 const READY: &str = ".duolane-ready";
 const SELECTED: &str = ".selected";
-const AUTH: &str = "auth.json";
-const FILE_LOCK: &str = "auth.json.duolane.lock";
-const AUTH_LIMIT: u64 = 256 * 1024;
+pub(super) const AUTH: &str = "auth.json";
+pub(super) const FILE_LOCK: &str = "auth.json.duolane.lock";
+pub(super) const AUTH_LIMIT: u64 = 256 * 1024;
 const SELECTED_LIMIT: u64 = 64;
 
 const INVALID_SELECTION: &str =
@@ -34,7 +34,7 @@ pub(super) struct Home {
     pub(super) ready: bool,
     pub(super) auth: Option<Auth>,
     pub(super) auth_path: PathBuf,
-    dir: File,
+    pub(super) dir: File,
 }
 
 pub(super) struct Store {
@@ -64,7 +64,7 @@ pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
     explain(error, path, 0o600, "<file>")
 }
 
-fn parse_auth(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
+pub(super) fn parse_auth(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
     let doc: serde_json::Value = serde_json::from_slice(bytes)?;
     Ok(auth_from_document(&doc).map(|stored| {
         let email = doc

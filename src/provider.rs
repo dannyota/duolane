@@ -48,6 +48,9 @@ pub trait Provider: Send + Sync {
     async fn handle_count_tokens(&self, body: MessagesRequest, ctx: RequestContext) -> Response;
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MonitoredError(pub(crate) &'static str);
+
 #[derive(Debug)]
 pub struct AlreadyReported;
 

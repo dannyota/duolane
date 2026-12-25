@@ -7,7 +7,6 @@ use crate::retry::{compute_backoff_delay, sleep};
 
 use super::auth::token_store::StoredAuth;
 use super::client::*;
-use super::client_auth::retry_auth;
 use super::client_body::CodexHttpBody;
 use super::client_capture::*;
 use super::search::{SearchRequest, SearchResponse};
@@ -20,19 +19,7 @@ impl CodexHttpClient {
         ctx: &RequestContext,
     ) -> Result<reqwest::Response, CodexError> {
         let url = format!("{}/transcribe", base_url.trim_end_matches('/'));
-        let mut auth = self
-            .auth_manager
-            .get_auth()
-            .await
-            .map_err(|error| CodexError {
-                status: 401,
-                message: "Auth error".to_string(),
-                detail: Some(error.to_string()),
-                retry_after: None,
-                usage_limit: None,
-                access_denial: false,
-                origin: CodexErrorOrigin::Auth,
-            })?;
+        let mut auth = self.current_auth(&ctx.recovery_budget).await?;
         let mut refresh_attempted = false;
 
         loop {
@@ -42,11 +29,7 @@ impl CodexHttpClient {
                 refresh_attempted = true;
                 ctx.recovery_budget.start();
                 drop(response);
-                auth = self
-                    .auth_manager
-                    .force_refresh(&auth.access)
-                    .await
-                    .map_err(auth_refresh_error)?;
+                auth = self.renewed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx
                     .recovery_budget
                     .try_retry(std::time::Duration::ZERO, false)
@@ -134,19 +117,7 @@ impl CodexHttpClient {
             base_url.trim_end_matches('/'),
             operation.upstream_path()
         );
-        let mut auth = self
-            .auth_manager
-            .get_auth()
-            .await
-            .map_err(|error| CodexError {
-                status: 401,
-                message: "Auth error".to_string(),
-                detail: Some(error.to_string()),
-                retry_after: None,
-                usage_limit: None,
-                access_denial: false,
-                origin: CodexErrorOrigin::Auth,
-            })?;
+        let mut auth = self.current_auth(&ctx.recovery_budget).await?;
         let mut refresh_attempted = false;
 
         loop {
@@ -158,11 +129,7 @@ impl CodexHttpClient {
                 refresh_attempted = true;
                 ctx.recovery_budget.start();
                 drop(response);
-                auth = self
-                    .auth_manager
-                    .force_refresh(&auth.access)
-                    .await
-                    .map_err(auth_refresh_error)?;
+                auth = self.renewed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }
@@ -224,19 +191,7 @@ impl CodexHttpClient {
                 "Failed to serialize native Responses request",
             )
             .await?;
-        let mut auth = self
-            .auth_manager
-            .get_auth()
-            .await
-            .map_err(|err| CodexError {
-                status: 401,
-                message: "Auth error".to_string(),
-                detail: Some(err.to_string()),
-                retry_after: None,
-                usage_limit: None,
-                access_denial: false,
-                origin: CodexErrorOrigin::Auth,
-            })?;
+        let mut auth = self.current_auth(&ctx.recovery_budget).await?;
         let mut refresh_attempted = false;
 
         loop {
@@ -252,11 +207,14 @@ impl CodexHttpClient {
                 refresh_attempted = true;
                 ctx.recovery_budget.start();
                 drop(response);
-                auth = self.refreshed_auth(&auth).await.inspect_err(|error| {
-                    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                        ctx.recovery_budget.cancel_unspent_start();
-                    }
-                })?;
+                auth = self
+                    .refreshed_auth(&auth, &ctx.recovery_budget)
+                    .await
+                    .inspect_err(|error| {
+                        if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+                            ctx.recovery_budget.cancel_unspent_start();
+                        }
+                    })?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }
@@ -314,19 +272,7 @@ impl CodexHttpClient {
         ctx: &RequestContext,
     ) -> Result<SearchResponse, CodexError> {
         ctx.recovery_budget.begin_http_attempt();
-        let mut auth = retry_auth(&ctx.recovery_budget, || self.auth_manager.get_auth())
-            .await
-            .map_err(|e| CodexError {
-                status: 401,
-                message: "Auth error".to_string(),
-                detail: Some(e.to_string()),
-                retry_after: None,
-                usage_limit: None,
-                access_denial: false,
-                origin: CodexErrorOrigin::Auth,
-            })?;
-        ctx.recovery_budget
-            .set_credential(super::sources::CredentialId::for_chatgpt_auth(&auth));
+        let mut auth = self.current_auth(&ctx.recovery_budget).await?;
         let http_body = self
             .prepare_http_body(
                 body,
@@ -393,13 +339,7 @@ impl CodexHttpClient {
             if response.status == 401 && !auth_refresh_attempted {
                 auth_refresh_attempted = true;
                 ctx.recovery_budget.start();
-                auth = retry_auth(&ctx.recovery_budget, || {
-                    self.auth_manager.force_refresh(&auth.access)
-                })
-                .await
-                .map_err(auth_refresh_error)?;
-                ctx.recovery_budget
-                    .set_credential(super::sources::CredentialId::for_chatgpt_auth(&auth));
+                auth = self.renewed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }

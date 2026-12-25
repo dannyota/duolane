@@ -10,6 +10,18 @@ where
     fn clear(&self) -> Result<()>;
     fn path(&self) -> String;
 
+    fn reload(&self) -> Result<Option<T>> {
+        self.load()
+    }
+
+    fn missing_login(&self) -> Option<String> {
+        None
+    }
+
+    fn login_command(&self) -> String {
+        "codex login".to_owned()
+    }
+
     fn lock_for_refresh(&self) -> Result<Option<std::fs::File>> {
         Ok(None)
     }

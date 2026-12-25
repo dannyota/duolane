@@ -41,6 +41,18 @@ impl<S: AuthStorage<StoredAuth>> CodexTokenStore<S> {
         self.store.load()
     }
 
+    pub fn reload_auth(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
+        self.store.reload()
+    }
+
+    pub fn missing_login(&self) -> Option<String> {
+        self.store.missing_login()
+    }
+
+    pub fn login_command(&self) -> String {
+        self.store.login_command()
+    }
+
     pub fn save_auth(&self, value: StoredAuth) -> Result<(), anyhow::Error> {
         self.store.save(value)
     }
@@ -75,16 +87,37 @@ impl LockClock for SystemLockClock {
     }
 }
 
+enum Location {
+    Unbound,
+    Path(PathBuf),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Bound(Arc<crate::codex_accounts::Binding>),
+}
+
 pub struct CodexCliAuthStore {
-    path: PathBuf,
+    location: Location,
     lock_timeout: Duration,
     lock_clock: Arc<dyn LockClock>,
 }
 
 impl CodexCliAuthStore {
     pub fn new(path: PathBuf) -> Self {
+        Self::at(Location::Path(path))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn bound(binding: Arc<crate::codex_accounts::Binding>) -> Self {
+        Self::at(Location::Bound(binding))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub(crate) fn bound(binding: Arc<crate::codex_accounts::Binding>) -> Self {
+        Self::new(binding.path().to_owned())
+    }
+
+    fn at(location: Location) -> Self {
         Self {
-            path,
+            location,
             lock_timeout: REFRESH_LOCK_TIMEOUT,
             lock_clock: Arc::new(SystemLockClock(Instant::now())),
         }
@@ -102,102 +135,15 @@ impl CodexCliAuthStore {
         self
     }
 
-    fn target_path(&self) -> PathBuf {
-        std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone())
-    }
-}
-
-impl AuthStorage<StoredAuth> for CodexCliAuthStore {
-    fn load(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
-        let raw = match std::fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(anyhow::anyhow!(
-                    "failed to read {}: {err}",
-                    self.path.display()
-                ));
-            }
-        };
-        let doc: serde_json::Value = serde_json::from_slice(&raw)
-            .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", self.path.display()))?;
-        Ok(auth_from_document(&doc))
+    pub(crate) fn is_bound(&self) -> bool {
+        !matches!(self.location, Location::Unbound)
     }
 
-    fn save(&self, value: StoredAuth) -> Result<(), anyhow::Error> {
-        let path = self.target_path();
-        let mut doc: serde_json::Value = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", path.display()))?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(err) => {
-                return Err(anyhow::anyhow!("failed to read {}: {err}", path.display()));
-            }
-        };
-        if !doc.is_object() {
-            doc = serde_json::json!({});
-        }
-        let obj = doc.as_object_mut().expect("doc is a json object");
-        let tokens = obj.entry("tokens").or_insert_with(|| serde_json::json!({}));
-        if !tokens.is_object() {
-            *tokens = serde_json::json!({});
-        }
-        let tokens = tokens.as_object_mut().expect("tokens is a json object");
-        tokens.insert(
-            "access_token".into(),
-            serde_json::Value::String(value.access),
-        );
-        tokens.insert(
-            "refresh_token".into(),
-            serde_json::Value::String(value.refresh),
-        );
-        if let Some(account_id) = value.account_id {
-            tokens.insert("account_id".into(), serde_json::Value::String(account_id));
-        }
-        obj.insert(
-            "last_refresh".into(),
-            serde_json::Value::String(now_rfc3339()),
-        );
-        write_atomic(&path, &serde_json::to_vec_pretty(&doc)?)
-    }
-
-    fn clear(&self) -> Result<(), anyhow::Error> {
-        Ok(())
-    }
-
-    fn path(&self) -> String {
-        self.path.to_string_lossy().into_owned()
-    }
-
-    fn lock_for_refresh(&self) -> Result<Option<File>, anyhow::Error> {
-        let path = self.target_path();
-        let name = path
-            .file_name()
-            .ok_or_else(|| anyhow::anyhow!("auth path has no file name"))?;
-        let mut lock_name = name.to_os_string();
-        lock_name.push(".duolane.lock");
-        let lock_path = path.with_file_name(lock_name);
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = match options.open(&lock_path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(anyhow::anyhow!(
-                    "failed to open {}: {err}",
-                    lock_path.display()
-                ));
-            }
-        };
+    fn wait_for_lock(&self, file: File, lock_path: &Path) -> Result<File, anyhow::Error> {
         let deadline = self.lock_clock.now() + self.lock_timeout;
         loop {
             match file.try_lock() {
-                Ok(()) => {
-                    remove_stale_temp_files(&path);
-                    return Ok(Some(file));
-                }
+                Ok(()) => return Ok(file),
                 Err(TryLockError::WouldBlock) if self.lock_clock.now() < deadline => {
                     self.lock_clock.sleep(REFRESH_LOCK_POLL);
                 }
@@ -213,6 +159,161 @@ impl AuthStorage<StoredAuth> for CodexCliAuthStore {
                 }
             }
         }
+    }
+}
+
+impl AuthStorage<StoredAuth> for CodexCliAuthStore {
+    fn load(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
+        match &self.location {
+            Location::Unbound => Err(unbound()),
+            Location::Path(path) => Ok(read_document(path)?.as_ref().and_then(auth_from_document)),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => binding.load(),
+        }
+    }
+
+    fn reload(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
+        match &self.location {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => binding.reload(),
+            _ => self.load(),
+        }
+    }
+
+    fn save(&self, value: StoredAuth) -> Result<(), anyhow::Error> {
+        match &self.location {
+            Location::Unbound => Err(unbound()),
+            Location::Path(path) => {
+                let path = target_path(path);
+                let bytes = with_tokens(read_document(&path)?, value)?;
+                write_atomic(&path, &bytes)
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => binding.replace(&with_tokens(binding.document()?, value)?),
+        }
+    }
+
+    fn clear(&self) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
+
+    fn path(&self) -> String {
+        match &self.location {
+            Location::Unbound => codex_auth_file().to_string_lossy().into_owned(),
+            Location::Path(path) => path.to_string_lossy().into_owned(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => binding.path().to_string_lossy().into_owned(),
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn missing_login(&self) -> Option<String> {
+        match &self.location {
+            Location::Bound(binding) => binding.missing_login(),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn login_command(&self) -> String {
+        match &self.location {
+            Location::Bound(binding) => binding.login_command(),
+            _ => "codex login".to_owned(),
+        }
+    }
+
+    fn lock_for_refresh(&self) -> Result<Option<File>, anyhow::Error> {
+        match &self.location {
+            Location::Unbound => Err(unbound()),
+            Location::Path(path) => {
+                let path = target_path(path);
+                let Some((file, lock_path)) = create_lock_file(&path)? else {
+                    return Ok(None);
+                };
+                let file = self.wait_for_lock(file, &lock_path)?;
+                remove_stale_temp_files(&path);
+                Ok(Some(file))
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => {
+                let Some((file, lock_path)) = binding.open_refresh_lock()? else {
+                    return Ok(None);
+                };
+                let file = self.wait_for_lock(file, &lock_path)?;
+                binding.remove_stale_temp_files();
+                Ok(Some(file))
+            }
+        }
+    }
+}
+
+fn unbound() -> anyhow::Error {
+    anyhow::anyhow!("the request has no bound Codex login")
+}
+
+fn target_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+fn read_document(path: &Path) -> Result<Option<serde_json::Value>, anyhow::Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(anyhow::anyhow!("failed to read {}: {err}", path.display())),
+    }
+}
+
+fn with_tokens(
+    document: Option<serde_json::Value>,
+    value: StoredAuth,
+) -> Result<Vec<u8>, anyhow::Error> {
+    let mut doc = document
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let obj = doc.as_object_mut().expect("doc is a json object");
+    let tokens = obj.entry("tokens").or_insert_with(|| serde_json::json!({}));
+    if !tokens.is_object() {
+        *tokens = serde_json::json!({});
+    }
+    let tokens = tokens.as_object_mut().expect("tokens is a json object");
+    tokens.insert(
+        "access_token".into(),
+        serde_json::Value::String(value.access),
+    );
+    tokens.insert(
+        "refresh_token".into(),
+        serde_json::Value::String(value.refresh),
+    );
+    if let Some(account_id) = value.account_id {
+        tokens.insert("account_id".into(), serde_json::Value::String(account_id));
+    }
+    obj.insert(
+        "last_refresh".into(),
+        serde_json::Value::String(now_rfc3339()),
+    );
+    Ok(serde_json::to_vec_pretty(&doc)?)
+}
+
+fn create_lock_file(path: &Path) -> Result<Option<(File, PathBuf)>, anyhow::Error> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("auth path has no file name"))?;
+    let mut lock_name = name.to_os_string();
+    lock_name.push(".duolane.lock");
+    let lock_path = path.with_file_name(lock_name);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(&lock_path) {
+        Ok(file) => Ok(Some((file, lock_path))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(anyhow::anyhow!(
+            "failed to open {}: {err}",
+            lock_path.display()
+        )),
     }
 }
 
@@ -259,20 +360,23 @@ pub(crate) fn auth_from_document(doc: &serde_json::Value) -> Option<StoredAuth> 
 pub type DefaultCodexAuthStore = CodexCliAuthStore;
 
 pub fn codex_auth_file() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("DUOLANE_CODEX_AUTH_FILE") {
-        return PathBuf::from(explicit);
-    }
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        return PathBuf::from(home).join("auth.json");
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".codex").join("auth.json");
-    }
-    PathBuf::from(".codex").join("auth.json")
+    crate::codex_accounts::unselected_login()
+        .unwrap_or_else(|| PathBuf::from(".codex").join("auth.json"))
 }
 
-pub fn file_store() -> CodexTokenStore<DefaultCodexAuthStore> {
+#[cfg(test)]
+pub(crate) fn file_store() -> CodexTokenStore<DefaultCodexAuthStore> {
     CodexTokenStore::new(CodexCliAuthStore::new(codex_auth_file()))
+}
+
+pub(crate) fn unbound_store() -> CodexTokenStore<DefaultCodexAuthStore> {
+    CodexTokenStore::new(CodexCliAuthStore::at(Location::Unbound))
+}
+
+impl CodexTokenStore<DefaultCodexAuthStore> {
+    pub(crate) fn is_bound(&self) -> bool {
+        self.store.is_bound()
+    }
 }
 
 fn now_ms() -> u64 {

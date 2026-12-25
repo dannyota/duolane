@@ -9,6 +9,8 @@ use crate::config;
 use crate::provider::RequestContext;
 
 use super::CodexProvider;
+use super::client::CodexError;
+use super::error_response::map_codex_error_to_response;
 use super::request_state::apply_model_lane_for_request;
 use super::translate::model_allowlist::resolve_model_request_for_request;
 use super::translate::request::{
@@ -60,6 +62,17 @@ impl CodexProvider {
         }
 
         let first = self.first_source;
+        let bound = if first == Some(config::codex_auth::AuthSource::ChatGpt) {
+            self.client.bind().await
+        } else {
+            self.client.bind_unselected().await
+        };
+        let client = match bound {
+            Ok(client) => client,
+            Err(failure) => {
+                return map_codex_error_to_response(&CodexError::selection(&failure));
+            }
+        };
         let base = if count_base(config::codex_base_instructions(), first, Some(())).is_some() {
             super::translate::model_catalog::base_instructions(&resolved.model)
         } else {
@@ -72,7 +85,7 @@ impl CodexProvider {
                 service_tier: resolved.service_tier.clone(),
                 model: resolved.model.clone(),
                 use_responses_lite,
-                reasoning_account: self.client.auth_manager().reasoning_account().await,
+                reasoning_account: client.auth_manager().reasoning_account().await,
             },
             base.as_deref(),
         ) {

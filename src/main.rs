@@ -228,11 +228,12 @@ fn main() -> Result<()> {
                     .order()
                     .sources()
                     .contains(&duolane::config::codex_auth::AuthSource::ChatGpt)
-                    && registry
+                    && let Some(hint) = registry
                         .provider("codex")
-                        .is_some_and(|provider| provider.missing_login_hint().is_some())
+                        .and_then(|provider| provider.missing_login_hint())
                 {
-                    eprintln!("ChatGPT login is unavailable. Run `codex login`.");
+                    let hint = hint.replacen("run", "Run", 1);
+                    eprintln!("ChatGPT login is unavailable. {hint}.");
                 }
                 for warning in startup.warnings() {
                     use duolane::providers::codex::source_startup::StartupWarning;

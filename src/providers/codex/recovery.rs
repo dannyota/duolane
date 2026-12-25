@@ -309,7 +309,7 @@ impl RecoveryBudget {
             .map(|trace| *trace.lock().unwrap_or_else(|err| err.into_inner()))
             .unwrap_or_default();
         SourceFailure {
-            kind: if error.access_denial {
+            kind: if error.access_denial || error.is_selection_failure() {
                 FailureKind::Final
             } else {
                 trace.kind

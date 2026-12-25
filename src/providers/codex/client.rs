@@ -1,7 +1,6 @@
 use super::auth::constants::CODEX_API_ENDPOINT;
 use super::auth::manager::CodexAuthManager;
-use super::auth::token_store::{DefaultCodexAuthStore, StoredAuth, file_store};
-use super::client_auth::retry_auth;
+use super::auth::token_store::{DefaultCodexAuthStore, StoredAuth, unbound_store};
 use super::client_body::{CodexHttpBody, CodexHttpBodyCache};
 use super::client_capture::{
     write_upstream_response_capture, write_upstream_response_headers_capture,
@@ -10,11 +9,12 @@ pub use super::client_error::*;
 pub use super::client_headers::*;
 use super::client_proxy::*;
 pub use super::events::{CodexLimitWindow, CodexUsageLimit};
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::ResponsesRequest;
+use crate::codex_accounts::Binding;
 use crate::config;
 use crate::logging::create_logger;
 use crate::provider::{MAX_BUFFERED_RESPONSE_BYTES, RequestContext};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActualTransport {
@@ -81,16 +81,6 @@ impl Default for CodexHttpClient {
         Self::new()
     }
 }
-impl super::CodexProvider {
-    pub async fn current_credential_snapshot(
-        &self,
-    ) -> anyhow::Result<Option<super::auth::manager::ObservedCredential>> {
-        self.client
-            .auth_manager()
-            .current_credential_snapshot()
-            .await
-    }
-}
 impl CodexHttpClient {
     pub fn new() -> Self {
         let timeout_ms = config::codex_header_timeout_ms();
@@ -101,7 +91,7 @@ impl CodexHttpClient {
             websocket_client: websocket_http_client(&proxy_environment),
             websocket_proxy_config: proxy_environment.websocket_proxy_config(),
             auto_http_fallback_enabled: true,
-            auth_manager: CodexAuthManager::new(file_store()),
+            auth_manager: CodexAuthManager::new(unbound_store()),
             base_url: config::codex_base_url(CODEX_API_ENDPOINT),
             header_timeout_ms: timeout_ms,
             body_idle_timeout_ms: HTTP_RESPONSE_BODY_IDLE_TIMEOUT_MS,
@@ -149,7 +139,7 @@ impl CodexHttpClient {
             websocket_proxy_config: super::websocket::WebSocketProxyConfig::direct(),
             auto_http_fallback_enabled: true,
             client,
-            auth_manager: CodexAuthManager::new(file_store()),
+            auth_manager: CodexAuthManager::new(super::auth::token_store::file_store()),
             base_url,
             header_timeout_ms,
             body_idle_timeout_ms,
@@ -161,32 +151,25 @@ impl CodexHttpClient {
     pub fn auth_manager(&self) -> &CodexAuthManager<DefaultCodexAuthStore> {
         &self.auth_manager
     }
-    pub(super) async fn auth_for(
-        &self,
-        account: &ReasoningAccount,
-    ) -> Result<StoredAuth, CodexError> {
-        let auth = self.auth_manager.get_auth().await.map_err(|e| CodexError {
-            status: 401,
-            message: "Auth error".to_string(),
-            detail: Some(e.to_string()),
-            retry_after: None,
-            usage_limit: None,
-            access_denial: false,
-            origin: CodexErrorOrigin::Auth,
-        })?;
-        bind_account(account, auth)
-    }
-    pub(super) async fn refreshed_auth(
-        &self,
-        current: &StoredAuth,
-    ) -> Result<StoredAuth, CodexError> {
-        let account = ReasoningAccount::new(current.account_id.as_deref());
-        let auth = self
-            .auth_manager
-            .force_refresh(&current.access)
-            .await
-            .map_err(auth_refresh_error)?;
-        bind_account(&account, auth)
+    pub(crate) fn bound(self: &Arc<Self>, binding: Arc<Binding>) -> Arc<Self> {
+        if self.auth_manager.is_bound() {
+            return self.clone();
+        }
+        Arc::new(Self {
+            client: self.client.clone(),
+            native_client: self.native_client.clone(),
+            websocket_client: self.websocket_client.clone(),
+            websocket_proxy_config: self.websocket_proxy_config.clone(),
+            auto_http_fallback_enabled: self.auto_http_fallback_enabled,
+            auth_manager: self.auth_manager.bound(binding),
+            base_url: self.base_url.clone(),
+            header_timeout_ms: self.header_timeout_ms,
+            body_idle_timeout_ms: self.body_idle_timeout_ms,
+            request_compression: self.request_compression,
+            auto_ws_max_bytes: self.auto_ws_max_bytes,
+            #[cfg(test)]
+            buffered_response_limit: self.buffered_response_limit,
+        })
     }
     pub(super) async fn start_http_event_attempt(
         &self,
@@ -242,12 +225,7 @@ impl CodexHttpClient {
                 }
                 *auth_refresh_attempted = true;
                 ctx.recovery_budget.start();
-                let refreshed = if tracked {
-                    self.refreshed_auth_buffered_http(auth, &ctx.recovery_budget)
-                        .await
-                } else {
-                    self.refreshed_auth(auth).await
-                };
+                let refreshed = self.refreshed_auth(auth, &ctx.recovery_budget).await;
                 *auth = refreshed.inspect_err(|error| {
                     if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
                         ctx.recovery_budget.cancel_unspent_start();
@@ -314,41 +292,6 @@ impl CodexHttpClient {
             }
             return Ok((resp, headers, started_at));
         }
-    }
-
-    pub(super) async fn auth_for_buffered_http(
-        &self,
-        account: &ReasoningAccount,
-        budget: &super::recovery::RecoveryBudget,
-    ) -> Result<StoredAuth, CodexError> {
-        let auth = retry_auth(budget, || self.auth_manager.get_auth())
-            .await
-            .map_err(|error| CodexError {
-                status: 401,
-                message: "Auth error".to_string(),
-                detail: Some(error.to_string()),
-                retry_after: None,
-                usage_limit: None,
-                access_denial: false,
-                origin: CodexErrorOrigin::Auth,
-            })?;
-        let auth = bind_account(account, auth)?;
-        budget.set_credential(super::sources::CredentialId::for_chatgpt_auth(&auth));
-        Ok(auth)
-    }
-
-    pub(super) async fn refreshed_auth_buffered_http(
-        &self,
-        current: &StoredAuth,
-        budget: &super::recovery::RecoveryBudget,
-    ) -> Result<StoredAuth, CodexError> {
-        let account = ReasoningAccount::new(current.account_id.as_deref());
-        let auth = retry_auth(budget, || self.auth_manager.force_refresh(&current.access))
-            .await
-            .map_err(auth_refresh_error)?;
-        let auth = bind_account(&account, auth)?;
-        budget.set_credential(super::sources::CredentialId::for_chatgpt_auth(&auth));
-        Ok(auth)
     }
 
     pub(super) async fn read_buffered_body(
@@ -632,21 +575,6 @@ pub(super) fn explicit_permanent_buffered_error(
         failure.kind = super::events::CodexFailureKind::Permanent;
         failure.status = 400;
         Some(failure)
-    })
-}
-
-fn bind_account(account: &ReasoningAccount, auth: StoredAuth) -> Result<StoredAuth, CodexError> {
-    if *account == ReasoningAccount::new(auth.account_id.as_deref()) {
-        return Ok(auth);
-    }
-    Err(CodexError {
-        status: 409,
-        message: "The Codex login changed during this request; retry it".to_string(),
-        detail: Some(CODEX_ACCOUNT_CHANGED_DETAIL.to_string()),
-        retry_after: None,
-        usage_limit: None,
-        access_denial: false,
-        origin: CodexErrorOrigin::Auth,
     })
 }
 

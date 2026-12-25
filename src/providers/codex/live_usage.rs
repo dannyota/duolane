@@ -237,10 +237,17 @@ impl super::CodexProvider {
         sources: &[crate::config::codex_auth::AuthSource],
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<LiveChatGptUsage, LiveChatGptError> {
+        if !configured(sources, &self.client.base_url) {
+            return Err(LiveChatGptFailure::NotConfigured.into());
+        }
+        let bound = self
+            .bind()
+            .await
+            .map_err(|_| LiveChatGptFailure::NotAvailable)?;
         read_live_chatgpt_usage(
-            self.client.auth_manager(),
+            bound.client.auth_manager(),
             sources,
-            &self.client.base_url,
+            &bound.client.base_url,
             cancel,
         )
         .await

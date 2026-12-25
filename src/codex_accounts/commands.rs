@@ -102,7 +102,7 @@ fn named_row(accounts: &Store, name: &str) -> Row {
     }
 }
 
-fn account_lock(name: &str) -> String {
+pub(super) fn account_lock(name: &str) -> String {
     format!(".account-{name}.lock")
 }
 

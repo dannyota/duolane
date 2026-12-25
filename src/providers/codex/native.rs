@@ -11,6 +11,7 @@ use http::{HeaderMap, HeaderName, StatusCode};
 use serde_json::{Map, Value, json};
 
 use crate::anthropic::sse::parse_sse_events;
+use crate::codex_accounts::Binding;
 use crate::provider::RequestContext;
 use crate::registry::normalize_incoming_model;
 use crate::traffic::{
@@ -43,6 +44,12 @@ impl CodexNativeBackend {
         }
     }
 
+    pub(crate) fn bound(&self, binding: Arc<Binding>) -> Self {
+        Self {
+            client: self.client.bound(binding),
+        }
+    }
+
     pub(crate) async fn handle(
         &self,
         mut body: Value,
@@ -56,8 +63,11 @@ impl CodexNativeBackend {
             monitor.upstream_started(&ctx.req_id);
         }
 
-        let upstream = match self
-            .client
+        let client = match self.client.bind().await {
+            Ok(client) => client,
+            Err(failure) => return local_codex_error(CodexError::selection(&failure)),
+        };
+        let upstream = match client
             .post_native_responses(&body, &ctx, prepared.use_responses_lite, prepared.stream)
             .await
         {
@@ -65,7 +75,7 @@ impl CodexNativeBackend {
             Err(error) => return local_codex_error(error),
         };
 
-        passthrough_response(upstream, ctx, self.client.body_idle_timeout_ms())
+        passthrough_response(upstream, ctx, client.body_idle_timeout_ms())
     }
 }
 
@@ -202,7 +212,7 @@ fn has_native_hosted_web_search(object: &Map<String, Value>) -> bool {
         })
 }
 
-fn local_codex_error(error: CodexError) -> Response {
+pub(super) fn local_codex_error(error: CodexError) -> Response {
     if error.is_recovery_exhausted() {
         let mut response = openai_error(
             StatusCode::SERVICE_UNAVAILABLE,

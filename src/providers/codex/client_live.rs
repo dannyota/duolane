@@ -72,17 +72,14 @@ impl CodexHttpClient {
         let (auth, ready, quota) = match prepared {
             Some((auth, ready, quota)) => (auth, Some(ready), quota),
             None => {
-                let auth = if ctx.recovery_budget.is_tracked() {
-                    self.auth_for_buffered_http(&body.reasoning_account, &ctx.recovery_budget)
-                        .await
-                } else {
-                    self.auth_for(&body.reasoning_account).await
-                }
-                .inspect_err(|error| {
-                    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                        invalidate_live_continuation_pool(continuation);
-                    }
-                })?;
+                let auth = self
+                    .auth_for(&body.reasoning_account, &ctx.recovery_budget)
+                    .await
+                    .inspect_err(|error| {
+                        if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+                            invalidate_live_continuation_pool(continuation);
+                        }
+                    })?;
                 let quota = quota_for_auth(ctx, &auth);
                 (auth, None, quota)
             }
@@ -194,7 +191,7 @@ impl CodexHttpClient {
                         auth_refresh_attempted = true;
                         ctx.recovery_budget.start();
                         invalidate_live_continuation_pool(continuation.as_ref());
-                        let refresh = if ctx.recovery_budget.is_tracked() { self.refreshed_auth_buffered_http(&auth, &ctx.recovery_budget).await } else { self.refreshed_auth(&auth).await };
+                        let refresh = self.refreshed_auth(&auth, &ctx.recovery_budget).await;
                         auth = match refresh {
                             Ok(auth) => {
                                 if tx.is_closed() {
@@ -325,12 +322,7 @@ impl CodexHttpClient {
                     auth_refresh_attempted = true;
                     ctx.recovery_budget.start();
                     invalidate_live_continuation_pool(continuation.as_ref());
-                    let refresh = if ctx.recovery_budget.is_tracked() {
-                        self.refreshed_auth_buffered_http(&auth, &ctx.recovery_budget)
-                            .await
-                    } else {
-                        self.refreshed_auth(&auth).await
-                    };
+                    let refresh = self.refreshed_auth(&auth, &ctx.recovery_budget).await;
                     auth = match refresh {
                         Ok(auth) => {
                             if tx.is_closed() {

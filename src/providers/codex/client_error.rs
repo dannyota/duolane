@@ -1,4 +1,5 @@
 use crate::anthropic::sse::parse_sse_events;
+use crate::codex_accounts::{LOGIN_UNAVAILABLE, SelectionFailure};
 #[cfg(test)]
 use crate::request_identity::ConversationIdentity;
 use crate::retry::should_retry_status;
@@ -36,6 +37,7 @@ pub enum CodexErrorOrigin {
     BufferedHttp,
     BufferedWebSocket,
     RecoveryBudget,
+    Selection,
 }
 
 impl CodexError {
@@ -44,6 +46,25 @@ impl CodexError {
             origin: CodexErrorOrigin::RecoveryBudget,
             ..Self::new(503, "Codex completed without producing output".to_string())
         }
+    }
+
+    pub(super) fn selection(failure: &SelectionFailure) -> Self {
+        let message = failure.to_string();
+        Self {
+            detail: Some(message.clone()),
+            origin: CodexErrorOrigin::Selection,
+            ..Self::new(500, message)
+        }
+    }
+
+    pub(super) fn is_selection_failure(&self) -> bool {
+        self.origin == CodexErrorOrigin::Selection
+    }
+
+    pub(super) fn named_login_error(&self) -> Option<&str> {
+        self.detail
+            .as_deref()
+            .filter(|_| self.message == LOGIN_UNAVAILABLE)
     }
 
     pub(super) fn is_websocket_overload(&self) -> bool {
@@ -149,6 +170,7 @@ pub(super) fn retryable_http_stream_error(error: &CodexError) -> bool {
     if error.access_denial
         || error.usage_limit.is_some()
         || error.is_recovery_exhausted()
+        || error.is_selection_failure()
         || error.is_websocket_overload()
     {
         return false;
@@ -165,18 +187,6 @@ pub(super) fn retryable_http_stream_error(error: &CodexError) -> bool {
     let message = error.message.to_ascii_lowercase();
     message.contains("ended before a terminal response event")
         || message.contains("ended with an incomplete frame")
-}
-
-pub(super) fn auth_refresh_error(err: anyhow::Error) -> CodexError {
-    CodexError {
-        status: 401,
-        message: "Unauthorized".to_string(),
-        detail: Some(err.to_string()),
-        retry_after: None,
-        usage_limit: None,
-        access_denial: false,
-        origin: CodexErrorOrigin::Auth,
-    }
 }
 
 pub(super) fn codex_status_error(response: CodexResponse) -> CodexError {
@@ -269,12 +279,14 @@ pub(super) fn codex_error_origin_name(origin: CodexErrorOrigin) -> &'static str 
         CodexErrorOrigin::BufferedHttp => "buffered_http",
         CodexErrorOrigin::BufferedWebSocket => "buffered_websocket",
         CodexErrorOrigin::RecoveryBudget => "recovery_budget",
+        CodexErrorOrigin::Selection => "selection",
     }
 }
 
 pub(super) fn is_retryable_transport_error(err: &CodexError) -> bool {
     if err.access_denial
         || err.is_recovery_exhausted()
+        || err.is_selection_failure()
         || err.is_websocket_overload()
         || err.origin == CodexErrorOrigin::WebSocketValidation
     {
