@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import subprocess
 import tempfile
 from unittest.mock import patch
@@ -67,6 +69,29 @@ class ClassifierTests(unittest.TestCase):
                 prefix = 'git() { return 0; }; python3() { printf "skip=true\\n" >> "$GITHUB_OUTPUT"; printf "%s" "$TEST_OUTPUT"; return "$TEST_STATUS"; };\n'
                 subprocess.run(["bash", "-e", "-c", prefix + script], env=env, check=True, capture_output=True)
                 self.assertEqual(Path(env["GITHUB_OUTPUT"]).read_text(), expected)
+
+    def test_gate_accepts_only_a_decided_skip(self):
+        text = (Path(__file__).parents[2] / ".github/workflows/ci.yml").read_text()
+        jobs = set(re.findall(r"(?m)^  ([\w-]+):$", text.split("\njobs:\n", 1)[1]))
+        gate = text.split("\n  ci:\n", 1)[1]
+        needs = re.findall(r"[\w-]+", re.search(r"(?m)^    needs: \[(.+)\]$", gate).group(1))
+        self.assertEqual(set(needs), jobs - {"ci"})
+        script = gate.split("<<'PYTHON'\n", 1)[1].split("\n          PYTHON", 1)[0]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        def passes(event, decision, **results):
+            needed = {name: {"result": results.get(name, "success"), "outputs": {}} for name in needs}
+            needed["changes"]["outputs"] = {"skip": decision}
+            env = {"EVENT": event, "NEEDS": json.dumps(needed)}
+            return subprocess.run([sys.executable, "-I", "-c", script], env=env, capture_output=True).returncode == 0
+        for job in ("rust", "windows"):
+            for event, decision, result, changes, expected in (
+                    ("pull_request", "true", "skipped", "success", True), ("push", "true", "skipped", "success", True),
+                    ("pull_request", "false", "skipped", "success", False), ("pull_request", "true", "skipped", "failure", False),
+                    ("pull_request", "true", "failure", "success", False), ("schedule", "true", "skipped", "success", False),
+                    ("schedule", "", "success", "skipped", True)):
+                with self.subTest(job=job, event=event, decision=decision, result=result, changes=changes):
+                    self.assertEqual(passes(event, decision, **{job: result, "changes": changes}), expected)
+        self.assertFalse(passes("pull_request", "true", gates="skipped"))
 
     def test_parent_proof(self):
         repo, sha = "owner/repo", "a" * 40
