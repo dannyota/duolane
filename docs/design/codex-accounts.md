@@ -322,7 +322,7 @@ the login it was translated for. A later read, on every route and including the
 credential ID is the bound one or descends from it through exchanges in this
 process that changed no known account ID. Any other credential changed outside
 the process, also when a refresh read it from disk instead of exchanging, and is
-the same login only if both account IDs and both users are known and equal. For
+the same login only if both account IDs and both users exist and are equal. For
 another login the [credential rules](security.md#credentials) apply on the
 pinned home: one new translation where the route supports it, then HTTP 409. If
 either login has no account ID, the request ends with HTTP 409 at once.

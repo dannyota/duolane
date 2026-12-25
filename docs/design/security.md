@@ -182,8 +182,8 @@ accepted under the single-user threat model in
 - `codex accounts login` and `remove` delete a named account's login, only from
   a terminal and under its locks ([commands](codex-accounts.md#commands)).
 - Writes to a Codex login file are atomic, flushed to disk, readable only by the
-  user, and change only the token fields and `last_refresh`. They keep every
-  other field, so each re-reads the file, and never add one.
+  user, and write only the token fields and `last_refresh`, which Codex CLI
+  defines. They keep every other field, so each re-reads the file.
 - `codex accounts list` and `use`, `codex auth status`, `serve` startup, and the
   account reader and `use` of the slice 6d monitor read homes with the
   [store checks](codex-accounts.md#store), print no token, and write at most
