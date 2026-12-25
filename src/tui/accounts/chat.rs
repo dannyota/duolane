@@ -2,13 +2,16 @@ use super::Accounts;
 use super::cards::{CardContent, CardHeaderRight, PlanCardData};
 #[cfg(unix)]
 use super::live_usage::{ChatAsk, ChatReply, ChatTarget};
-use crate::codex_accounts::view::{LoginBinding, State, View};
+use crate::claude_accounts::profile_state::Tone;
+use crate::codex_accounts::view::{LoginBinding, Row, State, View};
 use crate::text::terminal_text;
 use ratatui::layout::Rect;
 #[cfg(unix)]
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
+pub(super) mod actions;
+mod overlay;
 mod table;
 
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -17,6 +20,7 @@ pub(super) struct Chat {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     reader: crate::codex_accounts::Reader,
     pub(super) view: View,
+    result: Option<(Tone, String)>,
     focus: Option<String>,
     claude_held: Option<String>,
     checked: Option<Instant>,
@@ -33,6 +37,7 @@ impl Chat {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             reader: Default::default(),
             view: Default::default(),
+            result: None,
             focus: None,
             claude_held: None,
             checked: None,
@@ -61,6 +66,14 @@ impl Chat {
             .as_deref()
             .filter(|name| self.view.row(name).is_some())
             .or_else(|| self.view.rows.first().map(|row| row.name.as_str()))
+    }
+
+    fn is_selected(&self, row: &Row) -> bool {
+        self.view.selected.as_ref() == Some(&row.name)
+    }
+
+    pub(super) fn has_result(&self) -> bool {
+        self.result.is_some()
     }
 
     pub(super) fn focused_name(&self) -> Option<&str> {
@@ -153,7 +166,7 @@ pub(super) fn stack(height: u16, claude: u16, chat: u16, chat_focused: bool) -> 
 }
 
 impl Accounts {
-    pub(super) fn chat_focused(&self) -> bool {
+    pub(in crate::tui) fn chat_focused(&self) -> bool {
         self.chat.is_some() && self.focus >= self.names.len()
     }
 
@@ -253,7 +266,7 @@ impl Accounts {
             .map(|used| used.floor() as u64)
     }
 
-    pub(super) fn login_rejected(&self, row: &crate::codex_accounts::view::Row) -> bool {
+    pub(super) fn login_rejected(&self, row: &Row) -> bool {
         #[cfg(unix)]
         if let Some(live) = &self.live {
             return live.chat_rejected(row.credential);
@@ -263,6 +276,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn refresh_by_key(&mut self) {
+        self.clear_chat_result();
         let open = {
             #[cfg(unix)]
             {
@@ -501,7 +515,13 @@ impl Accounts {
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod action_support;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod action_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod filing_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod overlay_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod privacy_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

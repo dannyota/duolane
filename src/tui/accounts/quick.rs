@@ -124,6 +124,48 @@ pub(super) fn detail(
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+pub(super) fn confirmation_area(
+    area: ratatui::layout::Rect,
+    required_height: u16,
+) -> ratatui::layout::Rect {
+    let width = 60.min(area.width);
+    let height = required_height.min(area.height);
+    ratatui::layout::Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+pub(super) fn draw_confirmation(
+    frame: &mut ratatui::Frame<'_>,
+    popup: ratatui::layout::Rect,
+    title: Option<&'static str>,
+    lines: Vec<ratatui::text::Line<'_>>,
+) {
+    use ratatui::layout::Alignment;
+    use ratatui::style::Style;
+    use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+    let key = Style::default().fg(crate::tui::TEAL);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(key)
+        .style(Style::default().bg(crate::tui::BG));
+    let block = match title {
+        Some(title) => block.title(ratatui::text::Span::styled(title, key)),
+        None => block,
+    };
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .block(block),
+        popup,
+    );
+}
+
 impl Accounts {
     pub(in crate::tui) fn chip(&self) -> Option<Chip> {
         if !self.local || self.overridden {
@@ -159,10 +201,8 @@ impl Accounts {
         area: ratatui::layout::Rect,
     ) {
         use ratatui::{
-            layout::{Alignment, Rect},
             style::{Modifier, Style},
             text::{Line, Span},
-            widgets::{Block, BorderType, Borders, Clear, Paragraph},
         };
         self.confirmation_visible = false;
         let Some((name, _)) = &self.pending else {
@@ -175,22 +215,15 @@ impl Accounts {
             .map(|value| (value.label.clone(), value.session.clone()));
         let base_height = 5 + u16::from(switching.is_some());
         let detail = self.pending_detail().filter(|_| area.height > base_height);
-        let width = 60.min(area.width);
         let required_height = base_height + u16::from(detail.is_some());
-        let height = required_height.min(area.height);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(width) / 2,
-            area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height,
-        );
-        let inner = usize::from(width.saturating_sub(2));
+        let popup = confirmation_area(area, required_height);
+        let inner = usize::from(popup.width.saturating_sub(2));
         let min_inner = match &switching {
             Some((_, session)) => name.len().max(session.len()).max(22),
             None => name.len().max(22),
         };
         self.confirmation_visible =
-            name.is_ascii() && inner >= min_inner && height >= required_height;
+            name.is_ascii() && inner >= min_inner && popup.height >= required_height;
         let dim = Style::default().fg(crate::tui::DIM_WHITE);
         let key = Style::default().fg(crate::tui::TEAL);
         let (question, title, verb, session_line) = match switching {
@@ -244,18 +277,7 @@ impl Accounts {
             line.spans.push(Span::styled("n", key));
             line.spans.push(Span::styled(" next", dim));
         }
-        frame.render_widget(Clear, popup);
-        frame.render_widget(
-            Paragraph::new(lines).alignment(Alignment::Center).block(
-                Block::default()
-                    .title(Span::styled(title, key))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(key)
-                    .style(Style::default().bg(crate::tui::BG)),
-            ),
-            popup,
-        );
+        draw_confirmation(frame, popup, Some(title), lines);
     }
 
     pub(super) fn pending_detail(&self) -> Option<String> {

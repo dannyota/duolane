@@ -104,6 +104,35 @@ fn handoff_restores_attributes_before_returning_or_reporting_foreground_failure(
 }
 
 #[test]
+fn successful_handoff_returns_without_a_key_only_when_asked() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let keys = |ok, returns_on_success| {
+        let finished = Finished {
+            ok,
+            summary: "done".into(),
+        };
+        let mode = HandoffMode {
+            returns_on_success,
+            ..Default::default()
+        };
+        let mut read = 0;
+        let mut output = Vec::new();
+        show_result(&mut output, "Remove", &finished, mode, || {
+            read += 1;
+            let code = [KeyCode::Char('x'), KeyCode::Enter][read - 1];
+            Ok(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+        })
+        .unwrap();
+        let asked = String::from_utf8(output).unwrap().contains("Press Enter");
+        assert_eq!(asked, read > 0);
+        read
+    };
+    assert_eq!(keys(true, true), 0);
+    assert_eq!(keys(false, true), 2);
+    assert_eq!(keys(true, false), 2);
+}
+
+#[test]
 fn output_loses_escape_sequences_and_control_characters() {
     let text = clean(b"\x1b[32mgreen\x1b[0m\r\nnext\x07\tok\xe2\x80\xae\n\xff");
     assert_eq!(text, "green\nnextok\n\u{fffd}");
@@ -313,6 +342,7 @@ fn handoff_kill_probe() {
         Path::new("/bin/sh"),
         &["-c".into(), "exit 0".into()],
         &terminal,
+        HandoffMode::default(),
     )
     .unwrap();
     assert!(finished.ok);
@@ -322,24 +352,47 @@ fn handoff_kill_probe() {
 
 #[cfg(unix)]
 #[test]
+#[ignore]
+fn handoff_stderr_probe() {
+    use std::io::IsTerminal;
+    let terminal = open_terminal().unwrap();
+    let on_terminal = |terminal_stderr| {
+        let mode = HandoffMode {
+            terminal_stderr,
+            ..Default::default()
+        };
+        let args = ["-c".into(), "test -t 0 && test -t 2".into()];
+        let finished = handoff(Path::new("/bin/sh"), &args, &terminal, mode);
+        finished.unwrap().ok
+    };
+    assert!(!std::io::stderr().is_terminal());
+    assert!(on_terminal(true) && !on_terminal(false));
+}
+
+#[cfg(unix)]
+#[test]
 fn handoff_kills_the_group_when_taking_the_terminal_back_and_before_reaping() {
-    run_handoff_terminal_probe("handoff_kill_probe", false);
+    run_handoff_terminal_probe("handoff_kill_probe", false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_gives_the_terminal_device_instead_of_the_dev_tty_alias() {
-    run_handoff_terminal_probe("handoff_terminal_probe", false);
+    run_handoff_terminal_probe("handoff_terminal_probe", false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_skips_stdin_opened_through_dev_tty() {
-    run_handoff_terminal_probe("handoff_terminal_probe", true);
+    run_handoff_terminal_probe("handoff_terminal_probe", true, false);
 }
 
 #[cfg(unix)]
-fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
+pub(in crate::tui) fn run_handoff_terminal_probe(
+    probe: &str,
+    alias_stdin: bool,
+    stderr_elsewhere: bool,
+) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
@@ -390,6 +443,12 @@ fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
             if alias_stdin {
                 let alias = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR);
                 if alias < 0 || libc::dup2(alias, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if stderr_elsewhere {
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+                if null < 0 || libc::dup2(null, 2) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }

@@ -25,6 +25,12 @@ impl Finished {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HandoffMode {
+    pub(super) terminal_stderr: bool,
+    pub(super) returns_on_success: bool,
+}
+
 pub(super) fn program() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
@@ -278,19 +284,29 @@ pub(super) fn handoff(
     program: &Path,
     args: &[String],
     terminal: &std::fs::File,
+    mode: HandoffMode,
 ) -> std::io::Result<Finished> {
     use crate::process_group::stop_group;
     use rustix::process::{WaitOptions, waitpid};
+    use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
 
     let _ignore = IgnoreTtou::install();
     let ours = rustix::process::getpgrp();
-    let child = match std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .args(args)
         .stdin(terminal.try_clone()?)
-        .process_group(0)
-        .spawn()
-    {
+        .process_group(0);
+    let spawned = if mode.terminal_stderr && !std::io::stderr().is_terminal() {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/tty")
+            .and_then(|terminal| command.stderr(terminal).spawn())
+    } else {
+        command.spawn()
+    };
+    let child = match spawned {
         Ok(child) => child,
         Err(error) => {
             return Ok(Finished::failed(format!(
@@ -348,7 +364,12 @@ pub(super) fn handoff(
 }
 
 #[cfg(not(unix))]
-pub(super) fn handoff(_: &Path, _: &[String], _: &std::fs::File) -> std::io::Result<Finished> {
+pub(super) fn handoff(
+    _: &Path,
+    _: &[String],
+    _: &std::fs::File,
+    _: HandoffMode,
+) -> std::io::Result<Finished> {
     Ok(Finished::failed("unsupported on this platform"))
 }
 
@@ -401,9 +422,10 @@ pub(super) fn run_handoff(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     label: &str,
     args: &[String],
+    mode: HandoffMode,
 ) -> std::io::Result<Finished> {
     with_terminal(open_terminal, |tty| {
-        run_handoff_ready(terminal, label, args, tty)
+        run_handoff_ready(terminal, label, args, tty, mode)
     })
 }
 
@@ -425,39 +447,50 @@ fn run_handoff_ready(
     label: &str,
     args: &[String],
     tty: std::fs::File,
+    mode: HandoffMode,
 ) -> std::io::Result<Finished> {
-    use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+    use crossterm::event;
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-    use std::io::Write;
     let mut stdout = std::io::stdout();
     leave_dashboard(&mut stdout)?;
     disable_raw_mode()?;
     terminal.show_cursor()?;
     println!("\n$ duolane {}\n", args.join(" "));
     let finished = match program() {
-        Ok(program) => handoff(&program, args, &tty)?,
+        Ok(program) => handoff(&program, args, &tty, mode)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
     enable_raw_mode()?;
-    write!(
-        stdout,
-        "\r\n{label}: {}{}\r\nPress Enter to return to the dashboard.\r\n",
-        if finished.ok { "" } else { "failed, " },
-        finished.summary
-    )?;
-    stdout.flush()?;
-    loop {
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && key.code == KeyCode::Enter
-        {
-            break;
-        }
-    }
+    show_result(&mut stdout, label, &finished, mode, event::read)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
     Ok(finished)
+}
+
+fn show_result(
+    writer: &mut impl std::io::Write,
+    label: &str,
+    finished: &Finished,
+    mode: HandoffMode,
+    mut next: impl FnMut() -> std::io::Result<crossterm::event::Event>,
+) -> std::io::Result<()> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind};
+    let failed = if finished.ok { "" } else { "failed, " };
+    write!(writer, "\r\n{label}: {failed}{}\r\n", finished.summary)?;
+    if finished.ok && mode.returns_on_success {
+        return writer.flush();
+    }
+    write!(writer, "Press Enter to return to the dashboard.\r\n")?;
+    writer.flush()?;
+    loop {
+        if let Event::Key(key) = next()?
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Enter
+        {
+            return Ok(());
+        }
+    }
 }
 
 fn leave_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
@@ -555,4 +588,4 @@ impl Drop for Runner {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

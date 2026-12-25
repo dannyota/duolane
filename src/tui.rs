@@ -549,7 +549,7 @@ fn render_at(
             render_setup_overlay(frame, area, &app.setup_text);
         }
         if app.show_help {
-            render_help_overlay(frame, area, app.is_attached());
+            render_help_overlay(frame, area, app.is_attached(), app.help_keys());
         }
         match app.phase {
             MonitorPhase::Running => {}
@@ -634,7 +634,7 @@ fn render_at(
         render_setup_overlay(frame, area, &app.setup_text);
     }
     if app.show_help {
-        render_help_overlay(frame, area, app.is_attached());
+        render_help_overlay(frame, area, app.is_attached(), app.help_keys());
     }
     match app.phase {
         MonitorPhase::Running => {}

@@ -14,7 +14,7 @@ mod acl;
 pub(crate) use acl::{check_acl, snapshot_acl};
 mod lock;
 #[cfg(test)]
-pub(crate) use lock::lock_profile_for_test;
+pub(crate) use lock::{LOCK_POLLS, lock_profile_for_test};
 pub(crate) use lock::{lock, lock_profile, open_private_lock, try_lock};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use lock::{lock_until, lock_until_with, try_lock_shared};

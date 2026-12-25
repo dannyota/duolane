@@ -86,7 +86,7 @@ fn use_holds_both_locks_until_the_selection_is_written() {
     let locks = [".account-work.lock", ".selector.lock"].map(|name| fixture.store().join(name));
     let mut observed = false;
     let cancelled = AtomicBool::new(false);
-    select_in(fixture.temp.path(), "work", LONG, &cancelled, || {
+    select_in(fixture.temp.path(), "work", LONG, &cancelled, None, || {
         assert!(std::fs::read(fixture.store().join(".selected")).unwrap() == b"work\n");
         assert!(locks.iter().all(|lock| !fixture.free(lock)));
         observed = true;
@@ -108,6 +108,7 @@ fn use_reports_a_busy_selector_lock() {
         "work",
         Duration::ZERO,
         &cancelled,
+        None,
         || {},
     );
     assert!(busy.unwrap_err().to_string() == "the account selection is being changed; retry");

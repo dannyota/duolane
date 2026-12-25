@@ -80,13 +80,13 @@ both views, and `n` or a click on the chip opens a profile switcher over the
 open view. Like `Enter` in the table, the switcher only saves a selection for
 the next launch; it never starts a launch or changes a running session.
 
-- The chip follows the title, and `Usage` while Usage is open: `●`, the saved
-  profile, and its fuller fresh window as a label, a bar of 6 cells, and the
-  percent in the chosen [display](#profile-table); with no fresh window it shows
-  the dot and the name only. The dot is red when the profile is limited, yellow
-  when it is near its limit, and teal otherwise. The chip is hidden in the
-  attached and demo monitors and when `CLAUDE_CONFIG_DIR` overrides the
-  selection; the server information on the right gives way to it.
+- The chip follows the title, and `Usage` while Usage is open: `●`, `Claude`,
+  the saved profile, and its fuller fresh window as a label, a bar of 6 cells,
+  and the percent in the chosen [display](#profile-table); with no fresh window
+  it shows the dot and the name only. The dot is red when the profile is
+  limited, yellow when it is near its limit, and teal otherwise. The chip is
+  hidden in the attached and demo monitors and when `CLAUDE_CONFIG_DIR`
+  overrides the selection; the server information on the right gives way to it.
 - Opening the switcher reloads the profiles and the saved selection from disk,
   so it never lists what another terminal already changed.
 - The switcher lists every profile on one row each under the headers `PROFILE`,

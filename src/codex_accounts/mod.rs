@@ -33,12 +33,19 @@ mod tests;
 pub(crate) mod view;
 
 pub(crate) use binding::{Binding, HomeIdentity};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use commands::select_expected;
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 pub(crate) use request_catalog::{
     CatalogUse, bind, catalog, inherit, load, load_for, request_failure, scoped, without_catalog,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use roster::{Reader, saved_login};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn select_expected(_: &str, expected: view::Expected<'_>) -> Result<String, String> {
+    let _ = (expected.selection, expected.binding);
+    Err("ChatGPT accounts are unavailable on this platform".into())
+}
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 pub(crate) fn saved_login(_: &str) -> Option<view::SavedLogin> {
     None

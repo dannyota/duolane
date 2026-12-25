@@ -4,6 +4,10 @@ use crate::providers::codex::auth::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
 
 pub(crate) const OVERRIDE_ROW: &str = "(override)";
+pub(crate) const ACCOUNT_CHANGED: &str = "account changed or identity unknown; reload and retry";
+pub(crate) const DEFAULT_LOGIN: &str = "the default login belongs to Codex CLI; run codex login";
+pub(crate) const DEFAULT_REMOVE: &str =
+    "default (~/.codex) belongs to Codex CLI and cannot be removed";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum State {
@@ -41,8 +45,8 @@ pub(crate) struct LoginBinding {
     pub(crate) subject: Option<String>,
 }
 
-impl PartialEq for LoginBinding {
-    fn eq(&self, other: &Self) -> bool {
+impl LoginBinding {
+    fn same_account(&self, other: &Self) -> bool {
         let same_user = match (&self.email, &other.email) {
             (Some(email), Some(other)) => email.to_lowercase() == other.to_lowercase(),
             _ => {
@@ -50,7 +54,25 @@ impl PartialEq for LoginBinding {
                     && (self.subject.is_some() || (self.email.is_none() && other.email.is_none()))
             }
         };
-        self.home == other.home && self.account == other.account && same_user
+        self.account == other.account && same_user
+    }
+
+    pub(crate) fn command_identity(&self) -> Option<String> {
+        self.home.as_ref()?.command_identity()
+    }
+
+    pub(crate) fn unchanged(&self, name: &str, now: &Self) -> bool {
+        if name == "default" {
+            self.same_account(now)
+        } else {
+            self.command_identity().is_some() && self == now
+        }
+    }
+}
+
+impl PartialEq for LoginBinding {
+    fn eq(&self, other: &Self) -> bool {
+        self.home == other.home && self.same_account(other)
     }
 }
 
@@ -118,10 +140,36 @@ impl std::fmt::Debug for Row {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SavedSelection {
+    #[default]
+    Absent,
+    Content(Vec<u8>),
+    Unreadable,
+}
+
+impl From<Result<Option<Vec<u8>>, String>> for SavedSelection {
+    fn from(read: Result<Option<Vec<u8>>, String>) -> Self {
+        match read {
+            Ok(None) => Self::Absent,
+            Ok(Some(content)) => Self::Content(content),
+            Err(_) => Self::Unreadable,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Expected<'a> {
+    pub(crate) selection: &'a SavedSelection,
+    pub(crate) binding: &'a LoginBinding,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct View {
     pub(crate) rows: Vec<Row>,
     pub(crate) selected: Option<String>,
+    pub(crate) selection: SavedSelection,
+    pub(crate) unreadable: bool,
     pub(crate) overridden: Option<&'static str>,
     pub(crate) failure: Option<String>,
     pub(crate) login: Option<usize>,

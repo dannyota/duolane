@@ -607,7 +607,7 @@ fn chip_visibility_click_no_fresh_window_q_and_outside_click() {
     let header_line: String = (0..buffer.area.width)
         .map(|x| buffer[(x, 0)].symbol())
         .collect();
-    assert!(header_line.contains("● work"));
+    assert!(header_line.contains("● Claude work"));
     assert!(
         !header_line.contains("5h")
             && !header_line.contains("week")

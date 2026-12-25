@@ -9,6 +9,12 @@ use std::time::Instant;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HomeIdentity;
 
+impl HomeIdentity {
+    pub(crate) fn command_identity(&self) -> Option<String> {
+        None
+    }
+}
+
 pub(crate) struct Binding {
     path: PathBuf,
 }

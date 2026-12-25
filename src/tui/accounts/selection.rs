@@ -2,7 +2,9 @@ use super::Accounts;
 
 impl Accounts {
     pub(in crate::tui) fn suppress_copy_notice(&self) -> bool {
-        !self.status.is_empty() || self.controls.has_message()
+        !self.status.is_empty()
+            || self.controls.has_message()
+            || self.chat.as_ref().is_some_and(|chat| chat.has_result())
     }
 
     pub(in crate::tui) fn selection_regions(
@@ -120,6 +122,9 @@ impl Accounts {
     pub(in crate::tui) fn confirm(&mut self) {
         if self.controls.active() {
             return self.confirm_action();
+        }
+        if self.pending.is_none() && self.chat_focused() {
+            return self.open_chat_confirmation(super::chat::actions::ChatKind::Use);
         }
         self.confirm_with(|name, expected| {
             #[cfg(unix)]

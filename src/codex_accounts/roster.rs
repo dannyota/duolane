@@ -1,7 +1,9 @@
 use super::binding::HomeIdentity;
 use super::commands::home_lock;
-use super::store::{AUTH, Auth, Checked, Store, not_signed_in, present, read_default_login};
-use super::view::{LoginBinding, OVERRIDE_ROW, Row, SavedLogin, State, View};
+use super::store::{
+    AUTH, Auth, Checked, Store, not_signed_in, present, read_default_login, selected_name,
+};
+use super::view::{LoginBinding, OVERRIDE_ROW, Row, SavedLogin, SavedSelection, State, View};
 use super::{default_login, override_login};
 use crate::account_store::store;
 use crate::providers::codex::auth::identity::TokenSet;
@@ -97,6 +99,8 @@ pub(crate) struct Reader {
 pub(super) struct Listing {
     pub(super) rows: Vec<Row>,
     pub(super) selected: Option<String>,
+    pub(super) selection: SavedSelection,
+    pub(super) unreadable: bool,
     pub(super) failures: Vec<String>,
 }
 
@@ -249,10 +253,14 @@ impl Reader {
         let mut rows = vec![self.default_row()];
         let mut failures = Vec::new();
         let mut selected = Some("default".to_owned());
+        let mut selection = SavedSelection::Absent;
+        let mut unreadable = false;
         match Store::open() {
             Ok(None) => {}
             Err(failure) => {
                 selected = None;
+                selection = SavedSelection::Unreadable;
+                unreadable = true;
                 failures.push(failure);
             }
             Ok(Some(homes)) => {
@@ -266,7 +274,11 @@ impl Reader {
                         false
                     }
                 };
-                match homes.saved() {
+                unreadable = !listed;
+                let content = homes.selection();
+                selection = content.clone().into();
+                match content.and_then(|content| content.as_deref().map(selected_name).transpose())
+                {
                     Ok(saved) => {
                         let saved = saved.unwrap_or_else(|| "default".into());
                         if !overridden && saved != "default" {
@@ -290,6 +302,8 @@ impl Reader {
         Listing {
             rows,
             selected,
+            selection,
+            unreadable,
             failures,
         }
     }
@@ -298,6 +312,8 @@ impl Reader {
         let Listing {
             mut rows,
             selected,
+            selection,
+            unreadable,
             failures,
         } = self.listing(Locks::None);
         let partial = !failures.is_empty();
@@ -325,6 +341,8 @@ impl Reader {
         View {
             rows,
             selected,
+            selection,
+            unreadable,
             overridden: overridden.map(|(variable, _)| variable),
             failure,
             login,

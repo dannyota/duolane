@@ -168,7 +168,7 @@ fn chip_and_switcher_render_percent_left_with_used_bar_color() {
         crate::tui::render_header(frame, frame.area(), &app, &state);
     });
     let header_text = crate::tui::tests::buffer_text(&header);
-    assert!(header_text.contains("● default  5h █░░░░░  15% left"));
+    assert!(header_text.contains("● Claude default  5h █░░░░░  15% left"));
     let chip_bar_x = (0..header.area.width)
         .find(|&x| header[(x, 0)].symbol() == "█")
         .unwrap();
@@ -549,7 +549,10 @@ fn chip_and_switcher_keep_plain_bars_without_tick_or_marks() {
     let header = crate::tui::tests::buffer_text(&crate::tui::tests::draw(140, 1, |frame| {
         crate::tui::render_header(frame, frame.area(), &app, &state);
     }));
-    assert!(header.contains("● default  week █████░  85%"), "{header}");
+    assert!(
+        header.contains("● Claude default  week █████░  85%"),
+        "{header}"
+    );
     assert!(
         !header.contains('┃') && !header.contains('!') && !header.contains('▲'),
         "{header}"

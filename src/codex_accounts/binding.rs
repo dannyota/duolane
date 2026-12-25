@@ -47,6 +47,10 @@ impl HomeIdentity {
         let stat = std::fs::metadata(&directory).ok()?;
         Some(Self::new(directory, &stat))
     }
+
+    pub(crate) fn command_identity(&self) -> Option<String> {
+        crate::account_store::identity::identity_text(self.device, self.inode, self.birth)
+    }
 }
 
 pub(crate) struct Home {

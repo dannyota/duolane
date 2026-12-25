@@ -1,11 +1,11 @@
 use super::override_login;
 use super::roster::{Locks, Parsed, Reader, mark_twins, state};
 use super::store::{Auth, FILE_LOCK, Store, explain_file, not_signed_in};
-use super::view::{Row, override_sentence};
+use super::view::{ACCOUNT_CHANGED, Expected, Row, SavedSelection, override_sentence};
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::IsTerminal;
@@ -94,6 +94,7 @@ impl Host<'_> {
     }
 }
 
+const SELECTION_CHANGED: &str = "Selection not saved; reload and retry";
 const SELECTOR_BUSY: &str = "the account selection is being changed; retry";
 
 fn busy(name: &str) -> String {
@@ -219,8 +220,36 @@ pub fn select(name: &str) -> Result<()> {
     warn_override();
     let signals = Signals::install()?;
     let cancelled = signals.cancel_flag();
-    select_in(&paths::config_dir(), name, WAITS.selector, cancelled, || {})?;
-    println!("Codex requests now use {name}.");
+    let wait = WAITS.selector;
+    select_in(&paths::config_dir(), name, wait, cancelled, None, || {})?;
+    println!("{}", selected_text(name));
+    Ok(())
+}
+
+pub(crate) fn select_expected(name: &str, expected: Expected<'_>) -> Result<String, String> {
+    let (config, wait) = (paths::config_dir(), Duration::ZERO);
+    let cancelled = AtomicBool::new(false);
+    select_in(&config, name, wait, &cancelled, Some(expected), || {})
+        .map(|()| selected_text(name))
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn selected_text(name: &str) -> String {
+    format!("Codex requests now use {name}.")
+}
+
+fn check_expected(expected: Expected<'_>, homes: Option<&Store>, name: &str) -> Result<()> {
+    let selection = homes.map_or(SavedSelection::Absent, |homes| homes.selection().into());
+    ensure!(selection == *expected.selection, SELECTION_CHANGED);
+    let mut reader = Reader::default();
+    let row = match homes {
+        Some(homes) if name != "default" => reader.named_row(homes, name, Locks::None),
+        _ => reader.default_row(),
+    };
+    ensure!(
+        expected.binding.unchanged(name, &row.binding),
+        ACCOUNT_CHANGED
+    );
     Ok(())
 }
 
@@ -229,12 +258,13 @@ pub(super) fn select_in(
     name: &str,
     wait: Duration,
     cancelled: &AtomicBool,
+    expected: Option<Expected<'_>>,
     saved: impl FnOnce(),
 ) -> Result<()> {
     let homes = Store::open_in(config).map_err(|failure| anyhow!(failure))?;
     let Some(homes) = homes else {
         if name == "default" {
-            return Ok(());
+            return expected.map_or(Ok(()), |expected| check_expected(expected, None, name));
         }
         bail!(not_signed_in(name));
     };
@@ -253,6 +283,9 @@ pub(super) fn select_in(
     let deadline = Instant::now() + wait;
     let _selector = store::lock_until(&homes.dir, SELECTOR_LOCK, deadline, cancelled)?
         .context(SELECTOR_BUSY)?;
+    if let Some(expected) = expected {
+        check_expected(expected, Some(&homes), name)?;
+    }
     store::private_replace(&homes.dir, ".selected", format!("{name}\n").as_bytes())
         .map_err(|error| anyhow!(explain_file(error, &homes.selected_path())))?;
     saved();
