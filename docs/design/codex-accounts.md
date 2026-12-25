@@ -368,10 +368,10 @@ also when `api-key` is not in `authOrder`, and still lists Claude models.
 
 Slice 6d. [Monitor Codex accounts](monitor-codex-accounts.md) owns the views and
 live usage. The monitor selects through the steps of [use](#use), and under
-`.selector.lock` also requires an unchanged `.selected` and the expected
-identity. It refuses under an override. It runs `login` and `remove --yes` with
-`--expect` or `--expect-absent` as terminal handoffs. It opens unselected homes
-only to read, without a lock.
+`.selector.lock` also requires an unchanged `.selected`, home identity, account
+ID, and user. It refuses under an override. It runs `login` and `remove --yes`
+with `--expect` or `--expect-absent` as terminal handoffs. It opens unselected
+homes only to read, without a lock.
 
 ## Unverified behavior
 

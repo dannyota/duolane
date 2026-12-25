@@ -182,11 +182,11 @@ accepted under the single-user threat model in
 - `codex accounts login` and `remove` delete a named account's login, only from
   a terminal and under its locks ([commands](codex-accounts.md#commands)).
 - Writes to a Codex login file are atomic, flushed to disk, readable only by the
-  user, and keep every field duolane does not own. duolane re-reads the file
-  before each write for that reason.
+  user, and keep every field duolane does not own, which it re-reads first.
 - `codex accounts list` and `use`, `codex auth status`, `serve` startup, and the
-  slice 6d monitor read homes with the [store checks](codex-accounts.md#store),
-  print no token, and write at most `.selected` and lock files.
+  account reader and `use` of the slice 6d monitor read homes with the
+  [store checks](codex-accounts.md#store), print no token, and write at most
+  `.selected` and lock files. Live usage may refresh the login in use.
 - duolane takes the access token's expiry from its JWT `exp` claim. When the
   claim cannot be read, it assumes one hour, so a stale token surfaces as a 401
   and a forced refresh rather than being trusted indefinitely.
