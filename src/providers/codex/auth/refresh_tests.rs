@@ -1,5 +1,5 @@
 use super::super::identity::{LoginChange, LoginIdentity};
-use super::super::token_store::LockClock;
+use super::super::token_store::{LockClock, tokens_from_document};
 use super::*;
 use crate::codex_accounts::test_support::{TestHome, chmod, jwt};
 use crate::providers::codex::client_test_support::{against_mock, read_http_request, watchdog};
@@ -177,7 +177,11 @@ async fn a_refresh_saves_under_the_file_lock() {
 
 #[tokio::test]
 async fn an_exchange_for_another_account_is_neither_saved_nor_recorded() {
-    let login = expiring_in(0);
+    let mut login = expiring_in(0);
+    login["tokens"]["id_token"] = json!(jwt(&json!({
+        "chatgpt_account_id": "toy-account",
+        "organizations": [{"id": "toy-account"}],
+    })));
     let home = TestHome::new(&login);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
@@ -188,12 +192,11 @@ async fn an_exchange_for_another_account_is_neither_saved_nor_recorded() {
     let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
     let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
     let error = refreshed.unwrap_err();
-    assert!(matches!(
-        classify_auth_failure(&error),
-        AuthFailure::Rejected(_)
-    ));
+    let spent = CredentialId::new(AuthSource::ChatGpt, b"toy-refresh");
+    assert!(classify_auth_failure(&error) == AuthFailure::Rejected(spent));
     let log = std::fs::read_to_string(crate::paths::log_file()).unwrap();
-    assert!(error.to_string().contains("sign in again") && log.contains("another account"));
+    let command = "run `duolane codex accounts login work` to sign in again";
+    assert!(error.to_string().contains(command) && log.contains("another account"));
     for id in ["toy-account", "toy-other"] {
         assert!(!error.to_string().contains(id) && !log.contains(id));
     }
@@ -209,6 +212,38 @@ async fn an_exchange_for_another_account_is_neither_saved_nor_recorded() {
     };
     let change = identity("toy-refresh").change(&identity("toy-next"), &manager.refresh_state);
     assert!(change == LoginChange::UnknownAccount);
+}
+
+#[tokio::test]
+async fn an_organization_never_counts_as_another_account() {
+    let organization = json!({"organizations": [{"id": "toy-org"}]});
+    let account = json!({"chatgpt_account_id": "toy-account"});
+    for (stored, stored_claims, returned_claims) in [
+        (Some("toy-account"), &organization, &organization),
+        (None, &organization, &account),
+        (Some("toy-org"), &organization, &account),
+    ] {
+        let mut login = expiring_in(0);
+        login["tokens"]["account_id"] = json!(stored);
+        login["tokens"]["id_token"] = json!(jwt(stored_claims));
+        let home = TestHome::new(&login);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+        let tokens = json!({
+            "access_token": "toy-new",
+            "refresh_token": "toy-next",
+            "id_token": jwt(returned_claims),
+        });
+        let server = tokio::spawn(answer(listener, tokens, || {}));
+        let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
+        let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
+        let account = refreshed.ok().and_then(|auth| auth.account_id);
+        assert_eq!(account.as_deref(), Some("toy-account"), "stored {stored:?}");
+        assert!(home.saved()["tokens"]["account_id"] == "toy-account");
+        let [spent, saved] = [&login, &home.saved()]
+            .map(|document| LoginIdentity::of(&tokens_from_document(document).unwrap()));
+        assert!(spent.change(&saved, &manager.refresh_state) == LoginChange::Same);
+    }
 }
 
 #[tokio::test]

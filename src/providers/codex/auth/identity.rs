@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use super::jwt::{extract_email, extract_subject};
+use super::jwt::{extract_chatgpt_account_id, extract_email, extract_subject, lists_organization};
 use super::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
 
@@ -29,7 +29,17 @@ impl TokenSet {
 
     pub(crate) fn is_known_other_account(&self, other: &Self) -> bool {
         let accounts = self.account_id().zip(other.account_id());
-        accounts.is_some_and(|(account, other)| account != other)
+        let known = !self.has_organization_id() && !other.has_organization_id();
+        known && accounts.is_some_and(|(account, other)| account != other)
+    }
+
+    fn has_organization_id(&self) -> bool {
+        let tokens = [self.id_token.as_deref(), Some(&*self.auth.access)];
+        self.account_id().is_some_and(|id| {
+            let mut tokens = tokens.into_iter().flatten();
+            self.claim(extract_chatgpt_account_id).as_deref() != Some(id)
+                && tokens.any(|token| lists_organization(token, id))
+        })
     }
 
     fn account_id(&self) -> Option<&str> {
@@ -48,6 +58,7 @@ impl TokenSet {
 pub(crate) struct LoginIdentity {
     credential: CredentialId,
     account: Option<String>,
+    has_organization_id: bool,
     email: Option<String>,
     subject: Option<String>,
 }
@@ -64,6 +75,7 @@ impl LoginIdentity {
         Self {
             credential: CredentialId::for_chatgpt_auth(&login.auth),
             account: login.account_id().map(str::to_owned),
+            has_organization_id: login.has_organization_id(),
             email: login.email(),
             subject: login.claim(extract_subject),
         }
@@ -72,10 +84,11 @@ impl LoginIdentity {
     pub(crate) fn change(&self, latest: &Self, home: &RefreshState) -> LoginChange {
         let accounts = self.account.as_ref().zip(latest.account.as_ref());
         let same_account = accounts.map(|(bound, latest)| bound == latest);
+        let known = !self.has_organization_id && !latest.has_organization_id;
         let same_login = match same_account {
-            Some(false) => false,
+            Some(false) if known => false,
             _ if home.descends(self.credential, latest.credential) => true,
-            Some(true) => self.same_user(latest),
+            Some(same_account) => same_account && self.same_user(latest),
             None => return LoginChange::UnknownAccount,
         };
         if same_login {

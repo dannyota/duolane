@@ -795,6 +795,32 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_full_context_request_keeps_its_home() {
+        use crate::codex_accounts::test_support::{TestHome, login};
+        let _registry_guard = lock_registry();
+        let owner = main_owner("session-a");
+        let account = TestHome::new(&login("toy", Some("account-a"), None));
+        let home = account.bind().home_identity();
+        let request = request_with_input(vec![input("one")], None);
+        let candidate = |compact, server_compaction| {
+            let home = home.clone();
+            messages_candidate(
+                Some(&owner),
+                home,
+                &request,
+                true,
+                compact,
+                server_compaction,
+            )
+        };
+        let retry = candidate(false, false).full_context_retry();
+        for reservation in [retry, candidate(true, false), candidate(false, true)] {
+            assert!(home.is_some() && reservation.home() == home.as_ref());
+        }
+    }
+
     #[test]
     fn continuation_needs_a_known_account() {
         let _registry_guard = lock_registry();

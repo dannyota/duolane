@@ -5,7 +5,7 @@ use super::client_test_support::{http_test_client, http_test_context, watchdog};
 use super::images::{CodexImagesBackend, ImageOperation, prepare_json_request};
 use super::search::{SearchCommands, SearchQuery, SearchRequest, SearchSettings};
 use super::transcription::{CodexTranscriptionBackend, PreparedTranscription};
-use crate::codex_accounts::test_support::{TestHome, login};
+use crate::codex_accounts::test_support::{TestHome, jwt, login};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,7 +18,7 @@ type Change = Box<dyn FnOnce(&TestHome) + Send>;
 struct Upstream {
     home: TestHome,
     change: Mutex<Option<Change>>,
-    during_exchange: Mutex<Option<(StatusCode, Change)>>,
+    during_exchange: Mutex<Option<(StatusCode, Option<Value>, Change)>>,
     sent: Mutex<Vec<String>>,
     exchanges: Mutex<u32>,
 }
@@ -37,13 +37,12 @@ async fn answer(State(upstream): State<Arc<Upstream>>, headers: HeaderMap) -> Re
 
 async fn exchange(State(upstream): State<Arc<Upstream>>) -> (StatusCode, Json<Value>) {
     *upstream.exchanges.lock().unwrap() += 1;
-    let mut status = StatusCode::OK;
-    if let Some((answered, change)) = upstream.during_exchange.lock().unwrap().take() {
-        change(&upstream.home);
-        status = answered;
-    }
-    let tokens = json!({"access_token": "toy-new", "refresh_token": "toy-refresh-new"});
-    (status, Json(tokens))
+    let own = json!({"access_token": "toy-new", "refresh_token": "toy-refresh-new"});
+    let Some((status, tokens, change)) = upstream.during_exchange.lock().unwrap().take() else {
+        return (StatusCode::OK, Json(own));
+    };
+    change(&upstream.home);
+    (status, Json(tokens.unwrap_or(own)))
 }
 
 async fn upstream(first: &Value, change: Option<Change>) -> (Arc<Upstream>, String) {
@@ -172,21 +171,25 @@ async fn the_one_shot_routes_refuse_a_login_changed_to_another_user() {
 async fn a_login_saved_by_another_process_during_an_exchange_is_checked() {
     let account = Some("toy-account");
     let first = login("one", account, Some("one@example.com"));
-    for answered in [StatusCode::OK, StatusCode::BAD_REQUEST] {
+    let mut other_account = login("other", None, None)["tokens"].take();
+    other_account["id_token"] = json!(jwt(&json!({"chatgpt_account_id": "toy-other"})));
+    for (answered, tokens) in [
+        (StatusCode::OK, None),
+        (StatusCode::BAD_REQUEST, None),
+        (StatusCode::OK, Some(other_account)),
+    ] {
+        let case = format!("exchange {answered}, other account {}", tokens.is_some());
         for (user, expected) in [("one", StatusCode::OK), ("two", StatusCode::CONFLICT)] {
             let (upstream, base) = upstream(&first, Some(Box::new(|_| {}))).await;
             let saved = login("two", account, Some(&format!("{user}@example.com")));
             let change: Change = Box::new(move |home| home.save(&saved));
-            *upstream.during_exchange.lock().unwrap() = Some((answered, change));
+            *upstream.during_exchange.lock().unwrap() = Some((answered, tokens.clone(), change));
             let client = client(&upstream, &base);
             let (status, _) = watchdog(send(client, base, "search")).await;
-            assert_eq!(status, expected, "exchange {answered}, user {user}");
+            assert_eq!(status, expected, "{case}, user {user}");
             let sent = upstream.sent.lock().unwrap().clone();
             let tokens = if user == "one" { 2 } else { 1 };
-            assert!(
-                sent == ["one", "two"][..tokens],
-                "exchange {answered}, user {user}"
-            );
+            assert!(sent == ["one", "two"][..tokens], "{case}, user {user}");
             assert_eq!(*upstream.exchanges.lock().unwrap(), 1);
         }
     }
