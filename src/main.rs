@@ -121,6 +121,11 @@ enum ProviderGroup {
         #[command(subcommand)]
         command: CodexAuthCommand,
     },
+    #[command(about = "Manage ChatGPT accounts")]
+    Accounts {
+        #[command(subcommand)]
+        command: codex_accounts::CodexAccountsCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -210,6 +215,7 @@ fn main() -> Result<()> {
                 eprintln!("{TRAFFIC_CAPTURE_WARNING}");
             }
             duolane::upstream_url::check_upstream_urls()?;
+            duolane::codex_accounts::warn_selection();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
@@ -519,7 +525,9 @@ fn run_provider_cli(name: &str, command: ProviderGroup) -> Result<()> {
             }
             CodexAuthCommand::Status => {
                 if let Err(err) = handlers.status() {
-                    println!("{}", terminal_text(&err.to_string()));
+                    if !err.is::<duolane::provider::AlreadyReported>() {
+                        println!("{}", terminal_text(&err.to_string()));
+                    }
                     std::process::exit(1);
                 }
                 Ok(())
@@ -540,6 +548,7 @@ fn run_provider_cli(name: &str, command: ProviderGroup) -> Result<()> {
                 Ok(())
             }
         },
+        ProviderGroup::Accounts { command } => codex_accounts::run(command),
     }
 }
 
@@ -637,6 +646,8 @@ fn alias_names() -> usize {
 
 #[path = "main_accounts.rs"]
 mod accounts;
+#[path = "main_codex_accounts.rs"]
+mod codex_accounts;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

@@ -87,7 +87,7 @@ fn entry_path(dir: &File, name: &str) -> PathBuf {
     handle_path(dir).map_or_else(|| PathBuf::from(name), |path| path.join(name))
 }
 
-pub(super) fn file_error(dir: &File, name: &str, action: &str, err: Error) -> Error {
+pub(crate) fn file_error(dir: &File, name: &str, action: &str, err: Error) -> Error {
     err.context(format!("cannot {action} {:?}", entry_path(dir, name)))
 }
 

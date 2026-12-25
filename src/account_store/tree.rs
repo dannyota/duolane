@@ -6,9 +6,9 @@ use anyhow::{Result, ensure};
 use rustix::fs::{self, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-pub(crate) const MAX_REMOVAL_DEPTH: usize = 128;
+pub(super) const MAX_REMOVAL_DEPTH: usize = 128;
 
-pub(crate) fn list_entries_nofollow(dir: &File) -> Result<Vec<OsString>> {
+pub(super) fn list_entries_nofollow(dir: &File) -> Result<Vec<OsString>> {
     let dup = File::from(fs::openat(
         dir,
         ".",
@@ -27,7 +27,7 @@ pub(crate) fn list_entries_nofollow(dir: &File) -> Result<Vec<OsString>> {
     Ok(entries)
 }
 
-pub(crate) fn open_owned_subdir_nofollow(dir: &File, entry: &OsString) -> Result<(File, fs::Stat)> {
+pub(super) fn open_owned_subdir_nofollow(dir: &File, entry: &OsString) -> Result<(File, fs::Stat)> {
     let sub = File::from(fs::openat(
         dir,
         entry,

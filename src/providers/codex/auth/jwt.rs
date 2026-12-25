@@ -6,9 +6,6 @@ struct IdTokenClaims {
     chatgpt_account_id: Option<String>,
     #[serde(default)]
     organizations: Option<Vec<OrgClaim>>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    email: Option<String>,
     #[serde(default)]
     #[serde(rename = "https://api.openai.com/auth")]
     openai_auth: Option<OpenAiAuthClaim>,
@@ -55,6 +52,21 @@ fn decode_jwt_payload(token: &str) -> Option<Vec<u8>> {
 
 fn parse_jwt_claims(token: &str) -> Option<IdTokenClaims> {
     serde_json::from_slice(&decode_jwt_payload(token)?).ok()
+}
+
+pub(crate) fn extract_email(token: &str) -> Option<String> {
+    let claims: serde_json::Value = serde_json::from_slice(&decode_jwt_payload(token)?).ok()?;
+    [
+        claims.get("email"),
+        claims
+            .get("https://api.openai.com/profile")
+            .and_then(|profile| profile.get("email")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(serde_json::Value::as_str)
+    .find(|email| !email.is_empty())
+    .map(str::to_owned)
 }
 
 pub fn token_exp_ms(token: &str) -> Option<u64> {

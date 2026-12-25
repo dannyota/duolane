@@ -16,6 +16,8 @@ mod lock;
 #[cfg(test)]
 pub(crate) use lock::lock_profile_for_test;
 pub(crate) use lock::{lock, lock_profile, open_private_lock, try_lock};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use lock::{lock_until, try_lock_shared};
 pub(crate) mod safe_mode;
 
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
@@ -394,6 +396,13 @@ fn remove_tree(parent: &File, name: &str, expected: &File) -> Result<()> {
     fs::unlinkat(parent, name, fs::AtFlags::REMOVEDIR)?;
     fs::fsync(parent)?;
     Ok(())
+}
+
+pub(crate) fn list_private_child(parent: &File, name: &str) -> Result<Option<Vec<OsString>>> {
+    let Some(dir) = checked_private_child(parent, name, false)? else {
+        return Ok(None);
+    };
+    access_hint::named(parent, name, "list", || list_entries_nofollow(&dir)).map(Some)
 }
 
 pub(crate) fn private_create(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
@@ -949,5 +958,20 @@ mod tests {
             result.unwrap();
             assert!(!target.exists());
         }
+    }
+
+    #[test]
+    fn list_private_child_lists_only_a_private_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = File::open(root.path()).unwrap();
+        let child = root.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("entry"), b"").unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(list_private_child(&parent, "child").is_err());
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let names = list_private_child(&parent, "child").unwrap().unwrap();
+        assert!(names == ["entry"]);
+        assert!(list_private_child(&parent, "absent").unwrap().is_none());
     }
 }

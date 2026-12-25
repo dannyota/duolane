@@ -1,0 +1,200 @@
+use crate::account_store::{access_hint, store, valid_name};
+use crate::paths;
+use crate::providers::codex::auth::jwt::extract_email;
+use crate::providers::codex::auth::token_store::{StoredAuth, auth_from_document};
+use rustix::fs::{Mode, OFlags};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+const STORE: &str = "codex-accounts";
+const READY: &str = ".duolane-ready";
+const SELECTED: &str = ".selected";
+const AUTH: &str = "auth.json";
+const FILE_LOCK: &str = "auth.json.duolane.lock";
+const AUTH_LIMIT: u64 = 256 * 1024;
+const SELECTED_LIMIT: u64 = 64;
+
+const INVALID_SELECTION: &str =
+    "the saved Codex account selection is invalid; run duolane codex accounts use <name>";
+
+pub(super) type Checked<T> = Result<T, String>;
+
+pub(super) fn not_signed_in(name: &str) -> String {
+    format!("Codex account {name} is not signed in; run duolane codex accounts login {name}")
+}
+
+pub(super) struct Auth {
+    pub(super) stored: StoredAuth,
+    pub(super) email: Option<String>,
+}
+
+pub(super) struct Home {
+    pub(super) ready: bool,
+    pub(super) auth: Option<Auth>,
+    pub(super) auth_path: PathBuf,
+    dir: File,
+}
+
+pub(super) struct Store {
+    pub(super) dir: File,
+    parent: File,
+    path: PathBuf,
+}
+
+fn explain(error: anyhow::Error, path: &Path, mode: u32, what: &str) -> String {
+    let wrong_mode = std::fs::symlink_metadata(path).is_ok_and(|stat| {
+        !stat.is_symlink()
+            && stat.uid() == rustix::process::getuid().as_raw()
+            && stat.mode() & 0o7777 != mode
+    });
+    if wrong_mode {
+        format!("{error:#}; use `chmod -- {mode:o} {what}`")
+    } else {
+        format!("{error:#}")
+    }
+}
+
+fn explain_dir(error: anyhow::Error, path: &Path) -> String {
+    explain(error, path, 0o700, "<directory>")
+}
+
+pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
+    explain(error, path, 0o600, "<file>")
+}
+
+fn parse_auth(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes)?;
+    Ok(auth_from_document(&doc).map(|stored| {
+        let email = doc
+            .get("tokens")
+            .and_then(|tokens| tokens.get("id_token"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(extract_email)
+            .or_else(|| extract_email(&stored.access));
+        Auth { stored, email }
+    }))
+}
+
+pub(super) fn default_auth(path: &Path) -> anyhow::Result<Option<Auth>> {
+    let target = match std::fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let file = File::from(rustix::fs::open(
+        &target,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+        Mode::empty(),
+    )?);
+    anyhow::ensure!(file.metadata()?.is_file(), "unsafe file type");
+    let mut bytes = Vec::new();
+    file.take(AUTH_LIMIT + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= AUTH_LIMIT, "file exceeds size limit");
+    Ok(parse_auth(&bytes)?)
+}
+
+impl Store {
+    pub(super) fn open() -> Checked<Option<Self>> {
+        Self::open_in(&paths::config_dir())
+    }
+
+    pub(super) fn open_in(config: &Path) -> Checked<Option<Self>> {
+        let absent = std::fs::symlink_metadata(config.join(STORE))
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        if absent {
+            return Ok(None);
+        }
+        let show = |error: anyhow::Error| format!("{error:#}");
+        let Some(config) = store::checked_canonical_dir(config, false).map_err(show)? else {
+            return Ok(None);
+        };
+        let Some(parent) = store::checked_dir(&config, false).map_err(show)? else {
+            return Ok(None);
+        };
+        let path = config.join(STORE);
+        let dir = store::checked_private_child(&parent, STORE, false)
+            .map_err(|error| explain_dir(error, &path))?;
+        Ok(dir.map(|dir| Self { dir, parent, path }))
+    }
+
+    pub(super) fn names(&self) -> Checked<Vec<String>> {
+        let mut names: Vec<String> = store::list_private_child(&self.parent, STORE)
+            .map_err(|error| explain_dir(error, &self.path))?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|name| name.into_string().ok())
+            .filter(|name| valid_name(name))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    pub(super) fn saved(&self) -> Checked<Option<String>> {
+        let path = self.path.join(SELECTED);
+        let file = store::open_existing_private_readonly(&self.dir, SELECTED)
+            .map_err(|error| explain_file(error, &path))?;
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        file.take(SELECTED_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("cannot read {path:?}: {error}"))?;
+        std::str::from_utf8(&bytes)
+            .ok()
+            .filter(|_| bytes.len() as u64 <= SELECTED_LIMIT)
+            .and_then(|value| value.strip_suffix('\n'))
+            .filter(|name| super::valid_account(name))
+            .map(|name| Some(name.to_owned()))
+            .ok_or_else(|| INVALID_SELECTION.to_owned())
+    }
+
+    pub(super) fn home(&self, name: &str) -> Checked<Option<Home>> {
+        let path = self.path.join(name);
+        let dir = store::checked_private_child(&self.dir, name, false)
+            .map_err(|error| explain_dir(error, &path))?;
+        let Some(dir) = dir else {
+            return Ok(None);
+        };
+        let auth_path = path.join(AUTH);
+        let auth = store::private_read(&dir, AUTH, AUTH_LIMIT)
+            .map_err(|error| explain_file(error, &auth_path))?
+            .map(|bytes| parse_auth(&bytes))
+            .transpose()
+            .map_err(|_| format!("{auth_path:?} is not valid JSON"))?
+            .flatten();
+        let ready = store::private_read(&dir, READY, 64)
+            .map_err(|error| explain_file(error, &path.join(READY)))?
+            .is_some();
+        Ok(Some(Home {
+            ready,
+            auth,
+            auth_path,
+            dir,
+        }))
+    }
+
+    pub(super) fn registered(&self, name: &str) -> Checked<Home> {
+        let home = self
+            .home(name)?
+            .filter(|home| home.ready)
+            .ok_or_else(|| not_signed_in(name))?;
+        let path = self.path.join(name).join(FILE_LOCK);
+        store::open_existing_private_readonly(&home.dir, FILE_LOCK)
+            .map_err(|error| explain_file(error, &path))?
+            .ok_or_else(|| {
+                let missing = anyhow::anyhow!("the lock file is missing");
+                format!(
+                    "{:#}",
+                    access_hint::file_error(&home.dir, FILE_LOCK, "use", missing)
+                )
+            })?;
+        Ok(home)
+    }
+
+    pub(super) fn selected_path(&self) -> PathBuf {
+        self.path.join(SELECTED)
+    }
+}

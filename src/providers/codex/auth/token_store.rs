@@ -121,45 +121,7 @@ impl AuthStorage<StoredAuth> for CodexCliAuthStore {
         };
         let doc: serde_json::Value = serde_json::from_slice(&raw)
             .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", self.path.display()))?;
-        let Some(tokens) = doc.get("tokens") else {
-            return Ok(None);
-        };
-        let access = tokens
-            .get("access_token")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if access.is_empty() {
-            return Ok(None);
-        }
-        let refresh = tokens
-            .get("refresh_token")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let account_id = tokens
-            .get("account_id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .or_else(|| {
-                let probe = TokenResponse {
-                    id_token: tokens
-                        .get("id_token")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
-                    access_token: access.clone(),
-                    refresh_token: refresh.clone(),
-                    expires_in: None,
-                };
-                extract_account_id(&probe)
-            });
-        let expires = token_exp_ms(&access).unwrap_or_else(|| now_ms() + 3_600_000);
-        Ok(Some(StoredAuth {
-            access,
-            refresh,
-            expires,
-            account_id,
-        }))
+        Ok(auth_from_document(&doc))
     }
 
     fn save(&self, value: StoredAuth) -> Result<(), anyhow::Error> {
@@ -252,6 +214,46 @@ impl AuthStorage<StoredAuth> for CodexCliAuthStore {
             }
         }
     }
+}
+
+pub(crate) fn auth_from_document(doc: &serde_json::Value) -> Option<StoredAuth> {
+    let tokens = doc.get("tokens")?;
+    let access = tokens
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if access.is_empty() {
+        return None;
+    }
+    let refresh = tokens
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let account_id = tokens
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            let probe = TokenResponse {
+                id_token: tokens
+                    .get("id_token")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                access_token: access.clone(),
+                refresh_token: refresh.clone(),
+                expires_in: None,
+            };
+            extract_account_id(&probe)
+        });
+    let expires = token_exp_ms(&access).unwrap_or_else(|| now_ms() + 3_600_000);
+    Some(StoredAuth {
+        access,
+        refresh,
+        expires,
+        account_id,
+    })
 }
 
 pub type DefaultCodexAuthStore = CodexCliAuthStore;

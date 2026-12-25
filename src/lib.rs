@@ -9,6 +9,7 @@ pub mod agy;
 pub mod anthropic;
 pub mod auth;
 pub mod claude_accounts;
+pub mod codex_accounts;
 pub mod config;
 pub mod inbound_auth;
 pub mod intercept;
