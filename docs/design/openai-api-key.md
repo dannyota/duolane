@@ -186,8 +186,8 @@ A request never moves on for an invalid request, a context window overflow, a
 header timeout, empty completions after their retries, or any failure after
 output, because the next source would fail the same way or repeat work the
 client already saw. It also never moves on for a
-[selection failure](codex-accounts.md#failures), so a broken account selection
-does not turn API billing on.
+[selection failure](codex-accounts-requests.md#failures), so a broken account
+selection does not turn API billing on.
 
 - The Codex route reports a typed failure with its replay eligibility to the
   source selector, which never infers either from the final HTTP status.

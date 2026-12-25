@@ -202,9 +202,9 @@ accepted under the single-user threat model in
   Otherwise it reports that a new `codex login` is needed.
 - Compaction state is bound to its account, connection reuse and continuation to
   their account and Codex home, and a change is a cache miss. A request is sent
-  only with [the login](codex-accounts.md#account-changes) it was translated
-  for. If that changed, duolane translates the request again once where the
-  route allows, and answers HTTP 409 otherwise or if the login changes again.
+  only with [the login](codex-accounts-requests.md#account-changes) it was
+  translated for. A changed login gets one new translation where the route
+  allows it; otherwise, or on a further change, the answer is HTTP 409.
 
 ### Claude usage access
 

@@ -44,25 +44,33 @@ pub(super) struct Store {
     path: PathBuf,
 }
 
-fn explain(error: anyhow::Error, path: &Path, mode: u32, what: &str) -> String {
-    let wrong_mode = std::fs::symlink_metadata(path).is_ok_and(|stat| {
-        !stat.is_symlink()
-            && stat.uid() == rustix::process::getuid().as_raw()
-            && stat.mode() & 0o7777 != mode
+fn explain(error: anyhow::Error, path: &Path, mode: u32) -> String {
+    let fixable = std::fs::symlink_metadata(path).is_ok_and(|stat| {
+        let kind = if mode == 0o700 {
+            stat.is_dir()
+        } else {
+            stat.is_file() && stat.nlink() == 1
+        };
+        kind && stat.uid() == rustix::process::getuid().as_raw() && stat.mode() & 0o7777 != mode
     });
-    if wrong_mode {
-        format!("{error:#}; use `chmod -- {mode:o} {what}`")
-    } else {
-        format!("{error:#}")
+    let printable = path
+        .to_str()
+        .filter(|shown| fixable && crate::text::filter_terminal_text(shown) == *shown);
+    match printable {
+        Some(shown) => {
+            let quoted = shown.replace('\'', r"'\''");
+            format!("{error:#}; use `chmod -- {mode:o} '{quoted}'`")
+        }
+        None => format!("{error:#}"),
     }
 }
 
 fn explain_dir(error: anyhow::Error, path: &Path) -> String {
-    explain(error, path, 0o700, "<directory>")
+    explain(error, path, 0o700)
 }
 
 pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
-    explain(error, path, 0o600, "<file>")
+    explain(error, path, 0o600)
 }
 
 pub(super) fn parse_login(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
