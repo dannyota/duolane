@@ -2146,7 +2146,7 @@ mod tests {
             .await
             .expect("dropping the downstream body did not close the upstream socket")
             .expect("socket-close acknowledgement sender dropped");
-        assert!(started.elapsed() < super::LIVE_STREAM_HEARTBEAT_INTERVAL);
+        assert!(started.elapsed() < super::LIVE_STREAM_HEARTBEAT_INTERVAL / 2);
         assert!(!continuation::is_current_turn_for_owner(&continuation));
         assert!(!store_compaction(
             session_id,

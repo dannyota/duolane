@@ -48,7 +48,7 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
         let reply: Value = serde_json::from_str(&line).unwrap();
         if reply["id"] == 200 {
             assert_ne!(reply["result"]["isError"], true);
-            assert!(started.elapsed() < Duration::from_secs(20));
+            assert!(started.elapsed() < Duration::from_secs(10));
             break;
         }
     }

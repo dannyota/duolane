@@ -420,7 +420,7 @@ async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
     tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, hub.closed())
         .await
         .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < Duration::from_secs(15));
     release_tx.send(()).unwrap();
 }
 
@@ -474,7 +474,7 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
         hub.find_task(&id).unwrap().state.lock().unwrap().status,
         "cancelled"
     );
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < Duration::from_secs(15));
     release_tx.send(()).unwrap();
 }
 
