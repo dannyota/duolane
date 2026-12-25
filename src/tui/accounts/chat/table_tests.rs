@@ -1,6 +1,11 @@
 use super::test_support::*;
 use crate::codex_accounts::test_support::{jwt, login};
 use crate::providers::codex::CodexProvider;
+use crate::providers::codex::live_usage::{
+    LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow, LoginRecord,
+};
+use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::tui::accounts::live_usage::{ChatAsk, ChatReply};
 use serde_json::json;
 use std::sync::atomic::Ordering;
 
@@ -57,11 +62,11 @@ fn accounts_table_snapshot_80() {
         actual
             == expected(&[
                 "╭ ChatGPT accounts ───────────────────────────── ● Selected: work  ★ Suggested ╮",
-                "│   NAME     5H               WEEK             STATUS                          │",
-                "│ ★ default   91% ! 42m        55% 2d3h        near limit                      │",
-                "│   backup    91% ! 42m        55% 2d3h        near limit                      │",
-                "│   team     -                -                refreshes on use                │",
-                "│●  work      91% ! 42m        55% 2d3h        near limit                      │",
+                "│   NAME     5H               WEEK             STATUS            SEEN          │",
+                "│ ★ default   91% ! 42m        55% 2d3h        near limit        now           │",
+                "│   backup    91% ! 42m        55% 2d3h        near limit        now           │",
+                "│   team     -                -                refreshes on use  -             │",
+                "│●  work      91% ! 42m        55% 2d3h        near limit        now           │",
                 "│ [R Refresh]                                                                  │",
                 "│ work · ops@example.com                                                       │",
                 "╰──────────────────────────────────────────────────────────────────────────────╯",
@@ -84,7 +89,7 @@ fn accounts_table_snapshot_60() {
                 "│   team     -          -          refreshes on use        │",
                 "│●  work      91% !      55%       near limit              │",
                 "│ [R Refresh]                                              │",
-                "│ work · ops@example.com                                   │",
+                "│ ops@example.com · 5H resets in 42m, WEEK 2d3h · seen now │",
                 "╰──────────────────────────────────────────────────────────╯",
             ]),
         "{}",
@@ -112,15 +117,15 @@ fn override_table_snapshot() {
     assert!(
         actual
             == expected(&[
-                "╭ ChatGPT accounts ───────────────────────────────── ● Selected: work, ignored ╮",
-                "│   NAME        5H               WEEK             STATUS                       │",
-                "│   (override)   91% ! 42m        55% 2d3h        near limit                   │",
-                "│   default      91% ! 42m        55% 2d3h        near limit                   │",
-                "│   backup       91% ! 42m        55% 2d3h        near limit                   │",
-                "│   team        -                -                refreshes on use             │",
-                "│●  work         91% ! 42m        55% 2d3h        near limit                   │",
+                "╭ ChatGPT accounts ───────────────────────────────── ○ Selected: work, ignored ╮",
+                "│   NAME        5H               WEEK             STATUS            SEEN       │",
+                "│●  (override)   91% ! 42m        55% 2d3h        near limit        now        │",
+                "│   default      91% ! 42m        55% 2d3h        near limit        now        │",
+                "│   backup       91% ! 42m        55% 2d3h        near limit        now        │",
+                "│   team        -                -                refreshes on use  -          │",
+                "│○  work         91% ! 42m        55% 2d3h        near limit        now        │",
                 "│ [R Refresh]                                                                  │",
-                "│ ! CODEX_HOME is set, so duolane ignores the selected account                 │",
+                "│ (override) · ops@example.com · ! unset CODEX_HOME and restart duolane serve  │",
                 "╰──────────────────────────────────────────────────────────────────────────────╯",
             ]),
         "{}",
@@ -238,6 +243,14 @@ fn custom_base_url_shows_no_usage() {
         assert!(!row.contains('%') && !row.contains("not checked"));
     }
     assert!(usage.calls.load(Ordering::SeqCst) == 0);
+    let card = accounts.codex_card(
+        &crate::monitor::mock_state().into(),
+        std::time::SystemTime::now(),
+    );
+    assert!(
+        card.extra_line
+            .is_some_and(|line| !line.contains("press u"))
+    );
 }
 
 #[test]
@@ -269,4 +282,139 @@ fn hostile_email_is_filtered_in_table() {
         line.chars()
             .all(|c| !c.is_control() && !('\u{202a}'..='\u{202e}').contains(&c))
     }));
+}
+
+fn signed_in_at(width: u16) -> Vec<String> {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.home(
+        "team",
+        &login("team", Some("acct-team"), Some("dev@team.example")),
+    );
+    let usage = usage();
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
+    open(&mut accounts);
+    assert!(settle(&mut accounts, |buffer| {
+        ["default", "backup", "team", "work"]
+            .iter()
+            .all(|name| row_of(&chat(buffer), name).contains("91%"))
+    }));
+    for _ in 0..5 {
+        accounts.down();
+    }
+    chat(&render(&mut accounts, width, 30))
+}
+
+#[test]
+fn accounts_table_snapshot_80_with_every_account_signed_in() {
+    let actual = signed_in_at(80);
+    assert!(
+        actual
+            == expected(&[
+                "╭ ChatGPT accounts ───────────────────────────── ● Selected: work  ★ Suggested ╮",
+                "│   NAME     5H               WEEK             STATUS      SEEN                │",
+                "│ ★ default   91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│   backup    91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│   team      91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│●  work      91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│ [R Refresh]                                                                  │",
+                "│ work · ops@example.com                                                       │",
+                "╰──────────────────────────────────────────────────────────────────────────────╯",
+            ]),
+        "{}",
+        actual.len()
+    );
+}
+
+#[test]
+fn accounts_table_snapshot_60_with_every_account_signed_in() {
+    let actual = signed_in_at(60);
+    assert!(
+        actual
+            == expected(&[
+                "╭ ChatGPT accounts ───────── ● Selected: work  ★ Suggested ╮",
+                "│   NAME     5H               WEEK             STATUS      │",
+                "│ ★ default   91% ! 42m        55% 2d3h        near limit  │",
+                "│   backup    91% ! 42m        55% 2d3h        near limit  │",
+                "│   team      91% ! 42m        55% 2d3h        near limit  │",
+                "│●  work      91% ! 42m        55% 2d3h        near limit  │",
+                "│ [R Refresh]                                              │",
+                "│ work · ops@example.com · seen now                        │",
+                "╰──────────────────────────────────────────────────────────╯",
+            ]),
+        "{}",
+        actual.len()
+    );
+}
+
+#[test]
+fn accounts_table_snapshot_80_with_a_timed_out_account() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.home(
+        "team",
+        &login("team", Some("acct-team"), Some("dev@team.example")),
+    );
+    let usage = usage();
+    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
+    let live = accounts.live.take().unwrap();
+    accounts.live = Some(live.with_chat_reader(|ask, _| {
+        let name = match ask {
+            ChatAsk::InUse => "work".to_owned(),
+            ChatAsk::Saved(name) => name,
+        };
+        let binding = crate::codex_accounts::saved_login(&name).unwrap().binding;
+        let result = if name == "backup" {
+            Err(LiveChatGptFailure::TimedOut.into())
+        } else {
+            Ok(toy_usage(binding.account.as_deref()))
+        };
+        ChatReply {
+            result,
+            login: Some(LoginRecord::new(binding.home.clone(), Some(binding), None)),
+        }
+    }));
+    open(&mut accounts);
+    assert!(settle(&mut accounts, |buffer| {
+        row_of(&chat(buffer), "work").contains("91%")
+            && row_of(&chat(buffer), "default").contains("91%")
+            && row_of(&chat(buffer), "backup").contains("timed out")
+            && row_of(&chat(buffer), "team").contains("91%")
+    }));
+    for _ in 0..5 {
+        accounts.down();
+    }
+    let actual = chat(&render(&mut accounts, 80, 30));
+    assert!(
+        actual
+            == expected(&[
+                "╭ ChatGPT accounts ───────────────────────────── ● Selected: work  ★ Suggested ╮",
+                "│   NAME     5H               WEEK             STATUS      SEEN                │",
+                "│ ★ default   91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│   backup   -                -                unknown     unknown · timed out │",
+                "│   team      91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│●  work      91% ! 42m        55% 2d3h        near limit  now                 │",
+                "│ [R Refresh]                                                                  │",
+                "│ work · ops@example.com                                                       │",
+                "╰──────────────────────────────────────────────────────────────────────────────╯",
+            ]),
+        "{}",
+        actual.len()
+    );
+}
+
+fn toy_usage(account: Option<&str>) -> LiveChatGptUsage {
+    let window = |used_percent, window_seconds, resets_in| {
+        Some(LiveChatGptWindow {
+            used_percent: Some(used_percent),
+            window_seconds,
+            reset_at: now_secs() + resets_in + 45,
+        })
+    };
+    LiveChatGptUsage {
+        primary: window(91.9, 18_000, 2_520),
+        secondary: window(55.0, 604_800, 183_600),
+        observed_at: std::time::SystemTime::now(),
+        account_tag: ReasoningAccount::new(account).tag().unwrap().to_owned(),
+    }
 }

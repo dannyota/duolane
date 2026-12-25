@@ -138,6 +138,7 @@ impl View {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn override_sentence(variable: &str) -> String {
     format!("{variable} is set, so duolane ignores the selected account")
 }

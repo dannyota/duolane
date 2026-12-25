@@ -314,7 +314,7 @@ fn codex_card_title_names_login_in_use() {
     fixture.override_home(&login("over", Some("acct-work"), None));
     accounts.expire_chat_check();
     accounts.poll_live();
-    assert!(title(&accounts) == "Codex · (override)");
+    assert!(title(&accounts) == "Codex · CODEX_HOME");
 }
 
 #[test]

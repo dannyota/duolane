@@ -228,14 +228,46 @@ impl Accounts {
         Some(match fullest {
             Some((week, name)) => {
                 let left = if self.display.is_left() { " left" } else { "" };
+                let extreme = if self.display.is_left() {
+                    "lowest"
+                } else {
+                    "fullest"
+                };
                 format!(
-                    "{others} more accounts · fullest week {}%{left} {}",
+                    "{others} more · {extreme} week {}%{left} {}",
                     self.display.shown(week),
                     terminal_text(name)
                 )
             }
+            None if self.worth_asking(now) => {
+                format!("{others} more accounts · press u to check")
+            }
             None => format!("{others} more accounts · none fresh"),
         })
+    }
+
+    #[cfg(unix)]
+    fn worth_asking(&self, now: SystemTime) -> bool {
+        let (Some(chat), Some(live)) = (&self.chat, &self.live) else {
+            return false;
+        };
+        let used = chat.view.login_row().and_then(|row| row.identity());
+        let asked = chat
+            .view
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                chat.view.login != Some(*index)
+                    && row.state == State::SignedIn
+                    && (used.is_none() || row.identity() != used)
+                    && !self.login_rejected(row)
+            })
+            .map(|(_, row)| live.chat_value(&row.binding, now));
+        chat.configured
+            && asked
+                .into_iter()
+                .any(|value| !matches!(value, super::live_usage::Row::Fresh(..)))
     }
 
     #[cfg(unix)]
@@ -309,10 +341,7 @@ impl Accounts {
         else {
             return card;
         };
-        let name = match view.overridden {
-            Some(_) => view.rows.first().map(|row| row.name.as_str()),
-            None => view.selected.as_deref(),
-        };
+        let name = view.overridden.or(view.selected.as_deref());
         if let Some(name) = name {
             card.title = format!("{} · {}", card.title, terminal_text(name));
         }
@@ -504,6 +533,8 @@ impl Accounts {
 mod filing_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod privacy_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod readability_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod table_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

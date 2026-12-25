@@ -223,7 +223,7 @@ pub(super) fn row_of(lines: &[String], name: &str) -> String {
     lines
         .iter()
         .find(|line| {
-            line.trim_start_matches(['│', ' ', '●', '★'])
+            line.trim_start_matches(['│', ' ', '●', '○', '★'])
                 .starts_with(&format!("{name} "))
         })
         .cloned()

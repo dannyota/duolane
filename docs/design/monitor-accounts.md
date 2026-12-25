@@ -52,11 +52,13 @@ revalidates their profile identity on release.
   cell, which is distinct from `stale`, from `unknown` after a failed refresh,
   and from `-` for a window the provider did not report.
 - `●` marks the profile saved for the next launch and `★` the suggested one. The
-  top border names both marks and the saved profile.
+  top border names the saved profile, and `★ Suggested` only when a row has the
+  mark.
 - When the pane is too narrow, columns give way in this order: the note, the
-  account beyond 16 cells, `SEEN`, `LOGIN`, the bars, `PLAN`, `ACCOUNT`, and the
-  profile name beyond 8 cells. The name, both windows, and the status always
-  show.
+  account beyond 16 cells, `LOGIN`, the bars, `PLAN`, `ACCOUNT`, `SEEN`, and the
+  profile name beyond 8 cells, so a column never leaves as the pane widens. When
+  a row reads `unknown · <reason>`, `SEEN` gives way first. The name, both
+  windows, and the status always show.
 - Below the rows, a button line shows every action for the focused profile:
   `[Enter Use]`, `[L Sign in]`, `[D Remove]`, `[S Switch]`, `[A Add]`, and
   `[R Refresh]`. A button that does not apply to the focused profile is dim. A

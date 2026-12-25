@@ -32,6 +32,7 @@ fn rows(state: &ProfileState) -> Vec<Row<'_>> {
         Row {
             name: "backup",
             saved: true,
+            ignored: false,
             focused: false,
             state: Some(state),
             label: None,
@@ -39,6 +40,7 @@ fn rows(state: &ProfileState) -> Vec<Row<'_>> {
         Row {
             name: "new",
             saved: false,
+            ignored: false,
             focused: true,
             state: None,
             label: None,
@@ -107,6 +109,7 @@ fn a_row_never_read_says_not_checked_and_a_failed_one_a_dash() {
     let row = |label| Row {
         name: "unread",
         saved: false,
+        ignored: false,
         focused: false,
         state: Some(&unread),
         label,
@@ -145,6 +148,7 @@ fn percent_left_flips_numbers_bars_and_headers_while_color_follows_used() {
         Row {
             name: "low",
             saved: false,
+            ignored: false,
             focused: false,
             state: Some(&base),
             label: None,
@@ -152,6 +156,7 @@ fn percent_left_flips_numbers_bars_and_headers_while_color_follows_used() {
         Row {
             name: "high",
             saved: false,
+            ignored: false,
             focused: false,
             state: Some(&mid),
             label: None,
@@ -228,6 +233,7 @@ fn weekly_past_pace_shows_tick_marks_and_keeps_column_width() {
         Row {
             name: "paced",
             saved: false,
+            ignored: false,
             focused: false,
             state: Some(&states[0]),
             label: None,
@@ -235,6 +241,7 @@ fn weekly_past_pace_shows_tick_marks_and_keeps_column_width() {
         Row {
             name: "plain",
             saved: false,
+            ignored: false,
             focused: false,
             state: Some(&states[1]),
             label: None,
@@ -297,4 +304,127 @@ fn weekly_past_pace_shows_tick_marks_and_keeps_column_width() {
     assert_eq!(paced_narrow.width(), plain_narrow.width());
     let narrow_text = paced_narrow.to_string();
     assert!(!narrow_text.contains('┃') && narrow_text.contains("85% ! ▲ 3d0h"));
+}
+
+#[test]
+fn seen_comes_back_after_the_account_column_drops() {
+    let state = ProfileState {
+        email: Some("first@example.com".into()),
+        plan: Some("team".into()),
+        status: "limited 29m".into(),
+        seen: Some("2m ago".into()),
+        ..Default::default()
+    };
+    let rows = [Row {
+        name: "default",
+        saved: true,
+        ignored: false,
+        focused: false,
+        state: Some(&state),
+        label: None,
+    }];
+    let columns = Columns::fit(&rows, 68);
+    assert!(columns.account == 0);
+    assert!(
+        columns
+            .header(UsageDisplay::Used)
+            .to_string()
+            .contains("SEEN")
+    );
+    assert!(
+        columns
+            .line(&rows[0], UsageDisplay::Used)
+            .to_string()
+            .contains("2m ago")
+    );
+}
+
+type Table = fn(&[Row<'_>], usize) -> Columns;
+
+#[test]
+fn no_column_leaves_as_the_table_widens() {
+    let state = ProfileState {
+        email: Some("first@example.com".into()),
+        plan: Some("team".into()),
+        login: Some(("2d left".into(), Tone::Warn)),
+        status: "limited 29m".into(),
+        seen: Some("2m ago".into()),
+        same_as: Some("default".into()),
+        ..Default::default()
+    };
+    let failed = RowLabel {
+        text: "unknown · access disabled".into(),
+        warning: false,
+    };
+    let row = |label| Row {
+        name: "a-long-profile-name",
+        saved: true,
+        ignored: false,
+        focused: false,
+        state: Some(&state),
+        label,
+    };
+    let tables: [(Table, Option<&RowLabel>); 4] = [
+        (Columns::fit, None),
+        (Columns::chat, None),
+        (Columns::fit, Some(&failed)),
+        (Columns::chat, Some(&failed)),
+    ];
+    for (table, label) in tables {
+        let rows = [row(label)];
+        let shown = |width| {
+            let columns: Columns = table(&rows, width);
+            [
+                columns.note > 0,
+                columns.login > 0,
+                columns.bars,
+                columns.plan > 0,
+                columns.account > 0,
+                columns.window == WINDOW,
+                columns.seen > 0,
+            ]
+        };
+        for width in 30..180 {
+            let (narrow, wide) = (shown(width), shown(width + 1));
+            assert!(
+                narrow
+                    .iter()
+                    .zip(wide)
+                    .all(|(narrow, wide)| !narrow || wide),
+                "{width}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unavailable_row_takes_seen_before_any_other_column() {
+    let state = ProfileState {
+        email: Some("first@example.com".into()),
+        plan: Some("team".into()),
+        login: Some(("2d left".into(), Tone::Warn)),
+        status: "unknown".into(),
+        ..Default::default()
+    };
+    let failed = RowLabel {
+        text: "unknown · access disabled".into(),
+        warning: false,
+    };
+    let rows = [Row {
+        name: "default",
+        saved: true,
+        ignored: false,
+        focused: false,
+        state: Some(&state),
+        label: Some(&failed),
+    }];
+    let columns = Columns::fit(&rows, 118);
+    assert!(columns.seen == 0);
+    assert!(columns.login > 0 && columns.bars && columns.plan > 0);
+    assert!(
+        columns
+            .line(&rows[0], UsageDisplay::Used)
+            .to_string()
+            .contains("unknown · access disabled")
+    );
 }

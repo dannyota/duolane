@@ -41,8 +41,7 @@ monitor, so both show the same rows, order, states, and same accounts.
   Claude roster reads and never closes or rewrites a confirmation or name entry.
 - The **binding** of a login is its home identity, account ID, and
   [user](codex-accounts.md#account-and-user). It is unchanged when all three are
-  equal. An account ID or user that is unknown on both sides counts as equal,
-  and one that is unknown on one side only does not.
+  equal, counting unknown on both sides as equal and on one side as not.
 - `signed in` becomes `refreshes on use` or `expired` at the token's expiry.
 - Every shown text passes the
   [terminal text filter](security.md#terminal-output). Emails also have the
@@ -50,9 +49,8 @@ monitor, so both show the same rows, order, states, and same accounts.
 
 ## Accounts table
 
-The table replaces the ChatGPT pane in Usage. Below it is drawn at 120 and 60
-columns. At 80 columns it looks as at 60 but keeps the reset times and
-`[R Refresh]`, such as `42% 1h54m`.
+The table replaces the ChatGPT pane in Usage. It is drawn at 120 and 60 columns;
+80 adds the reset times and `[R Refresh]` to 60.
 
 ```text
 ╭ ChatGPT accounts ───────────────────────────────────────────────────────────────────── ● Selected: work  ★ Suggested ╮
@@ -79,17 +77,18 @@ columns. At 80 columns it looks as at 60 but keeps the reset times and
   and the note `same as <name>`. `STATUS` carries the login state. The reader
   knows no plan, so there is no `PLAN` column and no total on the bottom border.
 - Rows keep the order of `list`: `default`, then the names.
-- `●` marks the account `.selected` names, also when that account cannot be
-  used, and `★` the suggested one.
+- `●` marks the account `.selected` names, even unusable
+  ([override](#override-and-selection-failure) apart); `★` the suggested one.
 - Percents are whole numbers rounded down, and bars use the teal of the Codex
   card with the [pace tick and marks](tui-layout.md#pace-tick-and-marks).
 - A window of 5 hours goes under `5H` and one of 7 days under `WEEK`. A window
   of another length has no column: the message line of the focused row names it,
   such as `120m 12% used`, and `STATUS` still counts it.
-- Columns give way in this order: the note, the account beyond 16 cells, `SEEN`,
-  the bars, `ACCOUNT`, the name beyond 8 cells, and the reset times. Without
-  reset times a window takes 9 cells, or 11 when a row reads `not checked` and
-  it fits; the name takes the free room. Marks, name, percents, `STATUS` stay.
+- Columns give way in this order: the note, the account beyond 16 cells, the
+  bars, `ACCOUNT`, `SEEN`, the name beyond 8 cells, and the reset times; none
+  leaves as the table widens, so `SEEN` stays gone. Without reset times a window
+  takes 9 cells, or 11 when a row reads `not checked` and it fits; the name
+  takes the free room. Marks, name, percents, `STATUS` stay.
 
 `STATUS` is the first match:
 
@@ -106,33 +105,33 @@ base URL, which has no live usage, both windows and `SEEN` show `-`. The
 `refreshing`, `stale`, and `unknown · <reason>` labels follow the profile table.
 
 `★` follows the [profile state](monitor-accounts.md#profile-state) suggestion
-rules without `no limits reported`: a `signed in` account, a fresh value, and no
-override. A row may carry it under a selection failure, without a border legend.
+rules without `no limits reported`: `signed in`, fresh, no override. The top
+border shows `★ Suggested` only with such a row.
 
 ### Message line
 
-The last line of the pane shows the first of these that applies. The `%` notice
-stays on the Claude message line.
-
-1. The refusal or failure of the last ChatGPT action or selection.
-2. The text of a selection failure, in red.
-3. The success of the last ChatGPT action or selection.
-4. The override sentence of [`list`](codex-accounts.md#commands), in yellow.
-5. The focused row in full: the name, the account, a check error for an `unsafe`
-   account, a window of another length, `same account as <name>`, and
-   `★ suggested: most room`.
+The pane's last line shows the first that applies: the last ChatGPT refusal or
+failure; a selection failure's text, in red; the last success; under an
+override, name, account, and in yellow
+`! unset <variable> and restart duolane serve`; otherwise the focused row. The
+`%` notice stays on Claude's. The focused row reads: name, account, an `unsafe`
+check error, other windows, the reset times the columns lack
+(`5H resets in <time>, WEEK <time>`, or `WEEK resets in <time>` alone),
+`seen <age>` without that column, `same account as <name>`,
+`★ suggested: most room`. A line too long drops the name, the account, then
+`seen <age>`, then ends with `…`.
 
 ### Override and selection failure
 
-- Under an override, the first row is `(override)`, a name no account can have.
-  It shows the account and usage of the login in use, never its path. `Enter`,
-  `l`, and `d` on it only show the override sentence.
-- The other rows stay, and none is the login in use. `●` stays on the selected
-  account, and the top border reads `● Selected: <name>, ignored`. An account
-  that is the same as the override's shows `same as (override)`.
+- Under an override, the first row is `(override)`, a name no account can have,
+  with the account and usage of the login in use, never its path; `Enter`, `l`,
+  and `d` on it only show the [override sentence](codex-accounts.md#commands).
+- The other rows stay, none the login in use. The green `●` is on `(override)`,
+  a dim `○` on the selected account, and the top border reads
+  `○ Selected: <name>, ignored`. The override's twin shows `same as (override)`.
 - `.selected` has **no usable name** when it cannot be read as a valid name, or
-  when it names an account that is not listed. Then no row has `●` and the top
-  border reads `● Selected: none`. `Enter` on a valid account repairs it.
+  names an unlisted account. Then no listed account has `●` and the top border
+  reads `● Selected: none`. `Enter` on a valid account repairs it.
 - When the store cannot be opened, only `default` and the failure text show.
 
 ### Layout and focus
@@ -141,7 +140,8 @@ stays on the Claude message line.
   plain ChatGPT pane, at every width. Each table wants its rows plus 5 lines.
 - Only the table with the focus highlights a row and draws its buttons. The
   other keeps the button line empty, so no row moves with the focus, and its
-  message line describes its selected row in place of the focused one.
+  message line describes its selected row in place of the focused one, or under
+  an override the login in use.
 - When the space for both is too short, the table without the focus gives up
   lines first, down to 4 with its borders, then the table with the focus. Below
   8 lines only the table with the focus shows. Inside a table an empty button
@@ -152,8 +152,7 @@ stays on the Claude message line.
   focused row is gone, the focus moves to the selected row of its table, or to
   the first row when none is selected.
 - A row click moves the focus and refreshes nothing. Any other click in the
-  table without the focus moves it to that table's selected row by the same
-  rule.
+  table without the focus moves it to that table's selected row likewise.
 - The rows and the message line are separate
   [selectable regions](tui-selection.md#selectable-panes), as in the profile
   table. A release checks the row's binding again.
@@ -367,16 +366,18 @@ nothing, and `Ctrl-C` keeps its meaning everywhere.
 ## Codex card
 
 - The title is `Codex · <name>` for the selected account and
-  `Codex · (override)` under an override. The card shows the live usage of the
+  `Codex · <variable>` under an override. The card shows the live usage of the
   login in use, with the refresh button. `unsafe`, `not signed in`, `expired`,
   or `login rejected` shows in place of the numbers.
 - On a selection failure the card reads `account not usable` in red, without
   numbers or a button. With no usable name the title is `Codex`.
-- The last line follows the Claude card:
-  `N more accounts · fullest week P% <name>`, or `N more accounts · none fresh`.
-  N leaves out the login in use, and `<name>` is never the same account as it.
-- While the snapshot counts API key requests, the line reads
-  `N more accounts · API key requests M`. With no other account it stays
+- The last line follows the Claude card: `N more · fullest week P% <name>`
+  (`lowest week P% left`). N leaves out the login in use, and `<name>` is never
+  the same account as it. Without a fresh value it reads
+  `N more accounts · press u to check` while Usage would ask any such account,
+  else `N more accounts · none fresh`; a custom Codex base URL asks none.
+- While the snapshot counts API key requests, the line is
+  `N more accounts · API key requests M`; with no other account,
   `API key requests M · outside the plan`.
 
 ## Other monitors and the snapshot
@@ -388,13 +389,12 @@ field and the protocol version stays. Their Codex card and ChatGPT pane keep the
 
 ## Testing
 
-Tests use a temporary config directory and `HOME`, toy tokens, a mock usage
-endpoint, and a fake `duolane` for handoffs. The table, switcher, and header
-render at 120, 80, and 60 columns; the override table and confirmations at 80. A
-hostile email with control and bidirectional characters goes through the table,
-a confirmation, and the switcher. No assertion message holds a token or a
-response body. `monitor_snapshot_json_names_no_chatgpt_account` proves the
-anonymity rule. It selects a named toy account, sends a mocked Codex request,
-reads its usage, sends a request whose login the mock rejects, then breaks the
-selection and sends another. `/monitor` must hold no name, email, account ID,
-account tag, home path, or home identity, and its keys must equal a fixed list.
+Tests use a temporary config directory and `HOME`, toy tokens, a mock endpoint,
+and a fake `duolane` for handoffs. Table, switcher, and header render at 120,
+80, and 60 columns; the override table and confirmations at 80. A hostile email
+with control and bidirectional characters goes through table, confirmation, and
+switcher. No assertion message holds a token or body.
+`monitor_snapshot_json_names_no_chatgpt_account` proves that, across a selected
+account, a rejected login, and a broken selection, `/monitor` has a fixed list
+of keys and holds no name, email, account ID, account tag, home path, or home
+identity.

@@ -242,8 +242,12 @@ fn claude_extra_line_excludes_profiles_matching_live_card_account_before_details
             .claude_card(now)
             .extra_line
             .as_deref(),
-        Some("2 more profiles · fullest week 40% other")
+        Some("2 more · fullest week 40% other")
     );
+    let mut left = no_alias_details;
+    left.accounts.display = crate::tui::usage_limits::display::UsageDisplay::Left;
+    let line = left.accounts.claude_card(now).extra_line;
+    assert!(line.as_deref() == Some("2 more · lowest week 60% left other"));
 
     let mut stale_alias_details = run_case(vec![
         (
@@ -265,7 +269,7 @@ fn claude_extra_line_excludes_profiles_matching_live_card_account_before_details
             .claude_card(now)
             .extra_line
             .as_deref(),
-        Some("2 more profiles · fullest week 40% other")
+        Some("2 more · fullest week 40% other")
     );
 
     stale_alias_details
@@ -278,7 +282,7 @@ fn claude_extra_line_excludes_profiles_matching_live_card_account_before_details
             .claude_card(now)
             .extra_line
             .as_deref(),
-        Some("2 more profiles · fullest week 88% same")
+        Some("2 more · fullest week 88% same")
     );
 }
 

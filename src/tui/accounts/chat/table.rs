@@ -3,8 +3,9 @@ use crate::account_store::clean;
 use crate::claude_accounts::profile_state::{
     NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, suggestion_key,
 };
-use crate::codex_accounts::view::{Row, State, override_sentence};
+use crate::codex_accounts::view::{Row, State};
 use crate::text::terminal_text;
+use crate::tui::cells;
 use crate::tui::profile_table::{Columns, Row as TableRow, RowLabel};
 use crate::tui::usage_limits::display::UsageDisplay;
 use crate::tui::usage_limits::pace::{FIVE_HOUR_SECONDS, SEVEN_DAY_SECONDS};
@@ -262,6 +263,8 @@ impl Accounts {
             .collect();
         let target = if focused {
             chat.focused_index()
+        } else if chat.view.overridden.is_some() {
+            chat.view.login.unwrap_or(0)
         } else {
             let selected = chat.view.selected.as_deref();
             chat.view
@@ -277,7 +280,12 @@ impl Accounts {
             .enumerate()
             .map(|(index, row)| TableRow {
                 name: &names[index],
-                saved: chat.view.selected.as_ref() == Some(&row.name),
+                saved: match chat.view.overridden {
+                    Some(_) => chat.view.login == Some(index),
+                    None => chat.view.selected.as_ref() == Some(&row.name),
+                },
+                ignored: chat.view.overridden.is_some()
+                    && chat.view.selected.as_ref() == Some(&row.name),
                 focused: focused && index == target,
                 state: states.get(index),
                 label: usages[index].label.as_ref(),
@@ -288,13 +296,18 @@ impl Accounts {
             .selected
             .as_deref()
             .map_or_else(|| "none".into(), terminal_text);
-        let top = if chat.view.overridden.is_some() && chat.view.selected.is_some() {
-            format!(" ● Selected: {selected}, ignored ")
-        } else if chat.view.overridden.is_some() || chat.view.selected.is_none() {
-            format!(" ● Selected: {selected} ")
+        let ignored = if chat.view.overridden.is_some() && chat.view.selected.is_some() {
+            ", ignored"
         } else {
-            format!(" ● Selected: {selected}  ★ Suggested ")
+            ""
         };
+        let legend = if states.iter().any(|state| state.suggested) {
+            "  ★ Suggested"
+        } else {
+            ""
+        };
+        let mark = if ignored.is_empty() { "●" } else { "○" };
+        let top = format!(" {mark} Selected: {selected}{ignored}{legend} ");
         let block = Block::default()
             .title(" ChatGPT accounts ")
             .borders(Borders::ALL)
@@ -331,7 +344,16 @@ impl Accounts {
             .map(|row| columns.line(row, self.display))
             .collect();
         frame.render_widget(Paragraph::new(lines), body);
-        let note = self.chat_note(target, &usages);
+        let note = self.chat_note(
+            target,
+            &usages,
+            Shown {
+                columns,
+                suggested: states.get(target).is_some_and(|state| state.suggested),
+                width: usize::from(inner.width),
+                now: seconds,
+            },
+        );
         let message_area = if message {
             line(inner.bottom() - 1)
         } else {
@@ -351,22 +373,27 @@ impl Accounts {
         }
     }
 
-    fn chat_note(&self, target: usize, usages: &[Usage]) -> Line<'static> {
+    fn chat_note(&self, target: usize, usages: &[Usage], shown: Shown) -> Line<'static> {
         let Some(chat) = &self.chat else {
             return Line::default();
         };
         if let Some(failure) = &chat.view.failure {
-            return Line::from(format!(" {}", terminal_text(failure)))
+            let line = Line::from(format!(" {}", terminal_text(failure)))
                 .style(Style::default().fg(crate::tui::RED));
-        }
-        if let Some(variable) = chat.view.overridden {
-            return Line::from(format!(" ! {}", override_sentence(variable)))
-                .style(Style::default().fg(crate::tui::YELLOW));
+            return if line.width() > shown.width {
+                cut(line, shown.width)
+            } else {
+                line
+            };
         }
         let Some(row) = chat.view.rows.get(target) else {
             return Line::default();
         };
-        let mut parts = vec![terminal_text(&row.name), account(row)];
+        let who = vec![terminal_text(&row.name), account(row)];
+        if let Some(variable) = chat.view.overridden {
+            return fitted(who, vec![override_warning(variable)], shown.width);
+        }
+        let mut parts = Vec::new();
         if row.state == State::Unsafe
             && let Some(failure) = &row.failure
         {
@@ -374,12 +401,16 @@ impl Accounts {
         }
         if let Some(usage) = usages.get(target) {
             parts.extend(usage.others(self.display));
+            parts.extend(hidden_times(usage, shown));
         }
         if let Some(other) = &row.same_as {
             parts.push(format!("same account as {}", terminal_text(other)));
         }
-        Line::from(format!(" {}", parts.join(" · ")))
-            .style(Style::default().fg(crate::tui::DIM_WHITE))
+        let mut rest: Vec<Span<'static>> = parts.into_iter().map(Span::raw).collect();
+        if shown.suggested {
+            rest.push(suggestion_note());
+        }
+        fitted(who, rest, shown.width)
     }
 
     fn render_chat_buttons(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -405,6 +436,102 @@ impl Accounts {
         );
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
+}
+
+#[derive(Clone, Copy)]
+struct Shown {
+    columns: Columns,
+    suggested: bool,
+    width: usize,
+    now: u64,
+}
+
+fn hidden_times(usage: &Usage, shown: Shown) -> Vec<String> {
+    let resets: Vec<String> = [("5H", FIVE_HOUR_SECONDS), ("WEEK", SEVEN_DAY_SECONDS)]
+        .into_iter()
+        .filter(|_| shown.columns.drops_resets())
+        .filter_map(|(name, seconds)| {
+            let reset = usage.view(seconds, shown.now)?.reset?;
+            Some((name, reset))
+        })
+        .enumerate()
+        .map(|(index, (name, reset))| {
+            let words = if index == 0 { " resets in" } else { "" };
+            format!("{name}{words} {reset}")
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !resets.is_empty() {
+        parts.push(resets.join(", "));
+    }
+    let seen = usage.seen.as_deref().filter(|seen| *seen != "-");
+    if let Some(seen) = seen.filter(|_| shown.columns.drops_seen()) {
+        parts.push(format!("seen {seen}"));
+    }
+    parts
+}
+
+fn suggestion_note() -> Span<'static> {
+    Span::styled(
+        "★ suggested: most room",
+        Style::default().fg(crate::tui::TEAL),
+    )
+}
+
+fn override_warning(variable: &str) -> Span<'static> {
+    Span::styled(
+        format!("! unset {variable} and restart duolane serve"),
+        Style::default().fg(crate::tui::YELLOW),
+    )
+}
+
+fn fitted(mut who: Vec<String>, mut rest: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    loop {
+        let mut spans = vec![Span::raw(" ")];
+        let parts = who
+            .iter()
+            .cloned()
+            .map(Span::raw)
+            .chain(rest.iter().cloned());
+        for (index, part) in parts.enumerate() {
+            if index > 0 {
+                spans.push(Span::raw(" · "));
+            }
+            spans.push(part);
+        }
+        let line = Line::from(spans).style(Style::default().fg(crate::tui::DIM_WHITE));
+        if line.width() <= width {
+            return line;
+        }
+        if !rest.is_empty() && !who.is_empty() {
+            who.remove(0);
+        } else if let Some(age) = rest
+            .iter()
+            .position(|part| part.content.starts_with("seen "))
+        {
+            rest.remove(age);
+        } else {
+            return cut(line, width);
+        }
+    }
+}
+
+fn cut(mut line: Line<'static>, width: usize) -> Line<'static> {
+    let mut room = width;
+    let mut spans = Vec::new();
+    for span in line.spans.drain(..) {
+        let needed = cells::display_width(&span.content);
+        if needed < room {
+            room -= needed;
+            spans.push(span);
+        } else {
+            let text = cells::ellipsize(&format!("{}…", span.content), room);
+            spans.push(Span::styled(text, span.style));
+            break;
+        }
+    }
+    line.spans = spans;
+    line
 }
 
 fn seen(age: u64) -> String {

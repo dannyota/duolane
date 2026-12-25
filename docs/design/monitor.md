@@ -171,13 +171,13 @@ other card.
   floor of [when it runs](live-usage.md#when-it-runs). When there is neither a
   use time nor a saved profile, such as when the roster cannot be read, the
   title names none and the card shows `not checked` with no refresh button.
-- The Claude card's last line reads
-  `N more profiles · fullest week P% <profile>`. N counts the other profiles.
-  The named profile is the other profile with the highest fresh `WEEK` percent
-  used, an earlier row winning a tie, leaving out profiles known to hold the
-  card profile's account. P follows the `%` display. With no such fresh value
-  the line reads `N more profiles · none fresh`, and with no other profile it is
-  empty.
+- The Claude card's last line reads `N more · fullest week P% <profile>`. N
+  counts the other profiles. The named profile is the other profile with the
+  highest fresh `WEEK` percent used, an earlier row winning a tie, leaving out
+  profiles known to hold the card profile's account. P follows the `%` display,
+  and in percent left the line reads `N more · lowest week P% left <profile>`.
+  With no such fresh value the line reads `N more profiles · none fresh`, and
+  with no other profile it is empty.
 - The Codex card shows the windows of the ChatGPT subscription. A window is
   labeled `5h` or `week` only when its length is 300 or 10,080 minutes, and
   `Primary` or `Secondary` otherwise. The in-process monitor on Unix shows the

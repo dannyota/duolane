@@ -311,12 +311,11 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
     let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 14, |f| {
         accounts.render_at(f, f.area(), &state, time, jiff::tz::TimeZone::UTC)
     }));
-    assert!(text.contains("● Saved: default  ★ Suggested"));
+    assert!(text.contains("● Saved: default ╮") && !text.contains("★"));
     assert!(text.contains("●  default  first@example.com  team  █████┃█ 100% ! 29m"));
     assert!(text.contains("limited 29m  now"));
     assert!(text.contains("   backup   not signed in"));
     assert!(text.contains("unknown") && text.contains("stale 2h"));
-    assert_eq!(text.matches('★').count(), 1);
     assert!(
         text.contains("[Enter Use]  [L Sign in]  [D Remove]  [S Switch]  [A Add]  [R Refresh]")
     );
@@ -539,4 +538,39 @@ fn future_quota_hides_bars_and_valid_nonstandard_window_shows_length() {
     let text = crate::tui::tests::buffer_text(&screen);
     assert!(!text.contains("525600001") && !text.contains("Stale"));
     assert!(text.contains("Unknown"));
+}
+
+#[cfg(unix)]
+#[test]
+fn legend_names_the_suggestion_when_a_claude_profile_has_the_mark() {
+    use crate::claude_accounts::limits::{Limits, Window};
+    let now = 1_700_000_000;
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(now);
+    let limits = |five, observed_at| Limits {
+        five_hour: Some(Window {
+            used: five,
+            resets_at: Some(now + 1_740),
+        }),
+        seven_day: Some(Window {
+            used: 0.1,
+            resets_at: Some(now + 86_400),
+        }),
+        observed_at,
+    };
+    let mut accounts = Accounts::new(true);
+    accounts.names = vec!["default".into(), "backup".into()];
+    accounts.identities = [
+        ("default".into(), "default".into()),
+        ("backup".into(), "test".into()),
+    ]
+    .into();
+    accounts.selected = "default".into();
+    accounts.limits.insert("default".into(), limits(0.5, now));
+    accounts.limits.insert("backup".into(), limits(0.2, now));
+    use_live_limits(&mut accounts, time);
+    let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
+    let text = crate::tui::tests::buffer_text(&crate::tui::tests::draw(120, 14, |f| {
+        accounts.render_at(f, f.area(), &state, time, jiff::tz::TimeZone::UTC)
+    }));
+    assert!(text.contains("● Saved: default  ★ Suggested "));
 }

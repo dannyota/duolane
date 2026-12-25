@@ -203,7 +203,7 @@ same width. These two numbers live here only.
 
 The line holds, in order:
 
-- For each plan card, its name cut to 16 cells and each window as a short label
+- For each plan card, its name cut to 18 cells and each window as a short label
   and its percent with its marks, such as `Claude 5h 42% wk 61% ▲`, or
   `wk 39% left ▲` in percent left. The short labels are `5h` and `wk`, and the
   screen's label otherwise. A plan card without numbers shows its state instead,

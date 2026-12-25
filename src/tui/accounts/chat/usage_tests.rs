@@ -409,12 +409,12 @@ fn codex_card_summary_names_fullest_other_account() {
         "work",
         "near limit"
     )));
-    assert!(line(&accounts, false) == "3 more accounts · none fresh");
+    assert!(line(&accounts, false) == "3 more accounts · press u to check");
     open_usage(&mut accounts);
     assert!(until(&mut accounts, |accounts| {
         shows(accounts, "backup", "near limit") && shows(accounts, "default", "available")
     }));
-    assert!(line(&accounts, false) == "3 more accounts · fullest week 88% backup");
+    assert!(line(&accounts, false) == "3 more · fullest week 88% backup");
     assert!(line(&accounts, true) == "3 more accounts · API key requests 1");
 
     for name in ["backup", "team", "work"] {
@@ -567,7 +567,7 @@ fn card_summary_never_names_the_account_in_use() {
     assert!(until(&mut accounts, |accounts| {
         shows(accounts, "default", "near limit") && shows(accounts, "backup", "available")
     }));
-    assert!(line(&accounts, false) == "3 more accounts · fullest week 10% backup");
+    assert!(line(&accounts, false) == "3 more · fullest week 10% backup");
 }
 
 #[test]

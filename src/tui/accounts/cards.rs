@@ -430,13 +430,13 @@ impl Accounts {
         }
         if let Some((profile, used)) = best {
             let profile = crate::text::terminal_text(profile);
-            let pct = if self.display.is_left() {
-                format!("{}% left", 100u8.saturating_sub(used))
+            let (extreme, pct) = if self.display.is_left() {
+                ("lowest", format!("{}% left", 100u8.saturating_sub(used)))
             } else {
-                format!("{used}%")
+                ("fullest", format!("{used}%"))
             };
             Some(format!(
-                "{other_count} more profiles · fullest week {pct} {profile}"
+                "{other_count} more · {extreme} week {pct} {profile}"
             ))
         } else {
             Some(format!("{other_count} more profiles · none fresh"))

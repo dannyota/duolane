@@ -135,9 +135,14 @@ impl Accounts {
             .border_type(ratatui::widgets::BorderType::Rounded)
             .style(Style::default().fg(crate::tui::SEPARATOR));
         if self.local {
+            let legend = if states.iter().any(|state| state.suggested) {
+                "  ★ Suggested"
+            } else {
+                ""
+            };
             block = block.title_top(
                 Line::from(format!(
-                    " ● Saved: {}  ★ Suggested ",
+                    " ● Saved: {}{legend} ",
                     if self.selected.is_empty() {
                         "Unknown"
                     } else {
@@ -191,6 +196,7 @@ impl Accounts {
                 .map(|(index, name)| crate::tui::profile_table::Row {
                     name,
                     saved: *name == self.selected,
+                    ignored: false,
                     focused: !chat_focused && index == self.focus,
                     state: states.get(index),
                     label: labels.get(name),

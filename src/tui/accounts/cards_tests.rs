@@ -270,7 +270,7 @@ fn full_band_at_150x40_renders_three_cards_windows_extra_lines_and_buttons() {
     assert!(band_text.contains("1 active 0 queued"), "{band_text}");
     assert!(band_text.contains("1 active 1 queued"), "{band_text}");
     assert!(
-        band_text.contains("3 more profiles · fullest week 74% work"),
+        band_text.contains("3 more · fullest week 74% work"),
         "{band_text}"
     );
     assert!(
@@ -381,7 +381,10 @@ fn collapse_at_120x36_119x36_120x35_and_80x24_with_more_count() {
             2,
             "{w}x{h} should collapse to one line"
         );
-        assert!(line.contains("Claude · very-l… 5h 42% wk 61% ▲"), "{line}");
+        assert!(
+            line.contains("Claude · very-lon… 5h 42% wk 61% ▲"),
+            "{line}"
+        );
         assert!(line.contains("Codex 5h 85.0% ! wk 72.0% ▲"), "{line}");
         assert!(line.contains("queue 2 reuse 75% 403 4"), "{line}");
         assert!(!line.contains("fallback"), "{line}");
@@ -395,7 +398,10 @@ fn collapse_at_120x36_119x36_120x35_and_80x24_with_more_count() {
     });
     let line = row_text(&narrow, 1);
     assert_eq!(placeholder_position(&narrow, "Sessions").unwrap().1, 2);
-    assert!(line.contains("Claude · very-l… 5h 42% wk 61% ▲"), "{line}");
+    assert!(
+        line.contains("Claude · very-lon… 5h 42% wk 61% ▲"),
+        "{line}"
+    );
     assert!(line.contains("+1 more"), "{line}");
     assert!(!line.contains("Codex"), "{line}");
     assert!(!line.contains("queue"), "{line}");
