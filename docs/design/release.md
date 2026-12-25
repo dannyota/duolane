@@ -18,9 +18,9 @@ under the rule below. That run blocks nothing, because the pull request already
 merged, and proving that a pull request run tested exactly the merged tree needs
 more history than GitHub records reliably.
 
-The `windows` job compiles the crate and its tests for Windows and runs none of
-them, so code that does not compile there fails on the pull request instead of
-in the Release build.
+The `windows` job type-checks the crate and its tests for Windows. It builds and
+runs nothing, so a type error there fails on the pull request, while a link
+error still appears first in the Release build.
 
 ### Changes that cannot affect the tests
 
