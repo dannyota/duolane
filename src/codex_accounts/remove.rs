@@ -83,7 +83,7 @@ fn confirmed(target: &Target) -> Result<bool> {
         .map(|email| format!(" ({email})"))
         .unwrap_or_default();
     eprint!(
-        "Sign out of ChatGPT account {name}{shown} and delete its login saved by duolane? ~/.codex stays in place. Type yes to confirm: "
+        "Sign out of ChatGPT account {name}{shown} and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm: "
     );
     std::io::stderr().flush()?;
     let mut answer = String::new();

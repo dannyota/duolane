@@ -111,7 +111,7 @@ pub(super) fn login_in(
     }
     if let Some(twin) = commands::twin(&homes, name, &saved) {
         eprintln!(
-            "warning: {name} is the same ChatGPT account as {twin}. To add another account, open the sign-in link in a private browser window, then run duolane codex accounts login {name} again."
+            "warning: {name} is the same ChatGPT account as {twin}. To add another account, run duolane codex accounts login {name} again and open its sign-in link in a private browser window."
         );
     } else if !matches!(homes.saved(), Ok(Some(saved)) if saved == name) {
         println!("Run `duolane codex accounts use {name}` to select it.");

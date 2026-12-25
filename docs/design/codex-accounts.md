@@ -116,7 +116,12 @@ request. Otherwise these states are a selection failure:
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `.selected` holds no valid name or no newline                                                                  | `the saved Codex account selection is invalid; run duolane codex accounts use <name>` |
 | The home is missing or has no `.duolane-ready`                                                                 | `Codex account <name> is not signed in; run duolane codex accounts login <name>`      |
-| The store, `.selected`, the home, its `auth.json`, or its file lock fails a check, or the file lock is missing | The error, which names the path and any `chmod` fix with it quoted for a shell        |
+| The store, `.selected`, the home, its `auth.json`, or its file lock fails a check, or the file lock is missing | The error, which names the path and any `chmod` fix                                   |
+
+A `chmod` fix is a command with the path quoted for a shell. It is given only
+for a directory, or a single-link regular file, that the user owns with another
+mode, and only when the path is UTF-8 without control, bidirectional, or
+zero-width characters.
 
 For a request, a registered home without `auth.json` is a missing login. `use`
 replaces `.selected` atomically. It does not parse the old content, so it
@@ -193,7 +198,7 @@ after a stopped `codex login` once any surviving process has exited.
 8. Write `.duolane-ready` and unlock. Print `Signed in to <name> as <email>.`,
    or without an unknown email. If another row, `<twin>`, is the
    [same account](#list), warn
-   `warning: <name> is the same ChatGPT account as <twin>. To add another account, open the sign-in link in a private browser window, then run duolane codex accounts login <name> again.`
+   `warning: <name> is the same ChatGPT account as <twin>. To add another account, run duolane codex accounts login <name> again and open its sign-in link in a private browser window.`
    Otherwise print the `use` command if `<name>` is not selected. Without a
    usable `models_cache.json`, say that the account uses the built-in models
    until Codex CLI writes one.
@@ -213,7 +218,7 @@ regular `auth.json` of at most 256 KiB. `LOGIN` is the first match:
 | `LOGIN`            | Meaning                                                   |
 | ------------------ | --------------------------------------------------------- |
 | `busy`             | A `login` or `remove` holds the account lock              |
-| `file error`       | The home, `auth.json`, or a lock fails a check or parsing |
+| `file error`       | A check or parsing fails, or the file lock is missing     |
 | `not signed in`    | A named home without `.duolane-ready`, or no access token |
 | `signed in`        | The access token has not expired                          |
 | `signed in (idle)` | It has expired and a refresh token exists                 |
@@ -241,7 +246,8 @@ unless a row line already gave it, and still exits 0.
    broken selection and the deliberate step to the API key. It then prints on
    standard error `warning: default is not signed in; run codex login`,
    `warning: default login expired; run codex login`, or `warning:` and the file
-   error.
+   error. When `CODEX_HOME` is not empty, `run codex login` reads
+   `unset CODEX_HOME, then run codex login`.
 
 ### Remove
 
@@ -256,7 +262,7 @@ unless a row line already gave it, and still exits 0.
    allowing ACL, or a home or directory in it that cannot be read, belongs to
    another user, or lies deeper than 128 levels.
 3. Without `--yes`, ask
-   `Sign out of ChatGPT account <name> (<email>) and delete its login saved by duolane? ~/.codex stays in place. Type yes to confirm:`,
+   `Sign out of ChatGPT account <name> (<email>) and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm:`,
    without the parentheses when the email is unknown, and filtered and cut as in
    [`list`](#list). Any answer but `yes` prints `Kept <name>.` and exits 0. The
    prompt holds no lock.

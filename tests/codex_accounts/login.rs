@@ -1,8 +1,9 @@
 use super::support::{Gate, busy, gone, identity, pty, wait_free};
-use super::{FUTURE, Fixture, Run, SECRET, chmod, login, private_dir, private_file};
+use super::{FUTURE, Fixture, Run, SECRET, WATCHDOG, chmod, login, private_dir, private_file};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Instant;
 
 const CONFIG: &str = "cli_auth_credentials_store = \"file\"\n";
 
@@ -216,7 +217,7 @@ fn login_reports_the_email_the_twin_and_the_model_list() {
     let run = fixture.run_tty(&["login", "work"]);
     assert!(
         run.err
-            .contains("warning: work is the same ChatGPT account as first. To add another account, open the sign-in link in a private browser window, then run duolane codex accounts login work again.\n")
+            .contains("warning: work is the same ChatGPT account as first. To add another account, run duolane codex accounts login work again and open its sign-in link in a private browser window.\n")
     );
     assert!(!run.out.contains("to select it"));
     fixture.next_login(&login("b@x.test", "two", FUTURE, SECRET));
@@ -430,14 +431,20 @@ fn a_lock_wait_is_announced_once() {
     let home = fixture.account("work", None);
     let notice = "waiting for another sign-in, removal, or token refresh of work\n";
     for args in [&["login", "work"][..], &["remove", "work", "--yes"]] {
-        let held = [
+        let [first, second] = [
             fixture.store().join(".account-work.lock"),
             home.join("auth.json.duolane.lock"),
         ]
         .map(|path| super::exclusive(&path));
         let mut tty = fixture.tty(args, &[]);
         tty.wait_for("token refresh of work");
-        drop(held);
+        drop(first);
+        let taken = super::row(" ", "work", "unknown", "busy");
+        let deadline = Instant::now() + WATCHDOG;
+        while !super::squeeze(&fixture.accounts(&["list"]).out).contains(&taken) {
+            assert!(Instant::now() < deadline);
+        }
+        drop(second);
         let run = tty.finish();
         assert!(run.code == Some(0) && run.err.matches(notice).count() == 1);
     }

@@ -1,7 +1,7 @@
-use super::override_login;
 use super::roster::{Locks, Parsed, Reader, mark_twins, state};
 use super::store::{Auth, FILE_LOCK, Store, explain_file, not_signed_in};
 use super::view::{Row, State, override_sentence};
+use super::{override_login, set};
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
@@ -269,9 +269,14 @@ pub fn select(name: &str) -> Result<()> {
 
 fn warn_unusable_default() {
     let row = Reader::default().default_row();
+    let next = if set("CODEX_HOME").is_some() {
+        "unset CODEX_HOME, then run codex login"
+    } else {
+        "run codex login"
+    };
     let problem = match row.state {
-        State::NotSignedIn => Some("default is not signed in; run codex login".to_owned()),
-        State::Expired => Some("default login expired; run codex login".to_owned()),
+        State::NotSignedIn => Some(format!("default is not signed in; {next}")),
+        State::Expired => Some(format!("default login expired; {next}")),
         State::Unsafe => row.failure,
         _ => None,
     };

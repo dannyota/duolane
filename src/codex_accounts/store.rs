@@ -45,16 +45,23 @@ pub(super) struct Store {
 }
 
 fn explain(error: anyhow::Error, path: &Path, mode: u32) -> String {
-    let wrong_mode = std::fs::symlink_metadata(path).is_ok_and(|stat| {
-        !stat.is_symlink()
-            && stat.uid() == rustix::process::getuid().as_raw()
-            && stat.mode() & 0o7777 != mode
+    let fixable = std::fs::symlink_metadata(path).is_ok_and(|stat| {
+        let kind = if mode == 0o700 {
+            stat.is_dir()
+        } else {
+            stat.is_file() && stat.nlink() == 1
+        };
+        kind && stat.uid() == rustix::process::getuid().as_raw() && stat.mode() & 0o7777 != mode
     });
-    if wrong_mode {
-        let quoted = path.to_string_lossy().replace('\'', r"'\''");
-        format!("{error:#}; use `chmod -- {mode:o} '{quoted}'`")
-    } else {
-        format!("{error:#}")
+    let printable = path
+        .to_str()
+        .filter(|shown| fixable && crate::text::filter_terminal_text(shown) == *shown);
+    match printable {
+        Some(shown) => {
+            let quoted = shown.replace('\'', r"'\''");
+            format!("{error:#}; use `chmod -- {mode:o} '{quoted}'`")
+        }
+        None => format!("{error:#}"),
     }
 }
 

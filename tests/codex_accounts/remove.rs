@@ -282,7 +282,7 @@ fn the_remove_prompt_names_the_email_when_it_is_known() {
     let cut = "a".repeat(64);
     for (name, shown) in [("work", format!(" ({cut})")), ("none", String::new())] {
         let prompt = format!(
-            "Sign out of ChatGPT account {name}{shown} and delete its login saved by duolane? ~/.codex stays in place. Type yes to confirm: "
+            "Sign out of ChatGPT account {name}{shown} and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm: "
         );
         let mut tty = fixture.tty(&["remove", name], &[]);
         tty.wait_for("Type yes to confirm: ");

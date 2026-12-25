@@ -237,11 +237,12 @@ impl Reader {
         };
         let shown = login.as_ref().filter(|_| ready);
         let mut row = row(name, home, login.as_ref(), state(shown));
-        row.failure = if ready {
-            homes.check_file_lock(&dir, name).err()
-        } else {
-            Some(not_signed_in(name))
-        };
+        if !ready {
+            row.failure = Some(not_signed_in(name));
+        } else if let Err(failure) = homes.check_file_lock(&dir, name) {
+            row.state = State::Unsafe;
+            row.failure = Some(failure);
+        }
         row
     }
 

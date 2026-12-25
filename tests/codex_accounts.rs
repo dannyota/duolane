@@ -210,7 +210,14 @@ fn list_shows_each_login_state_in_name_order_and_changes_nothing() {
         row(" ", "public", "unknown", "file error"),
         row(" ", "unready", "e@x.test", "not signed in"),
     ];
-    assert!(squeeze(&run.out)[..expected.len()] == expected);
+    let lines = squeeze(&run.out);
+    assert!(lines[..expected.len()] == expected);
+    let named: Vec<bool> = ["broken: ", "public: "]
+        .iter()
+        .zip(run.out.lines().skip(expected.len()))
+        .map(|(prefix, line)| line.starts_with(prefix))
+        .collect();
+    assert!(lines.len() == expected.len() + 2 && named == [true, true]);
     assert!(fixture.saved() == b"later\n");
     let mode = std::fs::metadata(public.join("auth.json")).unwrap();
     assert!(mode.permissions().mode() & 0o777 == 0o644);
@@ -688,4 +695,83 @@ fn use_default_warns_when_it_has_no_usable_login() {
         private_file(&path, &login("me@x.test", "one", expires, SECRET));
         assert!(used().is_empty());
     }
+}
+
+#[test]
+fn a_chmod_hint_is_only_for_a_directory_or_a_single_link_file() {
+    let fixture = Fixture::new();
+    let listed = || fixture.accounts(&["list"]).out;
+    private_dir(&fixture.config().join("codex-accounts"));
+    let dir = fixture.account("work", None);
+    std::fs::create_dir(dir.join("auth.json")).unwrap();
+    let out = listed();
+    assert!(out.contains("work: ") && !out.contains("chmod"));
+    std::fs::remove_dir(dir.join("auth.json")).unwrap();
+    private_file(&dir.join("auth.json"), b"{}");
+    chmod(&dir.join("auth.json"), 0o644);
+    std::fs::hard_link(dir.join("auth.json"), fixture.root.join("other-name")).unwrap();
+    let out = listed();
+    assert!(out.contains("work: ") && !out.contains("chmod"));
+
+    std::fs::remove_dir_all(fixture.store()).unwrap();
+    private_dir(&fixture.store());
+    std::fs::write(fixture.store().join("work"), b"").unwrap();
+    let run = fixture.accounts(&["use", "work"]);
+    assert!(run.code == Some(1) && !run.err.contains("chmod"));
+    std::fs::remove_dir_all(fixture.store()).unwrap();
+    std::fs::write(fixture.store(), b"").unwrap();
+    assert!(!listed().contains("chmod"));
+}
+
+#[test]
+fn a_chmod_hint_is_left_out_for_a_path_with_hidden_characters() {
+    let fixture = Fixture::new();
+    for hidden in ['\u{1b}', '\n', '\u{202e}', '\u{200b}'] {
+        let config = fixture.root.join(format!("a{hidden}b"));
+        let store = config.join("codex-accounts");
+        private_dir(&config);
+        private_dir(&store);
+        chmod(&store, 0o755);
+        let env = [("DUOLANE_CONFIG_DIR", config.to_str().unwrap())];
+        let run = fixture.run(&["codex", "accounts", "list"], &env);
+        assert!(run.out.contains("unsafe directory permissions") && !run.out.contains("chmod"));
+    }
+}
+
+#[test]
+fn a_home_with_a_missing_or_unsafe_file_lock_reads_file_error() {
+    let fixture = Fixture::new();
+    let lost = fixture.account("lost", Some(&login("a@x.test", "one", FUTURE, SECRET)));
+    std::fs::remove_file(lost.join("auth.json.duolane.lock")).unwrap();
+    let open = fixture.account("open", Some(&login("b@x.test", "two", FUTURE, SECRET)));
+    chmod(&open.join("auth.json.duolane.lock"), 0o644);
+    let run = fixture.accounts(&["list"]);
+    let lines = squeeze(&run.out);
+    assert!(lines[2] == row(" ", "lost", "a@x.test", "file error"));
+    assert!(lines[3] == row(" ", "open", "b@x.test", "file error"));
+    let failed: Vec<&str> = run.out.lines().skip(4).collect();
+    assert!(failed.len() == 2);
+    assert!(failed[0].starts_with("lost: ") && failed[0].ends_with("the lock file is missing"));
+    let hint = format!(
+        "chmod -- 600 '{}'",
+        open.join("auth.json.duolane.lock").display()
+    );
+    assert!(failed[1].starts_with("open: ") && failed[1].contains(&hint));
+}
+
+#[test]
+fn use_default_under_codex_home_says_to_unset_it() {
+    let fixture = Fixture::new();
+    let env = [("CODEX_HOME", "/nonexistent")];
+    let used = || {
+        fixture
+            .run(&["codex", "accounts", "use", "default"], &env)
+            .err
+    };
+    let next = "unset CODEX_HOME, then run codex login\n";
+    assert!(used().ends_with(&format!("warning: default is not signed in; {next}")));
+    private_dir(&fixture.home().join(".codex"));
+    let auth = login("me@x.test", "one", PAST, "");
+    private_file(&fixture.home().join(".codex/auth.json"), &auth);
+    assert!(used().ends_with(&format!("warning: default login expired; {next}")));
 }

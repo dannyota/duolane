@@ -113,13 +113,12 @@ fn codex_auth_status_expired_auth_says_it_will_refresh() -> Result<(), Box<dyn s
     let output = cmd.assert().success().get_output().stdout.clone();
     let out = String::from_utf8(output)?;
     let lines: Vec<_> = out.lines().collect();
-    assert_eq!(lines.len(), 6, "{out}");
-    assert!(lines[0].starts_with("Account:"), "{out}");
+    assert_eq!(lines.len(), 6);
+    assert!(lines[0].starts_with("Account:"));
     assert!(
-        lines[1] == "Expires: 2000-01-01T00:00:00.000Z (expired; refreshes on the next request)",
-        "{out}"
+        lines[1] == "Expires: 2000-01-01T00:00:00.000Z (expired; refreshes on the next request)"
     );
-    assert!(lines[2].starts_with("Storage: "), "{out}");
+    assert!(lines[2].starts_with("Storage: "));
     Ok(())
 }
 
