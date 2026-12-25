@@ -1,7 +1,7 @@
 use super::binding::HomeIdentity;
 use super::commands::home_lock;
 use super::store::{AUTH, Auth, Checked, Store, not_signed_in, present, read_default_login};
-use super::view::{LoginBinding, OVERRIDE_ROW, Row, State, View};
+use super::view::{LoginBinding, OVERRIDE_ROW, Row, SavedLogin, State, View};
 use super::{default_login, override_login};
 use crate::account_store::store;
 use crate::providers::codex::auth::identity::TokenSet;
@@ -300,6 +300,7 @@ impl Reader {
             selected,
             failures,
         } = self.listing(Locks::None);
+        let partial = !failures.is_empty();
         let selected = selected.filter(|name| rows.iter().any(|row| row.name == *name));
         let overridden = override_login();
         let (failure, login) = match &overridden {
@@ -327,8 +328,27 @@ impl Reader {
             overridden: overridden.map(|(variable, _)| variable),
             failure,
             login,
+            partial,
         }
     }
+}
+
+pub(crate) fn saved_login(name: &str) -> Option<SavedLogin> {
+    let (home, found) = if name == "default" {
+        let path = default_login()?;
+        let home = HomeIdentity::of_login_file(&path);
+        (home, read_default_login(&path).ok()??)
+    } else {
+        let homes = Store::open().ok()??;
+        let dir = homes.open_home(name, false).ok()??;
+        let home = HomeIdentity::new(homes.home_path(name), &dir.metadata().ok()?);
+        let found = homes.checked_login(&dir, name).ok()??;
+        homes.marker(&dir, name).ok().filter(|ready| *ready)?;
+        (Some(home), found)
+    };
+    let auth = found.stored.clone();
+    let binding = row(name, home, Some(&Parsed::from(found)), State::SignedIn).binding;
+    Some(SavedLogin { binding, auth })
 }
 
 fn unsafe_row(name: &str, home: Option<HomeIdentity>, failure: String) -> Row {

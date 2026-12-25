@@ -15,7 +15,9 @@ fn table_at(width: u16) -> Vec<String> {
     let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
-        row_of(&chat(buffer), "work").contains("91%")
+        ["default", "backup", "work"]
+            .iter()
+            .all(|name| row_of(&chat(buffer), name).contains("91%"))
     }));
     for _ in 0..5 {
         accounts.down();
@@ -35,8 +37,8 @@ fn accounts_table_snapshot_120() {
             == expected(&[
                 "╭ ChatGPT accounts ───────────────────────────────────────────────────────────────────── ● Selected: work  ★ Suggested ╮",
                 "│   NAME     ACCOUNT           5H                       WEEK                     STATUS            SEEN                │",
-                "│   default  dev@example.com   not checked              -                        unknown           -                   │",
-                "│   backup   lab@example.com   not checked              -                        unknown           -                   │",
+                "│ ★ default  dev@example.com   █████┃█  91% ! 42m       ███░┃░░  55% 2d3h        near limit        now                 │",
+                "│   backup   lab@example.com   █████┃█  91% ! 42m       ███░┃░░  55% 2d3h        near limit        now                 │",
                 "│   team     dev@team.example  -                        -                        refreshes on use  -                   │",
                 "│●  work     ops@example.com   █████┃█  91% ! 42m       ███░┃░░  55% 2d3h        near limit        now                 │",
                 "│ [R Refresh]                                                                                                          │",
@@ -56,8 +58,8 @@ fn accounts_table_snapshot_80() {
             == expected(&[
                 "╭ ChatGPT accounts ───────────────────────────── ● Selected: work  ★ Suggested ╮",
                 "│   NAME     5H               WEEK             STATUS                          │",
-                "│   default  not checked      -                unknown                         │",
-                "│   backup   not checked      -                unknown                         │",
+                "│ ★ default   91% ! 42m        55% 2d3h        near limit                      │",
+                "│   backup    91% ! 42m        55% 2d3h        near limit                      │",
                 "│   team     -                -                refreshes on use                │",
                 "│●  work      91% ! 42m        55% 2d3h        near limit                      │",
                 "│ [R Refresh]                                                                  │",
@@ -76,11 +78,11 @@ fn accounts_table_snapshot_60() {
         actual
             == expected(&[
                 "╭ ChatGPT accounts ───────── ● Selected: work  ★ Suggested ╮",
-                "│   NAME     5H           WEEK         STATUS              │",
-                "│   default  not checked  -            unknown             │",
-                "│   backup   not checked  -            unknown             │",
-                "│   team     -            -            refreshes on use    │",
-                "│●  work      91% !        55%         near limit          │",
+                "│   NAME     5H         WEEK       STATUS                  │",
+                "│ ★ default   91% !      55%       near limit              │",
+                "│   backup    91% !      55%       near limit              │",
+                "│   team     -          -          refreshes on use        │",
+                "│●  work      91% !      55%       near limit              │",
                 "│ [R Refresh]                                              │",
                 "│ work · ops@example.com                                   │",
                 "╰──────────────────────────────────────────────────────────╯",
@@ -99,7 +101,9 @@ fn override_table_snapshot() {
     let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
     assert!(settle(&mut accounts, |buffer| {
-        row_of(&chat(buffer), "(override)").contains("91%")
+        ["(override)", "default", "backup", "work"]
+            .iter()
+            .all(|name| row_of(&chat(buffer), name).contains("91%"))
     }));
     for _ in 0..2 {
         accounts.down();
@@ -111,10 +115,10 @@ fn override_table_snapshot() {
                 "╭ ChatGPT accounts ───────────────────────────────── ● Selected: work, ignored ╮",
                 "│   NAME        5H               WEEK             STATUS                       │",
                 "│   (override)   91% ! 42m        55% 2d3h        near limit                   │",
-                "│   default     not checked      -                unknown                      │",
-                "│   backup      not checked      -                unknown                      │",
+                "│   default      91% ! 42m        55% 2d3h        near limit                   │",
+                "│   backup       91% ! 42m        55% 2d3h        near limit                   │",
                 "│   team        -                -                refreshes on use             │",
-                "│●  work        not checked      -                unknown                      │",
+                "│●  work         91% ! 42m        55% 2d3h        near limit                   │",
                 "│ [R Refresh]                                                                  │",
                 "│ ! CODEX_HOME is set, so duolane ignores the selected account                 │",
                 "╰──────────────────────────────────────────────────────────────────────────────╯",
@@ -125,21 +129,24 @@ fn override_table_snapshot() {
 }
 
 #[test]
-fn selection_failure_shows_its_text_and_no_numbers() {
+fn selection_failure_shows_its_text_and_no_card_numbers() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.select("ghost");
     let usage = usage();
     let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
     open(&mut accounts);
+    assert!(settle(&mut accounts, |buffer| {
+        ["default", "backup", "work"]
+            .iter()
+            .all(|name| row_of(&chat(buffer), name).contains("91%"))
+    }));
     let buffer = render(&mut accounts, 120, 30);
     let pane = chat(&buffer);
-    let text = pane.join("\n");
     assert!(
         pane.first()
             .is_some_and(|top| top.contains("● Selected: none"))
     );
-    assert!(!text.contains('%'));
     assert!(pane.iter().all(|line| !line.starts_with("│●")));
     let message = "Codex account ghost is not signed in; run duolane codex accounts login ghost";
     let y = (0..buffer.area.height).find(|y| line(&buffer, *y).contains(message));
@@ -154,8 +161,7 @@ fn selection_failure_shows_its_text_and_no_numbers() {
         card.content,
         crate::tui::accounts::cards::CardContent::Unusable(ref text) if text == "account not usable"
     ));
-    assert!(accounts.live.as_ref().unwrap().active_workers() == 0);
-    assert!(usage.calls.load(Ordering::SeqCst) == 0);
+    assert!(usage.calls.load(Ordering::SeqCst) == 3);
 }
 
 #[test]

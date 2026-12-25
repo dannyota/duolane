@@ -200,6 +200,11 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
         Ok(self.replace_rejected(rejected_access).await?.auth)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) async fn stored_tokens(&self) -> Result<Option<TokenSet>, anyhow::Error> {
+        self.read_tokens(CodexTokenStore::load_tokens).await
+    }
+
     pub(crate) async fn get_tokens(&self) -> Result<TokenSet, anyhow::Error> {
         let stored = self
             .read_tokens(CodexTokenStore::load_tokens)

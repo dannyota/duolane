@@ -149,19 +149,19 @@ A live value belongs to the account, not the profile name.
 ## ChatGPT subscription
 
 The monitor reads the ChatGPT plan usage with the Codex login the proxy already
-holds, the way the Codex CLI does. Slice 6d asks for each ChatGPT account with
-this call; [Monitor Codex accounts](monitor-codex-accounts.md#live-usage) then
-owns which login a call uses, when, and which row shows the value.
+holds, the way the Codex CLI does. The monitor asks for each ChatGPT account
+with this call; [Monitor Codex accounts](monitor-codex-accounts.md#live-usage)
+then owns which login a call uses, when, and which row shows the value.
 
 - It calls only when the `chatgpt` Codex source is enabled and the Codex base
   URL is on `https://chatgpt.com/backend-api` (port 443); both are checked
-  before any credential is read, and a custom base URL has no live usage. It
-  then reads the Codex login once through the auth manager, so the first refresh
-  works before any Codex request. The live call never changes the proxy's
-  account binding, its generation, or its reported limits. The request is
-  `GET https://chatgpt.com/backend-api/wham/usage`, a fixed URL, with the same
-  `Authorization`, `ChatGPT-Account-Id`, and `User-Agent` headers as a Codex
-  request, through the proxy's HTTP client with redirects off. It has 10
+  before any credential is read, and a custom base URL has no live usage. For
+  the login in use it then reads the Codex login through the auth manager, so
+  the first refresh works before any Codex request. The live call never changes
+  the proxy's account binding, its generation, or its reported limits. The
+  request is `GET https://chatgpt.com/backend-api/wham/usage`, a fixed URL, with
+  the same `Authorization`, `ChatGPT-Account-Id`, and `User-Agent` headers as a
+  Codex request, through the proxy's HTTP client with redirects off. It has 10
   seconds. Only a successful status is parsed, and the body must end within 64
   KiB; a larger body fails the refresh. An OpenAI API key is never used.
 - `rate_limit.primary_window` and `rate_limit.secondary_window` each give
@@ -295,7 +295,7 @@ is up, and asks for more only while its usage details are open.
 - Closing the proxy monitor's details cancels the queued and running attempts
   for Claude accounts other than the one the Claude card shows, cancels their
   HTTP, kills and reaps their child groups, and discards their results. Attempts
-  for the card's profile and account and for the ChatGPT subscription go on, and
+  for the card's profile and account and for the ChatGPT login in use go on, and
   their results reach the cards. Closing the bridge's details cancels nothing.
 - Before an [account action](monitor-accounts.md#account-actions) (`login`,
   `remove`, or `switch`) or a

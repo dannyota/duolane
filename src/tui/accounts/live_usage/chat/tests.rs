@@ -1,9 +1,14 @@
 use super::super::{CardRow, LiveUsage, Row};
-use super::ChatReply;
+use super::{ChatReply, ChatTarget};
 use crate::claude_accounts::live_usage::LiveFailure;
-use crate::codex_accounts::view::LoginBinding;
-use crate::providers::codex::live_usage::{LiveChatGptUsage, LiveChatGptWindow};
+use crate::codex_accounts::view::{LoginBinding, State};
+use crate::config::codex_auth::AuthSource;
+use crate::providers::codex::live_usage::{
+    LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow, LoginRecord,
+};
+use crate::providers::codex::sources::CredentialId;
 use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,11 +47,14 @@ fn chat(account: &'static str, sent: Option<LoginBinding>) -> Chat {
         |_, _, _| Err(LiveFailure::NotAvailable),
         |_| unreachable!(),
     )
-    .with_chat_reader(move |_| {
+    .with_chat_reader(move |_, _| {
         let _ = wait.lock().unwrap().recv();
+        let login = sent
+            .clone()
+            .unwrap_or_else(|| binding(account, "a@x.example"));
         ChatReply {
             result: Ok(value(account)),
-            sent: sent.clone(),
+            login: Some(LoginRecord::new(None, Some(login), None)),
         }
     });
     Chat { live, release }
@@ -60,7 +68,7 @@ impl Chat {
     fn answer(&mut self) {
         self.release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.live.chat_running.is_some() {
+        while self.live.chats.busy() > 0 {
             assert!(Instant::now() < deadline, "no reply");
             self.live.poll(SystemTime::now());
             std::thread::sleep(Duration::from_millis(2));
@@ -126,6 +134,7 @@ fn refreshing_state_needs_the_binding() {
         chat.live.card_chatgpt(None, now),
         CardRow::Unknown
     ));
+    chat.release.send(()).unwrap();
     chat.answer();
 }
 
@@ -142,4 +151,153 @@ fn stored_binding_is_the_one_sent() {
     chat.live.set_chat_login(Some(sent));
 
     assert!(chat.fresh());
+}
+
+fn target(credential: Option<&[u8]>, state: State) -> ChatTarget {
+    ChatTarget {
+        name: "work".into(),
+        binding: binding("one", "a@x.example"),
+        credential: credential.map(|bytes| CredentialId::new(AuthSource::ChatGpt, bytes)),
+        in_use: true,
+        state,
+    }
+}
+
+fn refused() -> Chat {
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let live = LiveUsage::new(
+        |_, _| Err(LiveFailure::NotAvailable),
+        |_, _, _| Err(LiveFailure::NotAvailable),
+        |_| unreachable!(),
+    )
+    .with_chat_reader(move |_, _| {
+        let _ = wait.lock().unwrap().recv();
+        ChatReply {
+            result: Err(LiveChatGptFailure::LoginRejected.into()),
+            login: Some(LoginRecord::new(
+                None,
+                None,
+                Some(CredentialId::new(AuthSource::ChatGpt, b"toy-first")),
+            )),
+        }
+    });
+    Chat { live, release }
+}
+
+fn marked(chat: &Chat, credential: &[u8]) -> bool {
+    let credential = CredentialId::new(AuthSource::ChatGpt, credential);
+    chat.live.chat_rejected(Some(credential))
+}
+
+#[test]
+fn without_targets_a_rejected_login_waits_for_the_period() {
+    let mut chat = refused();
+    chat.open();
+    chat.answer();
+    chat.live.expire_chat_floors();
+    chat.live.poll(SystemTime::now());
+
+    assert!(chat.live.chats.busy() == 0);
+    assert!(matches!(
+        chat.live.chatgpt_fresh(None, SystemTime::now()),
+        Row::Failed(LiveChatGptFailure::LoginRejected)
+    ));
+}
+
+#[test]
+fn mark_is_dropped_when_the_row_shows_another_credential() {
+    let mut chat = refused();
+    chat.live
+        .set_chat_targets(vec![target(Some(b"toy-first"), State::SignedIn)], true);
+    chat.open();
+    chat.answer();
+    assert!(marked(&chat, b"toy-first"));
+
+    chat.live
+        .set_chat_targets(vec![target(None, State::Unsafe)], true);
+    assert!(marked(&chat, b"toy-first"));
+
+    chat.live
+        .set_chat_targets(vec![target(Some(b"toy-second"), State::SignedIn)], true);
+    assert!(!marked(&chat, b"toy-first"));
+}
+
+#[test]
+fn entries_without_a_row_are_dropped() {
+    let mut chat = refused();
+    chat.live
+        .set_chat_targets(vec![target(Some(b"toy-first"), State::SignedIn)], true);
+    chat.open();
+
+    chat.live.set_chat_targets(Vec::new(), true);
+    assert!(chat.live.chats.slots.len() == 1);
+    chat.answer();
+    assert!(chat.live.chats.slots.len() == 1 && marked(&chat, b"toy-first"));
+
+    chat.live.expire_chat_floors();
+    chat.live.set_chat_targets(Vec::new(), true);
+    assert!(chat.live.chats.slots.is_empty());
+    assert!(chat.live.chats.clocks.is_empty());
+    assert!(chat.live.chats.rejected.is_empty());
+}
+
+#[test]
+fn row_added_again_is_asked_after_its_floor() {
+    let mut chat = chat("one", None);
+    let row = || vec![target(None, State::SignedIn)];
+    chat.live.set_chat_targets(row(), true);
+    chat.open();
+    chat.answer();
+
+    chat.live.set_chat_targets(Vec::new(), true);
+    chat.live.set_chat_targets(row(), true);
+    chat.live.expire_chat_floors();
+    chat.live.poll(SystemTime::now());
+
+    assert!(chat.live.chats.busy() == 1);
+    chat.answer();
+}
+
+fn pump(live: &mut LiveUsage) {
+    for _ in 0..100 {
+        live.poll(SystemTime::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while live.chats.busy() > 0 && Instant::now() < deadline {
+        live.poll(SystemTime::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn unread_login_files_nothing_and_waits_for_the_floor() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mut live = LiveUsage::new(
+        |_, _| Err(LiveFailure::NotAvailable),
+        |_, _, _| Err(LiveFailure::NotAvailable),
+        |_| unreachable!(),
+    )
+    .with_chat_reader(move |_, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        ChatReply {
+            result: Err(LiveChatGptFailure::NotAvailable.into()),
+            login: None,
+        }
+    });
+    live.set_chat_targets(vec![target(None, State::SignedIn)], true);
+    live.open(&[], &Default::default(), SystemTime::now());
+    pump(&mut live);
+    assert!(calls.load(Ordering::SeqCst) == 1);
+    let row = binding("one", "a@x.example");
+    assert!(matches!(
+        live.chat_value(&row, SystemTime::now()),
+        Row::Unknown
+    ));
+
+    live.expire_chat_floors();
+    pump(&mut live);
+    assert!(calls.load(Ordering::SeqCst) == 2);
 }

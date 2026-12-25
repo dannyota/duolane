@@ -237,6 +237,9 @@ async fn times_out_while_waiting_for_response() {
         received_tx.send(()).unwrap();
         let _ = release.await;
     });
+    let attempted = Attempted::default();
+    let (manager, client) = (manager(), client());
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
     let (error, ()) = against_mock(task, async {
         let expire_after_receipt = async {
             received.await.unwrap();
@@ -245,7 +248,16 @@ async fn times_out_while_waiting_for_response() {
         };
         let result = tokio::select! {
             biased;
-            result = fetch_test(&endpoint, deadline) => result,
+            result = fetch_sending(
+                &manager,
+                &[AuthSource::ChatGpt],
+                "https://chatgpt.com/backend-api/codex/responses",
+                &client,
+                &endpoint,
+                deadline,
+                cancel,
+                &attempted,
+            ) => result,
             () = expire_after_receipt => unreachable!(),
         };
         drop(release_tx);
@@ -254,8 +266,9 @@ async fn times_out_while_waiting_for_response() {
     .await;
     let error = error.unwrap_err();
     assert_eq!(error.failure, LiveChatGptFailure::TimedOut);
+    let record = attempted.record.into_inner();
     assert_eq!(
-        error.account_tag.as_deref(),
+        record.as_ref().and_then(LoginRecord::tag),
         ReasoningAccount::new(Some("toy-account")).tag()
     );
 }
