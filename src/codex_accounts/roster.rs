@@ -300,6 +300,7 @@ impl Reader {
             selected,
             failures,
         } = self.listing(Locks::None);
+        let partial = !failures.is_empty();
         let selected = selected.filter(|name| rows.iter().any(|row| row.name == *name));
         let overridden = override_login();
         let (failure, login) = match &overridden {
@@ -327,6 +328,7 @@ impl Reader {
             overridden: overridden.map(|(variable, _)| variable),
             failure,
             login,
+            partial,
         }
     }
 }

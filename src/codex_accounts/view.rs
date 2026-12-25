@@ -125,6 +125,7 @@ pub(crate) struct View {
     pub(crate) overridden: Option<&'static str>,
     pub(crate) failure: Option<String>,
     pub(crate) login: Option<usize>,
+    pub(crate) partial: bool,
 }
 
 impl View {

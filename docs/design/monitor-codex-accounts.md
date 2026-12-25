@@ -184,11 +184,11 @@ owns which login a call uses and which row shows the result.
 - **Rejected login:** for the login in use a second 401, a rejected refresh, or
   a 401 without a refresh token, and for another account any 401, marks that
   credential rejected, in memory only. The mark belongs to the credential, not a
-  home, and rejects every row that shows it. A rejected login counts as
-  `not signed in` for the suggestion, switcher targets, the same-account sender,
-  and every call the monitor starts itself (timer, opening Usage, selection
-  change). Only `r` and the card's button ask it again. Its success clears the
-  mark, as does a roster read where every row has a credential and none has it.
+  home. A rejected login counts as `not signed in` for the suggestion, switcher
+  targets, the same-account sender, and every call the monitor starts itself
+  (timer, opening Usage, selection change). Only `r` and the card's button ask
+  it again. Its success clears the mark, as does a failure-free roster read
+  where every row has a credential and none has it.
 - **Same account:** rows that `list` calls the same account share one attempt
   and one 30 second floor, and each stores the result under its own binding. The
   sender is the login in use when it is among them, otherwise the first

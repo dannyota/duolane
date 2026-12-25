@@ -97,9 +97,18 @@ pub(super) struct Chats {
     clocks: HashMap<FloorKey, Clock>,
     by_key: HashSet<LoginBinding>,
     rejected: Vec<CredentialId>,
-    held: Option<Held>,
+    held: Vec<Held>,
+    complete: bool,
     running: Vec<RunningChat>,
     finishing: Vec<std::thread::JoinHandle<()>>,
+}
+
+fn askable(target: &ChatTarget) -> bool {
+    if target.in_use {
+        target.state.usable()
+    } else {
+        target.state == State::SignedIn
+    }
 }
 
 fn user_key(binding: &LoginBinding) -> Option<FloorKey> {
@@ -129,7 +138,8 @@ impl Chats {
             clocks: HashMap::new(),
             by_key: HashSet::new(),
             rejected: Vec::new(),
-            held: None,
+            held: Vec::new(),
+            complete: true,
             running: Vec::new(),
             finishing: Vec::new(),
         }
@@ -154,12 +164,7 @@ impl Chats {
         };
         let mut jobs: Vec<Job> = Vec::new();
         for target in targets {
-            let eligible = if target.in_use {
-                target.state.usable()
-            } else {
-                target.state == State::SignedIn
-            };
-            if !eligible {
+            if !askable(target) {
                 continue;
             }
             let member = Member {
@@ -214,7 +219,7 @@ impl Chats {
     }
 
     fn waits(&self, job: &Job) -> bool {
-        self.held.as_ref().is_some_and(|held| {
+        self.held.iter().any(|held| {
             held.in_use == job.sender.in_use
                 && held.binding == job.sender.binding
                 && held.since.elapsed() < super::COOLDOWN
@@ -223,13 +228,12 @@ impl Chats {
 
     fn release(&mut self) {
         let targets = self.targets.as_deref().unwrap_or_default();
-        if self.held.as_ref().is_some_and(|held| {
-            !targets
-                .iter()
-                .any(|target| target.in_use == held.in_use && target.binding == held.binding)
-        }) {
-            self.held = None;
-        }
+        self.held.retain(|held| {
+            held.since.elapsed() < super::COOLDOWN
+                && targets
+                    .iter()
+                    .any(|target| target.in_use == held.in_use && target.binding == held.binding)
+        });
     }
 
     pub(super) fn busy(&self) -> usize {
@@ -318,9 +322,14 @@ impl LiveUsage {
         self
     }
 
-    pub(in crate::tui::accounts) fn set_chat_targets(&mut self, targets: Vec<ChatTarget>) {
+    pub(in crate::tui::accounts) fn set_chat_targets(
+        &mut self,
+        targets: Vec<ChatTarget>,
+        complete: bool,
+    ) {
         let before = self.chats.targets.is_some().then(|| self.chats.in_use());
         self.chats.targets = Some(targets);
+        self.chats.complete = complete;
         self.chats.release();
         self.chats.prune();
         if before.is_some_and(|before| before != self.chats.in_use()) {
@@ -464,7 +473,7 @@ impl LiveUsage {
                 state: State::SignedIn,
             })
             .collect();
-        self.set_chat_targets(targets);
+        self.set_chat_targets(targets, true);
     }
 
     pub(in crate::tui::accounts) fn expire_chat_timers(&mut self) {

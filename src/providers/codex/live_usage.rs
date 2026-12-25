@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use std::time::{Duration, SystemTime};
 
 use super::auth::identity::{LoginChange, TokenSet};
@@ -49,15 +51,11 @@ pub enum LiveChatGptFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveChatGptError {
     pub failure: LiveChatGptFailure,
-    pub account_tag: Option<String>,
 }
 
 impl From<LiveChatGptFailure> for LiveChatGptError {
     fn from(failure: LiveChatGptFailure) -> Self {
-        Self {
-            failure,
-            account_tag: None,
-        }
+        Self { failure }
     }
 }
 
@@ -73,60 +71,115 @@ impl LiveChatGptFailure {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct LoginRecord {
+    binding: LoginBinding,
+    named: bool,
+    credential: Option<CredentialId>,
+    tag: Option<String>,
+}
+
+impl LoginRecord {
+    pub(crate) fn new(
+        home: Option<HomeIdentity>,
+        login: Option<LoginBinding>,
+        credential: Option<CredentialId>,
+    ) -> Self {
+        let named = login.is_some();
+        let binding = LoginBinding {
+            home,
+            ..login.unwrap_or_default()
+        };
+        let tag = ReasoningAccount::new(binding.account.as_deref())
+            .tag()
+            .map(str::to_owned);
+        Self {
+            binding,
+            named,
+            credential,
+            tag,
+        }
+    }
+
+    pub(crate) fn home(&self) -> &Option<HomeIdentity> {
+        &self.binding.home
+    }
+
+    pub(crate) fn login(&self) -> Option<&LoginBinding> {
+        self.named.then_some(&self.binding)
+    }
+
+    pub(crate) fn credential(&self) -> Option<CredentialId> {
+        self.credential
+    }
+
+    pub(crate) fn tag(&self) -> Option<&str> {
+        self.tag.as_deref()
+    }
+}
+
 pub(crate) struct LiveReply {
     pub(crate) result: Result<LiveChatGptUsage, LiveChatGptError>,
-    pub(crate) sent: Option<LoginBinding>,
-    pub(crate) rejected: Option<CredentialId>,
-    pub(crate) home: Option<Option<HomeIdentity>>,
-    pub(crate) sent_with: Option<CredentialId>,
+    pub(crate) login: Option<LoginRecord>,
 }
 
 #[derive(Default)]
 struct Attempted {
-    sent: std::cell::RefCell<Option<LoginBinding>>,
-    rejected: std::cell::Cell<Option<CredentialId>>,
-    sent_with: std::cell::Cell<Option<CredentialId>>,
-    tag: std::cell::RefCell<Option<String>>,
+    home: Option<HomeIdentity>,
+    record: std::cell::RefCell<Option<LoginRecord>>,
 }
 
 impl Attempted {
-    fn tag_of(&self, login: &StoredAuth) -> Result<String, LiveChatGptFailure> {
-        let account = ReasoningAccount::new(login.account_id.as_deref());
-        let tag = account
-            .tag()
-            .ok_or(LiveChatGptFailure::NotAvailable)?
-            .to_owned();
-        *self.tag.borrow_mut() = Some(tag.clone());
-        Ok(tag)
+    fn at(home: Option<HomeIdentity>) -> Self {
+        let attempted = Self {
+            home,
+            ..Default::default()
+        };
+        attempted.keep(None, None);
+        attempted
     }
 
-    fn sending(&self, login: &StoredAuth) {
-        self.sent_with
-            .set(Some(CredentialId::for_chatgpt_auth(login)));
+    fn keep(&self, login: Option<LoginBinding>, credential: Option<CredentialId>) {
+        *self.record.borrow_mut() = Some(LoginRecord::new(self.home.clone(), login, credential));
     }
 
-    fn sends_as(&self, login: &TokenSet) {
-        *self.sent.borrow_mut() = Some(LoginBinding {
-            home: None,
-            account: login.account_id().map(str::to_owned),
-            email: login.email(),
-            subject: login.subject(),
-        });
+    fn keep_login(&self, login: &TokenSet) {
+        self.keep(
+            Some(LoginBinding {
+                home: None,
+                account: login.account_id().map(str::to_owned),
+                email: login.email(),
+                subject: login.subject(),
+            }),
+            Some(CredentialId::for_chatgpt_auth(&login.auth)),
+        );
     }
 
-    fn refuse(&self, login: &StoredAuth) -> LiveChatGptFailure {
-        self.rejected
-            .set(Some(CredentialId::for_chatgpt_auth(login)));
+    fn tag(&self) -> Result<String, LiveChatGptFailure> {
+        let record = self.record.borrow();
+        record
+            .as_ref()
+            .and_then(LoginRecord::tag)
+            .map(str::to_owned)
+            .ok_or(LiveChatGptFailure::NotAvailable)
+    }
+
+    fn rejected(&self, credential: CredentialId) -> LiveChatGptFailure {
+        let held = self
+            .record
+            .borrow()
+            .as_ref()
+            .and_then(LoginRecord::credential);
+        if held != Some(credential) {
+            self.keep(None, Some(credential));
+        }
         LiveChatGptFailure::LoginRejected
     }
 
     fn refresh_failure(&self, error: &anyhow::Error, login: &StoredAuth) -> LiveChatGptFailure {
         match classify_auth_failure(error) {
-            AuthFailure::Rejected(id) => {
-                self.rejected.set(Some(id));
-                LiveChatGptFailure::LoginRejected
-            }
-            AuthFailure::Other if login.refresh.is_empty() => self.refuse(login),
+            AuthFailure::Rejected(id) => self.rejected(id),
+            AuthFailure::Other if login.refresh.is_empty() => LiveChatGptFailure::LoginRejected,
             _ => LiveChatGptFailure::NotAvailable,
         }
     }
@@ -143,10 +196,7 @@ impl Attempted {
                 if cancel.changed().await.is_err() || *cancel.borrow_and_update() { break; }
             }} => Err(LiveChatGptFailure::NotAvailable),
         };
-        result.map_err(|failure| LiveChatGptError {
-            failure,
-            account_tag: self.tag.borrow().clone(),
-        })
+        result.map_err(LiveChatGptError::from)
     }
 }
 
@@ -261,6 +311,9 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
         return Err(LiveChatGptFailure::NotAvailable.into());
     }
     let task = async {
+        if let Ok(Some(stored)) = manager.stored_tokens().await {
+            attempted.keep_login(&stored);
+        }
         let login = match manager.get_tokens().await {
             Ok(login) => login,
             Err(error) => {
@@ -268,19 +321,16 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
                     return Err(LiveChatGptFailure::SignedOut);
                 }
                 if let AuthFailure::Rejected(id) = classify_auth_failure(&error) {
-                    attempted.rejected.set(Some(id));
-                    return Err(LiveChatGptFailure::LoginRejected);
+                    return Err(attempted.rejected(id));
                 }
                 return Err(LiveChatGptFailure::NotAvailable);
             }
         };
-        attempted.sends_as(&login);
+        attempted.keep_login(&login);
         if login.auth.access.is_empty() {
             return Err(LiveChatGptFailure::SignedOut);
         }
-        let tag = attempted.tag_of(&login.auth)?;
-        attempted.sending(&login.auth);
-        if let Some(usage) = request_usage(client, endpoint, &login.auth, tag.clone()).await? {
+        if let Some(usage) = request_usage(client, endpoint, &login.auth, attempted.tag()?).await? {
             return Ok(usage);
         }
         manager.bind_login(Some(&login));
@@ -292,11 +342,10 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
         if manager.login_change(&account, &latest) != LoginChange::Same {
             return Err(LiveChatGptFailure::LoginChanged);
         }
-        attempted.sends_as(&latest);
-        attempted.sending(&latest.auth);
-        request_usage(client, endpoint, &latest.auth, tag)
+        attempted.keep_login(&latest);
+        request_usage(client, endpoint, &latest.auth, attempted.tag()?)
             .await?
-            .ok_or_else(|| attempted.refuse(&latest.auth))
+            .ok_or(LiveChatGptFailure::LoginRejected)
     };
     attempted.bounded(task, timeout, cancel).await
 }
@@ -346,7 +395,7 @@ impl super::CodexProvider {
             return reply(Err(LiveChatGptFailure::NotAvailable.into()), attempted);
         };
         let manager = bound.client.auth_manager();
-        let home = manager.store.home_identity();
+        let attempted = Attempted::at(manager.store.home_identity());
         let result = fetch_sending(
             manager,
             sources,
@@ -358,13 +407,7 @@ impl super::CodexProvider {
             &attempted,
         )
         .await;
-        let mut reply = reply(result, attempted);
-        reply.sent = reply.sent.map(|login| LoginBinding {
-            home: home.clone(),
-            ..login
-        });
-        reply.home = Some(home);
-        reply
+        reply(result, attempted)
     }
 
     #[cfg(unix)]
@@ -383,30 +426,25 @@ impl super::CodexProvider {
         let Some(saved) = saved().filter(|saved| !lapsed(&saved.auth)) else {
             return reply(Err(LiveChatGptFailure::LoginChanged.into()), attempted);
         };
-        let home = saved.binding.home.clone();
-        *attempted.sent.borrow_mut() = Some(saved.binding);
+        let attempted = Attempted::at(saved.binding.home.clone());
+        attempted.keep(
+            Some(saved.binding),
+            Some(CredentialId::for_chatgpt_auth(&saved.auth)),
+        );
         let task = async {
-            let tag = attempted.tag_of(&saved.auth)?;
-            attempted.sending(&saved.auth);
-            request_usage(&client, &endpoint, &saved.auth, tag)
+            request_usage(&client, &endpoint, &saved.auth, attempted.tag()?)
                 .await?
-                .ok_or_else(|| attempted.refuse(&saved.auth))
+                .ok_or(LiveChatGptFailure::LoginRejected)
         };
         let result = attempted.bounded(task, TIMEOUT, cancel).await;
-        LiveReply {
-            home: Some(home),
-            ..reply(result, attempted)
-        }
+        reply(result, attempted)
     }
 }
 
 fn reply(result: Result<LiveChatGptUsage, LiveChatGptError>, attempted: Attempted) -> LiveReply {
     LiveReply {
         result,
-        sent: attempted.sent.into_inner(),
-        rejected: attempted.rejected.get(),
-        home: None,
-        sent_with: attempted.sent_with.get(),
+        login: attempted.record.into_inner(),
     }
 }
 

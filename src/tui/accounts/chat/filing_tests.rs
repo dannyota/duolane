@@ -1,6 +1,8 @@
 use super::test_support::*;
 use super::usage_mock::*;
-use crate::codex_accounts::test_support::{login, private_file};
+use crate::codex_accounts::test_support::{chmod, jwt, login, private_file};
+use crate::codex_accounts::view::State;
+use serde_json::json;
 
 const OVERRIDE: &str = "(override)";
 
@@ -209,7 +211,7 @@ fn user_learned_by_a_refresh_keeps_the_value_and_the_floor() {
     save(&fixture, "work", &unnamed);
     let mock = Mock::serve();
     mock.refuse("toy-work");
-    mock.reveal("ops@example.com");
+    mock.claims(json!({"email": "ops@example.com"}));
     let mut accounts = mock.production(&fixture);
     overview(&mut accounts);
     drain(&mut accounts);
@@ -218,4 +220,78 @@ fn user_learned_by_a_refresh_keeps_the_value_and_the_floor() {
     assert!(shows(&mut accounts, "work", "ops@example.com"));
     assert!(shows(&mut accounts, "work", "available"));
     assert!(mock.count("acct-work") == 2);
+}
+
+#[test]
+fn retry_that_learns_the_account_id_keeps_the_value() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let listed = json!([{"id": "org-toy"}]);
+    let mut legacy = login("work", Some("org-toy"), None);
+    legacy["tokens"]["id_token"] =
+        jwt(&json!({"email": "ops@example.com", "organizations": listed})).into();
+    save(&fixture, "work", &legacy);
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.claims(json!({
+        "email": "ops@example.com",
+        "chatgpt_account_id": "acct-real",
+        "organizations": listed,
+    }));
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "available"));
+    assert!(mock.asked() == ["org-toy", "acct-real"]);
+}
+
+#[test]
+fn unreadable_store_keeps_rejection_marks() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let store = fixture.root.join("config/codex-accounts");
+    let mock = Mock::serve();
+    mock.refuse("toy-backup");
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "backup",
+        "login rejected"
+    )));
+    quiet(&mut accounts);
+    chmod(&store, 0o755);
+    poll(&mut accounts);
+    assert!(pane_row(&mut accounts, "backup").is_empty());
+    chmod(&store, 0o700);
+    poll(&mut accounts);
+    later(&mut accounts);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-backup") == 1);
+    assert!(shows(&mut accounts, "backup", "login rejected"));
+}
+
+#[test]
+fn expired_login_reads_expired_over_a_rejection() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-backup");
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "backup",
+        "login rejected"
+    )));
+    quiet(&mut accounts);
+    let rows = &mut accounts.chat.as_mut().unwrap().view.rows;
+    rows.iter_mut()
+        .find(|row| row.name == "backup")
+        .unwrap()
+        .state = State::Expired;
+    assert!(shows(&mut accounts, "backup", "expired"));
+    assert!(!shows(&mut accounts, "backup", "login rejected"));
 }

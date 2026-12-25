@@ -272,10 +272,7 @@ impl LiveUsage {
             read: Arc::new(read),
             chats: chat::Chats::new(Arc::new(move |_, cancel| ChatReply {
                 result: chat(cancel),
-                sent: None,
-                rejected: None,
-                home: None,
-                sent_with: None,
+                login: None,
             })),
             profiles: HashMap::new(),
             selected: Vec::new(),

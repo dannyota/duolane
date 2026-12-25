@@ -192,7 +192,7 @@ impl Accounts {
                     state: row.state,
                 })
                 .collect();
-            live.set_chat_targets(targets);
+            live.set_chat_targets(targets, !chat.view.partial);
         }
     }
 

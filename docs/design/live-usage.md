@@ -156,14 +156,14 @@ then owns which login a call uses, when, and which row shows the value.
 - It calls only when the `chatgpt` Codex source is enabled and the Codex base
   URL is on `https://chatgpt.com/backend-api` (port 443); both are checked
   before any credential is read, and a custom base URL has no live usage. For
-  the login in use it then reads the Codex login once through the auth manager,
-  so the first refresh works before any Codex request. The live call never
-  changes the proxy's account binding, its generation, or its reported limits.
-  The request is `GET https://chatgpt.com/backend-api/wham/usage`, a fixed URL,
-  with the same `Authorization`, `ChatGPT-Account-Id`, and `User-Agent` headers
-  as a Codex request, through the proxy's HTTP client with redirects off. It has
-  10 seconds. Only a successful status is parsed, and the body must end within
-  64 KiB; a larger body fails the refresh. An OpenAI API key is never used.
+  the login in use it then reads the Codex login through the auth manager, so
+  the first refresh works before any Codex request. The live call never changes
+  the proxy's account binding, its generation, or its reported limits. The
+  request is `GET https://chatgpt.com/backend-api/wham/usage`, a fixed URL, with
+  the same `Authorization`, `ChatGPT-Account-Id`, and `User-Agent` headers as a
+  Codex request, through the proxy's HTTP client with redirects off. It has 10
+  seconds. Only a successful status is parsed, and the body must end within 64
+  KiB; a larger body fails the refresh. An OpenAI API key is never used.
 - `rate_limit.primary_window` and `rate_limit.secondary_window` each give
   `used_percent` (0 to 100), `limit_window_seconds`, and `reset_at` in Unix
   seconds. Invalid or missing fields leave that window unknown, as for a

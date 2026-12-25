@@ -242,7 +242,7 @@ impl Accounts {
             .zip(&rejected)
             .map(|((row, usage), rejected)| {
                 let mut state = profile(row, usage, seconds);
-                if *rejected {
+                if *rejected && row.state.usable() {
                     state.status = "login rejected".into();
                     state.status_tone = Tone::Bad;
                 }

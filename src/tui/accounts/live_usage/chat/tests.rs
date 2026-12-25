@@ -4,7 +4,7 @@ use crate::claude_accounts::live_usage::LiveFailure;
 use crate::codex_accounts::view::{LoginBinding, State};
 use crate::config::codex_auth::AuthSource;
 use crate::providers::codex::live_usage::{
-    LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow,
+    LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow, LoginRecord,
 };
 use crate::providers::codex::sources::CredentialId;
 use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
@@ -48,12 +48,12 @@ fn chat(account: &'static str, sent: Option<LoginBinding>) -> Chat {
     )
     .with_chat_reader(move |_, _| {
         let _ = wait.lock().unwrap().recv();
+        let login = sent
+            .clone()
+            .unwrap_or_else(|| binding(account, "a@x.example"));
         ChatReply {
             result: Ok(value(account)),
-            sent: sent.clone(),
-            rejected: None,
-            home: None,
-            sent_with: None,
+            login: Some(LoginRecord::new(None, Some(login), None)),
         }
     });
     Chat { live, release }
@@ -174,10 +174,11 @@ fn refused() -> Chat {
         let _ = wait.lock().unwrap().recv();
         ChatReply {
             result: Err(LiveChatGptFailure::LoginRejected.into()),
-            sent: None,
-            rejected: Some(CredentialId::new(AuthSource::ChatGpt, b"toy-first")),
-            home: None,
-            sent_with: None,
+            login: Some(LoginRecord::new(
+                None,
+                None,
+                Some(CredentialId::new(AuthSource::ChatGpt, b"toy-first")),
+            )),
         }
     });
     Chat { live, release }
@@ -207,17 +208,17 @@ fn without_targets_a_rejected_login_waits_for_the_period() {
 fn mark_is_dropped_when_the_row_shows_another_credential() {
     let mut chat = refused();
     chat.live
-        .set_chat_targets(vec![target(Some(b"toy-first"), State::SignedIn)]);
+        .set_chat_targets(vec![target(Some(b"toy-first"), State::SignedIn)], true);
     chat.open();
     chat.answer();
     assert!(marked(&chat, b"toy-first"));
 
     chat.live
-        .set_chat_targets(vec![target(None, State::Unsafe)]);
+        .set_chat_targets(vec![target(None, State::Unsafe)], true);
     assert!(marked(&chat, b"toy-first"));
 
     chat.live
-        .set_chat_targets(vec![target(Some(b"toy-second"), State::SignedIn)]);
+        .set_chat_targets(vec![target(Some(b"toy-second"), State::SignedIn)], true);
     assert!(!marked(&chat, b"toy-first"));
 }
 
@@ -225,16 +226,16 @@ fn mark_is_dropped_when_the_row_shows_another_credential() {
 fn entries_without_a_row_are_dropped() {
     let mut chat = refused();
     chat.live
-        .set_chat_targets(vec![target(Some(b"toy-first"), State::SignedIn)]);
+        .set_chat_targets(vec![target(Some(b"toy-first"), State::SignedIn)], true);
     chat.open();
 
-    chat.live.set_chat_targets(Vec::new());
+    chat.live.set_chat_targets(Vec::new(), true);
     assert!(chat.live.chats.slots.len() == 1);
     chat.answer();
     assert!(chat.live.chats.slots.len() == 1 && marked(&chat, b"toy-first"));
 
     chat.live.expire_chat_floors();
-    chat.live.set_chat_targets(Vec::new());
+    chat.live.set_chat_targets(Vec::new(), true);
     assert!(chat.live.chats.slots.is_empty());
     assert!(chat.live.chats.clocks.is_empty());
     assert!(chat.live.chats.rejected.is_empty());
@@ -244,12 +245,12 @@ fn entries_without_a_row_are_dropped() {
 fn row_added_again_is_asked_after_its_floor() {
     let mut chat = chat("one", None);
     let row = || vec![target(None, State::SignedIn)];
-    chat.live.set_chat_targets(row());
+    chat.live.set_chat_targets(row(), true);
     chat.open();
     chat.answer();
 
-    chat.live.set_chat_targets(Vec::new());
-    chat.live.set_chat_targets(row());
+    chat.live.set_chat_targets(Vec::new(), true);
+    chat.live.set_chat_targets(row(), true);
     chat.live.expire_chat_floors();
     chat.live.poll(SystemTime::now());
 

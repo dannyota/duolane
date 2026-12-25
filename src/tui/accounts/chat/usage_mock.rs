@@ -18,7 +18,7 @@ struct State {
     refused: Vec<String>,
     held: bool,
     refresh_rejected: bool,
-    revealed: Option<String>,
+    claims: Option<Value>,
     flying: usize,
     most_flying: usize,
 }
@@ -96,8 +96,8 @@ impl Mock {
         self.with(|state| state.refresh_rejected = true);
     }
 
-    pub(super) fn reveal(&self, email: &str) {
-        self.with(|state| state.revealed = Some(email.into()));
+    pub(super) fn claims(&self, claims: Value) {
+        self.with(|state| state.claims = Some(claims));
     }
 
     pub(super) fn hold(&self, held: bool) {
@@ -162,8 +162,8 @@ fn answer(shared: &(Mutex<State>, Condvar), request: &str) -> (u16, String) {
         }
         let access = format!("toy-renewed-{}", state.refreshes);
         let mut body = json!({"access_token": access, "refresh_token": format!("toy-next-{}", state.refreshes)});
-        if let Some(email) = &state.revealed {
-            body["id_token"] = jwt(&json!({"email": email})).into();
+        if let Some(claims) = &state.claims {
+            body["id_token"] = jwt(claims).into();
         }
         return (200, body.to_string());
     }
