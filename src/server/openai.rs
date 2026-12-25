@@ -375,7 +375,17 @@ async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> 
     };
     let Some(provider) = provider else {
         if let Some(failure) = codex_accounts::request_failure().await {
-            return monitor_response_body(selection_error(failure), request_guard);
+            let response = selection_error(failure);
+            log_routed_openai_request_completed(
+                &log,
+                &req_id,
+                "chat_completions",
+                "codex",
+                Some(&normalized_model),
+                response.status(),
+                started_at,
+            );
+            return monitor_response_body(response, request_guard);
         }
         let response = OpenAiError::invalid(
             format!(
@@ -468,7 +478,17 @@ async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> 
         return monitor_response_body(response, request_guard);
     }
     if let Some(failure) = codex_accounts::request_failure().await {
-        return monitor_response_body(selection_error(failure), request_guard);
+        let response = selection_error(failure);
+        log_routed_openai_request_completed(
+            &log,
+            &req_id,
+            "chat_completions",
+            provider.name(),
+            Some(&normalized_model),
+            response.status(),
+            started_at,
+        );
+        return monitor_response_body(response, request_guard);
     }
     let translated = match translate_request(body.clone()) {
         Ok(translated) => translated,

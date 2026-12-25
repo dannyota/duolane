@@ -685,10 +685,7 @@ fn full_lane_web_search_model_in<'a>(
 }
 
 pub fn is_valid_model_for_codex(model: &str) -> bool {
-    if is_family_alias(model) || is_allowed_model(model) {
-        return true;
-    }
-    if split_tier_suffix(model).is_some() {
+    if is_family_alias(model) || split_tier_suffix(model).is_some() || is_allowed_model(model) {
         return true;
     }
     MODEL_ALIASES.iter().any(|(alias, _)| *alias == model)

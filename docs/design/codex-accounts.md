@@ -260,9 +260,9 @@ selection failure and starts.
 
 ## Request binding
 
-Slice 6b. One resolver serves every Codex route, once: before routing if only a
-catalog knows the model, else at first `chatgpt` use, and only that use reports
-a failure. The request keeps its handle through retries and streams:
+Slice 6b. One resolver serves every Codex route, once: before routing if a
+catalog may know the model, else at first `chatgpt` use, and only that use
+reports a failure. The request keeps its handle through retries and streams:
 
 - the account name, for messages only, and the home identity: canonical path,
   device, inode, and birth time if known;

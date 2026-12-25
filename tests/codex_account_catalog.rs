@@ -421,11 +421,21 @@ async fn a_selection_failure_is_answered_before_any_catalog_rejection() {
                 }
             }
             for route in ROUTES {
-                if route == "/v1/messages/count_tokens" && order != "chatgpt" {
-                    continue;
-                }
+                let completed = || {
+                    fixture
+                        .log()
+                        .lines()
+                        .filter(|line| {
+                            line.contains("request_completed") && line.contains("chat_completions")
+                        })
+                        .count()
+                };
+                let before = completed();
                 let (status, body) = call(&router, route, model).await;
                 let label = format!("{order} {route} {model}");
+                if route == "/v1/chat/completions" {
+                    assert_eq!(completed(), before + 1, "{label}");
+                }
                 assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}");
                 assert_eq!(body["error"]["type"], "api_error", "{label}");
                 assert!(

@@ -173,7 +173,12 @@ mod tests {
     async fn routing_a_claude_model_resolves_no_account_and_reads_no_catalog() {
         let registry = crate::registry::Registry::new(crate::config::AliasProvider::Anthropic);
         scoped(CatalogUse::Selected, async {
-            for model in ["claude-opus-5-5", "claude-opus-5-fast", "claude-sol-fast"] {
+            for model in [
+                "claude-opus-5-5",
+                "claude-opus-5-fast",
+                "claude-sol-fast",
+                "gpt-5.4-fast",
+            ] {
                 load_for(model).await;
                 assert!(registry.provider_for_model(model, None).is_some());
             }
@@ -268,6 +273,8 @@ mod tests {
             passthrough: None,
         };
         scoped(CatalogUse::Selected, async {
+            load_for("gpt-5.4-fast").await;
+            assert!(registry.provider_for_model("gpt-5.4-fast", None).is_some());
             let response = crate::providers::codex::selected_messages::handle(
                 &registry, &body, &context, None,
             )
