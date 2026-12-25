@@ -2,10 +2,9 @@ use super::test_support::*;
 use super::usage_mock::*;
 use crate::tui::MonitorApp;
 use crate::tui::actions::Finished;
-use crate::tui::input::Input;
+use crate::tui::input::script::Script;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -17,29 +16,30 @@ pub(super) struct Rig {
     pub(super) fixture: Fixture,
 }
 
-struct Burst(VecDeque<KeyEvent>);
-
-impl Input for Burst {
-    fn waiting(&mut self, _: Duration) -> std::io::Result<bool> {
-        Ok(!self.0.is_empty())
-    }
-
-    fn read(&mut self) -> std::io::Result<Event> {
-        Ok(Event::Key(self.0.pop_front().unwrap()))
-    }
-}
-
 impl Rig {
-    pub(super) fn burst(&mut self, keys: &[KeyEvent]) {
-        let mut input = Burst(keys.iter().copied().collect());
+    pub(super) fn step(&mut self, input: &mut Script) -> bool {
         let state = crate::monitor::mock_state().into();
-        loop {
-            self.screen(80);
-            match self.app.next_input(&mut input, Duration::ZERO).unwrap() {
-                Some(Event::Key(key)) => assert!(self.app.handle_key(key, &state).is_none()),
-                _ => return,
-            }
+        self.screen(80);
+        let event = self
+            .app
+            .next_input(input, Duration::from_millis(250))
+            .unwrap();
+        match event {
+            Some(Event::Key(key)) => assert!(self.app.handle_key(key, &state).is_none()),
+            Some(Event::Paste(text)) => self.app.paste(&text),
+            _ => return input.left() > 0,
         }
+        true
+    }
+
+    pub(super) fn play(&mut self, events: &[(u64, Event)]) {
+        let mut input = Script::new(events.iter().cloned());
+        while self.step(&mut input) {}
+    }
+
+    pub(super) fn burst(&mut self, keys: &[Event]) {
+        let events: Vec<_> = keys.iter().map(|key| (0, key.clone())).collect();
+        self.play(&events);
     }
 
     pub(super) fn new(fixture: Fixture) -> Self {

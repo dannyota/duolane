@@ -1,15 +1,19 @@
 use super::*;
+use crate::tui::input::script::{Script, interrupt, key};
 
 #[test]
-fn handoff_disables_focus_reporting_and_reentry_enables_it() {
+fn handoff_and_exit_turn_off_the_modes_that_reentry_turns_on() {
     let mut output = Vec::new();
     leave_dashboard(&mut output).unwrap();
-    assert!(output.starts_with(b"\x1b[?1004l"));
+    assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
     assert!(output.ends_with(b"\x1b[?1049l"));
     output.clear();
     enter_dashboard(&mut output).unwrap();
     assert!(output.starts_with(b"\x1b[?1049h"));
-    assert!(output.ends_with(b"\x1b[?1004h"));
+    assert!(output.ends_with(b"\x1b[?1004h\x1b[?2004h"));
+    output.clear();
+    crate::tui::input::restore_screen(&mut output, true);
+    assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
 }
 
 #[test]
@@ -103,56 +107,57 @@ fn handoff_restores_attributes_before_returning_or_reporting_foreground_failure(
     }
 }
 
-struct Keys {
-    waiting: usize,
-    later: std::collections::VecDeque<crossterm::event::KeyCode>,
+fn done(ok: bool, warned: bool) -> Finished {
+    Finished {
+        ok,
+        warned,
+        summary: "done".into(),
+    }
 }
 
-impl Input for Keys {
-    fn waiting(&mut self, _: Duration) -> std::io::Result<bool> {
-        Ok(self.waiting > 0)
-    }
-
-    fn read(&mut self) -> std::io::Result<crossterm::event::Event> {
-        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-        let code = if self.waiting > 0 {
-            self.waiting -= 1;
-            KeyCode::Enter
-        } else {
-            self.later.pop_front().unwrap()
-        };
-        Ok(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
-    }
+fn shown(finished: &Finished, returns_on_success: bool, input: &mut Script) -> (bool, bool) {
+    let mode = HandoffMode {
+        returns_on_success,
+        ..Default::default()
+    };
+    let mut output = Vec::new();
+    let interrupted = show_result(&mut output, "Remove", finished, mode, input).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("Remove: "));
+    (text.contains("Press Enter"), interrupted)
 }
 
 #[test]
 fn handoff_result_needs_a_new_key_unless_a_success_returns() {
-    use crossterm::event::KeyCode;
-    let left = |finished: Finished, returns_on_success| {
-        let mode = HandoffMode {
-            returns_on_success,
-            ..Default::default()
-        };
-        let mut input = Keys {
-            waiting: 3,
-            later: [KeyCode::Char('x'), KeyCode::Enter].into(),
-        };
-        let mut output = Vec::new();
-        show_result(&mut output, "Remove", &finished, mode, &mut input).unwrap();
-        let asked = String::from_utf8(output).unwrap().contains("Press Enter");
-        assert_eq!(asked, input.later.is_empty());
-        assert_eq!(input.waiting, 0);
-        input.later.len()
-    };
-    let done = |ok, warned| Finished {
-        ok,
-        warned,
-        summary: "done".into(),
-    };
-    assert_eq!(left(done(true, false), true), 2);
-    assert_eq!(left(done(true, true), true), 0);
-    assert_eq!(left(done(false, false), true), 0);
-    assert_eq!(left(done(true, false), false), 0);
+    use crossterm::event::KeyCode::{Char, Enter};
+    for (finished, returns, asks) in [
+        (done(true, false), true, false),
+        (done(true, true), true, true),
+        (done(false, false), true, true),
+        (done(true, false), false, true),
+    ] {
+        let early = [0, 0, 100].map(|at| (at, key(Enter)));
+        let later = [(400, key(Char('x'))), (500, key(Enter))];
+        let mut input = Script::new(early.into_iter().chain(later));
+        assert_eq!(shown(&finished, returns, &mut input), (asks, false));
+        assert_eq!(input.left(), if asks { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn interrupt_at_the_end_of_a_handoff_is_kept() {
+    use crossterm::event::KeyCode::Enter;
+    for (finished, at) in [
+        (done(true, false), 0),
+        (done(false, false), 0),
+        (done(false, false), 900),
+    ] {
+        let mut input = Script::new([(0, key(Enter)), (at, interrupt())]);
+        assert!(shown(&finished, true, &mut input).1);
+    }
+    let mut input = Script::new([]);
+    input.endless = Some(key(Enter));
+    assert!(!shown(&done(true, false), true, &mut input).1);
 }
 
 #[cfg(unix)]
@@ -358,7 +363,8 @@ fn unavailable_terminal_refuses_before_leaving_dashboard() {
         || Err::<(), _>(std::io::Error::other("no terminal")),
         |_| panic!("dashboard left"),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(!result.ok && result.summary.contains("terminal unavailable"));
 }
 

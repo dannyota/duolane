@@ -342,6 +342,7 @@ pub(super) fn handle_event(
                 let _ = terminal.clear();
             }
         }
+        Event::Paste(text) => app.paste(&text),
         _ => {}
     }
     Ok(None)
@@ -355,7 +356,9 @@ pub(super) fn handoff(
         app.active_resize.selection.clear();
         app.active_resize.armed.cancel();
     }
-    app.accounts.run_handoff(terminal)
+    let interrupted = app.accounts.run_handoff(terminal)?;
+    app.after_handoff(interrupted);
+    Ok(())
 }
 
 impl Drop for super::TerminalGuard {
@@ -364,11 +367,7 @@ impl Drop for super::TerminalGuard {
             return;
         }
         super::pointer::restore(&mut self.pointer, &mut std::io::stdout(), |writer| {
-            if self.mouse_capture_attempted {
-                let _ = crossterm::execute!(writer, crossterm::event::DisableFocusChange);
-                let _ = crossterm::execute!(writer, crossterm::event::DisableMouseCapture);
-            }
-            let _ = crossterm::execute!(writer, crossterm::terminal::LeaveAlternateScreen);
+            super::input::restore_screen(writer, self.mouse_capture_attempted);
             let _ = crossterm::terminal::disable_raw_mode();
         });
     }

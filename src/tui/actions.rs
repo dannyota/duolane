@@ -1,4 +1,6 @@
-use super::input::{Input, TerminalInput, discard_waiting};
+use super::input::{
+    Input, Settled, TerminalInput, enable_modes, is_interrupt, set_bracketed_paste, settle,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -444,7 +446,7 @@ pub(super) fn run_handoff(
     label: &str,
     args: &[String],
     mode: HandoffMode,
-) -> std::io::Result<Finished> {
+) -> std::io::Result<(Finished, bool)> {
     with_terminal(open_terminal, |tty| {
         run_handoff_ready(terminal, label, args, tty, mode)
     })
@@ -452,14 +454,14 @@ pub(super) fn run_handoff(
 
 fn with_terminal<T>(
     open: impl FnOnce() -> std::io::Result<T>,
-    run: impl FnOnce(T) -> std::io::Result<Finished>,
-) -> std::io::Result<Finished> {
+    run: impl FnOnce(T) -> std::io::Result<(Finished, bool)>,
+) -> std::io::Result<(Finished, bool)> {
     match open() {
         Ok(tty) => run(tty),
-        Err(error) => Ok(Finished::failed(format!(
-            "terminal unavailable: {}",
-            error.kind()
-        ))),
+        Err(error) => {
+            let text = format!("terminal unavailable: {}", error.kind());
+            Ok((Finished::failed(text), false))
+        }
     }
 }
 
@@ -469,7 +471,7 @@ fn run_handoff_ready(
     args: &[String],
     tty: std::fs::File,
     mode: HandoffMode,
-) -> std::io::Result<Finished> {
+) -> std::io::Result<(Finished, bool)> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     let mut stdout = std::io::stdout();
     leave_dashboard(&mut stdout)?;
@@ -481,11 +483,12 @@ fn run_handoff_ready(
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
     enable_raw_mode()?;
-    show_result(&mut stdout, label, &finished, mode, &mut TerminalInput)?;
+    set_bracketed_paste(&mut stdout, true);
+    let interrupted = show_result(&mut stdout, label, &finished, mode, &mut TerminalInput)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
-    Ok(finished)
+    Ok((finished, interrupted))
 }
 
 fn show_result(
@@ -494,27 +497,33 @@ fn show_result(
     finished: &Finished,
     mode: HandoffMode,
     input: &mut impl Input,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     use crossterm::event::{Event, KeyCode, KeyEventKind};
-    discard_waiting(input)?;
+    let interrupted = matches!(settle(input, is_interrupt)?, Settled::Stopped(_));
     let failed = if finished.ok { "" } else { "failed, " };
     write!(writer, "\r\n{label}: {failed}{}\r\n", finished.summary)?;
-    if finished.ok && !finished.warned && mode.returns_on_success {
-        return writer.flush();
+    if interrupted || finished.ok && !finished.warned && mode.returns_on_success {
+        writer.flush()?;
+        return Ok(interrupted);
     }
     write!(writer, "Press Enter to return to the dashboard.\r\n")?;
     writer.flush()?;
     loop {
-        if let Event::Key(key) = input.read()?
+        let event = input.read()?;
+        if is_interrupt(&event) {
+            return Ok(true);
+        }
+        if let Event::Key(key) = event
             && key.kind == KeyEventKind::Press
             && key.code == KeyCode::Enter
         {
-            return Ok(());
+            return Ok(false);
         }
     }
 }
 
 fn leave_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    set_bracketed_paste(writer, false);
     crossterm::execute!(
         writer,
         crossterm::event::DisableFocusChange,
@@ -524,12 +533,8 @@ fn leave_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
 }
 
 fn enter_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
-    crossterm::execute!(
-        writer,
-        crossterm::terminal::EnterAlternateScreen,
-        crossterm::event::EnableMouseCapture,
-        crossterm::event::EnableFocusChange
-    )
+    crossterm::execute!(writer, crossterm::terminal::EnterAlternateScreen)?;
+    enable_modes(writer)
 }
 
 struct Job {

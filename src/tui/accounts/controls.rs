@@ -134,10 +134,15 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 }
 
 impl Accounts {
-    pub(in crate::tui) fn confirmation_first_drawn(&mut self) -> bool {
+    pub(in crate::tui) fn forget_question(&mut self) {
+        self.controls.drawn = None;
+    }
+
+    pub(in crate::tui) fn question_first_drawn(&mut self, quitting: bool) -> bool {
         let selection = self.pending.as_ref().filter(|_| self.confirmation_visible);
-        let shown = selection
-            .map(|(name, _)| format!("Select {name}"))
+        let shown = quitting.then(|| "Quit".to_owned());
+        let shown = shown
+            .or_else(|| selection.map(|(name, _)| format!("Select {name}")))
             .or_else(|| self.controls.confirmation());
         let first = shown.is_some() && shown != self.controls.drawn;
         self.controls.drawn = shown;
@@ -327,9 +332,15 @@ impl Accounts {
     pub(in crate::tui) fn run_handoff(
         &mut self,
         terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         let mode = self.handoff_mode();
-        self.run_handoff_with(|label, args| actions::run_handoff(terminal, label, args, mode))
+        let mut interrupted = false;
+        self.run_handoff_with(|label, args| {
+            let (finished, stop) = actions::run_handoff(terminal, label, args, mode)?;
+            interrupted = stop;
+            Ok(finished)
+        })?;
+        Ok(interrupted)
     }
 
     pub(in crate::tui) fn run_handoff_with(

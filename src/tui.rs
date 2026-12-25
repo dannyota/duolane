@@ -68,7 +68,7 @@ use crossterm::{
     terminal::{LeaveAlternateScreen, disable_raw_mode},
 };
 use crossterm::{
-    event::{EnableFocusChange, EnableMouseCapture, KeyCode, KeyModifiers},
+    event::{KeyCode, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, enable_raw_mode},
 };
@@ -449,7 +449,7 @@ fn setup_terminal(
     };
     execute!(io::stdout(), EnterAlternateScreen)?;
     guard.mouse_capture_attempted = true;
-    execute!(io::stdout(), EnableMouseCapture, EnableFocusChange)?;
+    input::enable_modes(&mut io::stdout())?;
     let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     Ok((guard, terminal))
 }

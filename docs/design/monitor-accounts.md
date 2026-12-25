@@ -298,11 +298,15 @@ passes the profile name rule.
   rule of the profile confirmation and `Esc` cancels. `a` first asks for the new
   name and refuses a name that is already registered.
 - A key answers only a confirmation that was on screen when it was pressed.
-  Right after the frame that first shows a confirmation, the monitor discards
-  the input that was already waiting, and only acts on a `Ctrl-C` in it. This
-  holds for every profile, account, and session confirmation, also when its name
-  changes. Every action that signs out or deletes has such a confirmation, so
-  keys typed ahead can at most open one.
+  After the frame that first shows a confirmation, the monitor drops keys and
+  pastes until none has come for 150 ms, so a burst in parts cannot confirm.
+  `Esc` and `Ctrl-C` act at once. Input that does not stop within 1 second
+  closes the confirmation. This holds for the quit prompt and for every profile,
+  account, and session confirmation, also when its name changes. Every action
+  that signs out or deletes has one, so keys typed ahead can at most open it.
+- The monitor turns bracketed paste on while it owns the terminal, and off for
+  each handoff and on exit. A marked paste only fills an open name entry, with
+  the characters a key could type there, and never submits it.
 - On confirmation the monitor reads the roster again. It runs the action only
   when the profile is still registered, or still absent for `a`. The overlay
   records the profile's [identity](claude-accounts.md#profile-identity) when it
@@ -343,10 +347,11 @@ passes the profile name rule.
   in its own process group as the foreground group of the terminal. `Ctrl-C`
   therefore reaches only the child, never the proxy. A child stopped with
   `Ctrl-Z` is continued at once. When the child exits, the monitor takes the
-  terminal back, restores the saved attributes, discards the input that was
-  waiting, shows the result, waits for a new `Enter`, and redraws. If it cannot
-  take the terminal back, it restores the attributes and stops without drawing.
-  The proxy serves throughout.
+  terminal back, restores the saved attributes, drops input by the same 150 ms
+  rule, shows the result, waits for a new `Enter`, and redraws. A `Ctrl-C`
+  dropped or pressed there stops the proxy instead. If it cannot take the
+  terminal back, it restores the attributes and stops without drawing. The proxy
+  serves throughout.
 - Before an action takes the profile's lock, the monitor stops its live usage
   attempt on that profile, and during a handoff it pauses live usage, as
   [when it runs](live-usage.md#when-it-runs) defines. The

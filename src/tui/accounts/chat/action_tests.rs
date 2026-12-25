@@ -2,11 +2,14 @@ use super::action_support::Rig;
 use super::test_support::*;
 use super::usage_mock::*;
 use crate::codex_accounts::test_support::{chmod, login, private_file};
+use crate::tui::MonitorPhase;
 use crate::tui::actions::Finished;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::tui::input::script::{Script, interrupt, key};
+use crossterm::event::{Event, KeyCode};
 use serde_json::Value;
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 const CHANGED: &str = "! account changed or identity unknown; reload and retry";
 
@@ -79,33 +82,29 @@ fn actions_refuse_changed_account() {
     }
 }
 
-fn plain(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
 #[test]
 fn keys_waiting_when_a_confirmation_is_first_drawn_do_not_confirm_it() {
-    let enter = plain(KeyCode::Enter);
-    let [a, d, l, x] = ['a', 'd', 'l', 'x'].map(|key| plain(KeyCode::Char(key)));
+    let enter = key(KeyCode::Enter);
+    let [a, d, l, x] = ['a', 'd', 'l', 'x'].map(|code| key(KeyCode::Char(code)));
     let mut rig = Rig::standard();
     rig.focus("backup");
-    for opener in [d, l] {
-        rig.burst(&[opener, enter, opener, enter]);
+    for opener in [d.clone(), l] {
+        rig.burst(&[opener.clone(), enter.clone(), opener.clone(), enter.clone()]);
         assert!(rig.open() && runner_is_idle(&mut rig));
-        rig.burst(&[enter, d, enter]);
+        rig.burst(&[enter.clone(), d.clone(), enter.clone()]);
         let (label, _) = rig.handoff(true).unwrap();
         assert!(label.ends_with(" ChatGPT backup") && rig.message().starts_with("✓ "));
     }
-    rig.burst(&[a, x, enter, enter]);
+    rig.burst(&[a.clone(), x.clone(), enter.clone(), enter.clone()]);
     assert!(rig.open() && !rig.app.accounts.typing() && runner_is_idle(&mut rig));
     rig.press(KeyCode::Esc);
 
-    rig.burst(&[enter, enter, enter]);
+    rig.burst(&[enter.clone(), enter.clone(), enter.clone()]);
     assert!(rig.open() && rig.selected() == b"work\n");
-    rig.burst(&[enter]);
+    rig.burst(std::slice::from_ref(&enter));
     assert!(rig.selected() == b"backup\n");
     rig.focus("default");
-    rig.burst(&[d, enter, enter]);
+    rig.burst(&[d.clone(), enter.clone(), enter.clone()]);
     assert!(rig.open() && rig.selected() == b"backup\n");
     rig.press(KeyCode::Esc);
 
@@ -113,18 +112,108 @@ fn keys_waiting_when_a_confirmation_is_first_drawn_do_not_confirm_it() {
         rig.press(KeyCode::Up);
     }
     rig.press(KeyCode::Down);
-    rig.burst(&[d, enter, d, enter]);
+    rig.burst(&[d.clone(), enter.clone(), d.clone(), enter.clone()]);
     assert!(rig.open() && !rig.app.accounts.action_busy());
     rig.press(KeyCode::Esc);
-    rig.burst(&[enter, enter]);
+    rig.burst(&[enter.clone(), enter.clone()]);
     assert!(rig.open());
 
     rig.press(KeyCode::Esc);
     rig.focus("work");
-    let interrupt = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    rig.burst(&[d, enter, interrupt, enter]);
+    rig.burst(&[d.clone(), enter.clone(), interrupt(), enter.clone()]);
     assert!(rig.app.phase == crate::tui::MonitorPhase::ShuttingDown);
     assert!(rig.handoff(true).is_none());
+}
+
+#[test]
+fn a_confirmation_needs_a_key_after_a_quiet_moment() {
+    let enter = || key(KeyCode::Enter);
+    let mut rig = Rig::standard();
+    rig.focus("backup");
+    rig.play(&[(0, key(KeyCode::Char('d'))), (100, enter()), (240, enter())]);
+    assert!(rig.open() && runner_is_idle(&mut rig));
+    rig.press(KeyCode::Esc);
+
+    let moved = Event::FocusGained;
+    rig.play(&[
+        (0, key(KeyCode::Char('d'))),
+        (100, enter()),
+        (240, moved),
+        (251, enter()),
+    ]);
+    assert!(!rig.open() && rig.handoff(true).is_some());
+
+    for (stop, phase) in [
+        (key(KeyCode::Esc), MonitorPhase::Running),
+        (interrupt(), MonitorPhase::ShuttingDown),
+    ] {
+        rig.focus("backup");
+        let mut input = Script::new([(0, key(KeyCode::Char('d'))), (10, stop)]);
+        for _ in 0..2 {
+            rig.step(&mut input);
+        }
+        assert!(input.elapsed() == Duration::from_millis(10));
+        assert!(rig.app.phase == phase && (phase != MonitorPhase::Running || !rig.open()));
+    }
+}
+
+#[test]
+fn input_that_never_stops_closes_the_confirmation() {
+    let mut rig = Rig::standard();
+    rig.focus("backup");
+    for opener in ['d', 'q'] {
+        rig.key(opener);
+        let mut input = Script::new([]);
+        input.endless = Some(key(KeyCode::Enter));
+        rig.screen(80);
+        let event = rig.app.next_input(&mut input, Duration::ZERO).unwrap();
+        assert!(event.is_none() && input.elapsed() <= Duration::from_secs(2));
+        assert!(!rig.open() && rig.app.phase == MonitorPhase::Running);
+        assert!(runner_is_idle(&mut rig));
+    }
+}
+
+#[test]
+fn quit_prompt_needs_a_key_after_a_quiet_moment() {
+    let mut rig = Rig::standard();
+    let [q, y] = ['q', 'y'].map(|code| key(KeyCode::Char(code)));
+    rig.play(&[(0, q), (0, y.clone()), (100, y.clone())]);
+    assert!(rig.app.phase == MonitorPhase::ConfirmingShutdown);
+    rig.play(&[(0, y)]);
+    assert!(rig.app.phase == MonitorPhase::ShuttingDown);
+}
+
+#[test]
+fn pasted_text_only_fills_a_name() {
+    let paste = |text: &str| Event::Paste(text.into());
+    let mut rig = Rig::standard();
+    rig.focus("backup");
+    rig.play(&[(0, paste("d\n")), (400, paste("q\ny"))]);
+    assert!(!rig.open() && rig.app.phase == MonitorPhase::Running);
+    rig.play(&[(0, key(KeyCode::Char('d'))), (400, paste("\n"))]);
+    assert!(rig.open() && runner_is_idle(&mut rig));
+    rig.press(KeyCode::Esc);
+    for (name, title) in [
+        ("backup", "New ChatGPT account name"),
+        ("", "New profile name"),
+    ] {
+        rig.focus(name);
+        rig.key('a');
+        rig.play(&[(0, paste("New Lab-2\n\u{1b}[31m"))]);
+        let shown = rig.popup(80, title);
+        assert!(shown.iter().any(|line| line.contains("> ewab-231m_")));
+        assert!(rig.app.accounts.typing());
+        rig.press(KeyCode::Esc);
+    }
+}
+
+#[test]
+fn interrupted_handoff_stops_the_monitor() {
+    let mut rig = Rig::standard();
+    rig.app.after_handoff(false);
+    assert!(rig.app.phase == MonitorPhase::Running);
+    rig.app.after_handoff(true);
+    assert!(rig.app.phase == MonitorPhase::ShuttingDown);
 }
 
 #[test]
