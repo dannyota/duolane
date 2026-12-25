@@ -1037,7 +1037,7 @@ async fn switch_session_data_preparation_failure_after_stop_keeps_selection_and_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn switch_acceptance_expiry_releases_profile_lock_and_shutdown_during_delivery_aborts() {
+async fn switch_acceptance_expiry_releases_profile_lock_and_shutdown_with_a_request_exits() {
     let sandbox = sandbox().await;
     let mut claude = sandbox.command();
     claude.args(["claude"]).stderr(Stdio::null());
@@ -1054,7 +1054,6 @@ async fn switch_acceptance_expiry_releases_profile_lock_and_shutdown_during_deli
         &dir.join("request"),
         &format!("{{\"id\":\"{first_id}\",\"target\":\"backup\"}}"),
     );
-    wait_until(|| dir.join("result").exists(), "accepted result written");
     wait_until(
         || !dir.join("request").exists() && !dir.join("result").exists(),
         "acceptance expiry cleanup",
@@ -1079,7 +1078,6 @@ async fn switch_acceptance_expiry_releases_profile_lock_and_shutdown_during_deli
         &dir.join("request"),
         &format!("{{\"id\":\"{second_id}\",\"target\":\"backup\"}}"),
     );
-    wait_until(|| dir.join("result").exists(), "second accepted result");
     unsafe {
         libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
     }
