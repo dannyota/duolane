@@ -149,7 +149,9 @@ A live value belongs to the account, not the profile name.
 ## ChatGPT subscription
 
 The monitor reads the ChatGPT plan usage with the Codex login the proxy already
-holds, the way the Codex CLI does.
+holds, the way the Codex CLI does. Slice 6d asks for each ChatGPT account with
+this call; [Monitor Codex accounts](monitor-codex-accounts.md#live-usage) then
+owns which login a call uses, when, and which row shows the value.
 
 - It calls only when the `chatgpt` Codex source is enabled and the Codex base
   URL is on `https://chatgpt.com/backend-api` (port 443); both are checked

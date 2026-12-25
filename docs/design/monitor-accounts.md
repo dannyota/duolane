@@ -3,7 +3,10 @@
 The Claude profiles in the [Usage view](monitor.md#usage) of the in-process
 monitor: their table, state, account details, and actions.
 [Monitor notices](monitor-notices.md) owns the limit notice and the
-previous-profile session reminder.
+previous-profile session reminder. Slice 6d adds the ChatGPT accounts, which
+[Monitor Codex accounts](monitor-codex-accounts.md) owns: their table, their
+actions, and the changes to the [switcher](monitor-codex-accounts.md#switcher)
+and the [header chip](monitor-codex-accounts.md#header-chips) described here.
 
 ## Profile table
 

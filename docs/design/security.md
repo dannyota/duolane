@@ -184,9 +184,9 @@ accepted under the single-user threat model in
 - Writes to a Codex login file are atomic, flushed to disk, readable only by the
   user, and keep every field duolane does not own. duolane re-reads the file
   before each write for that reason.
-- `codex accounts list` and `use`, `codex auth status`, and `serve` startup read
-  account homes with the [store checks](codex-accounts.md#store), print no
-  token, and write at most `.selected` and lock files.
+- `codex accounts list` and `use`, `codex auth status`, `serve` startup, and the
+  slice 6d monitor read homes with the [store checks](codex-accounts.md#store),
+  print no token, and write at most `.selected` and lock files.
 - duolane takes the access token's expiry from its JWT `exp` claim. When the
   claim cannot be read, it assumes one hour, so a stale token surfaces as a 401
   and a forced refresh rather than being trusted indefinitely.
