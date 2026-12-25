@@ -24,7 +24,7 @@ fn card_button_armed_press_and_body_click_respect_permissions_overlays_and_resiz
     let check_perm = count_file.clone();
     rig.run(vec![
         Box::new(move |rig, _| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
             while std::fs::read(&wait_start).map_or(0, |b| b.len()) < 1 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -77,7 +77,7 @@ fn card_button_armed_press_and_body_click_respect_permissions_overlays_and_resiz
     let wait_ok_2 = count_ok_file.clone();
     rig_ok.run(vec![
         Box::new(move |rig, _| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
             while std::fs::read(&wait_ok_1).map_or(0, |b| b.len()) < 1 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -129,7 +129,7 @@ fn card_button_armed_press_and_body_click_respect_permissions_overlays_and_resiz
             ))
         }),
         Box::new(move |_, _| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
             while std::fs::read(&wait_ok_2).map_or(0, |b| b.len()) < 2 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(10));

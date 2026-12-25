@@ -714,7 +714,7 @@ mod tests {
         let req_id_ack = req_id.clone();
         let state_ack = state.clone();
         let ack_thread = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
             wait_for_result_in(&state_ack, id, &req_id_ack, deadline, || false).unwrap()
         });
         let started = Instant::now();
@@ -924,7 +924,7 @@ mod tests {
             let dir_clone = dir.clone();
             let state_clone = state.clone();
             let worker = std::thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(2);
+                let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
                 let handle = open_launch_dir_in(&state_clone, id, false)
                     .unwrap()
                     .unwrap();

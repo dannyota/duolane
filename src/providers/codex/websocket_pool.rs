@@ -1470,7 +1470,7 @@ mod tests {
         let replacement_owner = owner.clone();
         let replacement_for_task = replacement.clone();
         let mut insert_replacement = tokio::spawn(async move {
-            tokio::time::timeout(Duration::from_secs(1), async move {
+            tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async move {
                 loop {
                     if !WS_POOL
                         .lock()
@@ -1503,7 +1503,9 @@ mod tests {
             Ok(_) => panic!("dead continuation origin must be rejected before request send"),
             Err(error) => error,
         };
-        match tokio::time::timeout(Duration::from_secs(2), &mut insert_replacement).await {
+        match tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, &mut insert_replacement)
+            .await
+        {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(_))) => panic!(
                 "replacement polling timed out; currently pooled socket ID: {:?}",
@@ -1713,7 +1715,7 @@ mod tests {
         drop(events);
         release_response_tx.send(()).unwrap();
         join_mock(server).await;
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while Arc::strong_count(&exact) != 1 {
                 tokio::task::yield_now().await;
             }

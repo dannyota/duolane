@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use duolane::providers::codex::websocket::{
@@ -309,13 +312,13 @@ async fn check_transport_policy(
             None => EnvGuard::unset("DUOLANE_CODEX_TRANSPORT"),
         });
         tokio::time::timeout(
-            Duration::from_secs(10),
+            wall_time::TEST_WATCHDOG,
             call_messages_with_stream("transport-policy", stream),
         )
         .await
     };
     let _ = stop.send(());
-    tokio::time::timeout(Duration::from_secs(5), task)
+    tokio::time::timeout(wall_time::TEST_WATCHDOG, task)
         .await
         .unwrap()
         .unwrap();
@@ -669,7 +672,7 @@ async fn messages_live_retries_stale_reused_socket_before_output() {
         .await
         .unwrap();
         let Ok(Ok((socket, _))) =
-            tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+            tokio::time::timeout(wall_time::TEST_WATCHDOG, listener.accept()).await
         else {
             return false;
         };

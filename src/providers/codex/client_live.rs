@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(test)]
-use std::time::Duration;
 
 use crate::provider::RequestContext;
 use crate::request_identity::ConversationIdentity;
@@ -716,7 +714,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             hook.inserted.acquire().await.unwrap().forget();
             assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_some());
             drop(events);
@@ -777,7 +775,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while super::super::websocket::pooled_socket_id_for_tests(&owner).is_none() {
                 tokio::task::yield_now().await;
             }
@@ -785,7 +783,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         drop(events);
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while super::super::websocket::pooled_socket_id_for_tests(&owner).is_some() {
                 tokio::task::yield_now().await;
             }
@@ -837,7 +835,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             AUTO_TERMINAL_QUEUED.acquire().await.unwrap().forget();
             AUTO_FORWARD_EOF.acquire().await.unwrap().forget();
         })
@@ -846,7 +844,7 @@ pub(crate) mod tests {
         assert!(events.return_id().is_some());
         assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_some());
         drop(events);
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while super::super::websocket::pooled_socket_id_for_tests(&owner).is_some() {
                 tokio::task::yield_now().await;
             }
@@ -1148,7 +1146,7 @@ pub(crate) mod tests {
             Some("resp_policy_origin")
         );
         let response = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
+            crate::test_watchdog::TEST_WATCHDOG,
             super::super::live_response::live_stream_response(
                 client,
                 "msg".into(),

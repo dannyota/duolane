@@ -332,7 +332,7 @@ fn open_picker_falls_back_to_first_profile_when_selected_missing_and_no_target()
             ],
         ))
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         accounts.details.poll();
         if !accounts.details.checking() {
@@ -545,7 +545,7 @@ fn expired_profile_stays_in_main_list_with_expired_label_and_is_skipped() {
             ],
         ))
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         accounts.details.poll();
         if !accounts.details.checking() {

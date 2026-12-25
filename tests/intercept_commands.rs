@@ -3,6 +3,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -124,7 +127,7 @@ fn intercept_config_permissions_under_shared_umask() {
         }
     }
     let mut server = Server(command.spawn().unwrap());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + wall_time::TEST_WATCHDOG;
     loop {
         if sandbox.intercept().join("ca.pem").exists()
             && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()

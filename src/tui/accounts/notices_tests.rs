@@ -238,7 +238,7 @@ impl Rig {
                 .map(|(name, _)| name.clone())
                 .collect()
         };
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while Instant::now() < deadline {
             let live = self.app.accounts.live.as_mut().unwrap();
             live.tick(now);

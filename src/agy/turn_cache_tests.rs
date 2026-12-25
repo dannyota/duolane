@@ -38,7 +38,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_
             }
         }
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -258,7 +258,7 @@ time.sleep(2)
         }
         std::fs::write(dir.path().join("ready"), b"").unwrap();
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -346,7 +346,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_
             changes.changed().await.unwrap();
         }
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,

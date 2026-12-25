@@ -239,10 +239,13 @@ mod listener_tests {
         let mut socket = TcpStream::connect(address).await.unwrap();
         let started = Instant::now();
         let mut received = Vec::new();
-        tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut received))
-            .await
-            .expect("a silent connection must be closed")
-            .ok();
+        tokio::time::timeout(
+            crate::test_watchdog::TEST_WATCHDOG,
+            socket.read_to_end(&mut received),
+        )
+        .await
+        .expect("a silent connection must be closed")
+        .ok();
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

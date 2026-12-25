@@ -87,7 +87,7 @@ fn live_monitor_app(
         .as_mut()
         .unwrap()
         .open(&accounts.names, &accounts.identities, now);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
         let live = accounts.live.as_ref().unwrap();
@@ -589,7 +589,7 @@ fn card_without_fresh_value_shows_state_lines() {
             )],
         ))
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         keep_fresh.accounts.refresh_if_due_at(now);
         if !keep_fresh.accounts.details.checking()

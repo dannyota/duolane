@@ -37,7 +37,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
         }
         assert!(!task.decide_permission(id, true));
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -87,7 +87,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':','.j
                 .unwrap();
         let task = hub::Task::new("s".into(), true);
         let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
+            crate::test_watchdog::TEST_WATCHDOG,
             run(
                 &mut client,
                 &task,
@@ -149,7 +149,7 @@ for i in range(2):
             .is_none()
     );
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -213,7 +213,7 @@ for line in sys.stdin:
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
     let task = hub::Task::new("s".into(), false);
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -267,7 +267,7 @@ for line in sys.stdin:
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
     let task = hub::Task::new("s".into(), false);
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -318,7 +318,7 @@ for line in sys.stdin:
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
     let task = hub::Task::new("s".into(), false);
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -373,7 +373,7 @@ for line in sys.stdin:
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
     let task = hub::Task::new("s".into(), false);
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -431,7 +431,7 @@ for i in range(2):
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
     let task = hub::Task::new("s".into(), false);
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -506,7 +506,7 @@ for line in sys.stdin:
             changed.changed().await.unwrap();
         }
     };
-    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (outcome, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -540,7 +540,7 @@ for line in sys.stdin:
     std::fs::remove_file(dir.path().join("ready")).unwrap();
     let mut client =
         acp::Client::start(&program, &std::fs::File::open(dir.path()).unwrap(), true).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !dir.path().join("ready").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -550,7 +550,7 @@ for line in sys.stdin:
     let task = hub::Task::new("s".into(), false);
     let started = Instant::now();
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
@@ -624,7 +624,7 @@ for line in sys.stdin:
     for _ in 0..2 {
         let task = hub::Task::new("s".into(), false);
         let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
+            crate::test_watchdog::TEST_WATCHDOG,
             run(
                 &mut client,
                 &task,

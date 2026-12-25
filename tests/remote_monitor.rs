@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::{
     net::SocketAddr,
     process::{Command, Stdio},
@@ -63,7 +66,7 @@ async fn serve(app: Router) -> Server {
 fn client() -> reqwest::Client {
     duolane::tls::client_builder()
         .no_proxy()
-        .timeout(Duration::from_secs(2))
+        .timeout(wall_time::TEST_WATCHDOG)
         .build()
         .unwrap()
 }
@@ -177,7 +180,7 @@ async fn independent_dashboards_observe_existing_history_and_detach_without_stop
 }
 
 async fn wait_until(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(4), async {
+    tokio::time::timeout(wall_time::TEST_WATCHDOG, async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

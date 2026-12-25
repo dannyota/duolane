@@ -608,10 +608,11 @@ for line in sys.stdin:
                 .await
                 .unwrap();
             let id = started["task_id"].as_str().unwrap().to_owned();
-            let (mut peer, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let (mut peer, _) =
+                tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
             assert_eq!(bridge.screen(None).processes_in_use, 1);
             assert!(
                 bridge
@@ -636,7 +637,7 @@ for line in sys.stdin:
             } else {
                 peer.write_all(b"x").await.unwrap();
             }
-            let status = tokio::time::timeout(Duration::from_secs(20), async {
+            let status = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
                 loop {
                     let value = bridge
                         .request(
@@ -677,7 +678,7 @@ for line in sys.stdin:
                 assert_eq!(status["result_truncated"], false);
             }
             bridge.begin_shutdown();
-            tokio::time::timeout(Duration::from_secs(20), bridge.closed())
+            tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, bridge.closed())
                 .await
                 .unwrap();
         }
@@ -732,13 +733,14 @@ peer.recv(1)
                 )
                 .await
         });
-        let (_peer, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
+        let (_peer, _) =
+            tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
         let earlier_deadline = tokio::time::Instant::now() - Duration::from_secs(1);
         bridge.begin_shutdown();
-        let outcome = tokio::time::timeout(Duration::from_secs(20), confirmation)
+        let outcome = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, confirmation)
             .await
             .unwrap()
             .unwrap();

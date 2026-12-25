@@ -18,7 +18,7 @@ use super::{execute_notify, select_workspace};
 const TASK: &str = "0123abcd-4567-89ab-cdef-0123456789ab";
 const SEND: &str = "mcp__plugin_duolane_agy__agy_send_message";
 const REVIEW: &str = "mcp__plugin_duolane_agy__agy_send_review";
-const BOUND: Duration = Duration::from_secs(10);
+const BOUND: Duration = crate::test_watchdog::TEST_WATCHDOG;
 
 struct FailingWriter;
 

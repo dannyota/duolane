@@ -83,7 +83,7 @@ fn narrow_switcher_drops_account_and_closes_below_footer_width() {
             )],
         ))
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         accounts.details.poll();
         if !accounts.details.checking() {
@@ -311,7 +311,7 @@ fn switcher_rows_show_table_usage_labels() {
         .as_mut()
         .unwrap()
         .open(&accounts.names, &accounts.identities, now);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
         let live = accounts.live.as_ref().unwrap();

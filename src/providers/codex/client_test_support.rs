@@ -9,10 +9,8 @@ use super::client::*;
 use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::ResponsesRequest;
 
-#[path = "../../../tests/support/watchdog.rs"]
-mod wall_time;
-pub(super) use wall_time::watchdog;
-use wall_time::{TEST_WATCHDOG, within_wall_time};
+pub(super) use crate::test_watchdog::watchdog;
+use crate::test_watchdog::{TEST_WATCHDOG, within_wall_time};
 
 pub(super) fn test_continuation(
     owner: Option<ConversationIdentity>,

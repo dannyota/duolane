@@ -23,7 +23,7 @@ fn live_check_selection_contention_probe() {
     let checker = std::thread::spawn(move || {
         super::super::super::live_usage::check_profile("backup", &worker_cancel)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !ready.exists() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -41,7 +41,7 @@ fn live_check_selection_contention_probe() {
     let refresher = std::thread::spawn(move || {
         super::super::super::live_usage::refresh_profile_for("backup", &account, &refresh_cancel)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !usage_ready.exists() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -81,14 +81,14 @@ fn selection_succeeds_during_live_usage_check_and_fails_during_exclusive_lock() 
 if [ "$1" = auth ] && [ "$2" = status ]; then
   if [ ! -e "$RELEASE_FILE" ]; then
     : > "$READY_FILE"
-    while [ ! -e "$RELEASE_FILE" ]; do /bin/sleep 0.01; done
+    while [ ! -e "$RELEASE_FILE" ] && [ -d "${RELEASE_FILE%/*}" ]; do /bin/sleep 0.01; done
   fi
   printf '%s' '{"loggedIn":true,"email":"a@example.test","orgId":"org"}'
 elif [ "$1" = auth ] && [ "$2" = logout ]; then
   exit 0
 elif [ "$1" = -p ] && [ "$2" = /usage ]; then
   : > "$USAGE_READY_FILE"
-  while [ ! -e "$USAGE_RELEASE_FILE" ]; do /bin/sleep 0.01; done
+  while [ ! -e "$USAGE_RELEASE_FILE" ] && [ -d "${USAGE_RELEASE_FILE%/*}" ]; do /bin/sleep 0.01; done
   printf '%s' '{"is_error":false,"num_turns":0,"result":"Current session: 42% used"}'
 else
   exit 1

@@ -347,7 +347,7 @@ mod local {
         assert!(accounts.take_handoff().is_none());
         accounts.action_key('d');
         assert!(!accounts.confirming());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while std::time::Instant::now() < deadline {
             accounts.poll_action();
             if accounts.controls.runner.running().is_none() {

@@ -34,7 +34,7 @@ fn load_details(accounts: &mut Accounts, now: SystemTime, statuses: Vec<(String,
             &refs,
         ))
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         accounts.refresh_if_due_at(now);
         if !accounts.details.checking() {
@@ -80,7 +80,7 @@ fn claude_card_clears_previous_numbers_when_refresh_observes_new_account() {
                 let _ = unblock_rx
                     .lock()
                     .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
+                    .recv_timeout(crate::test_watchdog::TEST_WATCHDOG);
                 Ok(usage_at(now, 10, 20))
             } else {
                 Ok(usage_at(now, 32, 54))
@@ -89,7 +89,7 @@ fn claude_card_clears_previous_numbers_when_refresh_observes_new_account() {
         |_| Err(LiveChatGptFailure::NotConfigured.into()),
     ));
     accounts.start_monitor_once_at(now);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         accounts.poll_live_at(now);
         if matches!(
@@ -127,7 +127,7 @@ fn claude_card_clears_previous_numbers_when_refresh_observes_new_account() {
         .unwrap()
         .shift_next(Duration::from_secs(300));
     app.accounts.poll_live_at(now);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     let mut started = false;
     while Instant::now() < deadline {
         app.accounts.poll_live_at(now);
@@ -207,7 +207,7 @@ fn claude_extra_line_excludes_profiles_matching_live_card_account_before_details
                 .as_mut()
                 .unwrap()
                 .open(&accounts.names, &accounts.identities, now);
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
             while Instant::now() < deadline {
                 accounts.live.as_mut().unwrap().tick(now);
                 let live = accounts.live.as_ref().unwrap();

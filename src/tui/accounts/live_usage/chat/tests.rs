@@ -67,7 +67,7 @@ impl Chat {
 
     fn answer(&mut self) {
         self.release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while self.live.chats.busy() > 0 {
             assert!(Instant::now() < deadline, "no reply");
             self.live.poll(SystemTime::now());
@@ -264,7 +264,7 @@ fn pump(live: &mut LiveUsage) {
         live.poll(SystemTime::now());
         std::thread::sleep(Duration::from_millis(2));
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while live.chats.busy() > 0 && Instant::now() < deadline {
         live.poll(SystemTime::now());
         std::thread::sleep(Duration::from_millis(2));

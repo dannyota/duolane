@@ -154,7 +154,7 @@ for line in sys.stdin:
         let other = hub.clone();
         let request =
             tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
-        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        let limit = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while !dir.path().join("waiting").exists() {
             assert!(
                 std::time::Instant::now() < limit,
@@ -166,7 +166,7 @@ for line in sys.stdin:
         if expected {
             std::fs::write(dir.path().join("release"), "").unwrap();
         }
-        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        let limit = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while !dir.path().join("closed").exists() {
             assert!(std::time::Instant::now() < limit, "closed marker timed out");
             tokio::task::yield_now().await;
@@ -216,8 +216,9 @@ for line in sys.stdin:
         let _ = release_rx.lock().unwrap().recv();
     }));
     hub.remember("target");
+    let started = std::time::Instant::now();
     let result = tokio::time::timeout(
-        Duration::from_secs(10),
+        crate::test_watchdog::TEST_WATCHDOG,
         hub.restore_checked(
             &mut conn,
             "target",
@@ -227,6 +228,7 @@ for line in sys.stdin:
         ),
     )
     .await;
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert!(
         started_rx.try_recv().is_ok(),
         "workspace check hook did not run before deadline"
@@ -354,7 +356,7 @@ for line in sys.stdin:
             })
             .await
     });
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !dir.path().join("opening").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -403,7 +405,7 @@ for line in sys.stdin:
     hub.remember("empty");
     let other = hub.clone();
     let list = tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !dir.path().join("waiting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -456,7 +458,7 @@ for line in sys.stdin:
     hub.remember("kept");
     let other = hub.clone();
     let list = tokio::spawn(async move { other.request(Request::List { cursor: None }).await });
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !dir.path().join("waiting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -516,7 +518,7 @@ for line in sys.stdin:
         .await
         .unwrap();
     let task_id = task["task_id"].as_str().unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !dir.path().join("page-two").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -528,7 +530,7 @@ for line in sys.stdin:
     })
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while hub.find_task(task_id).unwrap().state.lock().unwrap().status == "running" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
