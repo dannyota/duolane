@@ -11,6 +11,12 @@ use super::records::{MAX_CONTROL_FILE, MAX_SESSION, SwitchRequest, SwitchResult,
 use super::{canonical_session, valid_id};
 use crate::account_store::store;
 
+mod delivery;
+
+pub(crate) use delivery::DeliveryOutcome;
+#[cfg(test)]
+use delivery::publish_result_locked;
+
 const DIR: &str = "launches";
 pub(super) const SESSION: &str = "session";
 pub(super) const PROFILE: &str = "profile";
@@ -36,9 +42,6 @@ const MAILBOX_WAIT: Duration = Duration::from_secs(1);
 const MAILBOX_RETRY: Duration = Duration::from_millis(25);
 const REGISTRATION_WAIT: Duration = Duration::from_secs(5);
 const CLEANUP_WAIT: Duration = Duration::from_millis(500);
-const ACCEPT_MIN_WAIT: Duration = Duration::from_millis(300);
-const ACCEPT_MAX_WAIT: Duration = Duration::from_secs(1);
-const ACCEPT_POLL: Duration = Duration::from_millis(25);
 const MAX_SCAN_ENTRIES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,13 +56,6 @@ pub(super) enum LockOutcome {
     Acquired(File),
     Cancelled,
     TimedOut,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeliveryOutcome {
-    Acknowledged,
-    TimedOut,
-    Aborted,
 }
 
 pub(super) enum RequestFile {
@@ -454,138 +450,6 @@ impl Registration {
         }
     }
 
-    pub(crate) fn accept_and_wait_delivery(
-        &mut self,
-        request_id: &str,
-        message: &str,
-        abort: impl FnMut() -> bool,
-    ) -> DeliveryOutcome {
-        self.accept_and_wait_delivery_with(
-            request_id,
-            message,
-            ACCEPT_MIN_WAIT,
-            ACCEPT_MAX_WAIT,
-            ACCEPT_POLL,
-            abort,
-        )
-    }
-
-    pub(super) fn accept_and_wait_delivery_with(
-        &mut self,
-        request_id: &str,
-        message: &str,
-        min_wait: Duration,
-        max_wait: Duration,
-        poll: Duration,
-        mut abort: impl FnMut() -> bool,
-    ) -> DeliveryOutcome {
-        let result = SwitchResult::new(request_id, SwitchStatus::Accepted, message);
-        let Ok(bytes) = result.encode() else {
-            self.cleanup_attempt(request_id, &mut abort);
-            return DeliveryOutcome::TimedOut;
-        };
-        let published_at = match acquire_mailbox_lock(&self.dir, None, &mut abort) {
-            Ok(LockOutcome::Acquired(_lock)) => {
-                let matches = matches!(
-                    inspect_request_locked(&self.dir),
-                    RequestFile::Valid(req) if req.id == request_id
-                );
-                if !matches {
-                    self.active_id = None;
-                    return DeliveryOutcome::TimedOut;
-                }
-                if store::private_replace(&self.dir, RESULT, &bytes).is_err() {
-                    let cleaned = cleanup_matching_locked(&self.dir, request_id);
-                    self.active_id = None;
-                    if !cleaned {
-                        self.finished_id = Some(request_id.to_owned());
-                    }
-                    return DeliveryOutcome::TimedOut;
-                }
-                Instant::now()
-            }
-            Ok(LockOutcome::Cancelled) => {
-                self.cleanup_attempt(request_id, || false);
-                return DeliveryOutcome::Aborted;
-            }
-            Ok(LockOutcome::TimedOut) | Err(_) => {
-                self.active_id = None;
-                self.finished_id = Some(request_id.to_owned());
-                return DeliveryOutcome::TimedOut;
-            }
-        };
-        let min_deadline = published_at + min_wait;
-        let max_deadline = published_at + max_wait;
-        let mut acknowledged = false;
-        loop {
-            if abort() {
-                self.cleanup_attempt(request_id, || false);
-                return DeliveryOutcome::Aborted;
-            }
-            if !acknowledged {
-                match acquire_mailbox_lock(&self.dir, Some(max_deadline), &mut abort) {
-                    Ok(LockOutcome::Acquired(_lock)) => {
-                        let request_matches = matches!(
-                            inspect_request_locked(&self.dir),
-                            RequestFile::Valid(req) if req.id == request_id
-                        );
-                        if !request_matches {
-                            let cleaned = cleanup_matching_locked(&self.dir, request_id);
-                            self.active_id = None;
-                            if !cleaned {
-                                self.finished_id = Some(request_id.to_owned());
-                            }
-                            return DeliveryOutcome::TimedOut;
-                        }
-                        match inspect_result_locked(&self.dir) {
-                            ResultFile::Valid(res) if res.id == request_id => {}
-                            ResultFile::Missing => {
-                                acknowledged = true;
-                            }
-                            ResultFile::Valid(_) | ResultFile::Invalid | ResultFile::Unsafe(_) => {
-                                let cleaned = cleanup_matching_locked(&self.dir, request_id);
-                                self.active_id = None;
-                                if !cleaned {
-                                    self.finished_id = Some(request_id.to_owned());
-                                }
-                                return DeliveryOutcome::TimedOut;
-                            }
-                        }
-                    }
-                    Ok(LockOutcome::Cancelled) => {
-                        self.cleanup_attempt(request_id, || false);
-                        return DeliveryOutcome::Aborted;
-                    }
-                    Ok(LockOutcome::TimedOut) => {
-                        self.cleanup_attempt(request_id, || false);
-                        return DeliveryOutcome::TimedOut;
-                    }
-                    Err(_) => {
-                        self.cleanup_attempt(request_id, || false);
-                        return DeliveryOutcome::TimedOut;
-                    }
-                }
-            }
-            let now = Instant::now();
-            if acknowledged && now >= min_deadline {
-                return DeliveryOutcome::Acknowledged;
-            }
-            if now >= max_deadline {
-                if acknowledged {
-                    return DeliveryOutcome::Acknowledged;
-                }
-                self.cleanup_attempt(request_id, || false);
-                return DeliveryOutcome::TimedOut;
-            }
-            let target = if acknowledged {
-                min_deadline
-            } else {
-                max_deadline
-            };
-            std::thread::sleep(target.saturating_duration_since(now).min(poll));
-        }
-    }
-
     pub(crate) fn release_reservation(&mut self, request_id: &str, stop: impl FnMut() -> bool) {
         self.cleanup_attempt(request_id, stop);
     }
@@ -666,7 +530,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::client::{WaitOutcome, publish_request_in, wait_for_result_in};
+    use super::super::client::{
+        WaitOutcome, poll_result_once_in, publish_request_in, wait_for_result_in,
+    };
     use super::*;
 
     fn set_private(path: &Path, mode: u32) {
@@ -812,6 +678,7 @@ mod tests {
         let outcome = reg.accept_and_wait_delivery_with(
             &req.id,
             "Switching",
+            (),
             Duration::from_millis(20),
             Duration::from_millis(80),
             Duration::from_millis(10),
@@ -832,6 +699,7 @@ mod tests {
         let outcome = reg.accept_and_wait_delivery_with(
             &req.id,
             "Switching",
+            (),
             Duration::from_millis(200),
             Duration::from_millis(400),
             Duration::from_millis(10),
@@ -853,12 +721,13 @@ mod tests {
         let outcome = reg.accept_and_wait_delivery_with(
             &req.id,
             "Switching",
+            (),
             Duration::from_millis(80),
             Duration::from_millis(500),
             Duration::from_millis(10),
             || false,
         );
-        assert_eq!(outcome, DeliveryOutcome::Acknowledged);
+        assert_eq!(outcome, DeliveryOutcome::Acknowledged(()));
         assert!(started.elapsed() >= Duration::from_millis(75));
         assert!(dir.join(REQUEST).exists());
         assert!(matches!(
@@ -867,6 +736,134 @@ mod tests {
         ));
         reg.release_reservation(&req.id, || false);
         assert!(!dir.join(REQUEST).exists());
+    }
+
+    #[test]
+    fn an_abandoned_delivery_withdraws_the_result_before_releasing_the_preparation() {
+        struct Preparation<'a> {
+            state: &'a Path,
+            id: &'a str,
+            request_id: &'a str,
+            seen: &'a std::cell::Cell<Option<bool>>,
+        }
+        impl Drop for Preparation<'_> {
+            fn drop(&mut self) {
+                let answer =
+                    poll_result_once_in(self.state, self.id, self.request_id, None, || false);
+                self.seen.set(Some(matches!(answer, Ok(None))));
+            }
+        }
+
+        let (_root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut reg = Registration::create_in(&state, id, "default").unwrap();
+        let dir = state.join("launches").join(id);
+
+        for abort_once_published in [false, true] {
+            let req_id =
+                publish_request_in(&state, id, "backup", None, None, None, || false).unwrap();
+            let req = reg.poll_request(|| false).unwrap();
+            let seen = std::cell::Cell::new(None);
+            let preparation = Preparation {
+                state: &state,
+                id,
+                request_id: &req_id,
+                seen: &seen,
+            };
+            let outcome = reg.accept_and_wait_delivery_with(
+                &req.id,
+                "Switching",
+                preparation,
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::from_millis(10),
+                || abort_once_published && dir.join(RESULT).exists(),
+            );
+            assert_eq!(
+                matches!(outcome, DeliveryOutcome::Aborted),
+                abort_once_published
+            );
+            assert_eq!(seen.get(), Some(true));
+            assert!(!dir.join(REQUEST).exists());
+        }
+    }
+
+    #[test]
+    fn a_result_taken_after_the_last_check_is_honoured_unless_aborting() {
+        let (_root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut reg = Registration::create_in(&state, id, "default").unwrap();
+        let dir = state.join("launches").join(id);
+
+        for abort_once_published in [false, true] {
+            let req_id =
+                publish_request_in(&state, id, "backup", None, None, None, || false).unwrap();
+            let req = reg.poll_request(|| false).unwrap();
+            let waited = reg.wait_delivery(
+                &req.id,
+                "Switching",
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::from_millis(10),
+                || abort_once_published && dir.join(RESULT).exists(),
+            );
+            assert!(waited.is_err());
+            assert!(matches!(
+                poll_result_once_in(&state, id, &req_id, None, || false).unwrap(),
+                Some(WaitOutcome::Answered(res)) if res.status == SwitchStatus::Accepted
+            ));
+            let outcome = reg.conclude_delivery(&req.id, (), waited, &mut || false);
+            if abort_once_published {
+                assert_eq!(outcome, DeliveryOutcome::Aborted);
+                assert!(!dir.join(REQUEST).exists());
+            } else {
+                assert_eq!(outcome, DeliveryOutcome::Acknowledged(()));
+                assert!(dir.join(REQUEST).exists());
+                reg.release_reservation(&req.id, || false);
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_exit_during_the_final_look_aborts_a_taken_result() {
+        let (_root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut reg = Registration::create_in(&state, id, "default").unwrap();
+        let dir = state.join("launches").join(id);
+
+        let req_id = publish_request_in(&state, id, "backup", None, None, None, || false).unwrap();
+        let req = reg.poll_request(|| false).unwrap();
+        let waited = reg.wait_delivery(
+            &req.id,
+            "Switching",
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::from_millis(10),
+            || false,
+        );
+        assert!(matches!(
+            poll_result_once_in(&state, id, &req_id, None, || false).unwrap(),
+            Some(WaitOutcome::Answered(_))
+        ));
+        let outcome = reg.conclude_delivery(&req.id, (), waited, &mut || true);
+        assert_eq!(outcome, DeliveryOutcome::Aborted);
+        assert!(!dir.join(REQUEST).exists());
+    }
+
+    #[test]
+    fn a_publication_that_fails_after_writing_leaves_no_result() {
+        let (_root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let _reg = Registration::create_in(&state, id, "default").unwrap();
+        let handle = open_launch_dir_in(&state, id, false).unwrap().unwrap();
+        let dir = state.join("launches").join(id);
+
+        let published = publish_result_locked(&handle, b"accepted", |dir, name, bytes| {
+            store::private_replace(dir, name, bytes)?;
+            bail!("directory sync failed")
+        });
+        assert!(!published);
+        assert!(!dir.join(RESULT).exists());
     }
 
     #[test]
@@ -952,6 +949,7 @@ mod tests {
             let outcome = reg.accept_and_wait_delivery_with(
                 &req.id,
                 "Switching",
+                (),
                 Duration::from_millis(30),
                 Duration::from_millis(500),
                 Duration::from_millis(10),

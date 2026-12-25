@@ -182,9 +182,12 @@ fn supervise(
                             return Ok(Outcome::Exited(status));
                         }
                         let mut exited = None;
+                        let request_id = prepared.request_id.clone();
+                        let message = prepared.message.clone();
                         let delivery = registration.accept_and_wait_delivery(
-                            &prepared.request_id,
-                            &prepared.message,
+                            &request_id,
+                            &message,
+                            prepared,
                             || {
                                 if shutdown_pending() {
                                     return true;
@@ -197,11 +200,10 @@ fn supervise(
                             },
                         );
                         if let Some(status) = exited {
-                            drop(prepared);
                             return Ok(Outcome::Exited(status));
                         }
                         match delivery {
-                            DeliveryOutcome::Acknowledged => {
+                            DeliveryOutcome::Acknowledged(prepared) => {
                                 if let Some(signal) = shutdown_signal() {
                                     drop(prepared);
                                     let status = stop_child(child, signal)?;
@@ -210,11 +212,8 @@ fn supervise(
                                 stop_child(child, libc::SIGTERM)?;
                                 return Ok(Outcome::Switch(Box::new(prepared)));
                             }
-                            DeliveryOutcome::TimedOut => {
-                                drop(prepared);
-                            }
+                            DeliveryOutcome::TimedOut => {}
                             DeliveryOutcome::Aborted => {
-                                drop(prepared);
                                 if let Some(signal) = shutdown_signal() {
                                     let status = stop_child(child, signal)?;
                                     return Ok(Outcome::Exited(status));
