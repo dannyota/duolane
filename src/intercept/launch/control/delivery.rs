@@ -96,10 +96,10 @@ impl Registration {
         min_wait: Duration,
         max_wait: Duration,
         poll: Duration,
-        abort: impl FnMut() -> bool,
+        mut abort: impl FnMut() -> bool,
     ) -> DeliveryOutcome<P> {
-        let waited = self.wait_delivery(request_id, message, min_wait, max_wait, poll, abort);
-        self.conclude_delivery(request_id, preparation, waited)
+        let waited = self.wait_delivery(request_id, message, min_wait, max_wait, poll, &mut abort);
+        self.conclude_delivery(request_id, preparation, waited, &mut abort)
     }
 
     pub(super) fn conclude_delivery<P>(
@@ -107,6 +107,7 @@ impl Registration {
         request_id: &str,
         preparation: P,
         waited: Result<(), Undelivered>,
+        abort: &mut impl FnMut() -> bool,
     ) -> DeliveryOutcome<P> {
         let Err(mut undelivered) = waited else {
             return DeliveryOutcome::Acknowledged(preparation);
@@ -114,7 +115,11 @@ impl Registration {
         if matches!(undelivered.cleanup, Cleanup::Withdraw) {
             undelivered.cleanup = match self.withdraw_result(request_id) {
                 Withdrawal::Taken if !undelivered.aborted => {
-                    return DeliveryOutcome::Acknowledged(preparation);
+                    if !abort() {
+                        return DeliveryOutcome::Acknowledged(preparation);
+                    }
+                    undelivered.aborted = true;
+                    Cleanup::Remove
                 }
                 Withdrawal::Taken | Withdrawal::Withdrawn => Cleanup::Remove,
                 Withdrawal::Blocked => Cleanup::Defer,

@@ -812,7 +812,7 @@ mod tests {
                 poll_result_once_in(&state, id, &req_id, None, || false).unwrap(),
                 Some(WaitOutcome::Answered(res)) if res.status == SwitchStatus::Accepted
             ));
-            let outcome = reg.conclude_delivery(&req.id, (), waited);
+            let outcome = reg.conclude_delivery(&req.id, (), waited, &mut || false);
             if abort_once_published {
                 assert_eq!(outcome, DeliveryOutcome::Aborted);
                 assert!(!dir.join(REQUEST).exists());
@@ -822,6 +822,32 @@ mod tests {
                 reg.release_reservation(&req.id, || false);
             }
         }
+    }
+
+    #[test]
+    fn a_client_exit_during_the_final_look_aborts_a_taken_result() {
+        let (_root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut reg = Registration::create_in(&state, id, "default").unwrap();
+        let dir = state.join("launches").join(id);
+
+        let req_id = publish_request_in(&state, id, "backup", None, None, None, || false).unwrap();
+        let req = reg.poll_request(|| false).unwrap();
+        let waited = reg.wait_delivery(
+            &req.id,
+            "Switching",
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::from_millis(10),
+            || false,
+        );
+        assert!(matches!(
+            poll_result_once_in(&state, id, &req_id, None, || false).unwrap(),
+            Some(WaitOutcome::Answered(_))
+        ));
+        let outcome = reg.conclude_delivery(&req.id, (), waited, &mut || true);
+        assert_eq!(outcome, DeliveryOutcome::Aborted);
+        assert!(!dir.join(REQUEST).exists());
     }
 
     #[test]
