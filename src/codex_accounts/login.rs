@@ -1,6 +1,7 @@
 use super::codex_cli::{self, Codex};
 use super::commands::{self, Host, WAITS, interrupted};
 use super::store::{AUTH, READY, Store, unlink};
+use super::view::{ACCOUNT_CHANGED, DEFAULT_LOGIN};
 use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, identity::identity, store};
@@ -16,10 +17,7 @@ const STALE: [&str; 4] = [CATALOG, AUTH, "auth.json.lock", "auth.lock"];
 
 pub fn login(name: &str, expected: Option<&str>, absent: bool) -> Result<()> {
     commands::require_terminal("login")?;
-    ensure!(
-        name != "default",
-        "the default login belongs to Codex CLI; run codex login"
-    );
+    ensure!(name != "default", DEFAULT_LOGIN);
     commands::warn_override();
     let codex = codex_cli::find()?;
     let signals = Signals::install()?;
@@ -27,7 +25,7 @@ pub fn login(name: &str, expected: Option<&str>, absent: bool) -> Result<()> {
         config: &paths::config_dir(),
         limit: codex_cli::RUN_LIMIT,
         cancelled: signals.cancel_flag(),
-        on_wait: &mut || {},
+        on_wait: &mut commands::waiting_notice(),
         waits: WAITS,
     };
     login_in(&mut host, &codex, name, expected, absent)
@@ -46,13 +44,12 @@ pub(super) fn login_in(
     let existing = homes
         .open_home(name, false)
         .map_err(|failure| anyhow!(failure))?;
-    let changed = "account changed or identity unknown; reload and retry";
     if let Some(expected) = expected {
         let current = existing.as_ref().map(identity).transpose()?.flatten();
-        ensure!(current.as_deref() == Some(expected), changed);
+        ensure!(current.as_deref() == Some(expected), ACCOUNT_CHANGED);
     }
     if absent && let Some(home) = &existing {
-        ensure!(!super::store::present(home, READY)?, changed);
+        ensure!(!super::store::present(home, READY)?, ACCOUNT_CHANGED);
     }
     interrupted(host.cancelled)?;
     let home = match existing {
@@ -110,7 +107,9 @@ pub(super) fn login_in(
         _ => println!("Signed in to {name}."),
     }
     if let Some(twin) = commands::twin(&homes, name, &saved) {
-        eprintln!("warning: {name} is the same account as {twin}");
+        eprintln!(
+            "warning: {name} is the same ChatGPT account as {twin}. To add another account, run duolane codex accounts login {name} again and open its sign-in link in a private browser window."
+        );
     } else if !matches!(homes.saved(), Ok(Some(saved)) if saved == name) {
         println!("Run `duolane codex accounts use {name}` to select it.");
     }

@@ -44,25 +44,33 @@ pub(super) struct Store {
     path: PathBuf,
 }
 
-fn explain(error: anyhow::Error, path: &Path, mode: u32, what: &str) -> String {
-    let wrong_mode = std::fs::symlink_metadata(path).is_ok_and(|stat| {
-        !stat.is_symlink()
-            && stat.uid() == rustix::process::getuid().as_raw()
-            && stat.mode() & 0o7777 != mode
+fn explain(error: anyhow::Error, path: &Path, mode: u32) -> String {
+    let fixable = std::fs::symlink_metadata(path).is_ok_and(|stat| {
+        let kind = if mode == 0o700 {
+            stat.is_dir()
+        } else {
+            stat.is_file() && stat.nlink() == 1
+        };
+        kind && stat.uid() == rustix::process::getuid().as_raw() && stat.mode() & 0o7777 != mode
     });
-    if wrong_mode {
-        format!("{error:#}; use `chmod -- {mode:o} {what}`")
-    } else {
-        format!("{error:#}")
+    let printable = path
+        .to_str()
+        .filter(|shown| fixable && crate::text::filter_terminal_text(shown) == *shown);
+    match printable {
+        Some(shown) => {
+            let quoted = shown.replace('\'', r"'\''");
+            format!("{error:#}; use `chmod -- {mode:o} '{quoted}'`")
+        }
+        None => format!("{error:#}"),
     }
 }
 
 fn explain_dir(error: anyhow::Error, path: &Path) -> String {
-    explain(error, path, 0o700, "<directory>")
+    explain(error, path, 0o700)
 }
 
 pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
-    explain(error, path, 0o600, "<file>")
+    explain(error, path, 0o600)
 }
 
 pub(super) fn parse_login(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
@@ -118,6 +126,16 @@ pub(super) fn read_default_login(path: &Path) -> anyhow::Result<Option<Auth>> {
     file.take(AUTH_LIMIT + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(bytes.len() as u64 <= AUTH_LIMIT, "file exceeds size limit");
     Ok(parse_login(&bytes)?)
+}
+
+pub(super) fn selected_name(content: &[u8]) -> Checked<String> {
+    std::str::from_utf8(content)
+        .ok()
+        .filter(|_| content.len() as u64 <= SELECTED_LIMIT)
+        .and_then(|value| value.strip_suffix('\n'))
+        .filter(|name| super::valid_account(name))
+        .map(str::to_owned)
+        .ok_or_else(|| INVALID_SELECTION.to_owned())
 }
 
 impl Store {
@@ -181,7 +199,7 @@ impl Store {
         Ok(names)
     }
 
-    pub(super) fn saved(&self) -> Checked<Option<String>> {
+    pub(super) fn selection(&self) -> Checked<Option<Vec<u8>>> {
         let path = self.path.join(SELECTED);
         let file = store::open_existing_private_readonly(&self.dir, SELECTED)
             .map_err(|error| explain_file(error, &path))?;
@@ -192,13 +210,11 @@ impl Store {
         file.take(SELECTED_LIMIT + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| format!("cannot read {path:?}: {error}"))?;
-        std::str::from_utf8(&bytes)
-            .ok()
-            .filter(|_| bytes.len() as u64 <= SELECTED_LIMIT)
-            .and_then(|value| value.strip_suffix('\n'))
-            .filter(|name| super::valid_account(name))
-            .map(|name| Some(name.to_owned()))
-            .ok_or_else(|| INVALID_SELECTION.to_owned())
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn saved(&self) -> Checked<Option<String>> {
+        self.selection()?.as_deref().map(selected_name).transpose()
     }
 
     pub(super) fn home(&self, name: &str) -> Checked<Option<Home>> {

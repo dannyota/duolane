@@ -37,7 +37,7 @@ fn message_line_names_the_times_the_columns_drop() {
     assert!(
         message(&mut accounts, 60) == "ops@example.com · 5H resets in 42m, WEEK 2d3h · seen now"
     );
-    assert!(message(&mut accounts, 52) == "5H resets in 42m, WEEK 2d3h · seen now");
+    assert!(message(&mut accounts, 52) == "ops@example.com · 5H resets in 42m, WEEK 2d3h");
 }
 
 #[test]
@@ -178,5 +178,21 @@ fn line_that_still_does_not_fit_ends_with_an_ellipsis() {
         narrow
             .iter()
             .any(|line| line.trim_matches(['│', ' ']) == "! unset CODEX_HOME and restart duola…")
+    );
+}
+
+#[test]
+fn next_step_stays_whole_on_a_narrow_message_line() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = settled(&fixture, &usage, &["default", "backup", "work"]);
+    for _ in 0..4 {
+        accounts.down();
+    }
+    assert!(
+        message(&mut accounts, 60) == "select it to refresh the login and see its limits",
+        "{}",
+        message(&mut accounts, 60).len()
     );
 }

@@ -1,82 +1,28 @@
 use super::Accounts;
+use super::chat::actions::{ChatAction, Overlay};
 use crate::claude_accounts::profile_state::Tone;
 use crate::tui::actions::{self, Finished};
 use crossterm::event::KeyCode;
 
-const NAME_CHARS: usize = 32;
+mod action;
+mod draw;
+mod name_entry;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tui) enum Kind {
-    Add,
-    Login,
-    Remove,
-    Switch,
-}
-
-impl Kind {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Add => "Add profile and sign in?",
-            Self::Login => "Sign in again?",
-            Self::Remove => "Sign out and delete profile?",
-            Self::Switch => "Switch and resume here?",
-        }
-    }
-
-    fn verb(self) -> &'static str {
-        match self {
-            Self::Add => "Add",
-            Self::Login => "Sign in to",
-            Self::Remove => "Remove",
-            Self::Switch => "Switch to",
-        }
-    }
-
-    fn handoff(self) -> bool {
-        self != Self::Remove
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::tui) struct Action {
-    pub(in crate::tui) kind: Kind,
-    pub(in crate::tui) name: String,
-    account: Option<String>,
-    identity: Option<String>,
-}
-
-impl Action {
-    pub(in crate::tui) fn label(&self) -> String {
-        format!("{} {}", self.kind.verb(), self.name)
-    }
-
-    pub(in crate::tui) fn args(&self) -> Vec<String> {
-        let command = match self.kind {
-            Kind::Add | Kind::Login => "login",
-            Kind::Remove => "remove",
-            Kind::Switch => "switch",
-        };
-        let mut args = vec!["accounts".to_owned(), command.to_owned(), self.name.clone()];
-        if self.kind == Kind::Remove {
-            args.push("--yes".into());
-        }
-        if self.kind == Kind::Add {
-            args.push("--expect-absent".into());
-        } else {
-            args.push("--expect".into());
-            args.push(self.identity.clone().unwrap_or_else(|| "unknown".into()));
-        }
-        args
-    }
-}
+pub(in crate::tui) use action::{Action, Kind};
+pub(super) use action::{Handoff, outcome};
+pub(super) use draw::{popup, result_line};
+pub(super) use name_entry::{Typed, name_refusal, type_name};
 
 #[derive(Default)]
 pub(super) struct Controls {
     input: Option<String>,
     pending: Option<Action>,
+    pub(super) chat: Option<Overlay>,
     visible: bool,
+    drawn: Option<String>,
+    flooded: bool,
     runner: actions::Runner,
-    handoff: Option<Action>,
+    handoff: Option<Handoff>,
     message: String,
     tone: Tone,
     buttons: Vec<(ratatui::layout::Rect, KeyCode)>,
@@ -84,7 +30,7 @@ pub(super) struct Controls {
 
 impl Controls {
     pub(super) fn active(&self) -> bool {
-        self.input.is_some() || self.pending.is_some()
+        self.input.is_some() || self.pending.is_some() || self.chat.is_some()
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -99,16 +45,43 @@ impl Controls {
         self.runner
             .running()
             .map(str::to_owned)
-            .or_else(|| self.handoff.as_ref().map(Action::label))
+            .or_else(|| self.handoff.as_ref().map(Handoff::label))
     }
 
     pub(super) fn visible(&self) -> bool {
-        self.pending.is_some() && self.visible
+        (self.pending.is_some() || matches!(self.chat, Some(Overlay::Confirm(_)))) && self.visible
+    }
+
+    fn confirmation(&self) -> Option<String> {
+        match (&self.pending, &self.chat) {
+            _ if !self.visible() => None,
+            (Some(action), _) => Some(action.label()),
+            (None, Some(Overlay::Confirm(action))) => Some(action.label()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn take_chat_confirmation(&mut self) -> Option<ChatAction> {
+        if !std::mem::take(&mut self.visible) {
+            return None;
+        }
+        match self.chat.take() {
+            Some(Overlay::Confirm(action)) => Some(action),
+            other => {
+                self.chat = other;
+                None
+            }
+        }
+    }
+
+    pub(super) fn queue(&mut self, handoff: Handoff) {
+        self.handoff = Some(handoff);
     }
 
     pub(super) fn cancel(&mut self) {
         self.input = None;
         self.pending = None;
+        self.chat = None;
         self.visible = false;
     }
 
@@ -126,10 +99,6 @@ impl Controls {
     fn say(&mut self, tone: Tone, message: String) {
         self.tone = tone;
         self.message = message;
-    }
-
-    pub(super) fn add_button(&mut self, area: ratatui::layout::Rect, key: KeyCode) {
-        self.buttons.push((area, key));
     }
 
     pub(super) fn clear_buttons(&mut self) {
@@ -152,10 +121,6 @@ impl Controls {
     }
 }
 
-fn valid_new_name(name: &str) -> bool {
-    name != "default" && crate::claude_accounts::valid_profile_tag(name)
-}
-
 fn local_roster() -> Option<(Vec<String>, String)> {
     #[cfg(unix)]
     {
@@ -170,42 +135,59 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 }
 
 impl Accounts {
+    pub(in crate::tui) fn close_flooded_question(&mut self) {
+        const CLOSED: &str = "Confirmation closed: keys kept arriving; nothing ran";
+        let chat = self.controls.chat.is_some();
+        self.cancel();
+        if chat {
+            self.say_chat(Tone::Warn, CLOSED);
+        } else {
+            self.say(Tone::Warn, CLOSED.into());
+        }
+    }
+
+    pub(in crate::tui) fn input_flooded(&self) -> bool {
+        self.controls.flooded
+    }
+
+    pub(in crate::tui) fn set_input_flooded(&mut self, flooded: bool) {
+        self.controls.flooded = flooded;
+    }
+
+    pub(in crate::tui) fn forget_question(&mut self) {
+        self.controls.drawn = None;
+    }
+
+    pub(in crate::tui) fn question_first_drawn(&mut self, quitting: bool) -> bool {
+        let selection = self.pending.as_ref().filter(|_| self.confirmation_visible);
+        let shown = quitting.then(|| "Quit".to_owned());
+        let shown = shown
+            .or_else(|| selection.map(|(name, _)| format!("Select {name}")))
+            .or_else(|| self.controls.confirmation());
+        let first = shown.is_some() && shown != self.controls.drawn;
+        self.controls.drawn = shown;
+        first
+    }
+
     pub(super) fn say(&mut self, tone: Tone, message: String) {
         self.display_notice = None;
         self.controls.say(tone, message);
     }
 
     pub(in crate::tui) fn typing(&self) -> bool {
-        self.controls.input.is_some()
+        self.controls.input.is_some() || matches!(self.controls.chat, Some(Overlay::Name(_)))
     }
 
     pub(in crate::tui) fn type_key(&mut self, code: KeyCode) {
         let Some(input) = &mut self.controls.input else {
-            return;
+            return self.type_chat_name(code);
         };
-        match code {
-            KeyCode::Char(c)
-                if (c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-                    && input.len() < NAME_CHARS =>
-            {
-                input.push(c);
-                self.controls.message.clear();
-            }
-            KeyCode::Backspace => {
-                input.pop();
-                self.controls.message.clear();
-            }
-            KeyCode::Esc => self.controls.cancel(),
-            KeyCode::Enter => {
-                let name = input.clone();
-                if !valid_new_name(&name) {
-                    self.controls.say(
-                        Tone::Warn,
-                        "Use 1 to 32 of a-z, 0-9, - or _, starting with a letter or digit".into(),
-                    );
-                } else if self.names.contains(&name) {
-                    self.controls
-                        .say(Tone::Warn, format!("{name} already exists; press l on it"));
+        match type_name(input, code) {
+            Typed::Edited => self.controls.message.clear(),
+            Typed::Cancelled => self.controls.cancel(),
+            Typed::Entered(name) => {
+                if let Some(refusal) = name_refusal(&name, self.names.contains(&name)) {
+                    self.controls.say(Tone::Warn, refusal);
                 } else {
                     self.controls.message.clear();
                     self.controls.input = None;
@@ -217,13 +199,16 @@ impl Accounts {
                     });
                 }
             }
-            _ => {}
+            Typed::Ignored => {}
         }
     }
 
     pub(in crate::tui) fn action_key(&mut self, key: char) {
-        if !self.local || self.confirming() || self.reminder_open() || self.chat_focused() {
+        if !self.local || self.confirming() || self.reminder_open() {
             return;
+        }
+        if self.chat_focused() {
+            return self.chat_key(key);
         }
         if let Some(label) = self.busy_label() {
             let busy = format!("Busy: {label}");
@@ -279,10 +264,14 @@ impl Accounts {
     }
 
     pub(super) fn confirm_action(&mut self) {
+        if self.controls.chat.is_some() {
+            return self.confirm_chat();
+        }
         self.confirm_action_with(local_roster(), |args, cancel| match actions::program() {
             Ok(program) => actions::capture(&program, &args, actions::CAPTURE_TIMEOUT, &cancel),
             Err(error) => Finished {
                 ok: false,
+                warned: false,
                 summary: format!("could not start: {}", error.kind()),
             },
         });
@@ -326,7 +315,7 @@ impl Accounts {
         self.stop_live_usage_for_profile(&target);
         self.set_live_blocked_profile(Some(&target));
         if action.kind.handoff() {
-            self.controls.handoff = Some(action);
+            self.controls.queue(Handoff::Claude(action));
             return;
         }
         let args = action.args();
@@ -347,7 +336,7 @@ impl Accounts {
         self.set_live_blocked_profile(None);
     }
 
-    pub(in crate::tui) fn take_handoff(&mut self) -> Option<Action> {
+    pub(in crate::tui) fn take_handoff(&mut self) -> Option<Handoff> {
         self.controls.handoff.take()
     }
 
@@ -355,29 +344,42 @@ impl Accounts {
         self.controls.handoff.is_some()
     }
 
+    pub(super) fn handoff_mode(&self) -> actions::HandoffMode {
+        let handoff = self.controls.handoff.as_ref();
+        handoff.map(Handoff::mode).unwrap_or_default()
+    }
+
     pub(in crate::tui) fn run_handoff(
         &mut self,
         terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
-    ) -> std::io::Result<()> {
-        self.run_handoff_with(|label, args| actions::run_handoff(terminal, label, args))
+        signal: &std::sync::atomic::AtomicBool,
+    ) -> std::io::Result<bool> {
+        let mode = self.handoff_mode();
+        let mut interrupted = false;
+        self.run_handoff_with(|label, args| {
+            let (finished, stop) = actions::run_handoff(terminal, label, args, mode, signal)?;
+            interrupted = stop;
+            Ok(finished)
+        })?;
+        Ok(interrupted)
     }
 
     pub(in crate::tui) fn run_handoff_with(
         &mut self,
         run: impl FnOnce(&str, &[String]) -> std::io::Result<Finished>,
     ) -> std::io::Result<()> {
-        if let Some(action) = self.take_handoff() {
-            let label = action.label();
-            let args = action.args();
+        if let Some(handoff) = self.take_handoff() {
             self.pause_live_usage();
-            let finished = run(&label, &args)?;
-            self.finish_after_handoff(&action, &finished);
+            let finished = run(&handoff.label(), &handoff.args())?;
+            match &handoff {
+                Handoff::Claude(action) => self.finish_after_handoff(action, &finished),
+                Handoff::ChatGpt(action) => self.finish_chat_handoff(action, &finished),
+            }
         }
         Ok(())
     }
 
     fn finish_after_handoff(&mut self, action: &Action, finished: &Finished) {
-        let label = action.label();
         self.controls.clear_message();
         self.load_roster(true, super::quick::StatusPolicy::Clear);
         self.refresh_limits();
@@ -394,14 +396,8 @@ impl Accounts {
             self.plain_selection_status = false;
             self.keep_status = false;
         }
-        self.say(
-            if finished.ok { Tone::Good } else { Tone::Bad },
-            format!(
-                "{label}: {}{}",
-                if finished.ok { "" } else { "failed, " },
-                finished.summary
-            ),
-        );
+        let (tone, text) = outcome(&action.label(), finished);
+        self.say(tone, text);
     }
 
     pub(in crate::tui) fn finish(&mut self, label: &str, finished: &Finished) {
@@ -411,14 +407,8 @@ impl Accounts {
             self.plain_selection_status = false;
             self.keep_status = false;
         }
-        self.say(
-            if finished.ok { Tone::Good } else { Tone::Bad },
-            format!(
-                "{label}: {}{}",
-                if finished.ok { "" } else { "failed, " },
-                finished.summary
-            ),
-        );
+        let (tone, text) = outcome(label, finished);
+        self.say(tone, text);
     }
 
     #[cfg(test)]
@@ -445,11 +435,6 @@ impl Accounts {
     ) -> ratatui::text::Line<'static> {
         use ratatui::style::Style;
         use ratatui::text::Line;
-        let color = |tone| match tone {
-            Tone::Good => crate::tui::GREEN,
-            Tone::Bad => crate::tui::RED,
-            Tone::Warn | Tone::Dim => crate::tui::YELLOW,
-        };
         if let Some(label) = self.controls.runner.running() {
             return Line::from(format!(" … Running: {label}"))
                 .style(Style::default().fg(crate::tui::TEAL));
@@ -462,13 +447,7 @@ impl Accounts {
                 .style(Style::default().fg(crate::tui::YELLOW));
         }
         if !self.controls.message.is_empty() {
-            let mark = match self.controls.tone {
-                Tone::Good => "✓",
-                Tone::Bad => "✗",
-                Tone::Warn | Tone::Dim => "!",
-            };
-            return Line::from(format!(" {mark} {}", self.controls.message))
-                .style(Style::default().fg(color(self.controls.tone)));
+            return result_line(self.controls.tone, &self.controls.message);
         }
         if !self.status.is_empty() {
             return Line::from(format!(" {}", self.status))
@@ -501,8 +480,6 @@ impl Accounts {
         frame: &mut ratatui::Frame<'_>,
         area: ratatui::layout::Rect,
     ) {
-        use ratatui::style::{Modifier, Style};
-        use ratatui::text::{Line, Span};
         let name = self.names.get(self.focus);
         let named = name.is_some_and(|name| name != "default");
         let other = name.is_some_and(|name| *name != self.selected) && !self.overridden;
@@ -514,40 +491,7 @@ impl Accounts {
             ("A", " Add", KeyCode::Char('a'), true),
             ("R", " Refresh", KeyCode::Char('r'), true),
         ];
-        self.controls.buttons.clear();
-        let mut spans = Vec::new();
-        let mut x = area.x.saturating_add(1);
-        spans.push(Span::raw(" "));
-        for (key, label, code, enabled) in buttons {
-            let width = (key.len() + label.len() + 2) as u16;
-            if x.saturating_add(width) > area.right() {
-                break;
-            }
-            let (edge, hot) = if enabled {
-                (
-                    Style::default().fg(crate::tui::WHITE),
-                    Style::default()
-                        .fg(crate::tui::TEAL)
-                        .add_modifier(Modifier::BOLD),
-                )
-            } else {
-                let dim = Style::default().fg(crate::tui::SEPARATOR);
-                (dim, dim)
-            };
-            spans.extend([
-                Span::styled("[", edge),
-                Span::styled(key, hot),
-                Span::styled(format!("{label}]"), edge),
-                Span::raw("  "),
-            ]);
-            if enabled {
-                self.controls
-                    .buttons
-                    .push((ratatui::layout::Rect::new(x, area.y, width, 1), code));
-            }
-            x = x.saturating_add(width + 2);
-        }
-        frame.render_widget(ratatui::widgets::Paragraph::new(Line::from(spans)), area);
+        self.controls.draw_buttons(frame, area, &buttons);
     }
 
     pub(super) fn poll_action(&mut self) {
@@ -562,12 +506,7 @@ impl Accounts {
         frame: &mut ratatui::Frame<'_>,
         area: ratatui::layout::Rect,
     ) {
-        use ratatui::{
-            layout::{Alignment, Rect},
-            style::Style,
-            widgets::{Block, Borders, Clear, Paragraph},
-        };
-        self.controls.visible = false;
+        self.controls.visible = self.render_chat_overlay(frame, area);
         let lines: Vec<String> = if let Some(input) = &self.controls.input {
             vec![
                 "New profile name".into(),
@@ -592,59 +531,8 @@ impl Accounts {
         } else {
             return;
         };
-        let content = lines
-            .iter()
-            .map(|line| crate::tui::cells::display_width(line))
-            .max()
-            .unwrap_or(0);
-        let width = u16::try_from(content.saturating_add(4))
-            .unwrap_or(u16::MAX)
-            .clamp(30, 76)
-            .min(area.width);
-        let required_height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
-        let height = required_height.min(area.height);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(width) / 2,
-            area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height,
-        );
-        let inner = usize::from(width.saturating_sub(2));
-        self.controls.visible = height >= required_height
-            && self
-                .controls
-                .pending
-                .as_ref()
-                .is_some_and(|action| crate::tui::cells::display_width(&action.name) <= inner);
-        frame.render_widget(Clear, popup);
-        frame.render_widget(
-            Paragraph::new(
-                lines
-                    .iter()
-                    .enumerate()
-                    .map(|(index, line)| {
-                        if index == 1
-                            && self.controls.pending.is_some()
-                            && crate::tui::cells::display_width(line) > inner
-                        {
-                            String::new()
-                        } else {
-                            crate::tui::cells::ellipsize(line, inner)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-            .alignment(Alignment::Center)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(ratatui::widgets::BorderType::Rounded)
-                    .border_style(Style::default().fg(crate::tui::YELLOW))
-                    .style(Style::default().bg(crate::tui::BG)),
-            ),
-            popup,
-        );
+        let name = self.controls.pending.as_ref().map(|action| &*action.name);
+        self.controls.visible = popup(frame, area, &lines, name);
     }
 }
 

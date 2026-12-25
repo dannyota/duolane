@@ -82,13 +82,13 @@ both views, and `n` or a click on the chip opens a profile switcher over the
 open view. Like `Enter` in the table, the switcher only saves a selection for
 the next launch; it never starts a launch or changes a running session.
 
-- The chip follows the title, and `Usage` while Usage is open: `●`, the saved
-  profile, and its fuller fresh window as a label, a bar of 6 cells, and the
-  percent in the chosen [display](#profile-table); with no fresh window it shows
-  the dot and the name only. The dot is red when the profile is limited, yellow
-  when it is near its limit, and teal otherwise. The chip is hidden in the
-  attached and demo monitors and when `CLAUDE_CONFIG_DIR` overrides the
-  selection; the server information on the right gives way to it.
+- The chip follows the title, and `Usage` while Usage is open: `●`, `Claude`,
+  the saved profile, and its fuller fresh window as a label, a bar of 6 cells,
+  and the percent in the chosen [display](#profile-table); with no fresh window
+  it shows the dot and the name only. The dot is red when the profile is
+  limited, yellow when it is near its limit, and teal otherwise. The chip is
+  hidden in the attached and demo monitors and when `CLAUDE_CONFIG_DIR`
+  overrides the selection; the server information on the right gives way to it.
 - Opening the switcher reloads the profiles and the saved selection from disk,
   so it never lists what another terminal already changed.
 - The switcher lists every profile on one row each under the headers `PROFILE`,
@@ -299,6 +299,19 @@ passes the profile name rule.
   profile, and the account last seen for it. `Enter` confirms under the size
   rule of the profile confirmation and `Esc` cancels. `a` first asks for the new
   name and refuses a name that is already registered.
+- A key answers only a confirmation that was on screen when it was pressed.
+  After the frame that first shows a confirmation, the monitor drops keys and
+  pastes until none has come for 150 ms, so a burst in parts cannot confirm.
+  `Esc` and `Ctrl-C` act at once. Input that does not stop within 1 second
+  closes the confirmation with
+  `Confirmation closed: keys kept arriving; nothing ran` on the message line of
+  its table, and no key acts until the input was quiet once. This holds for the
+  quit prompt and for every profile, account, and session confirmation, also
+  when its name changes. Every action that signs out or deletes has one, so keys
+  typed ahead can at most open it.
+- The monitor turns bracketed paste on while it owns the terminal, and off for
+  each handoff and on exit. A marked paste only fills an open name entry, with
+  the characters a key could type there, and never submits it.
 - On confirmation the monitor reads the roster again. It runs the action only
   when the profile is still registered, or still absent for `a`. The overlay
   records the profile's [identity](claude-accounts.md#profile-identity) when it
@@ -339,9 +352,11 @@ passes the profile name rule.
   in its own process group as the foreground group of the terminal. `Ctrl-C`
   therefore reaches only the child, never the proxy. A child stopped with
   `Ctrl-Z` is continued at once. When the child exits, the monitor takes the
-  terminal back, restores the saved attributes, waits for `Enter`, and redraws.
-  If it cannot take the terminal back, it restores the attributes and stops
-  without drawing. The proxy serves throughout.
+  terminal back, restores the saved attributes, drops input until it was quiet
+  for 150 ms, shows the result, waits for a new `Enter`, and redraws. A `Ctrl-C`
+  or a shutdown signal there stops the proxy instead. If it cannot take the
+  terminal back, it restores the attributes and stops without drawing. The proxy
+  serves throughout.
 - Before an action takes the profile's lock, the monitor stops its live usage
   attempt on that profile, and during a handoff it pauses live usage, as
   [when it runs](live-usage.md#when-it-runs) defines. The
@@ -353,4 +368,5 @@ passes the profile name rule.
 - A click on a button only opens the confirmation or the name entry, as its key
   does. While the new name is typed, every key goes to the name, so `q` and `r`
   do not act on the monitor, and clicks are ignored.
-- The attached and demo monitors show no table, no buttons, and run nothing.
+- The attached and demo monitors show no table, no buttons, and run nothing. On
+  `SIGTERM`, `SIGINT`, or `SIGHUP` they restore the terminal and exit 0.

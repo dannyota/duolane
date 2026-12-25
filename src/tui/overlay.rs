@@ -78,9 +78,79 @@ pub(super) fn render_shutdown_overlay(frame: &mut ratatui::Frame<'_>, area: Rect
     );
 }
 
-pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, attached: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HelpKeys {
+    All,
+    ClaudeTable,
+    ChatGptTable,
+}
+
+fn table_keys(keys: HelpKeys) -> Vec<(&'static str, &'static str)> {
+    let claude = keys == HelpKeys::ClaudeTable;
+    let mut lines = vec![
+        ("r", "refresh usage / reload accounts"),
+        ("%", "show % used or % left"),
+        ("arrows", "navigate rows"),
+    ];
+    if claude {
+        lines.extend([
+            ("Enter", "use for the next launch"),
+            ("a l d s", "add / sign in / remove / switch"),
+            ("n", "switch profile for the next launch"),
+            ("o", "sessions left on previous profile"),
+        ]);
+    } else {
+        lines.extend([
+            ("Enter", "use for new Codex requests"),
+            ("a l d", "add / sign in / remove"),
+        ]);
+    }
+    lines.push(("Esc", "back / close overlay"));
+    lines
+}
+
+pub(super) fn render_help_overlay(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    attached: bool,
+    keys: HelpKeys,
+) {
+    let mut lines = vec![
+        (
+            "q / Ctrl-C",
+            if attached {
+                "detach dashboard"
+            } else {
+                "quit proxy"
+            },
+        ),
+        ("?", "toggle help"),
+        ("b", "toggle setup"),
+    ];
+    if keys == HelpKeys::All {
+        lines.extend([
+            ("u", "open Usage"),
+            ("f", "cycle request filter chip"),
+            ("l", "toggle Detail drawer / sign in"),
+            ("n", "switch profile for the next launch"),
+            ("s", "switch the selected session in place"),
+            ("o", "sessions left on previous profile"),
+            ("r", "refresh usage / reload accounts"),
+            ("%", "show % used or % left"),
+            ("a l d s", "add / sign in / remove / switch"),
+            ("arrows", "navigate rows and panes"),
+            ("j / k", "previous / next row"),
+            ("Tab", "switch pane"),
+            ("Enter", "open detail (or click a row)"),
+            ("Esc", "back / close overlay / detail"),
+        ]);
+    } else {
+        lines.extend(table_keys(keys));
+    }
     let width = 48.min(area.width.saturating_sub(4)).max(24);
-    let height = 19.min(area.height.saturating_sub(2)).max(8);
+    let height = (lines.len() as u16 + 2)
+        .min(area.height.saturating_sub(2))
+        .max(8);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -96,32 +166,6 @@ pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, at
         .style(Style::default().bg(BG));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let lines = [
-        (
-            "q / Ctrl-C",
-            if attached {
-                "detach dashboard"
-            } else {
-                "quit proxy"
-            },
-        ),
-        ("?", "toggle help"),
-        ("b", "toggle setup"),
-        ("u", "open Usage"),
-        ("f", "cycle request filter chip"),
-        ("l", "toggle Detail drawer / sign in"),
-        ("n", "switch profile for the next launch"),
-        ("s", "switch the selected session in place"),
-        ("o", "sessions left on previous profile"),
-        ("r", "refresh usage / reload accounts"),
-        ("%", "show % used or % left"),
-        ("a l d s", "add / sign in / remove / switch"),
-        ("arrows", "navigate rows and panes"),
-        ("j / k", "previous / next row"),
-        ("Tab", "switch pane"),
-        ("Enter", "open detail (or click a row)"),
-        ("Esc", "back / close overlay / detail"),
-    ];
     let content = lines
         .into_iter()
         .map(|(key, label)| {
@@ -192,7 +236,7 @@ mod tests {
     #[test]
     fn help_overlay_names_usage_view() {
         let buffer = crate::tui::tests::draw(80, 24, |frame| {
-            super::render_help_overlay(frame, frame.area(), false);
+            super::render_help_overlay(frame, frame.area(), false, super::HelpKeys::All);
         });
         let text = crate::tui::tests::buffer_text(&buffer);
         assert!(

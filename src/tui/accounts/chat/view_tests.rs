@@ -159,13 +159,6 @@ fn arrows_cross_from_claude_to_chatgpt_rows() {
     assert!(focused_name(&mut accounts) == on("", "work"));
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     let state: MonitorSnapshot = crate::monitor::mock_state().into();
-    for code in ['a', 'l', 'd', 's'] {
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char(code), KeyModifiers::NONE),
-            &state,
-        );
-        assert!(!app.accounts.confirming() && !app.accounts.typing());
-    }
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &state);
     assert!(!app.accounts.confirming());
 }

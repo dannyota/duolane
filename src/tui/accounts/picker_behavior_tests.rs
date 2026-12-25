@@ -383,6 +383,7 @@ fn action_results_stay_visible_when_reload_closes_switcher() {
             "Remove backup",
             &crate::tui::actions::Finished {
                 ok,
+                warned: false,
                 summary: summary.into(),
             },
         );
@@ -479,6 +480,7 @@ fn n_under_override_changes_nothing() {
         "Remove old",
         &crate::tui::actions::Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         },
     );
@@ -607,7 +609,7 @@ fn chip_visibility_click_no_fresh_window_q_and_outside_click() {
     let header_line: String = (0..buffer.area.width)
         .map(|x| buffer[(x, 0)].symbol())
         .collect();
-    assert!(header_line.contains("● work"));
+    assert!(header_line.contains("● Claude work"));
     assert!(
         !header_line.contains("5h")
             && !header_line.contains("week")

@@ -128,7 +128,7 @@ fn unselected_refreshes_on_use_account_sends_no_request() {
     quiet(&mut accounts);
     assert!(mock.count("acct-team") == 0 && mock.refreshes() == 0);
     assert!(std::fs::read(&path).unwrap() == kept);
-    assert!(shows(&mut accounts, "team", "refreshes on use"));
+    assert!(shows(&mut accounts, "team", "signed in (idle)"));
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn refreshes_on_use_and_rejected_logins_are_never_suggested() {
         &lapsed("acct-backup", "lab@example.com", true),
     );
     poll(&mut accounts);
-    assert!(shows(&mut accounts, "backup", "refreshes on use"));
+    assert!(shows(&mut accounts, "backup", "signed in (idle)"));
     assert!(starred(&mut accounts) == ["default"]);
 
     mock.refuse("toy-backup-again");

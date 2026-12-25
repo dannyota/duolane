@@ -291,18 +291,7 @@ fn main() -> Result<()> {
                         monitor_listen_url
                             .push_str("  traffic capture on: stores conversation content");
                     }
-                    let shutdown_signal =
-                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let signal_flag = shutdown_signal.clone();
-                    let mut signals = {
-                        let _guard = runtime.enter();
-                        ServiceShutdownSignals::new()?
-                    };
-                    let signal_task = runtime.spawn(async move {
-                        if signals.recv().await.is_ok() {
-                            signal_flag.store(true, std::sync::atomic::Ordering::Release);
-                        }
-                    });
+                    let (shutdown_signal, signal_task) = watch_shutdown_signals(&runtime)?;
                     let server_monitor = monitor.clone();
                     let server_registry = registry.clone();
                     let server_task = runtime.spawn(async move {
@@ -345,7 +334,12 @@ fn main() -> Result<()> {
         }
         Commands::Demo => {
             let registry = Registry::with_default_alias();
-            tui::run_mock_monitor(config::port(), &registry)
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()?;
+            let (signal, _) = watch_shutdown_signals(&runtime)?;
+            tui::run_mock_monitor(config::port(), &registry, signal)
         }
         Commands::Monitor { url } => {
             let url = url.unwrap_or_else(|| {
@@ -374,7 +368,8 @@ fn main() -> Result<()> {
                     url.clone(),
                 ))
                 .map_err(|err| anyhow::anyhow!(terminal_text(&format!("{err:#}"))))?;
-            tui::run_attached_monitor(|| monitor.snapshot(), url.to_string())?;
+            let (signal, _) = watch_shutdown_signals(&runtime)?;
+            tui::run_attached_monitor(|| monitor.snapshot(), url.to_string(), signal)?;
             Ok(())
         }
         Commands::Models => {
@@ -394,6 +389,26 @@ fn main() -> Result<()> {
             InterceptCommand::Renew => duolane::intercept::renew(),
         },
     }
+}
+
+type ShutdownWatch = (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+);
+
+fn watch_shutdown_signals(runtime: &tokio::runtime::Runtime) -> std::io::Result<ShutdownWatch> {
+    let received = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = received.clone();
+    let mut signals = {
+        let _guard = runtime.enter();
+        ServiceShutdownSignals::new()?
+    };
+    let task = runtime.spawn(async move {
+        if signals.recv().await.is_ok() {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+    Ok((received, task))
 }
 
 async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -> Result<()> {

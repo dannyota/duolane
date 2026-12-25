@@ -261,6 +261,53 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
 }
 
 #[test]
+fn new_target_after_n_needs_its_own_confirming_key() {
+    use crate::tui::input::script::{Script, key as event};
+    let (_root, state_dir) = temp_state();
+    let (_dir, _live) = live_launch(&state_dir, LAUNCH_A, "default", SESSION);
+    let roster = Arc::new(Mutex::new(roster_data(
+        &["default", "backup", "work"],
+        &[
+            ("default", "default"),
+            ("backup", "id-backup"),
+            ("work", "id-work"),
+        ],
+        "default",
+        false,
+    )));
+    let state = snapshot_with_session(Some(SESSION), Some("/home/toy/shop"));
+    let mut app = app();
+    configure_accounts(&mut app.accounts, &state_dir, roster);
+    app.handle_key(key(KeyCode::Char('s')), &state);
+    wait_worker(&mut app);
+    let target = |app: &MonitorApp| app.accounts.pending.as_ref().map(|(name, _)| name.clone());
+    let first = target(&app);
+    let play = |app: &mut MonitorApp, events: &[(u64, KeyCode)]| {
+        let mut input = Script::new(events.iter().map(|(at, code)| (*at, event(*code))));
+        loop {
+            draw(120, 44, |frame| render(frame, app, &state));
+            let read = app.next_input(&mut input, Duration::from_millis(250));
+            match read.unwrap() {
+                Some(crossterm::event::Event::Key(key)) => {
+                    app.handle_key(key, &state);
+                }
+                _ if input.left() == 0 => return,
+                _ => {}
+            }
+        }
+    };
+    play(
+        &mut app,
+        &[(400, KeyCode::Char('n')), (400, KeyCode::Enter)],
+    );
+    let second = target(&app);
+    assert!(first.is_some() && second.is_some() && second != first);
+    assert!(app.accounts.confirming() && !app.accounts.action_busy());
+    play(&mut app, &[(400, KeyCode::Enter)]);
+    assert!(!app.accounts.confirming());
+}
+
+#[test]
 fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identity() {
     let (_root, state_dir) = temp_state();
     let (_dir, _live) = live_launch(&state_dir, LAUNCH_A, "default", SESSION);

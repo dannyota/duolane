@@ -104,6 +104,16 @@ impl MonitorApp {
             && !self.accounts.action_busy()
     }
 
+    pub(super) fn help_keys(&self) -> overlay::HelpKeys {
+        if !self.usage_open || !self.accounts.local {
+            overlay::HelpKeys::All
+        } else if self.accounts.chat_focused() {
+            overlay::HelpKeys::ChatGptTable
+        } else {
+            overlay::HelpKeys::ClaudeTable
+        }
+    }
+
     pub(super) fn poll_accounts(&mut self) {
         if let Some(origin) = self.accounts.refresh_if_due() {
             let blocked = self.phase != MonitorPhase::Running

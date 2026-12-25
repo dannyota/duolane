@@ -342,6 +342,7 @@ pub(super) fn handle_event(
                 let _ = terminal.clear();
             }
         }
+        Event::Paste(text) => app.paste(&text),
         _ => {}
     }
     Ok(None)
@@ -350,12 +351,15 @@ pub(super) fn handle_event(
 pub(super) fn handoff(
     app: &mut super::MonitorApp,
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    signal: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
     if app.accounts.handoff_pending() {
         app.active_resize.selection.clear();
         app.active_resize.armed.cancel();
     }
-    app.accounts.run_handoff(terminal)
+    let interrupted = app.accounts.run_handoff(terminal, signal)?;
+    app.after_handoff(interrupted);
+    Ok(())
 }
 
 impl Drop for super::TerminalGuard {
@@ -364,11 +368,7 @@ impl Drop for super::TerminalGuard {
             return;
         }
         super::pointer::restore(&mut self.pointer, &mut std::io::stdout(), |writer| {
-            if self.mouse_capture_attempted {
-                let _ = crossterm::execute!(writer, crossterm::event::DisableFocusChange);
-                let _ = crossterm::execute!(writer, crossterm::event::DisableMouseCapture);
-            }
-            let _ = crossterm::execute!(writer, crossterm::terminal::LeaveAlternateScreen);
+            super::input::restore_screen(writer, self.mouse_capture_attempted);
             let _ = crossterm::terminal::disable_raw_mode();
         });
     }

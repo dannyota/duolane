@@ -48,7 +48,8 @@ impl CliHandlers for CodexCli {
                     "Account: {}",
                     crate::account_store::clean(auth.account_id.as_deref().unwrap_or("(none)"))
                 );
-                println!("{}", format_expiry(auth.expires, now_ms()));
+                let renews = !auth.refresh.is_empty();
+                println!("{}", format_expiry(auth.expires, now_ms(), renews));
                 println!("Storage: {} (Codex CLI)", shown.unwrap_or_default());
             }
             Ok(None) => match shown {
@@ -71,13 +72,21 @@ impl CliHandlers for CodexCli {
             "Codex credentials are managed by the Codex CLI; run `codex logout` to remove the login in {}",
             terminal_text(&codex_accounts::login_path().to_string_lossy())
         );
+        if let Some(name) = codex_accounts::named_selection() {
+            println!(
+                "To sign out of the selected account and delete it, run duolane codex accounts remove {name}"
+            );
+        }
         Ok(())
     }
 }
 
 fn managed_by_codex() -> anyhow::Error {
+    let named = codex_accounts::named_selection()
+        .map(|name| format!("\nFor the selected account, run duolane codex accounts login {name}"))
+        .unwrap_or_default();
     anyhow::anyhow!(
-        "Codex auth is provided by the Codex CLI. Run `codex login` to create {}; this proxy reads it directly.",
+        "Codex auth is provided by the Codex CLI. Run `codex login` to create {}; this proxy reads it directly.{named}",
         terminal_text(&codex_accounts::login_path().to_string_lossy())
     )
 }
@@ -91,7 +100,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn format_expiry(expires: u64, now: u64) -> String {
+fn format_expiry(expires: u64, now: u64, renews: bool) -> String {
     let remaining = (i128::from(expires) - i128::from(now)).div_euclid(1000);
     let iso = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(expires) * 1_000_000)
         .ok()
@@ -103,7 +112,12 @@ fn format_expiry(expires: u64, now: u64) -> String {
             dt.format(&fmt).ok()
         })
         .unwrap_or_else(|| "invalid".to_string());
-    format!("Expires: {iso} (in {remaining}s)")
+    let when = match (expires <= now, renews) {
+        (false, _) => format!("in {remaining}s"),
+        (true, true) => "expired; refreshes on the next request".to_owned(),
+        (true, false) => "expired".to_owned(),
+    };
+    format!("Expires: {iso} ({when})")
 }
 
 #[cfg(test)]
@@ -112,18 +126,16 @@ mod tests {
 
     #[test]
     fn format_expiry_with_future_expiry() {
-        let expires = 4102444800000;
-        let now = 4102444790000;
-        let output = format_expiry(expires, now);
-        assert!(output.starts_with("Expires: 2100-01-01T00:00:00.000Z (in "));
-        assert!(output.ends_with("s)"));
+        let output = format_expiry(4102444800000, 4102444790000, true);
+        assert!(output == "Expires: 2100-01-01T00:00:00.000Z (in 10s)");
     }
 
     #[test]
     fn format_expiry_with_past_expiry() {
-        let expires = 946684800000;
-        let now = 946684810000;
-        let output = format_expiry(expires, now);
-        assert!(output.starts_with("Expires: 2000-01-01T00:00:00.000Z (in -"));
+        let at = "Expires: 2000-01-01T00:00:00.000Z";
+        let (expires, now) = (946684800000, 946684810000);
+        let renewed = format_expiry(expires, now, true);
+        assert!(renewed == format!("{at} (expired; refreshes on the next request)"));
+        assert!(format_expiry(expires, now, false) == format!("{at} (expired)"));
     }
 }

@@ -38,7 +38,9 @@ pub(super) enum CodexAccountsCommand {
 fn account_name(name: &str) -> Result<String, &'static str> {
     duolane::codex_accounts::valid_account(name)
         .then(|| name.to_owned())
-        .ok_or("invalid account name")
+        .ok_or(
+            "invalid account name: use 1 to 32 of a-z, 0-9, - and _, starting with a letter or digit",
+        )
 }
 
 pub(super) fn run(command: CodexAccountsCommand) -> anyhow::Result<()> {
@@ -51,7 +53,11 @@ pub(super) fn run(command: CodexAccountsCommand) -> anyhow::Result<()> {
             expect_absent,
         } => duolane::codex_accounts::login(&name, expect.as_deref(), expect_absent),
         CodexAccountsCommand::Remove { name, yes, expect } => {
-            duolane::codex_accounts::remove(&name, yes, expect.as_deref())
+            duolane::codex_accounts::remove(&name, yes, expect.as_deref()).map(|skipped| {
+                if skipped && expect.is_some() {
+                    std::process::exit(duolane::codex_accounts::SIGN_OUT_SKIPPED);
+                }
+            })
         }
     };
     if let Err(err) = result {

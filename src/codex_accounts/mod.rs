@@ -32,13 +32,22 @@ mod tests;
 
 pub(crate) mod view;
 
+pub const SIGN_OUT_SKIPPED: i32 = 3;
+
 pub(crate) use binding::{Binding, HomeIdentity};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use commands::select_expected;
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 pub(crate) use request_catalog::{
     CatalogUse, bind, catalog, inherit, load, load_for, request_failure, scoped, without_catalog,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use roster::{Reader, saved_login};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn select_expected(_: &str, expected: view::Expected<'_>) -> Result<String, String> {
+    let _ = (expected.selection, expected.binding);
+    Err("ChatGPT accounts are unavailable on this platform".into())
+}
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 pub(crate) fn saved_login(_: &str) -> Option<view::SavedLogin> {
     None
@@ -155,6 +164,20 @@ pub(crate) fn selected() -> Selected {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn named_selection() -> Option<String> {
+    if override_login().is_some() {
+        return None;
+    }
+    let name = store::Store::open().ok()??.saved().ok()??;
+    (name != "default").then_some(name)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn named_selection() -> Option<String> {
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn warn_selection() {
     if let Login::Failed(failure) = selected().login {
         eprintln!("warning: {}", crate::text::terminal_text(&failure));
@@ -188,6 +211,6 @@ pub fn login(_: &str, _: Option<&str>, _: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<()> {
+pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<bool> {
     anyhow::bail!("ChatGPT accounts are unavailable on this platform")
 }

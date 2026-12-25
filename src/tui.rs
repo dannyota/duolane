@@ -17,6 +17,7 @@ mod clipboard;
 mod clipboard_tests;
 mod detail;
 mod drawer;
+mod input;
 mod key;
 mod layout;
 mod monitor_selection;
@@ -61,15 +62,15 @@ use std::{
 
 #[cfg(test)]
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use crossterm::{
-    event::{self, EnableFocusChange, EnableMouseCapture, KeyCode, KeyModifiers},
-    execute,
-    terminal::{EnterAlternateScreen, enable_raw_mode},
-};
 #[cfg(unix)]
 use crossterm::{
-    event::{Event, KeyEventKind},
+    event::{self, Event, KeyEventKind},
     terminal::{LeaveAlternateScreen, disable_raw_mode},
+};
+use crossterm::{
+    event::{KeyCode, KeyModifiers},
+    execute,
+    terminal::{EnterAlternateScreen, enable_raw_mode},
 };
 use ratatui::{
     Terminal,
@@ -146,15 +147,28 @@ pub fn run_agy_bridge(
 pub fn run_attached_monitor(
     snapshot: impl FnMut() -> SnapshotUpdate,
     listen_url: String,
+    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<MonitorExit, anyhow::Error> {
-    run_monitor_loop(snapshot, UiSession::attached(listen_url))
+    let session = UiSession {
+        shutdown_signal,
+        ..UiSession::attached(listen_url)
+    };
+    run_monitor_loop(snapshot, session)
 }
 
-pub fn run_mock_monitor(port: u16, registry: &Registry) -> Result<(), anyhow::Error> {
+pub fn run_mock_monitor(
+    port: u16,
+    registry: &Registry,
+    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), anyhow::Error> {
     let mut monitor = MockMonitor::new();
+    let session = UiSession {
+        shutdown_signal,
+        ..UiSession::mock(port, registry)
+    };
     run_monitor_loop(
         move || SnapshotUpdate::Live(monitor.snapshot().into()),
-        UiSession::mock(port, registry),
+        session,
     )
     .map(|_| ())
 }
@@ -225,7 +239,7 @@ fn run_monitor_events(
             app.begin_shutdown();
         }
         app.poll_accounts();
-        monitor_selection::handoff(app, terminal)?;
+        monitor_selection::handoff(app, terminal, signal)?;
         let update = snapshot();
         let state = update.snapshot();
         let recent_len = app.filtered_recent_count(state);
@@ -245,13 +259,12 @@ fn run_monitor_events(
         if app.shutdown_is_complete() {
             return Ok(MonitorExit::ShutdownComplete);
         }
-        if event::poll(Duration::from_millis(250))? {
-            let input = event::read()?;
-            if let Some(exit) =
+        let input = app.next_input(&mut input::TerminalInput, Duration::from_millis(250))?;
+        if let Some(input) = input
+            && let Some(exit) =
                 monitor_selection::handle_event(input, app, state, &targets, pointer, terminal)?
-            {
-                return Ok(exit);
-            }
+        {
+            return Ok(exit);
         }
     }
 }
@@ -449,7 +462,7 @@ fn setup_terminal(
     };
     execute!(io::stdout(), EnterAlternateScreen)?;
     guard.mouse_capture_attempted = true;
-    execute!(io::stdout(), EnableMouseCapture, EnableFocusChange)?;
+    input::enable_modes(&mut io::stdout())?;
     let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     Ok((guard, terminal))
 }
@@ -549,7 +562,7 @@ fn render_at(
             render_setup_overlay(frame, area, &app.setup_text);
         }
         if app.show_help {
-            render_help_overlay(frame, area, app.is_attached());
+            render_help_overlay(frame, area, app.is_attached(), app.help_keys());
         }
         match app.phase {
             MonitorPhase::Running => {}
@@ -634,7 +647,7 @@ fn render_at(
         render_setup_overlay(frame, area, &app.setup_text);
     }
     if app.show_help {
-        render_help_overlay(frame, area, app.is_attached());
+        render_help_overlay(frame, area, app.is_attached(), app.help_keys());
     }
     match app.phase {
         MonitorPhase::Running => {}

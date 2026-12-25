@@ -55,6 +55,7 @@ pub(super) fn render_chrome_header(
         };
         let mut spans = vec![
             Span::styled("  ● ", Style::default().fg(tone).bg(PANEL_BG)),
+            Span::styled("Claude ", Style::default().fg(DIM_WHITE).bg(PANEL_BG)),
             Span::styled(
                 cells::ellipsize(&chip.name, 16),
                 Style::default()
@@ -200,42 +201,42 @@ pub(super) fn render_chrome_footer(
 
     let usage = app.usage_open;
     let switch_hint = app.can_switch_session(state) && !app.accounts.overridden();
-    let items: Vec<FooterItem<'_>> = [
-        Some(FooterItem::Key(
-            "q",
-            if app.is_attached() {
-                " detach"
+    let items: Vec<FooterItem<'_>> =
+        [
+            Some(FooterItem::Key(
+                "q",
+                if app.is_attached() {
+                    " detach"
+                } else {
+                    " quit"
+                },
+                KeyCode::Char('q'),
+            )),
+            Some(FooterItem::Key("?", " help", KeyCode::Char('?'))),
+            Some(FooterItem::Key("b", " setup", KeyCode::Char('b'))),
+            Some(FooterItem::Text(if usage {
+                "↑↓ move"
             } else {
-                " quit"
-            },
-            KeyCode::Char('q'),
-        )),
-        Some(FooterItem::Key("?", " help", KeyCode::Char('?'))),
-        Some(FooterItem::Key("b", " setup", KeyCode::Char('b'))),
-        Some(FooterItem::Text(if usage {
-            "↑↓ move"
-        } else {
-            "↑↓/j/k move"
-        })),
-        (!usage).then_some(FooterItem::Key("Tab", " pane", KeyCode::Tab)),
-        Some(FooterItem::Key(
-            "Enter",
-            if usage { " use" } else { " open" },
-            KeyCode::Enter,
-        )),
-        (!usage).then_some(FooterItem::Key("u", " usage", KeyCode::Char('u'))),
-        (!usage).then_some(FooterItem::Key("f", " filter", KeyCode::Char('f'))),
-        (!usage).then_some(FooterItem::Key("l", " detail", KeyCode::Char('l'))),
-        usage.then_some(FooterItem::Key("r", " refresh", KeyCode::Char('r'))),
-        usage.then_some(FooterItem::Key("Esc", " back", KeyCode::Esc)),
-        app.accounts
-            .local
-            .then_some(FooterItem::Key("n", " profile", KeyCode::Char('n'))),
-        switch_hint.then_some(FooterItem::Key("s", " session", KeyCode::Char('s'))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+                "↑↓/j/k move"
+            })),
+            (!usage).then_some(FooterItem::Key("Tab", " pane", KeyCode::Tab)),
+            Some(FooterItem::Key(
+                "Enter",
+                if usage { " use" } else { " open" },
+                KeyCode::Enter,
+            )),
+            (!usage).then_some(FooterItem::Key("u", " usage", KeyCode::Char('u'))),
+            (!usage).then_some(FooterItem::Key("f", " filter", KeyCode::Char('f'))),
+            (!usage).then_some(FooterItem::Key("l", " detail", KeyCode::Char('l'))),
+            usage.then_some(FooterItem::Key("r", " refresh", KeyCode::Char('r'))),
+            usage.then_some(FooterItem::Key("Esc", " back", KeyCode::Esc)),
+            (app.accounts.local && !(usage && app.accounts.chat_focused()))
+                .then_some(FooterItem::Key("n", " profile", KeyCode::Char('n'))),
+            switch_hint.then_some(FooterItem::Key("s", " session", KeyCode::Char('s'))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
     let content_width: usize = items
         .iter()
         .map(|item| match item {

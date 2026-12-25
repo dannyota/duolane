@@ -1,9 +1,10 @@
 use super::codex_cli::{self, Codex};
 use super::commands::{self, Held, Host, WAITS, interrupted};
+use super::roster::{Locks, Reader};
 use super::store::{AUTH, FILE_LOCK, READY, Store, explain_file, present, unlink};
 use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
-use crate::account_store::{identity::identity, store, tree};
+use crate::account_store::{clean, identity::identity, store, tree};
 use crate::paths;
 use anyhow::{Context, Result, anyhow, ensure};
 use rustix::fs::Mode;
@@ -22,31 +23,40 @@ pub(super) struct Target {
     path: PathBuf,
 }
 
-pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<()> {
+#[derive(Debug)]
+pub(super) struct Removed {
+    reset: bool,
+    sign_out_skipped: bool,
+}
+
+pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<bool> {
     commands::require_terminal("remove")?;
     let target = open_target(&paths::config_dir(), name, expected)?;
-    if !yes && !confirmed(name)? {
+    if !yes && !confirmed(&target)? {
         println!("Kept {name}.");
-        return Ok(());
+        return Ok(false);
     }
     let signals = Signals::install()?;
     let mut host = Host {
         config: &paths::config_dir(),
         limit: codex_cli::RUN_LIMIT,
         cancelled: signals.cancel_flag(),
-        on_wait: &mut || {},
+        on_wait: &mut commands::waiting_notice(),
         waits: WAITS,
     };
-    let reset = remove_in(&mut host, codex_cli::find, &target)?;
+    let removed = remove_in(&mut host, codex_cli::find, &target)?;
     println!("Removed {name}.");
-    if reset {
+    if removed.reset {
         println!("default is now selected.");
     }
-    Ok(())
+    Ok(removed.sign_out_skipped)
 }
 
 pub(super) fn open_target(config: &Path, name: &str, expected: Option<&str>) -> Result<Target> {
-    ensure!(name != "default", "the default login cannot be removed");
+    ensure!(
+        name != "default",
+        "default (~/.codex) belongs to Codex CLI and cannot be removed"
+    );
     let unknown = || format!("unknown Codex account {name}");
     let homes = Store::open_in(config)
         .map_err(|failure| anyhow!(failure))?
@@ -69,8 +79,18 @@ fn walk(home: &File, path: &Path) -> Result<()> {
     tree::walk(home, 0).with_context(|| format!("cannot remove {path:?}; nothing changed"))
 }
 
-fn confirmed(name: &str) -> Result<bool> {
-    eprint!("Sign out of ChatGPT account {name} and delete its Codex home? Type yes to confirm: ");
+fn confirmed(target: &Target) -> Result<bool> {
+    let Target { homes, name, .. } = target;
+    let shown = Reader::default()
+        .named_row(homes, name, Locks::None)
+        .email()
+        .map(clean)
+        .filter(|email| !email.is_empty())
+        .map(|email| format!(" ({email})"))
+        .unwrap_or_default();
+    eprint!(
+        "Sign out of ChatGPT account {name}{shown} and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm: "
+    );
     std::io::stderr().flush()?;
     let mut answer = String::new();
     std::io::stdin().lock().take(65).read_line(&mut answer)?;
@@ -81,7 +101,7 @@ pub(super) fn remove_in(
     host: &mut Host,
     find: impl FnOnce() -> Result<PathBuf>,
     target: &Target,
-) -> Result<bool> {
+) -> Result<Removed> {
     let Target {
         homes,
         name,
@@ -104,9 +124,11 @@ pub(super) fn remove_in(
         .map_err(|error| anyhow!(explain_file(error, &homes.selected_path())))?;
     interrupted(host.cancelled)?;
 
+    let mut sign_out_skipped = false;
     if present(home, AUTH)? {
         if let Some(unsafe_path) = unsafe_path(homes, name, home) {
             eprintln!("skipped codex logout because {unsafe_path:?} is unsafe");
+            sign_out_skipped = true;
         } else {
             let program = find()?;
             let locks: Vec<&Held> = std::iter::once(&account).chain(&file).collect();
@@ -135,7 +157,10 @@ pub(super) fn remove_in(
     }
     drop(selector);
     delete_home(&homes.dir, name, home, || {})?;
-    Ok(reset)
+    Ok(Removed {
+        reset,
+        sign_out_skipped,
+    })
 }
 
 fn unsafe_path(homes: &Store, name: &str, home: &File) -> Option<PathBuf> {

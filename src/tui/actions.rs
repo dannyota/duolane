@@ -1,3 +1,6 @@
+use super::input::{
+    Input, Settled, TerminalInput, enable_modes, is_interrupt, set_bracketed_paste, settle,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -13,6 +16,7 @@ const SUMMARY_CHARS: usize = 120;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Finished {
     pub(super) ok: bool,
+    pub(super) warned: bool,
     pub(super) summary: String,
 }
 
@@ -20,7 +24,29 @@ impl Finished {
     fn failed(summary: impl Into<String>) -> Self {
         Self {
             ok: false,
+            warned: false,
             summary: summary.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HandoffMode {
+    pub(super) terminal_stderr: bool,
+    pub(super) returns_on_success: bool,
+    pub(super) warning: Option<(i32, &'static str)>,
+}
+
+#[cfg(unix)]
+impl HandoffMode {
+    fn finish(self, code: Option<i32>) -> Finished {
+        match self.warning {
+            Some((status, summary)) if code == Some(status) => Finished {
+                ok: true,
+                warned: true,
+                summary: summary.into(),
+            },
+            _ => summarize(code, &[]),
         }
     }
 }
@@ -82,6 +108,7 @@ fn summarize(code: Option<i32>, output: &[u8]) -> Finished {
     match code {
         Some(0) => Finished {
             ok: true,
+            warned: false,
             summary: if line.is_empty() {
                 "finished".into()
             } else {
@@ -257,7 +284,7 @@ pub(super) fn terminal_handoff_error(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(unix)]
-fn continue_until_exit(pid: rustix::process::Pid) -> Finished {
+fn continue_until_exit(pid: rustix::process::Pid, mode: HandoffMode) -> Finished {
     use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
     let _ = kill_process_group(pid, Signal::CONT);
     let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
@@ -266,7 +293,7 @@ fn continue_until_exit(pid: rustix::process::Pid) -> Finished {
             Ok(Some(status)) if status.stopped() => {
                 let _ = kill_process_group(pid, Signal::CONT);
             }
-            Ok(Some(status)) => break summarize(status.exit_status(), &[]),
+            Ok(Some(status)) => break mode.finish(status.exit_status()),
             Ok(None) | Err(rustix::io::Errno::INTR) => {}
             Err(_) => break Finished::failed("could not wait"),
         }
@@ -278,19 +305,29 @@ pub(super) fn handoff(
     program: &Path,
     args: &[String],
     terminal: &std::fs::File,
+    mode: HandoffMode,
 ) -> std::io::Result<Finished> {
     use crate::process_group::stop_group;
     use rustix::process::{WaitOptions, waitpid};
+    use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
 
     let _ignore = IgnoreTtou::install();
     let ours = rustix::process::getpgrp();
-    let child = match std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .args(args)
         .stdin(terminal.try_clone()?)
-        .process_group(0)
-        .spawn()
-    {
+        .process_group(0);
+    let spawned = if mode.terminal_stderr && !std::io::stderr().is_terminal() {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/tty")
+            .and_then(|terminal| command.stderr(terminal).spawn())
+    } else {
+        command.spawn()
+    };
+    let child = match spawned {
         Ok(child) => child,
         Err(error) => {
             return Ok(Finished::failed(format!(
@@ -310,6 +347,7 @@ pub(super) fn handoff(
         terminal: &'a std::fs::File,
         pid: rustix::process::Pid,
         ours: rustix::process::Pid,
+        mode: HandoffMode,
     }
     impl TerminalOps for Ops<'_> {
         type Saved = rustix::termios::Termios;
@@ -322,7 +360,7 @@ pub(super) fn handoff(
             })
         }
         fn wait(&mut self) -> Finished {
-            continue_until_exit(self.pid)
+            continue_until_exit(self.pid, self.mode)
         }
         fn take(&mut self) -> std::io::Result<()> {
             stop_group(self.pid.as_raw_pid() as u32);
@@ -341,6 +379,7 @@ pub(super) fn handoff(
         terminal,
         pid,
         ours,
+        mode,
     });
     stop_group(child.id());
     let _ = waitpid(Some(pid), WaitOptions::empty());
@@ -348,7 +387,12 @@ pub(super) fn handoff(
 }
 
 #[cfg(not(unix))]
-pub(super) fn handoff(_: &Path, _: &[String], _: &std::fs::File) -> std::io::Result<Finished> {
+pub(super) fn handoff(
+    _: &Path,
+    _: &[String],
+    _: &std::fs::File,
+    _: HandoffMode,
+) -> std::io::Result<Finished> {
     Ok(Finished::failed("unsupported on this platform"))
 }
 
@@ -401,22 +445,24 @@ pub(super) fn run_handoff(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     label: &str,
     args: &[String],
-) -> std::io::Result<Finished> {
+    mode: HandoffMode,
+    signal: &AtomicBool,
+) -> std::io::Result<(Finished, bool)> {
     with_terminal(open_terminal, |tty| {
-        run_handoff_ready(terminal, label, args, tty)
+        run_handoff_ready(terminal, label, args, tty, mode, signal)
     })
 }
 
 fn with_terminal<T>(
     open: impl FnOnce() -> std::io::Result<T>,
-    run: impl FnOnce(T) -> std::io::Result<Finished>,
-) -> std::io::Result<Finished> {
+    run: impl FnOnce(T) -> std::io::Result<(Finished, bool)>,
+) -> std::io::Result<(Finished, bool)> {
     match open() {
         Ok(tty) => run(tty),
-        Err(error) => Ok(Finished::failed(format!(
-            "terminal unavailable: {}",
-            error.kind()
-        ))),
+        Err(error) => {
+            let text = format!("terminal unavailable: {}", error.kind());
+            Ok((Finished::failed(text), false))
+        }
     }
 }
 
@@ -425,42 +471,76 @@ fn run_handoff_ready(
     label: &str,
     args: &[String],
     tty: std::fs::File,
-) -> std::io::Result<Finished> {
-    use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+    mode: HandoffMode,
+    signal: &AtomicBool,
+) -> std::io::Result<(Finished, bool)> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-    use std::io::Write;
     let mut stdout = std::io::stdout();
     leave_dashboard(&mut stdout)?;
     disable_raw_mode()?;
     terminal.show_cursor()?;
     println!("\n$ duolane {}\n", args.join(" "));
     let finished = match program() {
-        Ok(program) => handoff(&program, args, &tty)?,
+        Ok(program) => handoff(&program, args, &tty, mode)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
     enable_raw_mode()?;
-    write!(
-        stdout,
-        "\r\n{label}: {}{}\r\nPress Enter to return to the dashboard.\r\n",
-        if finished.ok { "" } else { "failed, " },
-        finished.summary
-    )?;
-    stdout.flush()?;
-    loop {
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && key.code == KeyCode::Enter
-        {
-            break;
-        }
-    }
+    let input = &mut TerminalInput;
+    let interrupted = show_result(&mut stdout, label, &finished, mode, signal, input)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
-    Ok(finished)
+    Ok((finished, interrupted))
+}
+
+fn show_result(
+    writer: &mut impl std::io::Write,
+    label: &str,
+    finished: &Finished,
+    mode: HandoffMode,
+    signal: &AtomicBool,
+    input: &mut impl Input,
+) -> std::io::Result<bool> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind};
+    set_bracketed_paste(writer, true);
+    let interrupted = loop {
+        match settle(input, is_interrupt)? {
+            Settled::Quiet => break false,
+            Settled::Stopped(_) => break true,
+            Settled::Flooded if signal.load(Ordering::Acquire) => break true,
+            Settled::Flooded => {}
+        }
+    };
+    let failed = if finished.ok { "" } else { "failed, " };
+    write!(writer, "\r\n{label}: {failed}{}\r\n", finished.summary)?;
+    if interrupted || finished.ok && !finished.warned && mode.returns_on_success {
+        writer.flush()?;
+        return Ok(interrupted);
+    }
+    write!(writer, "Press Enter to return to the dashboard.\r\n")?;
+    writer.flush()?;
+    loop {
+        if signal.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        if !input.waiting(Duration::from_millis(250))? {
+            continue;
+        }
+        let event = input.read()?;
+        if is_interrupt(&event) {
+            return Ok(true);
+        }
+        if let Event::Key(key) = event
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Enter
+        {
+            return Ok(false);
+        }
+    }
 }
 
 fn leave_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    set_bracketed_paste(writer, false);
     crossterm::execute!(
         writer,
         crossterm::event::DisableFocusChange,
@@ -470,12 +550,8 @@ fn leave_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
 }
 
 fn enter_dashboard(writer: &mut impl std::io::Write) -> std::io::Result<()> {
-    crossterm::execute!(
-        writer,
-        crossterm::terminal::EnterAlternateScreen,
-        crossterm::event::EnableMouseCapture,
-        crossterm::event::EnableFocusChange
-    )
+    crossterm::execute!(writer, crossterm::terminal::EnterAlternateScreen)?;
+    enable_modes(writer)
 }
 
 struct Job {
@@ -555,4 +631,4 @@ impl Drop for Runner {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

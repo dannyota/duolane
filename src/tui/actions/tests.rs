@@ -1,15 +1,19 @@
 use super::*;
+use crate::tui::input::script::{Script, interrupt, key};
 
 #[test]
-fn handoff_disables_focus_reporting_and_reentry_enables_it() {
+fn handoff_and_exit_turn_off_the_modes_that_reentry_turns_on() {
     let mut output = Vec::new();
     leave_dashboard(&mut output).unwrap();
-    assert!(output.starts_with(b"\x1b[?1004l"));
+    assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
     assert!(output.ends_with(b"\x1b[?1049l"));
     output.clear();
     enter_dashboard(&mut output).unwrap();
     assert!(output.starts_with(b"\x1b[?1049h"));
-    assert!(output.ends_with(b"\x1b[?1004h"));
+    assert!(output.ends_with(b"\x1b[?1004h\x1b[?2004h"));
+    output.clear();
+    crate::tui::input::restore_screen(&mut output, true);
+    assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
 }
 
 #[test]
@@ -103,6 +107,103 @@ fn handoff_restores_attributes_before_returning_or_reporting_foreground_failure(
     }
 }
 
+fn done(ok: bool, warned: bool) -> Finished {
+    Finished {
+        ok,
+        warned,
+        summary: "done".into(),
+    }
+}
+
+fn shown(finished: &Finished, returns_on_success: bool, input: &mut Script) -> (bool, bool) {
+    shown_until(finished, returns_on_success, input, false)
+}
+
+fn shown_until(
+    finished: &Finished,
+    returns_on_success: bool,
+    input: &mut Script,
+    signalled: bool,
+) -> (bool, bool) {
+    let signal = AtomicBool::new(signalled);
+    let mode = HandoffMode {
+        returns_on_success,
+        ..Default::default()
+    };
+    let mut output = Vec::new();
+    let interrupted = show_result(&mut output, "Remove", finished, mode, &signal, input).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.starts_with("\u{1b}[?2004h") && text.contains("Remove: "));
+    (text.contains("Press Enter"), interrupted)
+}
+
+#[test]
+fn handoff_result_needs_a_new_key_unless_a_success_returns() {
+    use crossterm::event::KeyCode::{Char, Enter};
+    for (finished, returns, asks) in [
+        (done(true, false), true, false),
+        (done(true, true), true, true),
+        (done(false, false), true, true),
+        (done(true, false), false, true),
+    ] {
+        let early = [0, 0, 100].map(|at| (at, key(Enter)));
+        let later = [(400, key(Char('x'))), (500, key(Enter))];
+        let mut input = Script::new(early.into_iter().chain(later));
+        assert_eq!(shown(&finished, returns, &mut input), (asks, false));
+        assert_eq!(input.left(), if asks { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn interrupt_at_the_end_of_a_handoff_is_kept() {
+    use crossterm::event::KeyCode::Enter;
+    for (finished, at) in [
+        (done(true, false), 0),
+        (done(false, false), 0),
+        (done(false, false), 900),
+    ] {
+        let mut input = Script::new([(0, key(Enter)), (at, interrupt())]);
+        assert!(shown(&finished, true, &mut input).1);
+    }
+}
+
+#[test]
+fn flood_at_the_end_of_a_handoff_cannot_dismiss_its_result() {
+    use crossterm::event::KeyCode::Enter;
+    let flood = || (0..2500).map(|at| (at, key(Enter)));
+    let later = [(2600, key(Enter)), (3000, key(Enter)), (3100, key(Enter))];
+    let mut input = Script::new(flood().chain(later));
+    assert_eq!(shown(&done(false, false), true, &mut input), (true, false));
+    assert_eq!(input.left(), 1);
+
+    let mut input = Script::new(flood().take(1500).chain([(1500, interrupt())]));
+    assert_eq!(shown(&done(false, false), true, &mut input), (false, true));
+
+    let mut input = Script::new(flood());
+    let stopped = shown_until(&done(false, false), true, &mut input, true);
+    assert_eq!(stopped, (false, true));
+    assert!(input.elapsed() <= Duration::from_millis(1010));
+    let stopped = shown_until(&done(false, false), true, &mut Script::new([]), true);
+    assert_eq!(stopped, (true, true));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_named_exit_status_is_a_warning() {
+    let mode = HandoffMode {
+        warning: Some((3, "skipped")),
+        ..Default::default()
+    };
+    let read = |mode: HandoffMode, code| {
+        let finished = mode.finish(Some(code));
+        (finished.ok, finished.warned)
+    };
+    assert_eq!(read(mode, 3), (true, true));
+    assert_eq!(read(mode, 0), (true, false));
+    assert_eq!(read(mode, 1), (false, false));
+    assert_eq!(read(HandoffMode::default(), 3), (false, false));
+}
+
 #[test]
 fn output_loses_escape_sequences_and_control_characters() {
     let text = clean(b"\x1b[32mgreen\x1b[0m\r\nnext\x07\tok\xe2\x80\xae\n\xff");
@@ -127,6 +228,7 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         ok,
         Finished {
             ok: true,
+            warned: false,
             summary: "Removed backup.".into()
         }
     );
@@ -213,7 +315,7 @@ fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
         .unwrap();
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     let (send, done) = mpsc::channel();
-    std::thread::spawn(move || send.send(continue_until_exit(pid)));
+    std::thread::spawn(move || send.send(continue_until_exit(pid, HandoffMode::default())));
     let finished = done.recv_timeout(Duration::from_secs(60));
     if finished.is_err() {
         child.kill().unwrap();
@@ -264,6 +366,7 @@ fn runner_runs_one_action_at_a_time_and_returns_its_result() {
         let _ = gate.recv();
         Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         }
     }));
@@ -287,7 +390,8 @@ fn unavailable_terminal_refuses_before_leaving_dashboard() {
         || Err::<(), _>(std::io::Error::other("no terminal")),
         |_| panic!("dashboard left"),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(!result.ok && result.summary.contains("terminal unavailable"));
 }
 
@@ -313,6 +417,7 @@ fn handoff_kill_probe() {
         Path::new("/bin/sh"),
         &["-c".into(), "exit 0".into()],
         &terminal,
+        HandoffMode::default(),
     )
     .unwrap();
     assert!(finished.ok);
@@ -322,24 +427,47 @@ fn handoff_kill_probe() {
 
 #[cfg(unix)]
 #[test]
+#[ignore]
+fn handoff_stderr_probe() {
+    use std::io::IsTerminal;
+    let terminal = open_terminal().unwrap();
+    let on_terminal = |terminal_stderr| {
+        let mode = HandoffMode {
+            terminal_stderr,
+            ..Default::default()
+        };
+        let args = ["-c".into(), "test -t 0 && test -t 2".into()];
+        let finished = handoff(Path::new("/bin/sh"), &args, &terminal, mode);
+        finished.unwrap().ok
+    };
+    assert!(!std::io::stderr().is_terminal());
+    assert!(on_terminal(true) && !on_terminal(false));
+}
+
+#[cfg(unix)]
+#[test]
 fn handoff_kills_the_group_when_taking_the_terminal_back_and_before_reaping() {
-    run_handoff_terminal_probe("handoff_kill_probe", false);
+    run_handoff_terminal_probe("handoff_kill_probe", false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_gives_the_terminal_device_instead_of_the_dev_tty_alias() {
-    run_handoff_terminal_probe("handoff_terminal_probe", false);
+    run_handoff_terminal_probe("handoff_terminal_probe", false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_skips_stdin_opened_through_dev_tty() {
-    run_handoff_terminal_probe("handoff_terminal_probe", true);
+    run_handoff_terminal_probe("handoff_terminal_probe", true, false);
 }
 
 #[cfg(unix)]
-fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
+pub(in crate::tui) fn run_handoff_terminal_probe(
+    probe: &str,
+    alias_stdin: bool,
+    stderr_elsewhere: bool,
+) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
@@ -390,6 +518,12 @@ fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
             if alias_stdin {
                 let alias = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR);
                 if alias < 0 || libc::dup2(alias, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if stderr_elsewhere {
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+                if null < 0 || libc::dup2(null, 2) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }

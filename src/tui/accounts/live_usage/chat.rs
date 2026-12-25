@@ -208,6 +208,21 @@ impl Chats {
         jobs
     }
 
+    fn forget(&mut self, login: &LoginBinding) {
+        self.slots.remove(login);
+        for target in self.targets.iter().flatten() {
+            if target.binding == *login {
+                self.rejected
+                    .retain(|marked| Some(*marked) != target.credential);
+            }
+        }
+        for key in [Some(FloorKey::Slot(login.clone())), user_key(login)] {
+            if let Some(clock) = key.and_then(|key| self.clocks.get_mut(&key)) {
+                clock.due = None;
+            }
+        }
+    }
+
     fn in_use(&self) -> Option<LoginBinding> {
         match &self.targets {
             None => Some(Default::default()),
@@ -341,6 +356,10 @@ impl LiveUsage {
                 }
             }
         }
+    }
+
+    pub(in crate::tui::accounts) fn forget_chat_login(&mut self, login: &LoginBinding) {
+        self.chats.forget(login);
     }
 
     pub(in crate::tui::accounts) fn chat_rejected(&self, credential: Option<CredentialId>) -> bool {
