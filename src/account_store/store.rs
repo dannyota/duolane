@@ -17,7 +17,7 @@ mod lock;
 pub(crate) use lock::lock_profile_for_test;
 pub(crate) use lock::{lock, lock_profile, open_private_lock, try_lock};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use lock::{lock_until, try_lock_shared};
+pub(crate) use lock::{lock_until, lock_until_with, try_lock_shared};
 pub(crate) mod safe_mode;
 
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
@@ -606,24 +606,43 @@ pub(crate) fn private_read(dir: &File, name: &str, limit: u64) -> Result<Option<
 }
 
 pub(crate) fn private_replace(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
-    private_replace_mode(dir, name, contents, true)
+    private_replace_mode(dir, name, contents, Old::Private { exact: true })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn key_replace(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
-    private_replace_mode(dir, name, contents, false)
+    private_replace_mode(dir, name, contents, Old::Private { exact: false })
 }
 
-fn private_replace_mode(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<()> {
+#[derive(Clone, Copy)]
+enum Old {
+    Private {
+        exact: bool,
+    },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Ignored,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn replace_unread(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
+    private_replace_mode(dir, name, contents, Old::Ignored)
+}
+
+fn private_replace_mode(dir: &File, name: &str, contents: &[u8], old: Old) -> Result<()> {
     access_hint::named(dir, name, "replace", || {
-        replace_file(dir, name, contents, exact)
+        replace_file(dir, name, contents, old)
     })
 }
 
-fn replace_file(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<()> {
+fn replace_file(dir: &File, name: &str, contents: &[u8], old: Old) -> Result<()> {
     check_name(name)?;
     ensure!(name != ".duolane-lock", "reserved lock file name");
-    open_private_raw(dir, name, exact)?;
+    let check_old = || match old {
+        Old::Private { exact } => open_private_raw(dir, name, exact).map(drop),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Old::Ignored => Ok(()),
+    };
+    check_old()?;
     let temp = format!(".duolane-{}", uuid::Uuid::new_v4());
     let mut file = File::from(fs::openat(
         dir,
@@ -642,7 +661,7 @@ fn replace_file(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<
         check_private(&file)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        open_private_raw(dir, name, exact)?;
+        check_old()?;
         fs::renameat(dir, temp.as_str(), dir, name)?;
         renamed = true;
         fs::fsync(dir)?;
@@ -973,5 +992,23 @@ mod tests {
         let names = list_private_child(&parent, "child").unwrap().unwrap();
         assert!(names == ["entry"]);
         assert!(list_private_child(&parent, "absent").unwrap().is_none());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn replace_unread_renames_over_a_link_or_a_public_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let outside = root.path().join("outside");
+        std::fs::write(&outside, b"keep").unwrap();
+        symlink(&outside, root.path().join("link")).unwrap();
+        let public = root.path().join("public");
+        std::fs::write(&public, b"old").unwrap();
+        std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o000)).unwrap();
+        for name in ["link", "public"] {
+            replace_unread(&dir, name, b"new").unwrap();
+            assert!(private_read(&dir, name, 3).unwrap().unwrap() == b"new");
+        }
+        assert!(std::fs::read(&outside).unwrap() == b"keep");
     }
 }

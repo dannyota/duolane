@@ -1,12 +1,24 @@
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod codex_cli;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod commands;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod login;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod remove;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use login::login;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use remove::remove;
 
 pub fn valid_account(name: &str) -> bool {
     name == "default" || crate::account_store::valid_name(name)
@@ -31,10 +43,12 @@ pub(crate) struct Selected {
 
 use crate::providers::codex::auth::token_store::StoredAuth;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn set(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(name).filter(|value| !value.is_empty())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn override_login() -> Option<(&'static str, PathBuf)> {
     if let Some(file) = set("DUOLANE_CODEX_AUTH_FILE") {
         return Some(("DUOLANE_CODEX_AUTH_FILE", file.into()));
@@ -42,15 +56,22 @@ fn override_login() -> Option<(&'static str, PathBuf)> {
     set("CODEX_HOME").map(|home| ("CODEX_HOME", PathBuf::from(home).join("auth.json")))
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn default_login() -> Option<PathBuf> {
     set("HOME").map(|home| PathBuf::from(home).join(".codex").join("auth.json"))
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn login_path() -> PathBuf {
     override_login()
         .map(|(_, path)| path)
         .or_else(default_login)
         .unwrap_or_else(|| PathBuf::from("~/.codex/auth.json"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn login_path() -> PathBuf {
+    crate::providers::codex::auth::token_store::codex_auth_file()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -98,11 +119,7 @@ pub fn warn_selection() {
 pub(crate) fn selected() -> Selected {
     Selected {
         header: None,
-        login: Login::Path(
-            override_login()
-                .map(|(_, path)| path)
-                .or_else(default_login),
-        ),
+        login: Login::Path(Some(login_path())),
     }
 }
 
@@ -116,5 +133,15 @@ pub fn list() -> anyhow::Result<()> {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn select(_: &str) -> anyhow::Result<()> {
+    anyhow::bail!("ChatGPT accounts are unavailable on this platform")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn login(_: &str, _: Option<&str>, _: bool) -> anyhow::Result<()> {
+    anyhow::bail!("ChatGPT accounts are unavailable on this platform")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<()> {
     anyhow::bail!("ChatGPT accounts are unavailable on this platform")
 }

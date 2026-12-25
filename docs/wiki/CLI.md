@@ -17,6 +17,8 @@
 | `duolane codex auth order [source...]`         | Show or save the order of `chatgpt` and `api-key`                                                                                     |
 | `duolane codex accounts list`                  | Show each ChatGPT account and its login state                                                                                         |
 | `duolane codex accounts use <name>`            | Save the ChatGPT account to use; the proxy does not apply it yet                                                                      |
+| `duolane codex accounts login <name>`          | Sign in to a named ChatGPT account with the Codex CLI; needs a terminal                                                               |
+| `duolane codex accounts remove <name>`         | Sign out of a named ChatGPT account and delete it; `--yes` skips the question                                                         |
 | `duolane accounts login [name]`                | Sign in to `default` or a named Claude Code profile                                                                                   |
 | `duolane accounts use [name]`                  | Select the profile for the next `duolane claude` launch                                                                               |
 | `duolane accounts list`                        | Show each profile's account, plan, and usage                                                                                          |
@@ -388,13 +390,11 @@ bridge.
 
 ## Codex API key
 
-`duolane codex auth key set` reads a key from a hidden prompt or standard input.
-It verifies the key before saving; `--no-verify` skips verification for offline
-setup. `duolane codex auth key remove` removes the stored key. Stored keys are
-supported on macOS and Linux; Windows uses `DUOLANE_OPENAI_API_KEY` only.
-
-A key alone does not enable API billing. Use `duolane codex auth order api-key`
-or `duolane codex auth order chatgpt api-key` to opt in at OpenAI API rates.
-`duolane codex auth order --reset` removes the saved order; an environment
-override still applies. Restart the proxy after changes.
-`duolane codex auth status` shows the key origin and effective order.
+`duolane codex auth key set` reads a key from a hidden prompt or standard input
+and verifies it before saving (`--no-verify` for offline setup);
+`duolane codex auth key remove` removes it. Stored keys work on macOS and Linux;
+Windows uses `DUOLANE_OPENAI_API_KEY` only. A key alone does not enable API
+billing: opt in at OpenAI API rates with `duolane codex auth order api-key` or
+`duolane codex auth order chatgpt api-key`, and remove the saved order with
+`duolane codex auth order --reset` (an environment override still applies).
+Restart the proxy after changes; `duolane codex auth status` shows the result.

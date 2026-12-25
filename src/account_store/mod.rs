@@ -11,7 +11,6 @@ pub(crate) mod store;
 #[cfg(unix)]
 pub(crate) mod tree;
 
-#[cfg(unix)]
 const FIELD_CHARS: usize = 64;
 
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -27,7 +26,6 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-#[cfg(unix)]
 pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| {

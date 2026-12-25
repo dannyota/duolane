@@ -3,6 +3,13 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "codex_accounts/login.rs"]
+mod login;
+#[path = "codex_accounts/remove.rs"]
+mod remove;
+#[path = "codex_accounts/support.rs"]
+mod support;
+
 use assert_cmd::cargo::CommandCargoExt;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -471,4 +478,115 @@ fn serve_warns_about_a_selection_failure_and_starts() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(warned && started);
+}
+
+#[test]
+fn a_home_without_the_ready_marker_cannot_be_selected() {
+    let fixture = Fixture::new();
+    let dir = fixture.account("work", Some(&login("a@x.test", "one", FUTURE, SECRET)));
+    std::fs::remove_file(dir.join(".duolane-ready")).unwrap();
+    let text = "Codex account work is not signed in; run duolane codex accounts login work\n";
+    let run = fixture.accounts(&["use", "work"]);
+    assert!(run.code == Some(1) && run.err == text && fixture.saved().is_empty());
+    fixture.selected(b"work\n");
+    let run = fixture.run(&["codex", "auth", "status"], &[]);
+    assert!(run.code == Some(1) && run.out.contains(text));
+}
+
+#[test]
+fn account_text_is_filtered_and_cut() {
+    let fixture = Fixture::new();
+    let long = "a".repeat(80);
+    let hostile = format!("\u{1b}\u{202e}{long}");
+    fixture.account("work", Some(&login(&hostile, &hostile, FUTURE, SECRET)));
+    fixture.selected(b"work\n");
+    let listed = fixture.accounts(&["list"]);
+    let status = fixture.run(&["codex", "auth", "status"], &[]);
+    let cut = "a".repeat(64);
+    for out in [&listed.out, &status.out] {
+        assert!(!out.contains('\u{1b}') && !out.contains('\u{202e}'));
+        assert!(out.contains(&cut) && !out.contains(&format!("{cut}a")));
+    }
+    assert!(status.out.contains(&format!("Account: {cut}\n")));
+}
+
+#[test]
+fn a_selection_needs_a_valid_name_in_a_private_file() {
+    let fixture = Fixture::new();
+    fixture.account("work", Some(&login("a@x.test", "one", FUTURE, SECRET)));
+    let commands = [
+        &["codex", "accounts", "list"][..],
+        &["codex", "auth", "status"],
+    ];
+    fixture.selected(b"Bad\x1b[2J\n");
+    for command in commands {
+        let run = fixture.run(command, &[]);
+        assert!(
+            run.out
+                .contains("the saved Codex account selection is invalid")
+        );
+        assert!(!run.out.contains('\u{1b}') && !run.out.contains("[2J"));
+    }
+    fixture.selected(b"work\n");
+    chmod(&fixture.store().join(".selected"), 0o644);
+    for command in commands {
+        let run = fixture.run(command, &[]);
+        assert!(run.out.contains("chmod -- 600 <file>"));
+        assert!(!run.out.contains("ChatGPT account: work") && !run.out.contains('●'));
+    }
+}
+
+#[test]
+fn a_busy_selected_home_is_checked_for_its_marker_only() {
+    let fixture = Fixture::new();
+    let dir = fixture.account("work", Some(b"{"));
+    fixture.selected(b"work\n");
+    let _held = exclusive(&fixture.store().join(".account-work.lock"));
+    let run = fixture.accounts(&["list"]);
+    assert!(run.out.ends_with("busy\n"));
+    std::fs::remove_file(dir.join(".duolane-ready")).unwrap();
+    let run = fixture.accounts(&["list"]);
+    assert!(
+        run.out.ends_with(
+            "Codex account work is not signed in; run duolane codex accounts login work\n"
+        )
+    );
+}
+
+fn listed_email(id_claims: Value, access_claims: Value) -> String {
+    let fixture = Fixture::new();
+    let auth = serde_json::to_vec(&json!({"tokens": {
+        "access_token": jwt(access_claims),
+        "id_token": jwt(id_claims),
+        "refresh_token": SECRET,
+    }}))
+    .unwrap();
+    fixture.account("work", Some(&auth));
+    squeeze(&fixture.accounts(&["list"]).out)
+        .pop()
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_email_may_come_from_the_profile_claim() {
+    let profile = json!({"https://api.openai.com/profile": {"email": "p@x.test"}});
+    let line = listed_email(profile, json!({"exp": FUTURE}));
+    assert!(line == row(" ", "work", "p@x.test", "signed in"));
+}
+
+#[test]
+fn the_email_may_come_from_the_access_token() {
+    let line = listed_email(json!({}), json!({"exp": FUTURE, "email": "t@x.test"}));
+    assert!(line == row(" ", "work", "t@x.test", "signed in"));
+}
+
+#[test]
+fn an_oversized_default_login_is_unsafe() {
+    let fixture = Fixture::new();
+    private_dir(&fixture.home().join(".codex"));
+    let mut auth = login("me@x.test", "one", FUTURE, SECRET);
+    auth.resize(256 * 1024 + 1, b' ');
+    private_file(&fixture.home().join(".codex/auth.json"), &auth);
+    let run = fixture.accounts(&["list"]);
+    assert!(squeeze(&run.out)[1] == row("●", "default", "unknown", "unsafe"));
 }

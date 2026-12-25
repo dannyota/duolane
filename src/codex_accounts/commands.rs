@@ -1,15 +1,100 @@
-use super::store::{Auth, Home, Store, default_auth, explain_file, not_signed_in};
+use super::store::{Auth, READY, Store, default_auth, explain_file, not_signed_in, present};
 use super::{default_login, override_login};
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
 use anyhow::{Context, Result, anyhow, bail};
+use std::fs::File;
+use std::io::IsTerminal;
+use std::ops::Deref;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SELECTOR_LOCK: &str = ".selector.lock";
 const SELECTOR_WAIT: Duration = Duration::from_secs(10);
+const ACCOUNT_WAIT: Duration = Duration::from_secs(10);
+
+pub(super) struct Held(File);
+
+impl Deref for Held {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
+pub(super) struct Host<'a> {
+    pub(super) config: &'a Path,
+    pub(super) limit: Duration,
+    pub(super) cancelled: &'a AtomicBool,
+    pub(super) on_wait: &'a mut dyn FnMut(),
+}
+
+impl Host<'_> {
+    fn exclusive(&mut self, dir: &File, name: &str, wait: Duration) -> Result<Option<Held>> {
+        let deadline = Instant::now() + wait;
+        let lock = store::lock_until_with(dir, name, deadline, self.cancelled, || {
+            (self.on_wait)();
+            std::thread::sleep(Duration::from_millis(10));
+        })?;
+        Ok(lock.map(Held))
+    }
+
+    pub(super) fn lock(
+        &mut self,
+        dir: &File,
+        file: &str,
+        wait: Duration,
+        name: &str,
+    ) -> Result<Held> {
+        self.exclusive(dir, file, wait)?.with_context(|| busy(name))
+    }
+
+    pub(super) fn lock_account(&mut self, store_dir: &File, name: &str) -> Result<Held> {
+        self.lock(store_dir, &account_lock(name), ACCOUNT_WAIT, name)
+    }
+
+    pub(super) fn lock_selector(&mut self, store_dir: &File) -> Result<Held> {
+        self.exclusive(store_dir, SELECTOR_LOCK, SELECTOR_WAIT)?
+            .context(SELECTOR_BUSY)
+    }
+}
+
+const SELECTOR_BUSY: &str = "the account selection is being changed; retry";
+
+fn busy(name: &str) -> String {
+    format!("account {name} is in use by another duolane process; retry when it finishes")
+}
+
+pub(super) fn interrupted(cancelled: &AtomicBool) -> Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        bail!("interrupted");
+    }
+    Ok(())
+}
+
+pub(super) fn require_terminal(command: &str) -> Result<()> {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        bail!(
+            "duolane codex accounts {command} needs a terminal on standard input and standard error"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn warn_override() {
+    if let Some(sentence) = overridden() {
+        eprintln!("warning: {sentence}");
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -59,6 +144,7 @@ struct Row {
     email: Option<String>,
     account: Option<String>,
     state: State,
+    failure: Option<String>,
 }
 
 impl Row {
@@ -68,6 +154,7 @@ impl Row {
             email: auth.and_then(|auth| auth.email.clone()),
             account: auth.and_then(|auth| auth.stored.account_id.clone()),
             state,
+            failure: None,
         }
     }
 
@@ -90,16 +177,54 @@ fn default_row() -> Row {
 fn named_row(accounts: &Store, name: &str) -> Row {
     let _lock = match store::try_lock_shared(&accounts.dir, &account_lock(name)) {
         Ok(Some(lock)) => lock,
-        Ok(None) => return Row::new(name, None, State::Busy),
-        Err(_) => return Row::new(name, None, State::Unsafe),
+        locked => {
+            let state = if locked.is_ok() {
+                State::Busy
+            } else {
+                State::Unsafe
+            };
+            let mut row = Row::new(name, None, state);
+            row.failure = unregistered(accounts, name);
+            return row;
+        }
     };
     match accounts.home(name) {
-        Ok(Some(Home { auth, ready, .. })) => {
-            Row::new(name, auth.as_ref(), State::of(auth.as_ref(), ready))
+        Ok(home) => {
+            let auth = home.as_ref().and_then(|home| home.auth.as_ref());
+            let ready = home.as_ref().is_some_and(|home| home.ready);
+            let mut row = Row::new(name, auth, State::of(auth, ready));
+            row.failure = accounts.require_registered(name, home).err();
+            row
         }
-        Ok(None) => Row::new(name, None, State::NotSignedIn),
-        Err(_) => Row::new(name, None, State::Unsafe),
+        Err(failure) => {
+            let mut row = Row::new(name, None, State::Unsafe);
+            row.failure = Some(failure);
+            row
+        }
     }
+}
+
+fn unregistered(accounts: &Store, name: &str) -> Option<String> {
+    match accounts.open_home(name, false) {
+        Ok(Some(home)) if matches!(present(&home, READY), Ok(true)) => None,
+        Ok(_) => Some(not_signed_in(name)),
+        Err(failure) => Some(failure),
+    }
+}
+
+pub(super) fn twin(accounts: &Store, name: &str, auth: &Auth) -> Option<String> {
+    let added = Row::new(name, Some(auth), State::SignedIn);
+    let identity = added.identity()?;
+    let others = accounts.names().unwrap_or_default();
+    std::iter::once(default_row())
+        .chain(
+            others
+                .iter()
+                .filter(|other| *other != name)
+                .map(|other| named_row(accounts, other)),
+        )
+        .find(|row| row.identity().as_ref() == Some(&identity))
+        .map(|row| row.name)
 }
 
 fn account_lock(name: &str) -> String {
@@ -174,18 +299,25 @@ pub fn list() -> Result<()> {
             failures.push(failure);
         }
         Ok(Some(accounts)) => {
-            match accounts.names() {
-                Ok(names) => rows.extend(names.iter().map(|name| named_row(&accounts, name))),
-                Err(failure) => failures.push(failure),
-            }
+            let listed = match accounts.names() {
+                Ok(names) => {
+                    rows.extend(names.iter().map(|name| named_row(&accounts, name)));
+                    true
+                }
+                Err(failure) => {
+                    failures.push(failure);
+                    false
+                }
+            };
             match accounts.saved() {
                 Ok(saved) => {
                     let saved = saved.unwrap_or_else(|| "default".into());
-                    if ignored.is_none()
-                        && saved != "default"
-                        && let Err(failure) = accounts.registered(&saved)
-                    {
-                        failures.push(failure);
+                    if ignored.is_none() && saved != "default" {
+                        match rows.iter().find(|row| row.name == saved) {
+                            Some(row) => failures.extend(row.failure.clone()),
+                            None if listed => failures.push(not_signed_in(&saved)),
+                            None => {}
+                        }
                     }
                     selected = Some(saved);
                 }
@@ -209,18 +341,18 @@ pub fn list() -> Result<()> {
 }
 
 pub fn select(name: &str) -> Result<()> {
-    if let Some(sentence) = overridden() {
-        eprintln!("warning: {sentence}");
-    }
+    warn_override();
     let signals = Signals::install()?;
-    select_in(&paths::config_dir(), name, signals.cancel_flag(), || {})?;
+    let cancelled = signals.cancel_flag();
+    select_in(&paths::config_dir(), name, SELECTOR_WAIT, cancelled, || {})?;
     println!("Codex requests now use {name}.");
     Ok(())
 }
 
-fn select_in(
+pub(super) fn select_in(
     config: &Path,
     name: &str,
+    wait: Duration,
     cancelled: &AtomicBool,
     saved: impl FnOnce(),
 ) -> Result<()> {
@@ -231,64 +363,24 @@ fn select_in(
         }
         bail!(not_signed_in(name));
     };
-    let _account =
-        if name == "default" {
-            None
-        } else {
-            let lock = store::try_lock_shared(&accounts.dir, &account_lock(name))?.with_context(|| {
-            format!("account {name} is in use by another duolane process; retry when it finishes")
-        })?;
-            let home = accounts
-                .registered(name)
-                .map_err(|failure| anyhow!(failure))?;
-            if !State::of(home.auth.as_ref(), true).usable() {
-                bail!(not_signed_in(name));
-            }
-            Some(lock)
-        };
-    let deadline = Instant::now() + SELECTOR_WAIT;
+    let _account = if name == "default" {
+        None
+    } else {
+        let lock = store::try_lock_shared(&accounts.dir, &account_lock(name))?
+            .with_context(|| busy(name))?;
+        let home = accounts
+            .registered(name)
+            .map_err(|failure| anyhow!(failure))?;
+        if !State::of(home.auth.as_ref(), true).usable() {
+            bail!(not_signed_in(name));
+        }
+        Some(lock)
+    };
+    let deadline = Instant::now() + wait;
     let _selector = store::lock_until(&accounts.dir, SELECTOR_LOCK, deadline, cancelled)?
-        .context("the account selection is being changed; retry")?;
+        .context(SELECTOR_BUSY)?;
     store::private_replace(&accounts.dir, ".selected", format!("{name}\n").as_bytes())
         .map_err(|error| anyhow!(explain_file(error, &accounts.selected_path())))?;
     saved();
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn use_keeps_the_account_lock_until_the_selection_is_written() {
-        let root = tempfile::tempdir().unwrap();
-        let store_path = root.path().join("codex-accounts");
-        let home = store_path.join("work");
-        std::fs::create_dir_all(&home).unwrap();
-        for dir in [root.path(), &store_path, &home] {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        for (name, content) in [
-            (".duolane-ready", "ready\n"),
-            ("auth.json.duolane.lock", ""),
-            ("auth.json", r#"{"tokens":{"access_token":"toy"}}"#),
-        ] {
-            let path = home.join(name);
-            std::fs::write(&path, content).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let exclusive = || {
-            let file = std::fs::File::open(store_path.join(".account-work.lock")).unwrap();
-            file.try_lock().is_ok()
-        };
-        let mut observed = false;
-        select_in(root.path(), "work", &AtomicBool::new(false), || {
-            assert!(std::fs::read(store_path.join(".selected")).unwrap() == b"work\n");
-            assert!(!exclusive());
-            observed = true;
-        })
-        .unwrap();
-        assert!(observed && exclusive());
-    }
 }

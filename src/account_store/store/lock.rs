@@ -86,12 +86,12 @@ pub(crate) fn lock_until(
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Result<Option<File>> {
-    poll_lock(dir, name, deadline, cancelled, || {
+    lock_until_with(dir, name, deadline, cancelled, || {
         std::thread::sleep(Duration::from_millis(10))
     })
 }
 
-fn poll_lock(
+pub(crate) fn lock_until_with(
     dir: &File,
     name: &str,
     deadline: Instant,
@@ -123,14 +123,14 @@ mod tests {
         let dir = File::open(root.path()).unwrap();
         let far = Instant::now() + Duration::from_secs(60);
         let cancelled = AtomicBool::new(false);
-        let mut held = poll_lock(&dir, "lock", far, &cancelled, || {}).unwrap();
+        let mut held = lock_until_with(&dir, "lock", far, &cancelled, || {}).unwrap();
         assert!(held.is_some());
-        let expired = poll_lock(&dir, "lock", Instant::now(), &cancelled, || {
+        let expired = lock_until_with(&dir, "lock", Instant::now(), &cancelled, || {
             panic!("waited after the deadline")
         });
         assert!(expired.unwrap().is_none());
         let mut waits = 0;
-        let stopped = poll_lock(&dir, "lock", far, &cancelled, || {
+        let stopped = lock_until_with(&dir, "lock", far, &cancelled, || {
             waits += 1;
             assert!(waits == 1, "waited after the cancel");
             cancelled.store(true, Ordering::Relaxed);
@@ -138,7 +138,7 @@ mod tests {
         assert!(stopped.is_err());
         cancelled.store(false, Ordering::Relaxed);
         let mut waits = 0;
-        let taken = poll_lock(&dir, "lock", far, &cancelled, || {
+        let taken = lock_until_with(&dir, "lock", far, &cancelled, || {
             waits += 1;
             drop(held.take());
         });
