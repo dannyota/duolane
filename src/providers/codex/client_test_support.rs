@@ -9,6 +9,11 @@ use super::client::*;
 use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::ResponsesRequest;
 
+#[path = "../../../tests/support/watchdog.rs"]
+mod wall_time;
+pub(super) use wall_time::watchdog;
+use wall_time::{TEST_WATCHDOG, within_wall_time};
+
 pub(super) fn test_continuation(
     owner: Option<ConversationIdentity>,
     turn_id: Option<u64>,
@@ -50,7 +55,6 @@ pub(super) fn http_test_context() -> RequestContext {
 }
 
 pub(super) const TEST_TIMEOUT_MS: u64 = 5_000;
-const TEST_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) fn http_test_client(base_url: String) -> CodexHttpClient {
     CodexHttpClient::new_for_test(
@@ -59,30 +63,6 @@ pub(super) fn http_test_client(base_url: String) -> CodexHttpClient {
         TEST_TIMEOUT_MS,
         TEST_TIMEOUT_MS,
     )
-}
-
-async fn within_wall_time<F: std::future::Future>(
-    limit: std::time::Duration,
-    future: F,
-) -> Option<F::Output> {
-    let (_finished, finished) = std::sync::mpsc::channel::<()>();
-    let (expire, expired) = tokio::sync::oneshot::channel::<()>();
-    std::thread::spawn(move || {
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = finished.recv_timeout(limit) {
-            let _ = expire.send(());
-        }
-    });
-    tokio::select! {
-        biased;
-        output = future => Some(output),
-        Ok(()) = expired => None,
-    }
-}
-
-pub(super) async fn watchdog<F: std::future::Future>(future: F) -> F::Output {
-    within_wall_time(TEST_WATCHDOG, future)
-        .await
-        .expect("test step did not finish before the watchdog")
 }
 
 fn mock_output<T>(joined: Result<T, tokio::task::JoinError>) -> T {

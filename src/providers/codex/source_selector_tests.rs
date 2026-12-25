@@ -505,3 +505,49 @@ async fn observation_error_identifies_source_without_exposing_error() {
         }
     ));
 }
+
+#[tokio::test]
+async fn a_selection_failure_after_a_refused_attempt_is_final() {
+    for kind in [FailureKind::UsageLimit, FailureKind::RejectedCredential] {
+        let order = Some(OsStr::new("chatgpt,api-key"));
+        let sources = CodexSources::new(load_order(std::path::Path::new("unused"), order).unwrap());
+        let mut reads = 0;
+        let result = select(
+            &sources,
+            &context(),
+            false,
+            "model",
+            |source| {
+                reads += 1;
+                let failed = reads == 2;
+                async move {
+                    if failed {
+                        return Err(crate::codex_accounts::SelectionFailure::new("toy").into());
+                    }
+                    Ok::<_, anyhow::Error>(Some(observed(source)))
+                }
+            },
+            |_, _| Some(()),
+            |attempt, credential, ()| async move {
+                assert_eq!(attempt.source, AuthSource::ChatGpt);
+                Err::<(), _>(AttemptFailure {
+                    failure: SourceFailure {
+                        kind,
+                        send: SendEvidence::DeniedBeforeExecution,
+                        error: CodexError::new(429, "refused".into()),
+                        credential: Some(credential.id),
+                    },
+                    response: None::<()>,
+                })
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Selection::ObservationError {
+                source: AuthSource::ChatGpt,
+                ..
+            }
+        ));
+    }
+}

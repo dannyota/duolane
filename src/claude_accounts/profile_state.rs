@@ -268,8 +268,8 @@ mod unix {
                     ids.insert("default".to_owned(), id);
                 }
                 for (name, path) in profiles {
-                    if let Ok(Some(dir)) = super::super::store::checked_dir(path, false)
-                        && let Ok(Some(id)) = super::super::identity::identity(&dir)
+                    if let Ok(Some(dir)) = crate::account_store::store::checked_dir(path, false)
+                        && let Ok(Some(id)) = crate::account_store::identity::identity(&dir)
                     {
                         ids.insert(name.clone(), id);
                     }
@@ -293,10 +293,14 @@ mod unix {
         ) -> Option<Self> {
             let read_id = || match path {
                 None => super::super::identity::default_identity(),
-                Some(path) => super::super::store::checked_dir(path, false)
+                Some(path) => crate::account_store::store::checked_dir(path, false)
                     .ok()
                     .flatten()
-                    .and_then(|dir| super::super::identity::identity(&dir).ok().flatten()),
+                    .and_then(|dir| {
+                        crate::account_store::identity::identity(&dir)
+                            .ok()
+                            .flatten()
+                    }),
             };
             let before = read_id();
             let entry = roster::query_one(name, path, cancelled);
@@ -442,14 +446,14 @@ mod unix {
                             let address = account
                                 .email
                                 .as_deref()
-                                .map(roster::clean)
+                                .map(crate::account_store::clean)
                                 .filter(|email| !email.is_empty())
                                 .unwrap_or_else(|| "signed in".into());
                             email = Some(address.clone());
                             plan = account
                                 .plan
                                 .as_deref()
-                                .map(roster::clean)
+                                .map(crate::account_store::clean)
                                 .filter(|plan| !plan.is_empty());
                             let login = account.expires.map(|expires| {
                                 let left = expires.as_second().saturating_sub(time.as_second());

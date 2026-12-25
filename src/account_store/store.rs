@@ -1,7 +1,5 @@
 use super::access_hint;
-use super::remove_preflight::{
-    MAX_REMOVAL_DEPTH, list_entries_nofollow, open_owned_subdir_nofollow,
-};
+use super::tree::{MAX_REMOVAL_DEPTH, list_entries_nofollow, open_owned_subdir_nofollow};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{self, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -14,6 +12,12 @@ use std::path::{Component, Path, PathBuf};
 
 mod acl;
 pub(crate) use acl::{check_acl, snapshot_acl};
+mod lock;
+#[cfg(test)]
+pub(crate) use lock::lock_profile_for_test;
+pub(crate) use lock::{lock, lock_profile, open_private_lock, try_lock};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use lock::{lock_until, lock_until_with, try_lock_shared};
 pub(crate) mod safe_mode;
 
 fn check_directory(file: &File, leaf: bool, strict_hint: bool) -> Result<()> {
@@ -256,7 +260,7 @@ fn cleanup_new_directory(dir: &File, name: &std::ffi::OsStr, stat: &fs::Stat) ->
     Ok(())
 }
 
-fn check_private_directory(file: &File) -> Result<()> {
+fn check_owned_directory(file: &File) -> Result<fs::Stat> {
     let stat = fs::fstat(file)?;
     ensure!(
         FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
@@ -266,6 +270,11 @@ fn check_private_directory(file: &File) -> Result<()> {
         stat.st_uid == rustix::process::getuid().as_raw(),
         "directory has wrong owner"
     );
+    Ok(stat)
+}
+
+fn check_private_directory(file: &File) -> Result<()> {
+    let stat = check_owned_directory(file)?;
     ensure!(
         stat.st_mode & 0o7777 == 0o700,
         "unsafe directory permissions (mode {:04o})",
@@ -351,7 +360,7 @@ fn clear_dir_nofollow(dir: &File, depth: usize) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn remove_dir_tree_nofollow(parent: &File, name: &str, expected: &File) -> Result<()> {
+pub(crate) fn remove_dir_tree_nofollow(parent: &File, name: &str, expected: &File) -> Result<()> {
     access_hint::named(parent, name, "remove", || {
         remove_tree(parent, name, expected)
     })
@@ -366,13 +375,15 @@ fn remove_tree(parent: &File, name: &str, expected: &File) -> Result<()> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    check_private_directory(&target)?;
+    check_owned_directory(&target)?;
+    check_acl(&target)?;
     let a = fs::fstat(expected)?;
     let b = fs::fstat(&target)?;
     ensure!(
         a.st_dev == b.st_dev && a.st_ino == b.st_ino,
         "profile changed during removal"
     );
+    fs::fchmod(&target, Mode::RWXU)?;
     clear_dir_nofollow(&target, 0)?;
     drop(target);
     let after = fs::statat(parent, name, fs::AtFlags::SYMLINK_NOFOLLOW)?;
@@ -385,6 +396,13 @@ fn remove_tree(parent: &File, name: &str, expected: &File) -> Result<()> {
     fs::unlinkat(parent, name, fs::AtFlags::REMOVEDIR)?;
     fs::fsync(parent)?;
     Ok(())
+}
+
+pub(crate) fn list_private_child(parent: &File, name: &str) -> Result<Option<Vec<OsString>>> {
+    let Some(dir) = checked_private_child(parent, name, false)? else {
+        return Ok(None);
+    };
+    access_hint::named(parent, name, "list", || list_entries_nofollow(&dir)).map(Some)
 }
 
 pub(crate) fn private_create(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
@@ -548,14 +566,15 @@ pub(crate) fn key_remove(dir: &File, name: &str) -> Result<bool> {
     })
 }
 
-pub(super) fn settings_read(dir: &File) -> Result<Option<Vec<u8>>> {
-    access_hint::named(dir, "settings.json", "read", || read_settings(dir))
+pub(crate) fn settings_read(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+    access_hint::named(dir, name, "read", || read_settings(dir, name, limit))
 }
 
-fn read_settings(dir: &File) -> Result<Option<Vec<u8>>> {
+fn read_settings(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+    check_name(name)?;
     let file = match fs::openat(
         dir,
-        "settings.json",
+        name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
         Mode::empty(),
     ) {
@@ -573,8 +592,12 @@ fn read_settings(dir: &File) -> Result<Option<Vec<u8>>> {
     );
     check_acl(&file)?;
     let mut data = Vec::new();
-    file.take(1_048_577).read_to_end(&mut data)?;
-    ensure!(data.len() <= 1_048_576, "settings file exceeds size limit");
+    file.take(limit.checked_add(1).context("invalid size limit")?)
+        .read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= limit,
+        "settings file exceeds size limit"
+    );
     Ok(Some(data))
 }
 
@@ -583,24 +606,43 @@ pub(crate) fn private_read(dir: &File, name: &str, limit: u64) -> Result<Option<
 }
 
 pub(crate) fn private_replace(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
-    private_replace_mode(dir, name, contents, true)
+    private_replace_mode(dir, name, contents, Old::Private { exact: true })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn key_replace(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
-    private_replace_mode(dir, name, contents, false)
+    private_replace_mode(dir, name, contents, Old::Private { exact: false })
 }
 
-fn private_replace_mode(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<()> {
+#[derive(Clone, Copy)]
+enum Old {
+    Private {
+        exact: bool,
+    },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Ignored,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn replace_unread(dir: &File, name: &str, contents: &[u8]) -> Result<()> {
+    private_replace_mode(dir, name, contents, Old::Ignored)
+}
+
+fn private_replace_mode(dir: &File, name: &str, contents: &[u8], old: Old) -> Result<()> {
     access_hint::named(dir, name, "replace", || {
-        replace_file(dir, name, contents, exact)
+        replace_file(dir, name, contents, old)
     })
 }
 
-fn replace_file(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<()> {
+fn replace_file(dir: &File, name: &str, contents: &[u8], old: Old) -> Result<()> {
     check_name(name)?;
     ensure!(name != ".duolane-lock", "reserved lock file name");
-    open_private_raw(dir, name, exact)?;
+    let check_old = || match old {
+        Old::Private { exact } => open_private_raw(dir, name, exact).map(drop),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Old::Ignored => Ok(()),
+    };
+    check_old()?;
     let temp = format!(".duolane-{}", uuid::Uuid::new_v4());
     let mut file = File::from(fs::openat(
         dir,
@@ -619,7 +661,7 @@ fn replace_file(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<
         check_private(&file)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        open_private_raw(dir, name, exact)?;
+        check_old()?;
         fs::renameat(dir, temp.as_str(), dir, name)?;
         renamed = true;
         fs::fsync(dir)?;
@@ -629,67 +671,6 @@ fn replace_file(dir: &File, name: &str, contents: &[u8], exact: bool) -> Result<
         let _ = fs::unlinkat(dir, temp.as_str(), fs::AtFlags::empty());
     }
     result
-}
-
-pub(crate) fn try_lock(dir: &File) -> Result<File> {
-    lock(dir, ".duolane-lock", false)
-}
-
-pub(super) fn lock(dir: &File, name: &str, blocking: bool) -> Result<File> {
-    lock_mode(dir, name, blocking, false)
-}
-
-pub(super) fn lock_profile(dir: &File, name: &str, shared: bool) -> Result<File> {
-    lock_mode(dir, &format!(".profile-{name}.lock"), false, shared)
-}
-
-#[cfg(test)]
-pub(crate) fn lock_profile_for_test(dir: &File, name: &str, shared: bool) -> Result<File> {
-    lock_profile(dir, name, shared)
-}
-
-pub(crate) fn open_private_lock(dir: &File, name: &str) -> Result<File> {
-    check_name(name)?;
-    let flags =
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
-    let file = match fs::openat(
-        dir,
-        name,
-        flags | OFlags::CREATE | OFlags::EXCL,
-        Mode::RUSR | Mode::WUSR,
-    ) {
-        Ok(fd) => {
-            let file = File::from(fd);
-            fs::fchmod(&file, Mode::RUSR | Mode::WUSR)?;
-            file
-        }
-        Err(Errno::EXIST) => File::from(
-            fs::openat(dir, name, flags, Mode::empty())
-                .map_err(|err| access_hint::file_error(dir, name, "open", err.into()))?,
-        ),
-        Err(err) => return Err(access_hint::file_error(dir, name, "create", err.into())),
-    };
-    check_private(&file)
-        .map_err(|err| access_hint::file_error(dir, name, "use private file", err))?;
-    Ok(file)
-}
-
-fn lock_mode(dir: &File, name: &str, blocking: bool, shared: bool) -> Result<File> {
-    let file = open_private_lock(dir, name)?;
-    loop {
-        let operation = match (shared, blocking) {
-            (true, false) => fs::FlockOperation::NonBlockingLockShared,
-            (true, true) => fs::FlockOperation::LockShared,
-            (false, true) => fs::FlockOperation::LockExclusive,
-            (false, false) => fs::FlockOperation::NonBlockingLockExclusive,
-        };
-        match fs::flock(&file, operation) {
-            Ok(()) => return Ok(file),
-            Err(Errno::INTR) => continue,
-            Err(Errno::WOULDBLOCK) => bail!("private store lock is busy"),
-            Err(err) => return Err(err.into()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -843,7 +824,7 @@ mod tests {
             .args([
                 "--exact",
                 "--ignored",
-                "claude_accounts::store::tests::claude_accounts_umask_probe",
+                "account_store::store::tests::claude_accounts_umask_probe",
             ])
             .status()
             .unwrap();
@@ -927,9 +908,11 @@ mod tests {
         std::fs::write(&path, b"{}").unwrap();
         fs::chown(&path, None, Some(rustix::process::getgid())).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
-        assert_eq!(settings_read(&dir).unwrap().unwrap(), b"{}");
+        let read = |limit| settings_read(&dir, "settings.json", limit);
+        assert!(read(2).unwrap().unwrap() == b"{}");
+        assert!(read(1).is_err());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o646)).unwrap();
-        assert!(settings_read(&dir).is_err());
+        assert!(read(2).is_err());
     }
 
     #[test]
@@ -974,5 +957,58 @@ mod tests {
             std::fs::read(shared.join("nested/keep.jsonl")).unwrap(),
             b"keep"
         );
+    }
+
+    #[test]
+    fn remove_dir_tree_nofollow_removes_an_owned_target_of_any_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = File::open(root.path()).unwrap();
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        for bits in [0o500, 0o755] {
+            let target = root.path().join("target");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("entry"), b"x").unwrap();
+            std::fs::set_permissions(&target, mode(bits)).unwrap();
+            let expected = File::open(&target).unwrap();
+            let result = remove_dir_tree_nofollow(&parent, "target", &expected);
+            if target.exists() {
+                std::fs::set_permissions(&target, mode(0o700)).unwrap();
+            }
+            result.unwrap();
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    fn list_private_child_lists_only_a_private_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = File::open(root.path()).unwrap();
+        let child = root.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("entry"), b"").unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(list_private_child(&parent, "child").is_err());
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let names = list_private_child(&parent, "child").unwrap().unwrap();
+        assert!(names == ["entry"]);
+        assert!(list_private_child(&parent, "absent").unwrap().is_none());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn replace_unread_renames_over_a_link_or_a_public_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let outside = root.path().join("outside");
+        std::fs::write(&outside, b"keep").unwrap();
+        symlink(&outside, root.path().join("link")).unwrap();
+        let public = root.path().join("public");
+        std::fs::write(&public, b"old").unwrap();
+        std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o000)).unwrap();
+        for name in ["link", "public"] {
+            replace_unread(&dir, name, b"new").unwrap();
+            assert!(private_read(&dir, name, 3).unwrap().unwrap() == b"new");
+        }
+        assert!(std::fs::read(&outside).unwrap() == b"keep");
     }
 }

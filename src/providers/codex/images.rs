@@ -106,7 +106,7 @@ impl CodexImagesBackend {
     }
 
     #[cfg(test)]
-    fn new_for_test(
+    pub(super) fn new_for_test(
         client: std::sync::Arc<super::client::CodexHttpClient>,
         base_url: String,
     ) -> Self {
@@ -114,6 +114,14 @@ impl CodexImagesBackend {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             limiter: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+        }
+    }
+
+    pub(crate) fn bound(&self, binding: std::sync::Arc<crate::codex_accounts::Binding>) -> Self {
+        Self {
+            client: self.client.bound(binding),
+            base_url: self.base_url.clone(),
+            limiter: self.limiter.clone(),
         }
     }
 
@@ -265,6 +273,12 @@ fn copy_safe_image_headers(source: &http::HeaderMap, target: &mut http::HeaderMa
 }
 
 fn image_transport_error_response(error: super::client::CodexError) -> axum::response::Response {
+    if error.is_selection_failure()
+        || error.is_account_change()
+        || error.named_login_error().is_some()
+    {
+        return super::native::local_codex_error(error);
+    }
     let exhausted = error.is_recovery_exhausted();
     let status = match error.status {
         401 => StatusCode::UNAUTHORIZED,

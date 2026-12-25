@@ -4,6 +4,7 @@ mod status;
 pub(super) use status::{Account, parse};
 
 use super::limits::{Limits, Window};
+use crate::account_store::{clean, signals::Signals};
 use crossterm::style::Stylize;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -11,94 +12,11 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const STATUS_LIMIT: u64 = 64 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
-const FIELD_CHARS: usize = 64;
 const PARALLEL_QUERIES: usize = 8;
-
-static CANCELLED: AtomicBool = AtomicBool::new(false);
-static SIGNALLED: AtomicBool = AtomicBool::new(false);
-static SIGNAL_LOCK: Mutex<()> = Mutex::new(());
-
-extern "C" fn cancel_signal(_: libc::c_int) {
-    SIGNALLED.store(true, Ordering::Relaxed);
-    CANCELLED.store(true, Ordering::Relaxed);
-}
-
-pub(super) struct Signals {
-    _lock: MutexGuard<'static, ()>,
-    interrupt: libc::sigaction,
-    terminate: libc::sigaction,
-    hangup: libc::sigaction,
-    active: bool,
-}
-
-impl Signals {
-    pub(super) fn install() -> anyhow::Result<Self> {
-        let lock = SIGNAL_LOCK
-            .lock()
-            .map_err(|_| anyhow::anyhow!("signal lock poisoned"))?;
-        SIGNALLED.store(false, Ordering::Relaxed);
-        CANCELLED.store(false, Ordering::Relaxed);
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = cancel_signal as *const () as usize;
-            libc::sigemptyset(&mut action.sa_mask);
-            let mut interrupt = std::mem::zeroed();
-            let mut terminate = std::mem::zeroed();
-            let mut hangup = std::mem::zeroed();
-            if libc::sigaction(libc::SIGINT, &action, &mut interrupt) != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            if libc::sigaction(libc::SIGTERM, &action, &mut terminate) != 0 {
-                let error = std::io::Error::last_os_error();
-                libc::sigaction(libc::SIGINT, &interrupt, std::ptr::null_mut());
-                return Err(error.into());
-            }
-            if libc::sigaction(libc::SIGHUP, &action, &mut hangup) != 0 {
-                let error = std::io::Error::last_os_error();
-                libc::sigaction(libc::SIGTERM, &terminate, std::ptr::null_mut());
-                libc::sigaction(libc::SIGINT, &interrupt, std::ptr::null_mut());
-                return Err(error.into());
-            }
-            Ok(Self {
-                _lock: lock,
-                interrupt,
-                terminate,
-                hangup,
-                active: true,
-            })
-        }
-    }
-
-    pub(super) fn cancel_flag(&self) -> &'static AtomicBool {
-        &CANCELLED
-    }
-
-    pub(super) fn signalled(&self) -> bool {
-        SIGNALLED.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn restore(&mut self) {
-        if self.active {
-            unsafe {
-                libc::sigaction(libc::SIGINT, &self.interrupt, std::ptr::null_mut());
-                libc::sigaction(libc::SIGTERM, &self.terminate, std::ptr::null_mut());
-                libc::sigaction(libc::SIGHUP, &self.hangup, std::ptr::null_mut());
-            }
-            self.active = false;
-        }
-    }
-}
-
-impl Drop for Signals {
-    fn drop(&mut self) {
-        self.restore();
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct Entry {
@@ -110,22 +28,6 @@ pub(super) struct Entry {
 pub(super) struct Table {
     pub(super) header: String,
     pub(super) rows: Vec<String>,
-}
-
-pub(super) fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{200b}'..='\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{feff}'
-                )
-        })
-        .take(FIELD_CHARS)
-        .collect()
 }
 
 fn query(config: Option<&Path>, cancelled: &AtomicBool) -> Option<Account> {

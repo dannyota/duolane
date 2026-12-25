@@ -37,12 +37,9 @@ impl CodexHttpClient {
                 None,
             );
         }
-        let mut auth = if tracked {
-            self.auth_for_buffered_http(&body.reasoning_account, &ctx.recovery_budget)
-                .await?
-        } else {
-            self.auth_for(&body.reasoning_account).await?
-        };
+        let mut auth = self
+            .auth_for(&body.reasoning_account, &ctx.recovery_budget)
+            .await?;
         let quota = ctx.monitor.as_ref().and_then(|monitor| {
             let account = super::translate::reasoning_signature::ReasoningAccount::new(
                 auth.account_id.as_deref(),
@@ -166,17 +163,14 @@ impl CodexHttpClient {
             && self.auto_ws_max_bytes != 0
             && continuation.is_some_and(|c| c.candidate().previous_response_id.is_some())
         {
-            let auth = if ctx.recovery_budget.is_tracked() {
-                self.auth_for_buffered_http(&body.reasoning_account, &ctx.recovery_budget)
-                    .await
-            } else {
-                self.auth_for(&body.reasoning_account).await
-            }
-            .inspect_err(|error| {
-                if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                    super::client_live::invalidate_live_continuation_pool(continuation);
-                }
-            })?;
+            let auth = self
+                .auth_for(&body.reasoning_account, &ctx.recovery_budget)
+                .await
+                .inspect_err(|error| {
+                    if error.is_account_change() {
+                        super::client_live::invalidate_live_continuation_pool(continuation);
+                    }
+                })?;
             let quota = super::client_live::quota_for_auth(ctx, &auth);
             if super::client_live::should_reset_websocket_pool(continuation)
                 && let Some(owner) = super::client_live::websocket_pool_owner(continuation)

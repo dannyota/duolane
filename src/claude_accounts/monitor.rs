@@ -1,4 +1,5 @@
-use super::{identity, profile_state, store, unix, valid_name};
+use super::{identity, profile_state, unix, valid_name};
+use crate::account_store::{identity::identity as dir_identity, store};
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -32,7 +33,7 @@ pub(crate) fn monitor_roster() -> Result<MonitorRoster> {
             unix::profile_dir(name, false)
                 .ok()
                 .flatten()
-                .and_then(|(_, dir)| identity::identity(&dir).ok().flatten())
+                .and_then(|(_, dir)| dir_identity(&dir).ok().flatten())
                 .map(|id| (name.clone(), id))
         })
         .collect();

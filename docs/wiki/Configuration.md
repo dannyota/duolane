@@ -152,10 +152,13 @@ supported by the selected model.
 
 Claude Code manages the Claude login. Do not set `ANTHROPIC_AUTH_TOKEN` or
 `ANTHROPIC_API_KEY`: either replaces your Claude login and the Claude route then
-fails. See [Claude Accounts](Claude-Accounts.md) for several logins. duolane
-uses the Codex CLI's login selected by `DUOLANE_CODEX_AUTH_FILE`, then
-`$CODEX_HOME/auth.json`, then `~/.codex/auth.json`. Use `codex login` to create
-it. Do not open or share credential files for troubleshooting.
+fails. See [Claude Accounts](Claude-Accounts.md) for several logins.
+
+duolane uses the first Codex login of these: `DUOLANE_CODEX_AUTH_FILE`,
+`$CODEX_HOME/auth.json`, the account that `duolane codex accounts use <name>`
+selected, and `~/.codex/auth.json`. Use `duolane codex accounts login <name>` to
+create a named account and `codex login` for the others. Do not open or share
+credential files for troubleshooting.
 
 ## Codex API key
 

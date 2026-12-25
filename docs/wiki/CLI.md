@@ -15,17 +15,19 @@
 | `duolane codex auth key set`                   | Store an OpenAI API key after verifying it                                                                                            |
 | `duolane codex auth key remove`                | Remove the stored OpenAI API key                                                                                                      |
 | `duolane codex auth order [source...]`         | Show or save the order of `chatgpt` and `api-key`                                                                                     |
+| `duolane codex accounts list`                  | Show each ChatGPT account and its login state                                                                                         |
+| `duolane codex accounts use <name>`            | Use this ChatGPT account for new Codex requests, without a restart                                                                    |
+| `duolane codex accounts login <name>`          | Sign in to a named ChatGPT account with the Codex CLI; needs a terminal                                                               |
+| `duolane codex accounts remove <name>`         | Sign out of a named ChatGPT account and delete it; `--yes` skips the question                                                         |
 | `duolane accounts login [name]`                | Sign in to `default` or a named Claude Code profile                                                                                   |
 | `duolane accounts use [name]`                  | Select the profile for the next `duolane claude` launch                                                                               |
 | `duolane accounts list`                        | Show each profile's account, plan, and usage                                                                                          |
-| `duolane accounts remove <name>`               | Sign out of a named profile and delete it                                                                                             |
-| `duolane accounts remove <name> --yes`         | Skip the confirmation prompt                                                                                                          |
+| `duolane accounts remove <name> [--yes]`       | Sign out of a named profile and delete it; `--yes` skips the confirmation                                                             |
 | `duolane accounts switch [name]`               | Select another profile and resume the latest session under it                                                                         |
 | `duolane accounts switch --next`               | Pick the next profile that holds a different account                                                                                  |
 | `duolane accounts switch --here <name>`        | On Unix, move the running session to another profile, or `--next`; see [Claude Accounts](Claude-Accounts.md#switch-a-running-session) |
 | `duolane accounts quota-hook`                  | Claude Code hook that warns near the plan limit; see [Claude Accounts](Claude-Accounts.md#warn-before-the-limit)                      |
-| `duolane agents setup`                         | Install the Codex-family Claude Code subagents                                                                                        |
-| `duolane agents setup --force`                 | Also replace agent files you changed                                                                                                  |
+| `duolane agents setup [--force]`               | Install the Codex-family subagents; `--force` also replaces files you changed                                                         |
 | `duolane agents remove`                        | Remove only the unchanged agents installed by setup                                                                                   |
 | `duolane agy serve`                            | Run the Antigravity bridge for every project                                                                                          |
 | `duolane agy <command>`                        | Work with Antigravity sessions and tasks; see [Antigravity collaboration](#antigravity-collaboration)                                 |
@@ -388,13 +390,11 @@ bridge.
 
 ## Codex API key
 
-`duolane codex auth key set` reads a key from a hidden prompt or standard input.
-It verifies the key before saving; `--no-verify` skips verification for offline
-setup. `duolane codex auth key remove` removes the stored key. Stored keys are
-supported on macOS and Linux; Windows uses `DUOLANE_OPENAI_API_KEY` only.
-
-A key alone does not enable API billing. Use `duolane codex auth order api-key`
-or `duolane codex auth order chatgpt api-key` to opt in at OpenAI API rates.
-`duolane codex auth order --reset` removes the saved order; an environment
-override still applies. Restart the proxy after changes.
-`duolane codex auth status` shows the key origin and effective order.
+`duolane codex auth key set` reads a key from a hidden prompt or standard input
+and verifies it before saving (`--no-verify` for offline setup);
+`duolane codex auth key remove` removes it. Stored keys work on macOS and Linux;
+Windows uses `DUOLANE_OPENAI_API_KEY` only. A key alone does not enable API
+billing: opt in at OpenAI API rates with `duolane codex auth order api-key` or
+`duolane codex auth order chatgpt api-key`, and remove the saved order with
+`duolane codex auth order --reset` (an environment override still applies).
+Restart the proxy after changes; `duolane codex auth status` shows the result.

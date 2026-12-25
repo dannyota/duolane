@@ -14,7 +14,7 @@ use super::paths::{
     COPIED_FILES, ExpectKind, FileId, OpenedSource, check_profile_root, check_reg_fd,
     check_single_name, file_id, rename_noreplace, resolve_source,
 };
-use crate::claude_accounts::store;
+use crate::account_store::store;
 use crate::intercept::strict_json::{
     JsonSlot, StrictObjectDoc, canonical_json_sha256, is_sha256_hex, parse_value_object,
     sha256_hex, validate_no_duplicate_keys,

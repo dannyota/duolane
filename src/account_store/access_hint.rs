@@ -56,7 +56,7 @@ pub(super) fn open_child(
     syscall(err, action, &path, Some((*stat, &path)))
 }
 
-pub(super) fn ensure_owner_rwx(dir: &File, path: &Path) -> Result<()> {
+pub(crate) fn ensure_owner_rwx(dir: &File, path: &Path) -> Result<()> {
     match owner_lacks_access(&fs::fstat(dir)?) {
         Some(mode) => Err(Error::msg(owner_hint(path, mode))),
         None => Ok(()),
@@ -87,7 +87,7 @@ fn entry_path(dir: &File, name: &str) -> PathBuf {
     handle_path(dir).map_or_else(|| PathBuf::from(name), |path| path.join(name))
 }
 
-pub(super) fn file_error(dir: &File, name: &str, action: &str, err: Error) -> Error {
+pub(crate) fn file_error(dir: &File, name: &str, action: &str, err: Error) -> Error {
     err.context(format!("cannot {action} {:?}", entry_path(dir, name)))
 }
 

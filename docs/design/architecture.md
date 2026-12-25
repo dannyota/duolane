@@ -134,11 +134,13 @@ response. `anthropic-*`, `request-id`, and rate limit headers reach Claude Code.
 ## Codex route
 
 duolane translates Messages requests into Responses API requests and translates
-the stream back. It uses the login that the Codex CLI stored, and has no Codex
-login of its own. A token refresh writes the rotated tokens back so the Codex
-CLI keeps working. The [security design](security.md#credentials) owns these
-rules, and the [Codex route design](codex.md) owns translation, lanes, retries,
-and errors.
+the stream back. It uses a login that the Codex CLI stored, in the default Codex
+home or in one of several that [Codex accounts](codex-accounts.md) keeps. Every
+Codex route resolves that login once per request and keeps it until the response
+ends, so a new selection applies to the next request without a restart. A token
+refresh writes the rotated tokens back so the Codex CLI keeps working. The
+[security design](security.md#credentials) owns the credential rules, and the
+[Codex route design](codex.md) owns translation, lanes, retries, and errors.
 
 ## Reasoning across backends
 

@@ -451,7 +451,12 @@ fn place_picker(
             sha256,
         }]
     };
-    let Some(lineup) = picker::lineup() else {
+    let failure = crate::codex_accounts::selection_failure();
+    if let Some(failure) = &failure {
+        eprintln!("warning: {failure}; not adding the Codex models");
+    }
+    let lineup = failure.is_none().then(picker::lineup).flatten();
+    let Some(lineup) = lineup else {
         return Ok((
             false,
             current.filter(|_| ours).map(record).unwrap_or_default(),

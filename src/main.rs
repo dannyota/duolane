@@ -121,6 +121,11 @@ enum ProviderGroup {
         #[command(subcommand)]
         command: CodexAuthCommand,
     },
+    #[command(about = "Manage ChatGPT accounts")]
+    Accounts {
+        #[command(subcommand)]
+        command: codex_accounts::CodexAccountsCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -210,6 +215,7 @@ fn main() -> Result<()> {
                 eprintln!("{TRAFFIC_CAPTURE_WARNING}");
             }
             duolane::upstream_url::check_upstream_urls()?;
+            duolane::codex_accounts::warn_selection();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
@@ -222,11 +228,12 @@ fn main() -> Result<()> {
                     .order()
                     .sources()
                     .contains(&duolane::config::codex_auth::AuthSource::ChatGpt)
-                    && registry
+                    && let Some(hint) = registry
                         .provider("codex")
-                        .is_some_and(|provider| provider.missing_login_hint().is_some())
+                        .and_then(|provider| provider.missing_login_hint())
                 {
-                    eprintln!("ChatGPT login is unavailable. Run `codex login`.");
+                    let hint = hint.replacen("run", "Run", 1);
+                    eprintln!("ChatGPT login is unavailable. {hint}.");
                 }
                 for warning in startup.warnings() {
                     use duolane::providers::codex::source_startup::StartupWarning;
@@ -371,7 +378,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Models => {
-            print_models(&Registry::with_default_alias());
+            print_models(&Registry::with_default_alias())?;
             Ok(())
         }
         Commands::Codex { command } => run_provider_cli("codex", command),
@@ -519,7 +526,9 @@ fn run_provider_cli(name: &str, command: ProviderGroup) -> Result<()> {
             }
             CodexAuthCommand::Status => {
                 if let Err(err) = handlers.status() {
-                    println!("{}", terminal_text(&err.to_string()));
+                    if !err.is::<duolane::provider::AlreadyReported>() {
+                        println!("{}", terminal_text(&err.to_string()));
+                    }
                     std::process::exit(1);
                 }
                 Ok(())
@@ -540,10 +549,11 @@ fn run_provider_cli(name: &str, command: ProviderGroup) -> Result<()> {
                 Ok(())
             }
         },
+        ProviderGroup::Accounts { command } => codex_accounts::run(command),
     }
 }
 
-fn print_models(registry: &Registry) {
+fn print_models(registry: &Registry) -> anyhow::Result<()> {
     let provider = "codex";
     use duolane::config::codex_auth::AuthSource;
     let order = duolane::config::codex_auth::load_order(
@@ -557,6 +567,9 @@ fn print_models(registry: &Registry) {
         .as_ref()
         .is_ok_and(|order| order.sources().contains(&AuthSource::ApiKey));
     if chatgpt {
+        if let Some(failure) = duolane::codex_accounts::selection_failure() {
+            anyhow::bail!(failure);
+        }
         if let Some(hint) = registry.signed_out().get(provider) {
             println!("{provider}: not signed in, {hint}");
         } else if let Some(models) = registry.grouped_models().get(provider) {
@@ -568,6 +581,7 @@ fn print_models(registry: &Registry) {
             "codex (api key): models come from your OpenAI account; a running proxy lists them at /v1/models"
         );
     }
+    Ok(())
 }
 
 fn token_may_travel(url: &reqwest::Url) -> bool {
@@ -612,8 +626,9 @@ fn print_server_banner(
             .order()
             .sources()
             .contains(&duolane::config::codex_auth::AuthSource::ChatGpt)
-    }) {
-        print_models(registry);
+    }) && let Err(error) = print_models(registry)
+    {
+        println!("codex: {error}");
     }
     println!();
     println!("Configure Claude Code:");
@@ -637,6 +652,8 @@ fn alias_names() -> usize {
 
 #[path = "main_accounts.rs"]
 mod accounts;
+#[path = "main_codex_accounts.rs"]
+mod codex_accounts;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

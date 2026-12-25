@@ -2,9 +2,9 @@ use axum::response::Response;
 use http::StatusCode;
 
 use super::{
-    api,
+    CodexProvider, api,
     auth::manager::ObservedCredential,
-    error_response::map_codex_error_to_response,
+    error_response::{map_codex_error_to_response, unavailable_login},
     search,
     source_selector::{self, AttemptFailure, Selection, SkipReason},
     sources::{CredentialObservation, SkipMark},
@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     anthropic::{error::json_error, schema::MessagesRequest},
+    codex_accounts::{SelectionFailure, without_catalog},
     config::codex_auth::AuthSource,
     provider::RequestContext,
     registry::Registry,
@@ -63,6 +64,8 @@ pub(crate) async fn handle(
         .flatten();
     let pins = crate::config::codex_pin_version_for_request();
     let hosted = has_hosted_web_search(body) || search::is_standalone_search_request(body);
+    let bound = tokio::sync::OnceCell::<CodexProvider>::new();
+    let bound = &bound;
     let result = source_selector::select(
         startup.sources(),
         context,
@@ -70,7 +73,10 @@ pub(crate) async fn handle(
         model,
         |source| async move {
             match source {
-                AuthSource::ChatGpt => chatgpt.current_credential_snapshot().await,
+                AuthSource::ChatGpt => {
+                    let chatgpt = bound.get_or_try_init(|| chatgpt.bind()).await?;
+                    chatgpt.observed_credential(&context.recovery_budget).await
+                }
                 AuthSource::ApiKey => Ok(api.map(|client| ObservedCredential {
                     id: client.credential_id(),
                     observation: CredentialObservation(0),
@@ -114,7 +120,9 @@ pub(crate) async fn handle(
         |attempt, _, resolved| async move {
             match attempt.source {
                 AuthSource::ChatGpt => {
-                    chatgpt
+                    bound
+                        .get()
+                        .unwrap_or(chatgpt)
                         .tracked_messages_attempt_with_program(
                             body,
                             identity.cloned(),
@@ -131,11 +139,14 @@ pub(crate) async fn handle(
                         monitor.model_resolved(&attempt.context.req_id, &resolved.model);
                         monitor.upstream_started(&attempt.context.req_id);
                     }
-                    let result = if search::is_standalone_search_request(body) {
-                        api::search::handle(body, identity, &resolved, api, &attempt).await
-                    } else {
-                        api::messages::handle(body, identity, &resolved, api, &attempt).await
-                    };
+                    let result = without_catalog(async {
+                        if search::is_standalone_search_request(body) {
+                            api::search::handle(body, identity, &resolved, api, &attempt).await
+                        } else {
+                            api::messages::handle(body, identity, &resolved, api, &attempt).await
+                        }
+                    })
+                    .await;
                     result.map_err(|failure| AttemptFailure {
                         failure,
                         response: None::<Response>,
@@ -175,6 +186,14 @@ pub(crate) async fn handle(
             earliest_reset,
             ..
         } => quota_response(earliest_reset.unwrap_or(until), source),
+        Selection::Skipped { .. }
+            if let Some(account) = bound.get().filter(|bound| bound.missing_login().is_some()) =>
+        {
+            unavailable_login(&format!(
+                "Codex credentials unavailable; run {} or duolane codex auth key set; check duolane codex auth order",
+                account.login_command()
+            ))
+        }
         Selection::Skipped { .. } => json_error(
             StatusCode::UNAUTHORIZED,
             "authentication_error",
@@ -189,10 +208,13 @@ pub(crate) async fn handle(
                 "OpenAI API key unavailable; run duolane codex auth key set; check duolane codex auth order"
             },
         ),
-        Selection::ObservationError { .. } => json_error(
+        Selection::ObservationError { error, .. } => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "api_error",
-            "Unable to observe Codex credentials",
+            error.downcast_ref::<SelectionFailure>().map_or_else(
+                || "Unable to observe Codex credentials".to_owned(),
+                ToString::to_string,
+            ),
         ),
     }
 }

@@ -167,6 +167,13 @@ fn log_pin_fallback(source: AuthSource, family: &str, pin: &PinVersion, selected
     }
 }
 
+pub(crate) fn forget_chatgpt_pin_fallbacks() {
+    let mut state = PIN_FALLBACK_LOG
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    state[0] = Default::default();
+}
+
 pub fn resolve_alias(model: &str) -> Option<Cow<'static, str>> {
     if !is_family_alias(model) {
         return alias_target(model).map(Cow::Borrowed);
@@ -393,7 +400,7 @@ pub fn is_allowed_model_in(model: &str, catalog: &[CatalogModel]) -> bool {
 }
 
 pub fn is_allowed_model(model: &str) -> bool {
-    is_allowed_model_in(model, &catalog_models())
+    ALLOWED_MODELS.contains(&model) || is_allowed_model_in(model, &catalog_models())
 }
 
 pub fn allowed_models() -> Vec<String> {
@@ -494,10 +501,18 @@ pub fn family_alias_with_tier(model: &str) -> Option<(&str, Option<ServiceTier>)
     if is_family_alias(model) {
         Some((model, None))
     } else {
-        split_tier_suffix(model)
+        split_tier_suffix_with(model, |_| false, &[])
             .filter(|(base, _)| is_family_alias(base))
             .map(|(base, tier)| (base, Some(tier)))
     }
+}
+
+pub(crate) fn routing_needs_catalog(model: &str) -> bool {
+    let base = model.strip_suffix("-fast").unwrap_or(model);
+    !(model.starts_with("claude-")
+        || crate::registry::is_anthropic_alias(model)
+        || family_alias_with_tier(model).is_some()
+        || ALLOWED_MODELS.contains(&base))
 }
 
 fn resolve_family_with_tier_and_pin(model: &str, pins: &PinSet) -> Option<ResolvedModel> {
@@ -670,10 +685,7 @@ fn full_lane_web_search_model_in<'a>(
 }
 
 pub fn is_valid_model_for_codex(model: &str) -> bool {
-    if is_family_alias(model) || is_allowed_model(model) {
-        return true;
-    }
-    if split_tier_suffix(model).is_some() {
+    if is_family_alias(model) || split_tier_suffix(model).is_some() || is_allowed_model(model) {
         return true;
     }
     MODEL_ALIASES.iter().any(|(alias, _)| *alias == model)

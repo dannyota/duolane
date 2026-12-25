@@ -1,4 +1,4 @@
-use crate::claude_accounts::store::{
+use crate::account_store::store::{
     check_acl,
     safe_mode::{self, Kind},
     snapshot_acl,

@@ -177,11 +177,15 @@ accepted under the single-user threat model in
   running as that owner and grants no account access to another OS user.
 - An OpenAI API key follows
   [OpenAI API key storage](openai-api-key.md#key-storage).
-- The Codex login is read from `$CODEX_HOME/auth.json`, by default
-  `~/.codex/auth.json`, and is never deleted, even after a rejected refresh.
-- Writes to that file are atomic, flushed to disk, readable only by the user,
-  and keep every field duolane does not own. duolane re-reads the file before
-  each write for that reason.
+- The default Codex login, `$CODEX_HOME/auth.json` or `~/.codex/auth.json`, and
+  an override file are never deleted, even after a rejected refresh.
+- `codex accounts login` and `remove` delete a named account's login, only from
+  a terminal and under its locks ([commands](codex-accounts.md#commands)).
+- Writes to a Codex login file are atomic, flushed to disk, readable only by the
+  user, and keep every field duolane does not own, so each re-reads the file.
+- `codex accounts list` and `use`, `codex auth status`, and `serve` startup read
+  account homes with the [store checks](codex-accounts.md#store), print no
+  token, and write at most `.selected` and lock files.
 - duolane takes the access token's expiry from its JWT `exp` claim. When the
   claim cannot be read, it assumes one hour, so a stale token surfaces as a 401
   and a forced refresh rather than being trusted indefinitely.
@@ -189,17 +193,17 @@ accepted under the single-user threat model in
   `auth.json.duolane.lock` beside the auth file, with a 10 second timeout. Under
   the lock, duolane re-reads the file before spending a refresh token.
 - duolane writes rotated tokens only if the file still holds the refresh token
-  it spent, so a login the Codex CLI changed during the exchange wins. The
-  exchange and the write finish even if the request that started them is
-  cancelled. A failed write is tried up to three times.
+  it spent, so a login the Codex CLI changed during the exchange wins, and never
+  tokens for another known account ID. The exchange and the write finish even if
+  the request is cancelled. A failed write is tried up to three times.
 - If the lock cannot be taken, duolane keeps using an unexpired token. After a
   rejected refresh, duolane re-reads the file and uses a token that changed.
   Otherwise it reports that a new `codex login` is needed.
-- Connection reuse, continuation, and compaction state are bound to the account
-  that created them, and an account change is a cache miss. A request is sent
-  only with a login for the account it was translated for. If the login changed,
-  duolane translates the request again once for the new account, and answers
-  HTTP 409 if the login changes again during that retry.
+- Compaction state is bound to its account, connection reuse and continuation to
+  their account and Codex home, and a change is a cache miss. A request is sent
+  only with [the login](codex-accounts.md#account-changes) it was translated
+  for. If that changed, duolane translates the request again once where the
+  route allows, and answers HTTP 409 otherwise or if the login changes again.
 
 ### Claude usage access
 
@@ -291,6 +295,8 @@ Linux execution and newer formats remain unverified.
 | Session state entries               | 10,000                    |
 | Idle Codex WebSockets               | 2,048                     |
 | Codex base instructions template    | 256 KiB                   |
+| Codex token exchanges remembered    | Newest 64 per Codex home  |
+| Idle Codex homes kept open          | 4 most recently used      |
 | Logged string                       | 4,000 bytes               |
 | Log file before rotation            | 20 MiB, keeping 5 rotated |
 | Error capture                       | 256 KiB per file          |
@@ -318,12 +324,10 @@ Linux execution and newer formats remain unverified.
 
 An error capture larger than its limit keeps valid JSON: an oversized field
 becomes its byte count and a prefix. `DUOLANE_LOG_VERBOSE` lifts the logged
-string limit, and opt-in traffic captures have no total size limit, because both
-are debugging aids the owner turns on deliberately.
-
-A streamed Claude response has no total size limit, because duolane forwards it
-without buffering. The limit on idle time between bytes still applies. Text is
-truncated on a character boundary.
+string limit, and opt-in traffic captures have no total size limit, because the
+owner turns both on for debugging. A streamed Claude response has no total size
+limit, because duolane forwards it without buffering. The limit on idle time
+between bytes still applies. Text is truncated on a character boundary.
 
 The idle Codex WebSocket limit is lower when descriptors are short: at most half
 of what the soft open-file limit leaves after the
@@ -359,10 +363,9 @@ reads keep the checks that their own design states.
 One predicate decides the safe mode from the path's type, owner, group, and
 mode, whether it is an ancestor, and the process's real user and group IDs.
 Tests pass fake IDs to it, because a hermetic test cannot rely on creating a
-path whose group is not the process's group.
-
-A design that requires a stricter mode for a path, such as `0700` for a profile
-root or `0600` for a credential file, keeps that rule.
+path whose group is not the process's group. A design that requires a stricter
+mode for a path, such as `0700` for a profile root or `0600` for a credential
+file, keeps that rule.
 
 Ubuntu gives each user a private primary group, and `pam_umask` then copies the
 owner bits of the umask to the group bits, so `022` becomes `002`

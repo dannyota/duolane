@@ -6,6 +6,7 @@ use super::{
     CodexAccountChanged, CodexProvider,
     api::SendEvidence,
     client::CodexError,
+    error_response::map_codex_error_to_response,
     request_state::apply_model_lane_for_request,
     search,
     source_selector::AttemptFailure,
@@ -24,6 +25,10 @@ impl CodexProvider {
         ctx: RequestContext,
         conversation_identity: Option<ConversationIdentity>,
     ) -> Response {
+        let bound = match self.bind().await {
+            Ok(bound) => bound,
+            Err(failure) => return map_codex_error_to_response(&CodexError::selection(&failure)),
+        };
         let model = body.model.as_deref().unwrap_or("opus");
         let mut resolved =
             super::translate::model_allowlist::resolve_model_request_for_codex_request(
@@ -61,7 +66,8 @@ impl CodexProvider {
             Ok(selection) => selection,
             Err(error) => return error.response(),
         };
-        self.handle_messages_resolved(&body, ctx, conversation_identity, resolved, selection)
+        bound
+            .handle_messages_resolved(&body, ctx, conversation_identity, resolved, selection)
             .await
     }
 

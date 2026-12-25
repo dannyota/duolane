@@ -231,7 +231,7 @@ use unix as platform;
 use windows as platform;
 #[cfg(unix)]
 mod unix {
-    use crate::claude_accounts::store;
+    use crate::account_store::store;
     use anyhow::{Context, Result, ensure};
     use rustix::fs::{self, FileType, Mode, OFlags};
     use rustix::io::Errno;
