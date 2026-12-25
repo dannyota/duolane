@@ -1,4 +1,5 @@
 use super::{
+    group_kill::{Leader, kill_group_after_exit, kill_groups, leader},
     review_launch::ReviewLaunch,
     review_tracker::{Answer, ReviewTracker, Violation},
     wire,
@@ -185,10 +186,9 @@ impl Client {
             .map_err(|_| anyhow!("failed to start agy"))?;
         let child_id = child.id();
         let Some(slot) = children.insert(child_id) else {
-            unsafe {
-                libc::kill(-(child_id as libc::pid_t), libc::SIGKILL);
-            }
+            kill_groups(&[child_id]);
             let _ = child.kill();
+            kill_group_after_exit(child_id);
             let _ = child.wait();
             bail!("process limit reached");
         };
@@ -207,11 +207,10 @@ impl Client {
         let (stdin, stdout) = match pipes {
             Ok(pipes) => pipes,
             Err(error) => {
-                unsafe {
-                    libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-                }
+                kill_groups(&[child_id]);
                 let _ = child.kill();
                 children.remove(slot, child_id);
+                kill_group_after_exit(child_id);
                 let _ = child.wait();
                 return Err(error);
             }
@@ -343,16 +342,22 @@ impl Client {
         }
     }
     pub(super) fn abandon(mut self) {
-        let _ = self.kill_group();
-        let _ = self.child.kill();
+        self.kill_group();
         self.untrack();
+        kill_group_after_exit(self.child_id);
         let _ = self.child.wait();
     }
 
     async fn wait_reaped(&mut self, timeout: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let done = if let Some(slot) = self.slot {
+            let state = leader(self.child_id);
+            if state == Leader::Exited {
+                kill_groups(&[self.child_id]);
+            }
+            let done = if state == Leader::Running {
+                false
+            } else if let Some(slot) = self.slot {
                 self.children
                     .poll(slot, self.child_id, || match self.child.try_wait() {
                         Ok(Some(_)) => true,
@@ -394,9 +399,7 @@ impl Client {
     }
 
     async fn kill_and_reap(&mut self) -> Result<()> {
-        if self.kill_group().is_err() {
-            let _ = self.child.kill();
-        }
+        self.kill_group();
         #[cfg(test)]
         {
             let gate = REAP_GATE.lock().unwrap().take();
@@ -414,13 +417,11 @@ impl Client {
         bail!("agy process cleanup could not be confirmed; restart the service")
     }
 
-    fn kill_group(&mut self) -> std::io::Result<()> {
-        if let Some(pgid) = self.pgid.take()
-            && unsafe { libc::kill(-(pgid as libc::pid_t), libc::SIGKILL) } != 0
-        {
-            return Err(std::io::Error::last_os_error());
+    fn kill_group(&mut self) {
+        if let Some(pgid) = self.pgid.take() {
+            kill_groups(&[pgid]);
+            let _ = self.child.kill();
         }
-        Ok(())
     }
 }
 
@@ -458,9 +459,7 @@ fn validate_envelope(message: &Value) -> Result<()> {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        if self.kill_group().is_err() {
-            let _ = self.child.kill();
-        }
+        self.kill_group();
         let review = std::sync::Arc::new(std::sync::Mutex::new(self.review.take()));
         if let Some(slot) = self.slot.take() {
             let children = self.children.clone();
@@ -470,6 +469,7 @@ impl Drop for Client {
             let worker_review = review.clone();
             children.remove(slot, id);
             let wait = move || {
+                kill_group_after_exit(id);
                 let mut status = 0;
                 loop {
                     let result = unsafe { libc::waitpid(id as libc::pid_t, &mut status, 0) };

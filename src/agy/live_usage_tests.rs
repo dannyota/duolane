@@ -1,4 +1,5 @@
 use super::*;
+use crate::agy::group_kill::probe::LateMembers;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
@@ -218,6 +219,21 @@ fn expired_run_times_out_and_kills_the_process_group() {
     );
     assert!(started.elapsed() < WATCHDOG);
     assert!(wait_process_gone(read_pid(&ready)));
+}
+
+#[test]
+fn finished_run_reaches_a_member_that_joins_after_the_first_kill() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let script = fake_agy(
+        root.path(),
+        r##"#!/bin/sh
+printf '%s' '{"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"name":"Gemini"}]}}}'
+"##,
+    );
+    let late = LateMembers::join(1);
+    run_usage_with_timeout(&script, WATCHDOG, &cancel).unwrap();
+    late.assert_killed();
 }
 
 #[test]

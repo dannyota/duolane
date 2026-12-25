@@ -2,6 +2,7 @@ mod acp;
 mod bridge;
 mod children;
 mod cli;
+mod group_kill;
 mod hub;
 mod limits;
 pub(crate) mod live_usage;

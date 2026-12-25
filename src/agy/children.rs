@@ -42,13 +42,7 @@ impl Children {
     pub(super) fn kill(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
-        for id in state.groups {
-            if id != 0 {
-                unsafe {
-                    libc::kill(-(id as libc::pid_t), libc::SIGKILL);
-                }
-            }
-        }
+        super::group_kill::kill_groups(&state.groups);
     }
 }
 
