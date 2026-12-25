@@ -1,8 +1,10 @@
 use super::test_support::*;
 use crate::codex_accounts::test_support::login;
+use crate::config::codex_auth::AuthSource;
 use crate::monitor::snapshot::MonitorSnapshot;
 use crate::tui::MonitorApp;
-use crate::tui::accounts::Accounts;
+use crate::tui::accounts::quick::TestRoster;
+use crate::tui::accounts::{Accounts, ChatContext};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
@@ -458,4 +460,42 @@ fn chat_rows_and_message_line_are_separate_selectable_regions() {
     assert!(message.is_some_and(|area| {
         area.height == 1 && lines[usize::from(area.y)].contains("work · ops@example.com")
     }));
+}
+
+#[test]
+fn first_load_leaves_focus_on_claude() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    for first_fails in [false, true] {
+        let mut accounts = Accounts::new(true);
+        accounts.configure_chat(Some(ChatContext {
+            runtime: fixture.runtime.handle().clone(),
+            provider: fixture.provider(&usage),
+            sources: vec![AuthSource::ChatGpt],
+            monitor: Default::default(),
+            endpoint: Some(usage.endpoint.clone()),
+        }));
+        let mut fails = first_fails;
+        accounts.test_roster = TestRoster::Custom(Box::new(move || {
+            if std::mem::take(&mut fails) {
+                anyhow::bail!("toy");
+            }
+            Ok((
+                vec!["default".into(), "backup".into()],
+                Default::default(),
+                "default".into(),
+                false,
+            ))
+        }));
+        accounts.enter();
+        if first_fails {
+            accounts.enter();
+        }
+        let focused = focused_name(&mut accounts);
+        assert!(
+            focused == ("default".to_owned(), String::new()),
+            "{first_fails}"
+        );
+    }
 }

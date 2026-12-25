@@ -69,28 +69,6 @@ impl LiveChatGptFailure {
     }
 }
 
-pub async fn read_live_chatgpt_usage<S: AuthStorage<StoredAuth> + 'static>(
-    manager: &CodexAuthManager<S>,
-    sources: &[AuthSource],
-    base_url: &str,
-    cancel: tokio::sync::watch::Receiver<bool>,
-) -> Result<LiveChatGptUsage, LiveChatGptError> {
-    if !configured(sources, base_url) {
-        return Err(LiveChatGptFailure::NotConfigured.into());
-    }
-    let client = codex_http_client(&ProxyEnvironment::from_env());
-    fetch_with(
-        manager,
-        sources,
-        base_url,
-        &client,
-        ENDPOINT,
-        Duration::from_secs(10),
-        cancel,
-    )
-    .await
-}
-
 fn configured(sources: &[AuthSource], base_url: &str) -> bool {
     sources.contains(&AuthSource::ChatGpt)
         && url::Url::parse(base_url).is_ok_and(|url| {
@@ -105,6 +83,7 @@ fn configured(sources: &[AuthSource], base_url: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 async fn fetch_with<S: AuthStorage<StoredAuth> + 'static>(
     manager: &CodexAuthManager<S>,
     sources: &[AuthSource],

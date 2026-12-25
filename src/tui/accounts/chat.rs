@@ -249,6 +249,7 @@ impl Accounts {
         };
         let result = apply(self);
         let names_empty = self.names.is_empty();
+        let chat_taken = self.chat.as_ref().is_some_and(|chat| chat.focus.is_some());
         match held {
             Some(held) if !names_empty => {
                 self.focus = self
@@ -263,7 +264,11 @@ impl Accounts {
                     chat.claude_held = Some(held);
                 }
             }
-            None => self.focus = self.names.len(),
+            None if chat_taken => self.focus = self.names.len(),
+            None if self.focus >= self.names.len() && !names_empty => {
+                self.focus = self.selected_index();
+            }
+            None => {}
         }
         result
     }
