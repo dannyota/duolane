@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::constants::{CLIENT_ID, REFRESH_MARGIN_MS, TOKEN_ENDPOINT};
 use super::identity::{LoginChange, LoginIdentity, RefreshState, TokenSet};
-use super::jwt::{TokenResponse, extract_account_id, validate_token_response};
+use super::jwt::{TokenResponse, validate_token_response};
 use super::token_store::{CodexCliAuthStore, CodexTokenStore, StoredAuth};
 use crate::auth::AuthStorage;
 use crate::codex_accounts::{Binding, LoginBusy, SelectionFailure};
@@ -302,7 +302,7 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             #[cfg(test)]
             self.token_endpoint.clone(),
             store.clone(),
-            current.auth.clone(),
+            current.clone(),
         );
         tokio::spawn(async move {
             let _held = held;
@@ -310,6 +310,15 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
                 Exchange::Replaced(latest) => return Ok(latest),
                 Exchange::Done(next) => next,
             };
+            if next.is_known_other_account(&current) {
+                return match replaced_login(&store, &current.auth).await? {
+                    Some(latest) => Ok(latest),
+                    None => Err(returned_another_account(
+                        &current.auth,
+                        &store.login_command(),
+                    )),
+                };
+            }
             state.record_exchange(&current.auth, &next.auth);
             next.id_token = next.id_token.or(current.id_token);
             with_store(&store, move |store| {
@@ -388,8 +397,9 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     client: reqwest::Client,
     #[cfg(test)] token_endpoint: String,
     store: Arc<CodexTokenStore<S>>,
-    current: StoredAuth,
+    spent: TokenSet,
 ) -> Result<Exchange, anyhow::Error> {
+    let current = &spent.auth;
     if current.refresh.is_empty() {
         anyhow::bail!(
             "No refresh token stored; run `{}` to sign in again",
@@ -417,17 +427,14 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let status = resp.status().as_u16();
     if resp.status().is_client_error() {
         drop(resp);
-        if let Some(latest) = with_store(&store, |store| store.reload_tokens())
-            .await
-            .map_err(|error| {
-                if matches!(status, 408 | 429) {
-                    classified(error, AuthFailure::Transient)
-                } else {
-                    error
-                }
-            })?
-            && latest.auth.refresh != current.refresh
-        {
+        let replaced = replaced_login(&store, current).await.map_err(|error| {
+            if matches!(status, 408 | 429) {
+                classified(error, AuthFailure::Transient)
+            } else {
+                error
+            }
+        })?;
+        if let Some(latest) = replaced {
             return Ok(Exchange::Replaced(latest));
         }
         if matches!(status, 408 | 429) {
@@ -459,7 +466,7 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let tokens: TokenResponse = serde_json::from_slice(&body)
         .map_err(|e| anyhow::anyhow!("failed to parse token response: {e}"))?;
     validate_token_response(&tokens)?;
-    let account_id = extract_account_id(&tokens).or_else(|| current.account_id.clone());
+    let account_id = spent.refreshed_account_id(&tokens);
     let expires = now_ms() + (tokens.expires_in.unwrap_or(3600) * 1000);
     Ok(Exchange::Done(TokenSet {
         auth: StoredAuth {
@@ -470,6 +477,28 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
         },
         id_token: tokens.id_token.filter(|token| !token.trim().is_empty()),
     }))
+}
+
+async fn replaced_login<S: AuthStorage<StoredAuth> + 'static>(
+    store: &Arc<CodexTokenStore<S>>,
+    spent: &StoredAuth,
+) -> Result<Option<TokenSet>, anyhow::Error> {
+    let latest = with_store(store, |store| store.reload_tokens()).await?;
+    Ok(latest.filter(|latest| latest.auth.refresh != spent.refresh))
+}
+
+fn returned_another_account(spent: &StoredAuth, login_command: &str) -> anyhow::Error {
+    const MESSAGE: &str = "a ChatGPT token refresh returned another account and was not saved";
+    crate::logging::create_logger("codex").warn(
+        "codex_refresh_refused",
+        Some(serde_json::Map::from_iter([(
+            "error".to_owned(),
+            MESSAGE.into(),
+        )])),
+    );
+    let id = CredentialId::for_chatgpt_auth(spent);
+    let error = anyhow::anyhow!("{MESSAGE}; run `{login_command}` to sign in again");
+    classified(error, AuthFailure::Rejected(id))
 }
 
 fn persist_refreshed<S: AuthStorage<StoredAuth>>(
@@ -724,7 +753,8 @@ mod tests {
                         refresh: "toy-refresh".into(),
                         expires: 0,
                         account_id: None,
-                    },
+                    }
+                    .into(),
                 ),
             )
             .await;

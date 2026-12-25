@@ -1,13 +1,14 @@
-use super::commands::account_lock;
+use super::binding::HomeIdentity;
+use super::commands::home_lock;
 use super::store::{
-    AUTH, AUTH_LIMIT, Auth, Checked, Store, default_auth, explain_file, not_signed_in, parse_auth,
-    present,
+    AUTH, AUTH_LIMIT, Auth, Checked, Store, explain_file, not_signed_in, parse_login, present,
+    read_default_login,
 };
 use super::view::{LoginBinding, OVERRIDE_ROW, Row, State, View};
 use super::{default_login, override_login};
-use crate::account_store::identity::identity_from_metadata;
 use crate::account_store::store;
-use crate::providers::codex::auth::jwt::{extract_subject, token_exp_ms};
+use crate::providers::codex::auth::identity::TokenSet;
+use crate::providers::codex::auth::jwt::token_exp_ms;
 use crate::providers::codex::sources::CredentialId;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -32,19 +33,18 @@ pub(super) struct Parsed {
 }
 
 impl From<Auth> for Parsed {
-    fn from(auth: Auth) -> Self {
-        let subject = auth
-            .id_token
-            .as_deref()
-            .and_then(extract_subject)
-            .or_else(|| extract_subject(&auth.stored.access));
+    fn from(found: Auth) -> Self {
+        let login = TokenSet {
+            auth: found.stored,
+            id_token: found.id_token,
+        };
         Self {
-            email: auth.email,
-            account: auth.stored.account_id.clone().filter(|id| !id.is_empty()),
-            subject,
-            expires: token_exp_ms(&auth.stored.access),
-            refreshable: !auth.stored.refresh.is_empty(),
-            credential: CredentialId::for_chatgpt_auth(&auth.stored),
+            email: found.email,
+            account: login.account_id().map(str::to_owned),
+            subject: login.subject(),
+            expires: token_exp_ms(&login.auth.access),
+            refreshable: !login.auth.refresh.is_empty(),
+            credential: CredentialId::for_chatgpt_auth(&login.auth),
         }
     }
 }
@@ -103,7 +103,7 @@ pub(super) struct Listing {
     pub(super) failures: Vec<String>,
 }
 
-fn state(login: Option<&Parsed>) -> State {
+pub(super) fn state(login: Option<&Parsed>) -> State {
     let Some(login) = login else {
         return State::NotSignedIn;
     };
@@ -122,7 +122,7 @@ fn state(login: Option<&Parsed>) -> State {
     }
 }
 
-fn row(name: &str, home: Option<String>, login: Option<&Parsed>, state: State) -> Row {
+fn row(name: &str, home: Option<HomeIdentity>, login: Option<&Parsed>, state: State) -> Row {
     Row {
         name: name.to_owned(),
         binding: LoginBinding {
@@ -139,7 +139,7 @@ fn row(name: &str, home: Option<String>, login: Option<&Parsed>, state: State) -
     }
 }
 
-pub(super) fn mark_same_accounts(rows: &mut [Row]) {
+pub(super) fn mark_twins(rows: &mut [Row]) {
     let mut first = HashMap::new();
     for row in rows {
         row.same_as = row
@@ -180,14 +180,15 @@ impl Reader {
             return row(name, None, None, State::NotSignedIn);
         };
         let stamp = std::fs::metadata(path).ok().map(|stat| Stamp::of(&stat));
+        let home = HomeIdentity::of_login_file(path);
         let login = self.cached(name, stamp, || {
-            default_auth(path)
-                .map(|auth| auth.map(Parsed::from))
+            read_default_login(path)
+                .map(|found| found.map(Parsed::from))
                 .map_err(|error| format!("cannot read {path:?}: {error:#}"))
         });
         match login {
-            Err(failure) => unsafe_row(name, None, failure),
-            Ok(login) => row(name, None, login.as_ref(), state(login.as_ref())),
+            Err(failure) => unsafe_row(name, home, failure),
+            Ok(login) => row(name, home, login.as_ref(), state(login.as_ref())),
         }
     }
 
@@ -195,9 +196,9 @@ impl Reader {
         self.file_row("default", default_login().as_deref())
     }
 
-    pub(super) fn named_row(&mut self, accounts: &Store, name: &str, locks: Locks) -> Row {
+    pub(super) fn named_row(&mut self, homes: &Store, name: &str, locks: Locks) -> Row {
         let _lock = if locks == Locks::Shared {
-            match store::try_lock_shared(&accounts.dir, &account_lock(name)) {
+            match store::try_lock_shared(&homes.dir, &home_lock(name)) {
                 Ok(Some(lock)) => Some(lock),
                 locked => {
                     let held = if locked.is_ok() {
@@ -206,14 +207,14 @@ impl Reader {
                         State::Unsafe
                     };
                     let mut row = row(name, None, None, held);
-                    row.failure = unregistered(accounts, name);
+                    row.failure = unregistered(homes, name);
                     return row;
                 }
             }
         } else {
             None
         };
-        let dir = match accounts.open_home(name, false) {
+        let dir = match homes.open_home(name, false) {
             Ok(Some(dir)) => dir,
             Ok(None) => {
                 let mut row = row(name, None, None, State::NotSignedIn);
@@ -225,26 +226,25 @@ impl Reader {
         let home = dir
             .metadata()
             .ok()
-            .and_then(|stat| identity_from_metadata(&stat));
-        let path = accounts.home_path(name).join(AUTH);
+            .map(|stat| HomeIdentity::new(homes.home_path(name), &stat));
+        let path = homes.home_path(name).join(AUTH);
         let stamp = Stamp::at(&dir, AUTH);
         let login = self.cached(name, stamp, || {
             store::private_read(&dir, AUTH, AUTH_LIMIT)
                 .map_err(|error| explain_file(error, &path))?
-                .map(|bytes| parse_auth(&bytes))
+                .map(|bytes| parse_login(&bytes))
                 .transpose()
                 .map_err(|_| format!("{path:?} is not valid JSON"))
-                .map(|auth| auth.flatten().map(Parsed::from))
+                .map(|found| found.flatten().map(Parsed::from))
         });
-        let (login, ready) = match login.and_then(|login| Ok((login, accounts.marker(&dir, name)?)))
-        {
+        let (login, ready) = match login.and_then(|login| Ok((login, homes.marker(&dir, name)?))) {
             Ok(found) => found,
             Err(failure) => return unsafe_row(name, home, failure),
         };
         let shown = login.as_ref().filter(|_| ready);
         let mut row = row(name, home, login.as_ref(), state(shown));
         row.failure = if ready {
-            accounts.check_file_lock(&dir, name).err()
+            homes.check_file_lock(&dir, name).err()
         } else {
             Some(not_signed_in(name))
         };
@@ -262,14 +262,10 @@ impl Reader {
                 selected = None;
                 failures.push(failure);
             }
-            Ok(Some(accounts)) => {
-                let listed = match accounts.names() {
+            Ok(Some(homes)) => {
+                let listed = match homes.names() {
                     Ok(names) => {
-                        rows.extend(
-                            names
-                                .iter()
-                                .map(|name| self.named_row(&accounts, name, locks)),
-                        );
+                        rows.extend(names.iter().map(|name| self.named_row(&homes, name, locks)));
                         true
                     }
                     Err(failure) => {
@@ -277,7 +273,7 @@ impl Reader {
                         false
                     }
                 };
-                match accounts.saved() {
+                match homes.saved() {
                     Ok(saved) => {
                         let saved = saved.unwrap_or_else(|| "default".into());
                         if !overridden && saved != "default" {
@@ -331,7 +327,7 @@ impl Reader {
         };
         self.cache
             .retain(|name, _| rows.iter().any(|row| row.name == *name));
-        mark_same_accounts(&mut rows);
+        mark_twins(&mut rows);
         View {
             rows,
             selected,
@@ -342,14 +338,14 @@ impl Reader {
     }
 }
 
-fn unsafe_row(name: &str, home: Option<String>, failure: String) -> Row {
+fn unsafe_row(name: &str, home: Option<HomeIdentity>, failure: String) -> Row {
     let mut row = row(name, home, None, State::Unsafe);
     row.failure = Some(failure);
     row
 }
 
-fn unregistered(accounts: &Store, name: &str) -> Option<String> {
-    match accounts.open_home(name, false) {
+fn unregistered(homes: &Store, name: &str) -> Option<String> {
+    match homes.open_home(name, false) {
         Ok(Some(home)) if matches!(present(&home, super::store::READY), Ok(true)) => None,
         Ok(_) => Some(not_signed_in(name)),
         Err(failure) => Some(failure),

@@ -10,9 +10,9 @@ reasoning, [Security](security.md) owns credentials and limits, and
 - The Codex CLI's `models_cache.json`, in the same Codex home as `auth.json`,
   extends the built-in model list. duolane reads no credential from it and makes
   no network request for it, and the backend still decides access.
-- duolane checks the file at most once per second and parses it only when its
-  metadata changes. A missing or invalid file removes the extension, never the
-  built-in list.
+- duolane checks each [home's file](codex-accounts.md#model-catalog) at most
+  once per second and parses it only when its metadata changes. A missing or
+  invalid file removes the extension, never the built-in list.
 - A catalog entry is skipped when it is malformed, or when its id could be
   mistaken for a Claude or Codex family alias, a tier suffix, or provider
   syntax.
@@ -180,11 +180,11 @@ native server compaction retain their configured transport.
 
 - A WebSocket whose response completed returns to an idle pool, with or without
   [continuation](#continuation). The pool keeps one socket per conversation,
-  account, and continuation setting, so a request with continuation off neither
-  takes nor overwrites the slot of a socket that a stored response needs. The
-  conversation's next request takes the socket out of the pool, so a socket
-  carries one response at a time. Without continuation the reused socket carries
-  the full context and no `previous_response_id`, which OpenAI's
+  account, Codex home, and continuation setting, so a request with continuation
+  off neither takes nor overwrites the slot of a socket that a stored response
+  needs. The next request with the same key takes the socket out, so it carries
+  one response at a time. Without continuation the reused socket carries the
+  full context and no `previous_response_id`, which OpenAI's
   [WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode)
   defines as the start of a new chain.
 - A socket is bound to the credential that authenticated its handshake and to

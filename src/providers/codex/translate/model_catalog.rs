@@ -1,9 +1,10 @@
+#[cfg(any(test, not(any(target_os = "macos", target_os = "linux"))))]
+use std::path::{Path, PathBuf};
 use std::{
     collections::HashSet,
     fs,
     io::Read,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -26,7 +27,7 @@ pub struct CatalogModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CatalogEntry {
+pub(crate) struct CatalogEntry {
     model: CatalogModel,
     base_instructions: Option<Arc<str>>,
 }
@@ -75,19 +76,36 @@ enum Visibility {
 
 #[derive(Default)]
 struct CacheState {
+    #[cfg(any(test, not(any(target_os = "macos", target_os = "linux"))))]
     path: Option<PathBuf>,
     checked_at: Option<Instant>,
     key: Option<(SystemTime, u64)>,
-    models: Vec<CatalogEntry>,
+    models: Snapshot,
 }
 
-static CACHE: OnceLock<Mutex<CacheState>> = OnceLock::new();
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Snapshot(Arc<[CatalogEntry]>);
 
-fn catalog_path() -> Option<PathBuf> {
-    (!cfg!(test)).then(|| {
-        crate::providers::codex::auth::token_store::codex_auth_file()
-            .with_file_name("models_cache.json")
-    })
+impl std::ops::Deref for Snapshot {
+    type Target = [CatalogEntry];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[derive(Default)]
+pub(crate) struct Slot(Mutex<CacheState>);
+
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+impl Slot {
+    pub(crate) fn load(&self, open: impl FnOnce() -> Option<fs::File>, now: Instant) -> Snapshot {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .refresh(open, now)
+    }
 }
 
 pub fn valid_slug(slug: &str) -> bool {
@@ -172,13 +190,25 @@ fn parse_catalog(bytes: &[u8]) -> Option<Vec<CatalogEntry>> {
 }
 
 impl CacheState {
-    fn load(&mut self, path: Option<&Path>, now: Instant) -> Vec<CatalogEntry> {
+    #[cfg(any(test, not(any(target_os = "macos", target_os = "linux"))))]
+    fn load(&mut self, path: Option<&Path>, now: Instant) -> Snapshot {
         if self.path.as_deref() != path {
             *self = Self {
                 path: path.map(Path::to_path_buf),
                 ..Self::default()
             };
         }
+        self.refresh(
+            || {
+                let path =
+                    path.filter(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file()))?;
+                fs::File::open(path).ok()
+            },
+            now,
+        )
+    }
+
+    fn refresh(&mut self, open: impl FnOnce() -> Option<fs::File>, now: Instant) -> Snapshot {
         if self
             .checked_at
             .is_some_and(|last| now.duration_since(last) < CHECK_INTERVAL)
@@ -186,50 +216,61 @@ impl CacheState {
             return self.models.clone();
         }
         self.checked_at = Some(now);
-        let metadata = path
-            .and_then(|p| fs::metadata(p).ok())
-            .filter(|meta| meta.is_file() && meta.len() <= MAX_CACHE_BYTES);
-        let key = metadata.and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+        let file = open().and_then(|file| {
+            let meta = file.metadata().ok()?;
+            let key = (meta.modified().ok()?, meta.len());
+            (meta.is_file() && meta.len() <= MAX_CACHE_BYTES).then_some((file, key))
+        });
+        let key = file.as_ref().map(|(_, key)| *key);
         if key.is_some() && key == self.key {
             return self.models.clone();
         }
         self.key = None;
-        self.models = path
-            .filter(|_| key.is_some())
-            .and_then(|p| {
-                let file = fs::File::open(p).ok()?;
+        self.models = file
+            .and_then(|(file, key)| {
                 let mut bytes = Vec::new();
                 file.take(MAX_CACHE_BYTES + 1)
                     .read_to_end(&mut bytes)
                     .ok()?;
-                self.key = key;
+                self.key = Some(key);
                 parse_catalog(&bytes)
             })
+            .map(|models| Snapshot(models.into()))
             .unwrap_or_default();
         self.models.clone()
     }
 }
 
-fn catalog_entries() -> Vec<CatalogEntry> {
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn single_catalog(now: Instant) -> Snapshot {
+    static CACHE: std::sync::OnceLock<Mutex<CacheState>> = std::sync::OnceLock::new();
+    let path = (!cfg!(test)).then(|| {
+        crate::providers::codex::auth::token_store::codex_auth_file()
+            .with_file_name("models_cache.json")
+    });
     CACHE
-        .get_or_init(|| Mutex::new(CacheState::default()))
+        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .load(catalog_path().as_deref(), Instant::now())
+        .load(path.as_deref(), now)
+}
+
+fn catalog_entries() -> Snapshot {
+    crate::codex_accounts::catalog()
 }
 
 pub fn catalog_models() -> Vec<CatalogModel> {
     catalog_entries()
-        .into_iter()
-        .map(|entry| entry.model)
+        .iter()
+        .map(|entry| entry.model.clone())
         .collect()
 }
 
 pub fn base_instructions(slug: &str) -> Option<Arc<str>> {
     catalog_entries()
-        .into_iter()
+        .iter()
         .find(|entry| entry.slug == slug)
-        .and_then(|entry| entry.base_instructions)
+        .and_then(|entry| entry.base_instructions.clone())
 }
 
 pub fn catalog_model(slug: &str) -> Option<CatalogModel> {
@@ -404,6 +445,31 @@ mod tests {
         let many = serde_json::to_vec(&json!({"models":vec![json!({}); MAX_MODELS + 1]})).unwrap();
         assert!(parse_catalog(&many).is_none());
         assert_eq!(parse_catalog(b"{\"models\":[]}").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_home_slot_reads_its_file_at_most_once_per_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("models_cache.json");
+        let slot = Slot::default();
+        let reads = std::cell::Cell::new(0);
+        let load = |now| {
+            slot.load(
+                || {
+                    reads.set(reads.get() + 1);
+                    fs::File::open(&path).ok()
+                },
+                now,
+            )
+        };
+        let now = Instant::now();
+        fs::write(&path, fixture("gpt-a")).unwrap();
+        assert_eq!(load(now)[0].slug, "gpt-a");
+        fs::write(&path, fixture("gpt-later")).unwrap();
+        assert_eq!(load(now + CHECK_INTERVAL / 2)[0].slug, "gpt-a");
+        assert_eq!(reads.get(), 1);
+        assert_eq!(load(now + CHECK_INTERVAL)[0].slug, "gpt-later");
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]

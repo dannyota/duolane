@@ -1,3 +1,4 @@
+use crate::codex_accounts::HomeIdentity;
 use crate::providers::codex::sources::CredentialId;
 
 pub(crate) const OVERRIDE_ROW: &str = "(override)";
@@ -32,7 +33,7 @@ impl State {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LoginBinding {
-    pub(crate) home: Option<String>,
+    pub(crate) home: Option<HomeIdentity>,
     pub(crate) account: Option<String>,
     pub(crate) email: Option<String>,
     pub(crate) subject: Option<String>,

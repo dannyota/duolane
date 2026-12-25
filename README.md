@@ -83,7 +83,7 @@ reports the applied level. Recognized quota notices fail the task.
 | `duolane agents setup`                    | Install opt-in Claude Code subagents for Codex families       |
 | `duolane codex accounts list`             | Show each ChatGPT account and its login                       |
 | `duolane codex accounts login <name>`     | Sign in to another ChatGPT account                            |
-| `duolane codex accounts use <name>`       | Save which account to use; the proxy does not apply it yet    |
+| `duolane codex accounts use <name>`       | Use this account for new Codex requests, without a restart    |
 | `duolane codex accounts remove <name>`    | Sign out of a named ChatGPT account and delete it             |
 | `duolane accounts list`                   | Show Claude profiles and which one is selected                |
 | `duolane accounts use [name]`             | Pick which Claude login the next `duolane claude` uses        |

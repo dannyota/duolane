@@ -89,9 +89,10 @@ and the Claude aliases' ordered target lists are not changed.
   the pin `6.1`, `gpt-6.1-terra` and `gpt-6.1.5-terra` match and `gpt-6.2-terra`
   and `gpt-6-terra` do not; `6` matches every 6.x; `6.0` matches `gpt-6-sol`.
 - Each source keeps its own candidates. With the ChatGPT login: the matching
-  listed, API-capable catalog entries, as without a pin, then the matching
-  built-in models. With the API key: only OpenAI's model list when it has been
-  fetched, or the built-in models before that.
+  listed, API-capable entries of the request's
+  [account catalog](codex-accounts.md#model-catalog), as without a pin, then the
+  matching built-in models. With the API key: only OpenAI's model list when it
+  has been fetched, or the built-in models before that.
 - Among matching candidates the alias selects the highest by the existing rule.
 - If no candidate matches a family's own pin, the alias selects the
   [exact id](codex.md#model-catalog) `gpt-<pin>-<family>` with the normalized
@@ -129,7 +130,8 @@ another version when `*` has no match is expected and informational.
   pinned Sol is Lite-only, logs `codex_pin_version_fallback`. An exact selection
   or a skipped source never logs a fallback. The event is logged once per
   source, family, and pin: the proxy remembers the last pin logged for each of
-  the eight source and family pairs. The model list and the picker never log.
+  the eight source and family pairs. Selecting a different Codex home clears the
+  four ChatGPT entries. The model list and the picker never log.
 
 ## Tests
 

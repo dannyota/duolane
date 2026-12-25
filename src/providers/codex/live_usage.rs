@@ -6,6 +6,7 @@ use super::client_headers::build_codex_headers;
 use super::client_proxy::{ProxyEnvironment, codex_http_client};
 use super::translate::reasoning_signature::ReasoningAccount;
 use crate::auth::AuthStorage;
+use crate::codex_accounts::HomeIdentity;
 use crate::config::codex_auth::AuthSource;
 use crate::provider::RequestContext;
 
@@ -52,7 +53,7 @@ impl From<LiveChatGptFailure> for LiveChatGptError {
 
 #[derive(Clone)]
 pub(crate) struct SentLogin {
-    pub(crate) home: Option<String>,
+    pub(crate) home: Option<HomeIdentity>,
     pub(crate) account: Option<String>,
     pub(crate) email: Option<String>,
     pub(crate) subject: Option<String>,
@@ -138,7 +139,7 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
         };
         *sent.borrow_mut() = Some(SentLogin {
             home: None,
-            account: login.auth.account_id.clone().filter(|id| !id.is_empty()),
+            account: login.account_id().map(str::to_owned),
             email: login.email(),
             subject: login.subject(),
         });

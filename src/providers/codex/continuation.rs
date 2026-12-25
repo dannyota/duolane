@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::codex_accounts::HomeIdentity;
 use crate::request_identity::ConversationIdentity;
 
 use super::translate::reasoning_signature::ReasoningAccount;
@@ -14,6 +15,7 @@ const MAX_TOTAL_TRANSCRIPT_BYTES: u64 = 20_000_000;
 
 #[derive(Clone)]
 struct ContinuationState {
+    home: Option<HomeIdentity>,
     response_id: String,
     socket_id: u64,
     prompt_signature: String,
@@ -66,6 +68,7 @@ pub(crate) struct ContinuationReservation {
     owner: Option<ConversationIdentity>,
     origin_socket_id: Option<u64>,
     account: ReasoningAccount,
+    home: Option<HomeIdentity>,
 }
 
 impl ContinuationReservation {
@@ -79,12 +82,24 @@ impl ContinuationReservation {
             owner,
             origin_socket_id,
             account: ReasoningAccount::default(),
+            home: None,
         }
     }
 
-    fn for_account(mut self, account: &ReasoningAccount) -> Self {
-        self.account = account.clone();
-        self
+    fn full_context(
+        owner: Option<&ConversationIdentity>,
+        turn_id: Option<u64>,
+        input_delta_count: usize,
+        reason: &str,
+    ) -> Self {
+        let candidate = ContinuationCandidate {
+            turn_id,
+            previous_response_id: None,
+            input_delta: None,
+            input_delta_count,
+            disabled_reason: Some(reason.to_string()),
+        };
+        Self::new(candidate, owner.cloned(), None)
     }
 
     pub(crate) fn from_public_candidate(candidate: &ContinuationCandidate) -> Self {
@@ -125,6 +140,10 @@ impl ContinuationReservation {
         &self.account
     }
 
+    pub(crate) fn home(&self) -> Option<&HomeIdentity> {
+        self.home.as_ref()
+    }
+
     pub(crate) fn turn_id(&self) -> Option<u64> {
         self.candidate.turn_id
     }
@@ -138,13 +157,14 @@ impl ContinuationReservation {
     }
 
     pub(crate) fn full_context_retry(&self) -> Self {
-        let mut candidate = self.candidate.clone();
-        candidate.previous_response_id = None;
-        candidate.input_delta = None;
-        if candidate.disabled_reason.as_deref() != Some("disabled") {
-            candidate.disabled_reason = Some("full_context_retry".to_string());
+        let mut retry = self.clone();
+        retry.origin_socket_id = None;
+        retry.candidate.previous_response_id = None;
+        retry.candidate.input_delta = None;
+        if retry.candidate.disabled_reason.as_deref() != Some("disabled") {
+            retry.candidate.disabled_reason = Some("full_context_retry".to_string());
         }
-        Self::new(candidate, self.owner.clone(), None).for_account(&self.account)
+        retry
     }
 }
 
@@ -162,11 +182,13 @@ pub fn continuation_candidate(
     enabled: bool,
 ) -> ContinuationCandidate {
     let owner = session_id.map(|session_id| ConversationIdentity::Main(session_id.to_owned()));
-    continuation_candidate_inner(owner.as_ref(), body, enabled, "missing_session").into_candidate()
+    continuation_candidate_inner(owner.as_ref(), None, body, enabled, "missing_session")
+        .into_candidate()
 }
 
 pub(crate) fn messages_candidate(
     owner: Option<&ConversationIdentity>,
+    home: Option<HomeIdentity>,
     body: &ResponsesRequest,
     enabled: bool,
     compact: bool,
@@ -181,7 +203,7 @@ pub(crate) fn messages_candidate(
     } else {
         None
     };
-    let candidate = continuation_candidate_for_owner(owner, body, enabled);
+    let candidate = continuation_candidate_inner(owner, home, body, enabled, "missing_identity");
     match reason {
         Some("disabled") => candidate,
         Some(reason) => {
@@ -193,47 +215,43 @@ pub(crate) fn messages_candidate(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn continuation_candidate_for_owner(
     owner: Option<&ConversationIdentity>,
     body: &ResponsesRequest,
     enabled: bool,
 ) -> ContinuationReservation {
-    continuation_candidate_inner(owner, body, enabled, "missing_identity")
-        .for_account(&body.reasoning_account)
+    messages_candidate(owner, None, body, enabled, false, false)
 }
 
 fn continuation_candidate_inner(
     owner: Option<&ConversationIdentity>,
+    home: Option<HomeIdentity>,
+    body: &ResponsesRequest,
+    enabled: bool,
+    missing_owner_reason: &str,
+) -> ContinuationReservation {
+    let mut reservation =
+        unbound_candidate(owner, home.as_ref(), body, enabled, missing_owner_reason);
+    reservation.account = body.reasoning_account.clone();
+    reservation.home = home;
+    reservation
+}
+
+fn unbound_candidate(
+    owner: Option<&ConversationIdentity>,
+    home: Option<&HomeIdentity>,
     body: &ResponsesRequest,
     enabled: bool,
     missing_owner_reason: &str,
 ) -> ContinuationReservation {
     if !enabled {
-        return ContinuationReservation::new(
-            ContinuationCandidate {
-                turn_id: None,
-                previous_response_id: None,
-                input_delta: None,
-                input_delta_count: body.input.len(),
-                disabled_reason: Some("disabled".to_string()),
-            },
-            owner.cloned(),
-            None,
-        );
+        return ContinuationReservation::full_context(owner, None, body.input.len(), "disabled");
     }
 
     let Some(owner) = owner else {
-        return ContinuationReservation::new(
-            ContinuationCandidate {
-                turn_id: None,
-                previous_response_id: None,
-                input_delta: None,
-                input_delta_count: body.input.len(),
-                disabled_reason: Some(missing_owner_reason.to_string()),
-            },
-            None,
-            None,
-        );
+        let count = body.input.len();
+        return ContinuationReservation::full_context(None, None, count, missing_owner_reason);
     };
 
     let turn_id = NEXT_TURN_ID.fetch_add(1, Ordering::Relaxed);
@@ -261,79 +279,41 @@ fn continuation_candidate_inner(
         (state, superseded_turn)
     };
 
-    continuation_candidate_from_state(owner, turn_id, body, state, superseded_turn, now)
+    continuation_candidate_from_state(owner, home, turn_id, body, state, superseded_turn, now)
 }
 
 fn continuation_candidate_from_state(
     owner: &ConversationIdentity,
+    home: Option<&HomeIdentity>,
     turn_id: u64,
     body: &ResponsesRequest,
     state: Option<ContinuationState>,
     superseded_turn: bool,
     now: u64,
 ) -> ContinuationReservation {
+    let full_context = |count, reason| {
+        ContinuationReservation::full_context(Some(owner), Some(turn_id), count, reason)
+    };
     let state = match state {
         Some(state) if now.saturating_sub(state.updated_at) <= TTL_MS => state,
-        Some(_) | None => {
-            return ContinuationReservation::new(
-                ContinuationCandidate {
-                    turn_id: Some(turn_id),
-                    previous_response_id: None,
-                    input_delta: None,
-                    input_delta_count: body.input.len(),
-                    disabled_reason: Some(if superseded_turn {
-                        "superseded_turn".to_string()
-                    } else {
-                        "missing_state".to_string()
-                    }),
-                },
-                Some(owner.clone()),
-                None,
-            );
-        }
+        _ if superseded_turn => return full_context(body.input.len(), "superseded_turn"),
+        _ => return full_context(body.input.len(), "missing_state"),
     };
 
-    let signature = prompt_signature(body);
-    if signature != state.prompt_signature {
-        return ContinuationReservation::new(
-            ContinuationCandidate {
-                turn_id: Some(turn_id),
-                previous_response_id: None,
-                input_delta: None,
-                input_delta_count: body.input.len(),
-                disabled_reason: Some("prompt_changed".to_string()),
-            },
-            Some(owner.clone()),
-            None,
-        );
+    if state.home.as_ref() != home {
+        return full_context(body.input.len(), "home_changed");
+    }
+
+    if prompt_signature(body) != state.prompt_signature {
+        return full_context(body.input.len(), "prompt_changed");
     }
 
     let Some(suffix) = input_suffix_after_prefix(&body.input, &state.transcript) else {
-        return ContinuationReservation::new(
-            ContinuationCandidate {
-                turn_id: Some(turn_id),
-                previous_response_id: None,
-                input_delta: None,
-                input_delta_count: body.input.len(),
-                disabled_reason: Some("not_append_only".to_string()),
-            },
-            Some(owner.clone()),
-            None,
-        );
+        return full_context(body.input.len(), "not_append_only");
     };
 
     if suffix.is_empty() {
-        return ContinuationReservation::new(
-            ContinuationCandidate {
-                turn_id: Some(turn_id),
-                previous_response_id: None,
-                input_delta: None,
-                input_delta_count: 0,
-                disabled_reason: Some("empty_delta".to_string()),
-            },
-            Some(owner.clone()),
-            None,
-        );
+        return full_context(0, "empty_delta");
     }
 
     ContinuationReservation::new(
@@ -410,6 +390,7 @@ pub(crate) fn record_continuation_for_owner(
     }
 
     let state = ContinuationState {
+        home: reservation.home.clone(),
         response_id,
         socket_id,
         prompt_signature: prompt_signature(request_body),
@@ -789,6 +770,55 @@ mod tests {
             legacy_missing.disabled_reason.as_deref(),
             Some("missing_session")
         );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_response_recorded_on_one_home_never_continues_on_another() {
+        use crate::codex_accounts::test_support::{TestHome, login};
+        let _registry_guard = lock_registry();
+        let owner = main_owner("session-a");
+        let saved = login("shared", Some("account-a"), None);
+        let homes = [TestHome::new(&saved), TestHome::new(&saved)];
+        let [work, personal] = homes.each_ref().map(|home| home.bind().home_identity());
+        let first = request_with_input(vec![input("one")], None);
+        let next = request_with_input(vec![input("one"), input("two")], None);
+        for (home, previous) in [(&work, Some("response")), (&personal, None)] {
+            let recorded =
+                messages_candidate(Some(&owner), work.clone(), &first, true, false, false);
+            record_continuation_for_owner(&recorded, &first, Some("response"), Some(1), &[]);
+            let reservation =
+                messages_candidate(Some(&owner), home.clone(), &next, true, false, false);
+            let candidate = reservation.candidate();
+            assert_eq!(candidate.previous_response_id.as_deref(), previous);
+            assert_eq!(candidate.input_delta.is_some(), previous.is_some());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_full_context_request_keeps_its_home() {
+        use crate::codex_accounts::test_support::{TestHome, login};
+        let _registry_guard = lock_registry();
+        let owner = main_owner("session-a");
+        let account = TestHome::new(&login("toy", Some("account-a"), None));
+        let home = account.bind().home_identity();
+        let request = request_with_input(vec![input("one")], None);
+        let candidate = |compact, server_compaction| {
+            let home = home.clone();
+            messages_candidate(
+                Some(&owner),
+                home,
+                &request,
+                true,
+                compact,
+                server_compaction,
+            )
+        };
+        let retry = candidate(false, false).full_context_retry();
+        for reservation in [retry, candidate(true, false), candidate(false, true)] {
+            assert!(home.is_some() && reservation.home() == home.as_ref());
+        }
     }
 
     #[test]

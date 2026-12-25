@@ -378,7 +378,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Models => {
-            print_models(&Registry::with_default_alias());
+            print_models(&Registry::with_default_alias())?;
             Ok(())
         }
         Commands::Codex { command } => run_provider_cli("codex", command),
@@ -553,7 +553,7 @@ fn run_provider_cli(name: &str, command: ProviderGroup) -> Result<()> {
     }
 }
 
-fn print_models(registry: &Registry) {
+fn print_models(registry: &Registry) -> anyhow::Result<()> {
     let provider = "codex";
     use duolane::config::codex_auth::AuthSource;
     let order = duolane::config::codex_auth::load_order(
@@ -567,6 +567,9 @@ fn print_models(registry: &Registry) {
         .as_ref()
         .is_ok_and(|order| order.sources().contains(&AuthSource::ApiKey));
     if chatgpt {
+        if let Some(failure) = duolane::codex_accounts::selection_failure() {
+            anyhow::bail!(failure);
+        }
         if let Some(hint) = registry.signed_out().get(provider) {
             println!("{provider}: not signed in, {hint}");
         } else if let Some(models) = registry.grouped_models().get(provider) {
@@ -578,6 +581,7 @@ fn print_models(registry: &Registry) {
             "codex (api key): models come from your OpenAI account; a running proxy lists them at /v1/models"
         );
     }
+    Ok(())
 }
 
 fn token_may_travel(url: &reqwest::Url) -> bool {
@@ -622,8 +626,9 @@ fn print_server_banner(
             .order()
             .sources()
             .contains(&duolane::config::codex_auth::AuthSource::ChatGpt)
-    }) {
-        print_models(registry);
+    }) && let Err(error) = print_models(registry)
+    {
+        println!("codex: {error}");
     }
     println!();
     println!("Configure Claude Code:");

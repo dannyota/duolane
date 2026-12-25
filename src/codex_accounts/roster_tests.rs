@@ -1,4 +1,4 @@
-use super::roster::{Locks, Parsed, Reader, mark_same_accounts};
+use super::roster::{Locks, Parsed, Reader, mark_twins};
 use super::test_support::{chmod, jwt, login, private_file};
 use super::view::{LoginBinding, Row, State};
 use serde_json::{Value, json};
@@ -102,7 +102,7 @@ fn monitor_rows_match_codex_accounts_list() {
 
     let view = Reader::default().read();
     let mut listed = Reader::default().listing(Locks::Shared);
-    mark_same_accounts(&mut listed.rows);
+    mark_twins(&mut listed.rows);
     assert!(view.rows == listed.rows);
     assert!(view.selected == listed.selected);
     assert!(view.failure.as_ref() == listed.failures.first());
@@ -206,8 +206,9 @@ fn account_reader_keeps_no_token() {
             subject,
         } = binding;
         kept.push(name.clone());
+        kept.extend(home.iter().map(|home| format!("{home:?}")));
         kept.extend(
-            [home, account, email, subject, failure, same_as]
+            [account, email, subject, failure, same_as]
                 .into_iter()
                 .flatten()
                 .cloned(),

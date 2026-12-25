@@ -16,7 +16,7 @@ const KEPT: &str = "Codex logout failed; account kept";
 const CHANGED: &str = "account changed or identity unknown; reload and retry";
 
 pub(super) struct Target {
-    accounts: Store,
+    homes: Store,
     name: String,
     home: File,
     path: PathBuf,
@@ -48,17 +48,17 @@ pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<()> {
 pub(super) fn open_target(config: &Path, name: &str, expected: Option<&str>) -> Result<Target> {
     ensure!(name != "default", "the default login cannot be removed");
     let unknown = || format!("unknown Codex account {name}");
-    let accounts = Store::open_in(config)
+    let homes = Store::open_in(config)
         .map_err(|failure| anyhow!(failure))?
         .with_context(unknown)?;
-    let home = tree::open_owned_child(&accounts.dir, name)?.with_context(unknown)?;
+    let home = tree::open_owned_child(&homes.dir, name)?.with_context(unknown)?;
     if let Some(expected) = expected {
         ensure!(identity(&home)?.as_deref() == Some(expected), CHANGED);
     }
-    let path = accounts.home_path(name);
+    let path = homes.home_path(name);
     walk(&home, &path)?;
     Ok(Target {
-        accounts,
+        homes,
         name: name.to_owned(),
         home,
         path,
@@ -83,29 +83,29 @@ pub(super) fn remove_in(
     target: &Target,
 ) -> Result<bool> {
     let Target {
-        accounts,
+        homes,
         name,
         home,
         path,
     } = target;
-    let account = host.lock_account(&accounts.dir, name)?;
+    let account = host.lock_account(&homes.dir, name)?;
     let file = match store::open_existing_private_readonly(home, FILE_LOCK) {
         Ok(Some(_)) => Some(host.lock_file(home, name)?),
         Ok(None) | Err(_) => None,
     };
-    let current = tree::open_owned_child(&accounts.dir, name)?.context(CHANGED)?;
+    let current = tree::open_owned_child(&homes.dir, name)?.context(CHANGED)?;
     let (before, after) = (home.metadata()?, current.metadata()?);
     ensure!(
         before.dev() == after.dev() && before.ino() == after.ino(),
         CHANGED
     );
     walk(home, path)?;
-    store::open_existing_private_readonly(&accounts.dir, ".selected")
-        .map_err(|error| anyhow!(explain_file(error, &accounts.selected_path())))?;
+    store::open_existing_private_readonly(&homes.dir, ".selected")
+        .map_err(|error| anyhow!(explain_file(error, &homes.selected_path())))?;
     interrupted(host.cancelled)?;
 
     if present(home, AUTH)? {
-        if let Some(unsafe_path) = unsafe_path(accounts, name, home) {
+        if let Some(unsafe_path) = unsafe_path(homes, name, home) {
             eprintln!("skipped codex logout because {unsafe_path:?} is unsafe");
         } else {
             let program = find()?;
@@ -127,20 +127,20 @@ pub(super) fn remove_in(
     }
     interrupted(host.cancelled)?;
 
-    let selector = host.lock_selector(&accounts.dir)?;
-    let reset = matches!(accounts.saved(), Ok(Some(saved)) if saved == *name);
+    let selector = host.lock_selector(&homes.dir)?;
+    let reset = matches!(homes.saved(), Ok(Some(saved)) if saved == *name);
     if reset {
-        store::private_replace(&accounts.dir, ".selected", b"default\n")
-            .map_err(|error| anyhow!(explain_file(error, &accounts.selected_path())))?;
+        store::private_replace(&homes.dir, ".selected", b"default\n")
+            .map_err(|error| anyhow!(explain_file(error, &homes.selected_path())))?;
     }
     drop(selector);
-    delete_home(&accounts.dir, name, home, || {})?;
+    delete_home(&homes.dir, name, home, || {})?;
     Ok(reset)
 }
 
-fn unsafe_path(accounts: &Store, name: &str, home: &File) -> Option<PathBuf> {
-    let path = accounts.home_path(name);
-    if !matches!(accounts.open_home(name, false), Ok(Some(_))) {
+fn unsafe_path(homes: &Store, name: &str, home: &File) -> Option<PathBuf> {
+    let path = homes.home_path(name);
+    if !matches!(homes.open_home(name, false), Ok(Some(_))) {
         return Some(path);
     }
     if store::open_existing_private_readonly(home, AUTH).is_err() {

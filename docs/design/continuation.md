@@ -64,6 +64,8 @@ its next request sends the full context.
 
 A response is recorded only when the login has a non-empty account id. Without
 one, two logins cannot be told apart, so every request sends the full context.
+The record holds the identity of the [Codex home](codex-accounts.md) that the
+request used, also for the default login and an override.
 
 ## Continuing
 
@@ -75,7 +77,8 @@ sent, and its full context otherwise:
 - The request is not a [compaction request](codex.md#compaction-requests), and
   server compaction is off.
 - Every field of the translated request other than its input equals the previous
-  request's, and the account is the same.
+  request's, and the account and the Codex home are the same. Two homes signed
+  in to one account do not continue each other's responses.
 - The translated input begins with the recorded transcript and adds at least one
   item. Each item is compared whole, every field of it, so a changed image,
   instruction, tool list, or tool result does not match. The one exception is
@@ -124,7 +127,9 @@ continuation off. Not continuing never closes the socket by itself.
 A retry after a failure, including an empty completion, and a request that moves
 to HTTP still remove the conversation's socket from the pool first, for either
 continuation setting and whether or not the failed attempt continued. So does an
-account change found before the request is sent.
+account change found before the request is sent. A switch to another Codex home
+leaves the old home's socket in the pool, where only a request on that home can
+take it, until the [pool's limits](codex.md#transport-and-retries) close it.
 
 ## Limits of the proof
 

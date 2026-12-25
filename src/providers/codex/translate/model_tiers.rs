@@ -1,4 +1,4 @@
-use super::model_allowlist::{is_allowed_model_in, is_family_alias};
+use super::model_allowlist::{ALLOWED_MODELS, is_allowed_model_in, is_family_alias};
 use super::model_catalog::{CatalogModel, catalog_models};
 use super::request::ServiceTier;
 
@@ -8,7 +8,18 @@ const FAST_SUFFIX: &str = "-fast";
 const ULTRAFAST_SUFFIX: &str = "-ultrafast";
 
 pub fn split_tier_suffix(model: &str) -> Option<(&str, ServiceTier)> {
-    let catalog = catalog_models();
+    let catalog = match model.strip_suffix(ULTRAFAST_SUFFIX) {
+        Some(base) if is_family_alias(base) => Vec::new(),
+        Some(_) => catalog_models(),
+        None => {
+            let base = model.strip_suffix(FAST_SUFFIX)?;
+            if is_family_alias(base) || ALLOWED_MODELS.contains(&base) {
+                Vec::new()
+            } else {
+                catalog_models()
+            }
+        }
+    };
     split_tier_suffix_with(model, |id| is_allowed_model_in(id, &catalog), &catalog)
 }
 

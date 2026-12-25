@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use super::jwt::{extract_email, extract_subject};
+use super::jwt::{
+    TokenResponse, extract_account_id, extract_chatgpt_account_id, extract_email, extract_subject,
+    lists_organization,
+};
 use super::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
 
@@ -31,6 +34,42 @@ impl TokenSet {
         self.claim(extract_subject)
     }
 
+    pub(crate) fn is_known_other_account(&self, other: &Self) -> bool {
+        let accounts = self.account_id().zip(other.account_id());
+        let known = !self.has_organization_id() && !other.has_organization_id();
+        known && accounts.is_some_and(|(account, other)| account != other)
+    }
+
+    pub(crate) fn refreshed_account_id(&self, tokens: &TokenResponse) -> Option<String> {
+        let claimed = tokens
+            .id_token
+            .as_deref()
+            .and_then(extract_chatgpt_account_id);
+        let claimed = claimed.or_else(|| extract_chatgpt_account_id(&tokens.access_token));
+        let saved = self.account_id().map(str::to_owned);
+        claimed.or_else(|| {
+            if self.has_organization_id() {
+                extract_account_id(tokens).or(saved)
+            } else {
+                saved.or_else(|| extract_account_id(tokens))
+            }
+        })
+    }
+
+    fn has_organization_id(&self) -> bool {
+        let tokens = [self.id_token.as_deref(), Some(&*self.auth.access)];
+        self.account_id().is_some_and(|id| {
+            let mut tokens = tokens.into_iter().flatten();
+            self.claim(extract_chatgpt_account_id).as_deref() != Some(id)
+                && tokens.any(|token| lists_organization(token, id))
+        })
+    }
+
+    pub(crate) fn account_id(&self) -> Option<&str> {
+        let account = self.auth.account_id.as_deref();
+        account.filter(|id| !id.is_empty())
+    }
+
     fn claim(&self, extract: fn(&str) -> Option<String>) -> Option<String> {
         self.id_token
             .as_deref()
@@ -42,6 +81,7 @@ impl TokenSet {
 pub(crate) struct LoginIdentity {
     credential: CredentialId,
     account: Option<String>,
+    has_organization_id: bool,
     email: Option<String>,
     subject: Option<String>,
 }
@@ -57,19 +97,21 @@ impl LoginIdentity {
     pub(crate) fn of(login: &TokenSet) -> Self {
         Self {
             credential: CredentialId::for_chatgpt_auth(&login.auth),
-            account: login.auth.account_id.clone().filter(|id| !id.is_empty()),
+            account: login.account_id().map(str::to_owned),
+            has_organization_id: login.has_organization_id(),
             email: login.email(),
-            subject: login.claim(extract_subject),
+            subject: login.subject(),
         }
     }
 
     pub(crate) fn change(&self, latest: &Self, home: &RefreshState) -> LoginChange {
         let accounts = self.account.as_ref().zip(latest.account.as_ref());
         let same_account = accounts.map(|(bound, latest)| bound == latest);
+        let known = !self.has_organization_id && !latest.has_organization_id;
         let same_login = match same_account {
-            Some(false) => false,
+            Some(false) if known => false,
             _ if home.descends(self.credential, latest.credential) => true,
-            Some(true) => self.same_user(latest),
+            Some(same_account) => same_account && self.same_user(latest),
             None => return LoginChange::UnknownAccount,
         };
         if same_login {
@@ -162,6 +204,10 @@ mod tests {
         ));
         assert!(!same(json!({"sub": "a"}), json!({"sub": "A"})));
         assert!(!same(json!({}), json!({})));
+        let listed = json!({"email": "a@x", "organizations": [{"id": "toy-org"}]});
+        let bound = login("one", Some("toy-org"), listed);
+        let latest = login("two", Some("toy"), json!({"email": "a@x"}));
+        assert!(bound.change(&latest, &home) == LoginChange::Other);
     }
 
     #[test]

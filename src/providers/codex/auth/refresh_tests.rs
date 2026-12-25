@@ -1,4 +1,5 @@
-use super::super::token_store::LockClock;
+use super::super::identity::{LoginChange, LoginIdentity};
+use super::super::token_store::{LockClock, tokens_from_document};
 use super::*;
 use crate::codex_accounts::test_support::{TestHome, chmod, jwt};
 use crate::providers::codex::client_test_support::{against_mock, read_http_request, watchdog};
@@ -115,6 +116,136 @@ async fn a_refresh_waits_for_the_file_lock_and_holds_it_until_the_save() {
     std::fs::remove_file(home.path.join("auth.json")).unwrap();
     let kept = manager.get_auth().await;
     assert!(kept.is_ok_and(|auth| auth.access == "toy-new"));
+}
+
+struct WatchedSave {
+    store: CodexCliAuthStore,
+    lock: std::fs::File,
+    locked: Arc<Mutex<Vec<bool>>>,
+}
+
+impl AuthStorage<StoredAuth> for WatchedSave {
+    fn load(&self) -> anyhow::Result<Option<StoredAuth>> {
+        self.store.load()
+    }
+
+    fn save(&self, value: StoredAuth) -> anyhow::Result<()> {
+        self.save_with_id_token(value, None)
+    }
+
+    fn clear(&self) -> anyhow::Result<()> {
+        self.store.clear()
+    }
+
+    fn path(&self) -> String {
+        self.store.path()
+    }
+
+    fn save_with_id_token(
+        &self,
+        value: StoredAuth,
+        id_token: Option<String>,
+    ) -> anyhow::Result<()> {
+        let free = self.lock.try_lock().is_ok();
+        self.locked.lock().unwrap().push(!free);
+        self.store.save_with_id_token(value, id_token)
+    }
+
+    fn lock_for_refresh(&self) -> anyhow::Result<Option<std::fs::File>> {
+        self.store.lock_for_refresh()
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_saves_under_the_file_lock() {
+    let home = TestHome::new(&expiring_in(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+    let tokens = json!({"access_token": "toy-new", "refresh_token": "toy-next"});
+    let server = tokio::spawn(answer(listener, tokens, || {}));
+    let locked = Arc::new(Mutex::default());
+    let store = CodexTokenStore::new(WatchedSave {
+        store: CodexCliAuthStore::bound(home.bind()),
+        lock: home.lock(),
+        locked: locked.clone(),
+    });
+    let manager = CodexAuthManager::new_with_token_endpoint(store, url);
+    let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
+    assert!(refreshed.is_ok() && access(&home.saved()) == "toy-new");
+    assert_eq!(*locked.lock().unwrap(), [true]);
+}
+
+#[tokio::test]
+async fn an_exchange_for_another_account_is_neither_saved_nor_recorded() {
+    let mut login = expiring_in(0);
+    login["tokens"]["id_token"] = json!(jwt(&json!({
+        "chatgpt_account_id": "toy-account",
+        "organizations": [{"id": "toy-account"}],
+    })));
+    let home = TestHome::new(&login);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+    let id_token = jwt(&json!({"chatgpt_account_id": "toy-other"}));
+    let tokens =
+        json!({"access_token": "toy-new", "refresh_token": "toy-next", "id_token": id_token});
+    let server = tokio::spawn(answer(listener, tokens, || {}));
+    let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
+    let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
+    let error = refreshed.unwrap_err();
+    let spent = CredentialId::new(AuthSource::ChatGpt, b"toy-refresh");
+    assert!(classify_auth_failure(&error) == AuthFailure::Rejected(spent));
+    let log = std::fs::read_to_string(crate::paths::log_file()).unwrap();
+    let command = "run `duolane codex accounts login work` to sign in again";
+    assert!(error.to_string().contains(command) && log.contains("another account"));
+    for id in ["toy-account", "toy-other"] {
+        assert!(!error.to_string().contains(id) && !log.contains(id));
+    }
+    assert!(home.saved() == login);
+    let identity = |refresh: &str| {
+        let auth = StoredAuth {
+            access: "toy".into(),
+            refresh: refresh.into(),
+            expires: 0,
+            account_id: None,
+        };
+        LoginIdentity::of(&auth.into())
+    };
+    let change = identity("toy-refresh").change(&identity("toy-next"), &manager.refresh_state);
+    assert!(change == LoginChange::UnknownAccount);
+}
+
+#[tokio::test]
+async fn an_organization_never_counts_as_another_account() {
+    let organization = json!({"organizations": [{"id": "toy-org"}]});
+    let moved = json!({"organizations": [{"id": "toy-other-org"}]});
+    let account = json!({"chatgpt_account_id": "toy-account"});
+    for (stored, returned_claims, expected) in [
+        (Some("toy-account"), &organization, "toy-account"),
+        (None, &account, "toy-account"),
+        (Some("toy-org"), &account, "toy-account"),
+        (Some("toy-org"), &moved, "toy-other-org"),
+    ] {
+        let mut login = expiring_in(0);
+        login["tokens"]["account_id"] = json!(stored);
+        login["tokens"]["id_token"] = json!(jwt(&organization));
+        let home = TestHome::new(&login);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+        let tokens = json!({
+            "access_token": "toy-new",
+            "refresh_token": "toy-next",
+            "id_token": jwt(returned_claims),
+        });
+        let server = tokio::spawn(answer(listener, tokens, || {}));
+        let manager = manager(&home, clock(|_| panic!("waited for a free lock")), &url);
+        let (refreshed, ()) = against_mock(server, manager.get_auth()).await;
+        let account = refreshed.ok().and_then(|auth| auth.account_id);
+        assert_eq!(account.as_deref(), Some(expected), "stored {stored:?}");
+        assert!(home.saved()["tokens"]["account_id"] == expected);
+        let [spent, saved] = [&login, &home.saved()]
+            .map(|document| LoginIdentity::of(&tokens_from_document(document).unwrap()));
+        assert!(spent.change(&saved, &manager.refresh_state) == LoginChange::Same);
+    }
 }
 
 #[tokio::test]

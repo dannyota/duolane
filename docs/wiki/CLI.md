@@ -16,7 +16,7 @@
 | `duolane codex auth key remove`                | Remove the stored OpenAI API key                                                                                                      |
 | `duolane codex auth order [source...]`         | Show or save the order of `chatgpt` and `api-key`                                                                                     |
 | `duolane codex accounts list`                  | Show each ChatGPT account and its login state                                                                                         |
-| `duolane codex accounts use <name>`            | Save the ChatGPT account to use; the proxy does not apply it yet                                                                      |
+| `duolane codex accounts use <name>`            | Use this ChatGPT account for new Codex requests, without a restart                                                                    |
 | `duolane codex accounts login <name>`          | Sign in to a named ChatGPT account with the Codex CLI; needs a terminal                                                               |
 | `duolane codex accounts remove <name>`         | Sign out of a named ChatGPT account and delete it; `--yes` skips the question                                                         |
 | `duolane accounts login [name]`                | Sign in to `default` or a named Claude Code profile                                                                                   |

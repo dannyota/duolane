@@ -326,6 +326,7 @@ impl CodexProvider {
         let previous_response_id_enabled = config::codex_previous_response_id();
         let continuation = continuation::messages_candidate(
             conversation_identity.as_ref(),
+            self.client.auth_manager().store.home_identity(),
             &translated,
             previous_response_id_enabled,
             compact_boundary,

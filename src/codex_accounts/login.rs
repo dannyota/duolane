@@ -40,10 +40,10 @@ pub(super) fn login_in(
     expected: Option<&str>,
     absent: bool,
 ) -> Result<()> {
-    let accounts = Store::create_in(host.config).map_err(|failure| anyhow!(failure))?;
-    let account = host.lock_account(&accounts.dir, name)?;
-    let path = accounts.home_path(name);
-    let existing = accounts
+    let homes = Store::create_in(host.config).map_err(|failure| anyhow!(failure))?;
+    let account = host.lock_account(&homes.dir, name)?;
+    let path = homes.home_path(name);
+    let existing = homes
         .open_home(name, false)
         .map_err(|failure| anyhow!(failure))?;
     let changed = "account changed or identity unknown; reload and retry";
@@ -57,7 +57,7 @@ pub(super) fn login_in(
     interrupted(host.cancelled)?;
     let home = match existing {
         Some(home) => home,
-        None => accounts
+        None => homes
             .open_home(name, true)
             .map_err(|failure| anyhow!(failure))?
             .context("cannot create the account home")?,
@@ -74,7 +74,7 @@ pub(super) fn login_in(
     interrupted(host.cancelled)?;
 
     unlink(&home, READY)?;
-    if matches!(accounts.saved(), Ok(Some(saved)) if saved == name) {
+    if matches!(homes.saved(), Ok(Some(saved)) if saved == name) {
         eprintln!("warning: {name} is selected, so Codex requests fail until the sign-in finishes");
     }
     if super::store::present(&home, AUTH)? {
@@ -95,7 +95,7 @@ pub(super) fn login_in(
     {
         bail!(FAILED);
     }
-    let saved = saved_login(&accounts, name, &home).map_err(|_| {
+    let saved = saved_login(&homes, name, &home).map_err(|_| {
         anyhow!("Codex CLI did not save a private ChatGPT login in {path:?}; the account was not registered")
     })?;
     let mut models = codex.quiet(&["debug", "models"])?;
@@ -109,9 +109,9 @@ pub(super) fn login_in(
         Some(email) if !email.is_empty() => println!("Signed in to {name} as {email}."),
         _ => println!("Signed in to {name}."),
     }
-    if let Some(twin) = commands::twin(&accounts, name, &saved) {
+    if let Some(twin) = commands::twin(&homes, name, &saved) {
         eprintln!("warning: {name} is the same account as {twin}");
-    } else if !matches!(accounts.saved(), Ok(Some(saved)) if saved == name) {
+    } else if !matches!(homes.saved(), Ok(Some(saved)) if saved == name) {
         println!("Run `duolane codex accounts use {name}` to select it.");
     }
     if !matches!(
@@ -123,8 +123,8 @@ pub(super) fn login_in(
     Ok(())
 }
 
-fn saved_login(accounts: &Store, name: &str, home: &std::fs::File) -> Result<super::store::Auth> {
-    let current = accounts
+fn saved_login(homes: &Store, name: &str, home: &std::fs::File) -> Result<super::store::Auth> {
+    let current = homes
         .open_home(name, false)
         .map_err(|failure| anyhow!(failure))?
         .context("the account home is missing")?;
@@ -133,7 +133,7 @@ fn saved_login(accounts: &Store, name: &str, home: &std::fs::File) -> Result<sup
         before.dev() == after.dev() && before.ino() == after.ino(),
         "the account home changed during login"
     );
-    let auth = super::store::read_auth(home)?.context("no access token")?;
-    ensure!(!auth.stored.refresh.is_empty(), "no refresh token");
-    Ok(auth)
+    let login = super::store::read_login(home)?.context("no access token")?;
+    ensure!(!login.stored.refresh.is_empty(), "no refresh token");
+    Ok(login)
 }

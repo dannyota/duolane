@@ -215,20 +215,20 @@ async fn handler_models(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ModelsQuery>,
 ) -> Json<serde_json::Value> {
-    let mut data: Vec<Value> = state
-        .registry
-        .discovery_models()
-        .await
-        .into_iter()
-        .map(|(model, provider)| {
-            json!({
-                "type": "model",
-                "object": "model",
-                "id": model,
-                "display_name": format!("{model} ({provider})"),
+    let catalog = state.registry.catalog_use(false);
+    let mut data: Vec<Value> =
+        crate::codex_accounts::scoped(catalog, state.registry.discovery_models())
+            .await
+            .into_iter()
+            .map(|(model, provider)| {
+                json!({
+                    "type": "model",
+                    "object": "model",
+                    "id": model,
+                    "display_name": format!("{model} ({provider})"),
+                })
             })
-        })
-        .collect();
+            .collect();
     let has_more = query.limit.is_some_and(|limit| data.len() > limit);
     if let Some(limit) = query.limit {
         data.truncate(limit);

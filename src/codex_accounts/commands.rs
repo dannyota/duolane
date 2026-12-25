@@ -1,5 +1,5 @@
 use super::override_login;
-use super::roster::{Locks, Reader, mark_same_accounts};
+use super::roster::{Locks, Parsed, Reader, mark_twins, state};
 use super::store::{Auth, FILE_LOCK, Store, explain_file, not_signed_in};
 use super::view::{Row, override_sentence};
 use crate::account_store::signals::Signals;
@@ -81,7 +81,7 @@ impl Host<'_> {
     }
 
     pub(super) fn lock_account(&mut self, store_dir: &File, name: &str) -> Result<Held> {
-        self.lock(store_dir, &account_lock(name), self.waits.account, name)
+        self.lock(store_dir, &home_lock(name), self.waits.account, name)
     }
 
     pub(super) fn lock_file(&mut self, home: &File, name: &str) -> Result<Held> {
@@ -122,19 +122,23 @@ pub(super) fn warn_override() {
     }
 }
 
-pub(super) fn twin(accounts: &Store, name: &str, auth: &Auth) -> Option<String> {
+pub(super) fn twin(homes: &Store, name: &str, login: &Auth) -> Option<String> {
     let added = (
-        auth.stored.account_id.clone().filter(|id| !id.is_empty())?,
-        auth.email.as_ref()?.to_lowercase(),
+        login
+            .stored
+            .account_id
+            .clone()
+            .filter(|id| !id.is_empty())?,
+        login.email.as_ref()?.to_lowercase(),
     );
     let mut reader = Reader::default();
-    let others = accounts.names().unwrap_or_default();
+    let others = homes.names().unwrap_or_default();
     std::iter::once(reader.default_row())
         .chain(
             others
                 .iter()
                 .filter(|other| *other != name)
-                .map(|other| reader.named_row(accounts, other, Locks::Shared)),
+                .map(|other| reader.named_row(homes, other, Locks::Shared)),
         )
         .find(|row| {
             row.identity()
@@ -143,13 +147,7 @@ pub(super) fn twin(accounts: &Store, name: &str, auth: &Auth) -> Option<String> 
         .map(|row| row.name)
 }
 
-fn usable(auth: &Auth) -> bool {
-    let now = jiff::Timestamp::now().as_millisecond();
-    !auth.stored.refresh.is_empty()
-        || i64::try_from(auth.stored.expires).map_or(true, |expires| expires > now)
-}
-
-pub(super) fn account_lock(name: &str) -> String {
+pub(super) fn home_lock(name: &str) -> String {
     format!(".account-{name}.lock")
 }
 
@@ -206,7 +204,7 @@ fn table(rows: &[Row], selected: Option<&str>) {
 pub fn list() -> Result<()> {
     let ignored = overridden();
     let mut listing = Reader::default().listing(Locks::Shared);
-    mark_same_accounts(&mut listing.rows);
+    mark_twins(&mut listing.rows);
     table(&listing.rows, listing.selected.as_deref());
     for failure in listing.failures {
         println!("{}", crate::text::terminal_text(&failure));
@@ -233,8 +231,8 @@ pub(super) fn select_in(
     cancelled: &AtomicBool,
     saved: impl FnOnce(),
 ) -> Result<()> {
-    let accounts = Store::open_in(config).map_err(|failure| anyhow!(failure))?;
-    let Some(accounts) = accounts else {
+    let homes = Store::open_in(config).map_err(|failure| anyhow!(failure))?;
+    let Some(homes) = homes else {
         if name == "default" {
             return Ok(());
         }
@@ -243,21 +241,20 @@ pub(super) fn select_in(
     let _account = if name == "default" {
         None
     } else {
-        let lock = store::try_lock_shared(&accounts.dir, &account_lock(name))?
-            .with_context(|| busy(name))?;
-        let home = accounts
-            .registered(name)
-            .map_err(|failure| anyhow!(failure))?;
-        if !home.auth.as_ref().is_some_and(usable) {
+        let lock =
+            store::try_lock_shared(&homes.dir, &home_lock(name))?.with_context(|| busy(name))?;
+        let home = homes.registered(name).map_err(|failure| anyhow!(failure))?;
+        let login = home.login.map(Parsed::from);
+        if !state(login.as_ref()).usable() {
             bail!(not_signed_in(name));
         }
         Some(lock)
     };
     let deadline = Instant::now() + wait;
-    let _selector = store::lock_until(&accounts.dir, SELECTOR_LOCK, deadline, cancelled)?
+    let _selector = store::lock_until(&homes.dir, SELECTOR_LOCK, deadline, cancelled)?
         .context(SELECTOR_BUSY)?;
-    store::private_replace(&accounts.dir, ".selected", format!("{name}\n").as_bytes())
-        .map_err(|error| anyhow!(explain_file(error, &accounts.selected_path())))?;
+    store::private_replace(&homes.dir, ".selected", format!("{name}\n").as_bytes())
+        .map_err(|error| anyhow!(explain_file(error, &homes.selected_path())))?;
     saved();
     Ok(())
 }

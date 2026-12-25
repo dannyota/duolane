@@ -1,64 +1,98 @@
-use super::commands::account_lock;
+use super::commands::home_lock;
 use super::failure::{LoginBusy, SelectionFailure};
 use super::login_file::{self, ReadError};
 use super::store::{self, Checked, Store};
 use super::{login_path, override_login, unselected_login};
-use crate::account_store::identity::identity_from_metadata;
 use crate::account_store::store as private;
 use crate::logging::create_logger;
 use crate::paths;
 use crate::providers::codex::auth::identity::{RefreshState, TokenSet};
 use crate::providers::codex::auth::token_store::tokens_from_document;
+use crate::providers::codex::translate::model_catalog::{Slot, Snapshot};
 use anyhow::anyhow;
 use serde_json::{Map, Value, json};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
-static HOMES: Mutex<Vec<Arc<Home>>> = Mutex::new(Vec::new());
+const MAX_IDLE_HOMES: usize = 4;
 
-#[derive(PartialEq, Eq)]
-struct HomeIdentity {
+static HOMES: Mutex<Homes> = Mutex::new(Homes(Vec::new()));
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct HomeIdentity {
     path: PathBuf,
     device: u64,
     inode: u64,
     birth: Option<SystemTime>,
 }
 
-pub(crate) struct Home {
-    identity: HomeIdentity,
-    dir: File,
-    refresh: Arc<RefreshState>,
-}
-
-impl Home {
-    fn shared(dir: File, path: PathBuf) -> io::Result<Arc<Self>> {
+impl HomeIdentity {
+    pub(super) fn new(path: PathBuf, stat: &Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        let stat = dir.metadata()?;
-        let identity = HomeIdentity {
+        Self {
             path,
             device: stat.dev(),
             inode: stat.ino(),
             birth: stat.created().ok(),
-        };
-        let mut homes = held(&HOMES);
-        homes.retain(|home| {
-            let linked = home.dir.metadata().is_ok_and(|stat| stat.nlink() > 0);
-            linked && (home.identity == identity || Arc::strong_count(home) > 1)
-        });
-        if let Some(home) = homes.iter().find(|home| home.identity == identity) {
-            return Ok(home.clone());
         }
-        let home = Arc::new(Self {
-            identity,
-            dir,
-            refresh: Arc::default(),
+    }
+
+    pub(super) fn of_login_file(path: &Path) -> Option<Self> {
+        std::fs::canonicalize(path).ok()?;
+        let directory = std::fs::canonicalize(directory(path)?).ok()?;
+        let stat = std::fs::metadata(&directory).ok()?;
+        Some(Self::new(directory, &stat))
+    }
+}
+
+pub(crate) struct Home {
+    identity: HomeIdentity,
+    dir: File,
+    refresh: Arc<RefreshState>,
+    catalog: Slot,
+}
+
+struct Homes(Vec<Arc<Home>>);
+
+impl Homes {
+    fn shared(&mut self, dir: File, path: PathBuf) -> io::Result<Arc<Home>> {
+        use std::os::unix::fs::MetadataExt;
+        let identity = HomeIdentity::new(path, &dir.metadata()?);
+        let homes = &mut self.0;
+        homes.retain(|home| home.dir.metadata().is_ok_and(|stat| stat.nlink() > 0));
+        let home = match homes.iter().position(|home| home.identity == identity) {
+            Some(index) => homes.remove(index),
+            None => Arc::new(Home {
+                identity,
+                dir,
+                refresh: Arc::default(),
+                catalog: Slot::default(),
+            }),
+        };
+        let idle = |home: &Arc<Home>| Arc::strong_count(home) == 1;
+        let kept = MAX_IDLE_HOMES - usize::from(idle(&home));
+        let mut extra = homes
+            .iter()
+            .filter(|home| idle(home))
+            .count()
+            .saturating_sub(kept);
+        homes.retain(|home| {
+            let dropped = extra > 0 && idle(home);
+            extra -= usize::from(dropped);
+            !dropped
         });
         homes.push(home.clone());
         Ok(home)
+    }
+}
+
+impl Home {
+    fn shared(dir: File, path: PathBuf) -> io::Result<Arc<Self>> {
+        held(&HOMES).shared(dir, path)
     }
 
     fn open(path: &Path) -> io::Result<Arc<Self>> {
@@ -103,13 +137,17 @@ pub(crate) async fn bind() -> Result<Arc<Binding>, SelectionFailure> {
 
 impl Binding {
     pub(crate) fn resolve() -> Result<Arc<Self>, SelectionFailure> {
+        Self::resolve_unlogged().map_err(|cause| SelectionFailure::new(&cause))
+    }
+
+    pub(crate) fn resolve_unlogged() -> Result<Arc<Self>, String> {
         if override_login().is_some() {
             return Ok(Self::unselected());
         }
         match Self::named(&paths::config_dir(), || {}) {
             Ok(Some(binding)) => Ok(Arc::new(binding)),
             Ok(None) => Ok(Self::unselected()),
-            Err(cause) => Err(SelectionFailure::new(&cause)),
+            Err(cause) => Err(cause),
         }
     }
 
@@ -126,14 +164,14 @@ impl Binding {
     pub(super) fn named(config: &Path, mut selected: impl FnMut()) -> Checked<Option<Self>> {
         let mut restarted = false;
         loop {
-            let Some(accounts) = Store::open_in(config)? else {
+            let Some(store) = Store::open_in(config)? else {
                 return Ok(None);
             };
-            let Some(name) = accounts.saved()?.filter(|name| name != "default") else {
+            let Some(name) = store.saved()?.filter(|name| name != "default") else {
                 return Ok(None);
             };
             selected();
-            match accounts.registered(&name) {
+            match store.registered(&name) {
                 Ok(home) => {
                     let path = home.auth_path;
                     let directory = path.parent().unwrap_or(&path).to_owned();
@@ -143,17 +181,17 @@ impl Binding {
                         path,
                         login: Login::Named {
                             name,
-                            store: accounts.dir,
+                            store: store.dir,
                             home: shared,
-                            token: Mutex::new(home.auth.map(|auth| TokenSet {
-                                auth: auth.stored,
-                                id_token: auth.id_token,
+                            token: Mutex::new(home.login.map(|login| TokenSet {
+                                auth: login.stored,
+                                id_token: login.id_token,
                             })),
                         },
                     }));
                 }
                 Err(cause) => {
-                    let unchanged = accounts
+                    let unchanged = store
                         .saved()
                         .is_ok_and(|saved| saved.as_deref() == Some(&name));
                     if restarted || unchanged {
@@ -176,14 +214,12 @@ impl Binding {
 
     fn locate(path: &Path) -> io::Result<Login> {
         let target = std::fs::canonicalize(path)?;
-        let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        let (Some(parent), Some(name), Some(directory)) =
+            (target.parent(), target.file_name(), directory(path))
+        else {
             return Ok(Login::Missing);
         };
         let name = name.to_owned();
-        let directory = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
         let home = Home::open(directory)?;
         let dir = if home.identity.path == parent {
             None
@@ -203,13 +239,6 @@ impl Binding {
             Login::Named { name, .. } => Some(name),
             _ => None,
         }
-    }
-
-    pub(crate) fn home_identity(&self) -> Option<String> {
-        let Login::Named { home, .. } = &self.login else {
-            return None;
-        };
-        identity_from_metadata(&home.dir.metadata().ok()?)
     }
 
     pub(crate) fn missing_login(&self) -> Option<String> {
@@ -234,6 +263,31 @@ impl Binding {
         }
     }
 
+    pub(crate) fn catalog(&self, now: Instant) -> (Option<HomeIdentity>, Snapshot) {
+        let home = match &self.login {
+            Login::Named { home, .. } | Login::File { home, .. } => Some(home.clone()),
+            Login::Missing | Login::Unreadable(_) if self.path.starts_with("~") => None,
+            Login::Missing | Login::Unreadable(_) => {
+                directory(&self.path).and_then(|directory| Home::open(directory).ok())
+            }
+        };
+        let Some(home) = home else {
+            return (None, Snapshot::default());
+        };
+        let named = self.account().is_some();
+        let models = home
+            .catalog
+            .load(|| super::catalog_file::open(&home.dir, named), now);
+        (Some(home.identity.clone()), models)
+    }
+
+    pub(crate) fn home_identity(&self) -> Option<HomeIdentity> {
+        match &self.login {
+            Login::Named { home, .. } | Login::File { home, .. } => Some(home.identity.clone()),
+            Login::Missing | Login::Unreadable(_) => None,
+        }
+    }
+
     pub(crate) fn load(&self) -> anyhow::Result<Option<TokenSet>> {
         let Login::Named {
             name,
@@ -244,7 +298,7 @@ impl Binding {
         else {
             return self.read_file();
         };
-        let stored = read_twice(store, name, &self.path, || self.stored(home))?;
+        let stored = read_twice(store, name, || self.stored(home))?;
         Ok(match stored {
             Some(tokens) => Some(remember(token, tokens)),
             None => held(token).clone(),
@@ -261,24 +315,23 @@ impl Binding {
 
     fn read_file(&self) -> anyhow::Result<Option<TokenSet>> {
         match &self.login {
-            Login::Named { .. } | Login::File { .. } => {
-                let (dir, name) = self.target()?;
-                match login_file::read(dir, name) {
-                    Ok(None) => Ok(None),
-                    Ok(Some(bytes)) => {
-                        let document = serde_json::from_slice(&bytes)
-                            .map_err(|error| self.not_json(&error))?;
-                        Ok(tokens_from_document(&document))
-                    }
-                    Err(ReadError::Unusable(cause)) => {
-                        self.warn("codex_login_unusable", cause);
-                        Ok(None)
-                    }
-                    Err(ReadError::Io(error)) => Err(self.unreadable(&error)),
-                }
+            Login::File { .. } => {}
+            Login::Unreadable(cause) => return Err(anyhow!(cause.clone())),
+            Login::Named { .. } | Login::Missing => return Ok(None),
+        }
+        let (dir, name) = self.target()?;
+        match login_file::read(dir, name) {
+            Ok(None) => Ok(None),
+            Ok(Some(bytes)) => {
+                let document =
+                    serde_json::from_slice(&bytes).map_err(|error| self.not_json(&error))?;
+                Ok(tokens_from_document(&document))
             }
-            Login::Missing => Ok(None),
-            Login::Unreadable(cause) => Err(anyhow!(cause.clone())),
+            Err(ReadError::Unusable(cause)) => {
+                self.warn("codex_login_unusable", cause);
+                Ok(None)
+            }
+            Err(ReadError::Io(error)) => Err(self.unreadable(&error)),
         }
     }
 
@@ -386,17 +439,25 @@ impl Binding {
     }
 }
 
+fn directory(path: &Path) -> Option<&Path> {
+    let parent = path.parent()?;
+    Some(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })
+}
+
 fn read_twice<T>(
     store: &File,
     name: &str,
-    path: &Path,
     mut read: impl FnMut() -> Checked<Option<T>>,
 ) -> anyhow::Result<Option<T>> {
     let cause = match read() {
         Ok(value) => return Ok(value),
         Err(cause) => cause,
     };
-    let _account = match private::try_lock_shared(store, &account_lock(name)) {
+    let _account = match private::try_lock_shared(store, &home_lock(name)) {
         Ok(Some(lock)) => lock,
         Ok(None) => return Err(LoginBusy { cause }.into()),
         Err(error) => {
@@ -404,7 +465,7 @@ fn read_twice<T>(
             return Err(SelectionFailure::new(&cause).into());
         }
     };
-    required(read(), path).map(Some)
+    read().map_err(|cause| SelectionFailure::new(&cause).into())
 }
 
 fn required<T>(read: Checked<Option<T>>, path: &Path) -> anyhow::Result<T> {
@@ -526,23 +587,48 @@ mod tests {
         assert!(has_token(recreated.reload(), "recreated"));
     }
 
+    fn resolve(homes: &mut Homes, root: &Path, name: &str) -> Arc<Home> {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        homes.shared(File::open(&path).unwrap(), path).unwrap()
+    }
+
     #[test]
-    fn a_home_is_shared_while_in_use_and_then_dropped() {
+    fn a_home_is_shared_while_in_use_and_only_the_last_idle_ones_stay() {
         let root = tempfile::tempdir().unwrap();
-        let resolve = |name| {
-            select(root.path(), name);
-            named(root.path())
-        };
-        for name in ["work", "other"] {
-            account(root.path(), name);
+        let mut homes = Homes(Vec::new());
+        let used = resolve(&mut homes, root.path(), "used");
+        let idle: Vec<_> = (0..MAX_IDLE_HOMES)
+            .map(|name| Arc::downgrade(&resolve(&mut homes, root.path(), &name.to_string())))
+            .collect();
+        assert!(idle.iter().all(|home| home.upgrade().is_some()));
+        resolve(&mut homes, root.path(), "0");
+        resolve(&mut homes, root.path(), "another");
+        let kept: Vec<_> = idle.iter().map(|home| home.upgrade().is_some()).collect();
+        assert_eq!(kept, [true, false, true, true]);
+        assert!(Arc::ptr_eq(
+            &used,
+            &resolve(&mut homes, root.path(), "used")
+        ));
+    }
+
+    #[test]
+    fn homes_used_in_turn_keep_their_catalogs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut homes = Homes(Vec::new());
+        let now = Instant::now();
+        let mut reads = 0;
+        for name in ["one", "two", "one", "two"] {
+            let home = resolve(&mut homes, root.path(), name);
+            home.catalog.load(
+                || {
+                    reads += 1;
+                    None
+                },
+                now,
+            );
         }
-        let held = resolve("work");
-        let _other = resolve("other");
-        assert!(Arc::ptr_eq(home(&held), home(&resolve("work"))));
-        let dropped = Arc::downgrade(home(&held));
-        drop(held);
-        resolve("other");
-        assert!(dropped.upgrade().is_none());
+        assert_eq!(reads, 2);
     }
 
     #[test]
@@ -601,17 +687,19 @@ mod tests {
         account(root.path(), "work");
         let path = root.path().join("codex-accounts");
         let store = File::open(&path).unwrap();
-        let mut reads = 0;
-        let read = read_twice(&store, "work", &path, || {
-            reads += 1;
-            if reads == 1 {
-                return Err("changing".to_owned());
-            }
-            let lock = File::open(path.join(".account-work.lock")).unwrap();
-            assert!(lock.try_lock().is_err());
-            Ok(Some(reads))
-        });
-        assert!(read.is_ok_and(|read| read == Some(2)));
+        for repeated in [Some(2), None] {
+            let mut reads = 0;
+            let read = read_twice(&store, "work", || {
+                reads += 1;
+                if reads == 1 {
+                    return Err("changing".to_owned());
+                }
+                let lock = File::open(path.join(".account-work.lock")).unwrap();
+                assert!(lock.try_lock().is_err());
+                Ok(repeated)
+            });
+            assert!(read.is_ok_and(|read| read == repeated) && reads == 2);
+        }
     }
 
     #[test]
@@ -670,6 +758,61 @@ mod tests {
             assert!(matches!(store.lock_for_refresh(), Ok(None)), "{path}");
         }
         assert!(std::fs::read_dir(root.path()).unwrap().count() == 1);
+    }
+
+    #[test]
+    fn a_home_keeps_one_catalog_slot_without_a_usable_login() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("auth.json");
+        let catalog = |slug: &str| {
+            let models = json!([{"slug": slug, "supported_in_api": true, "visibility": "list"}]);
+            let document = json!({"models": models}).to_string();
+            std::fs::write(root.path().join("models_cache.json"), document).unwrap();
+        };
+        write(&path, &login("toy"));
+        let bound = Binding::file(path.clone());
+        let now = Instant::now();
+        catalog("gpt-first");
+        assert!(bound.catalog(now).1[0].slug == "gpt-first");
+        catalog("gpt-second-toy");
+        std::fs::remove_file(&path).unwrap();
+        let missing = Binding::file(path.clone());
+        symlink("auth.json", &path).unwrap();
+        let unreadable = Binding::file(path);
+        assert!(matches!(missing.login, Login::Missing));
+        assert!(matches!(unreadable.login, Login::Unreadable(_)));
+        for binding in [missing, unreadable] {
+            let (home, models) = binding.catalog(now);
+            assert!(home == bound.home_identity() && models[0].slug == "gpt-first");
+        }
+    }
+
+    #[test]
+    fn a_login_path_without_home_has_no_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let literal = root.path().join("~/.codex");
+        std::fs::create_dir_all(&literal).unwrap();
+        let models = json!([{"slug": "gpt-toy", "supported_in_api": true, "visibility": "list"}]);
+        let document = json!({"models": models}).to_string();
+        std::fs::write(literal.join("models_cache.json"), document).unwrap();
+        std::env::set_current_dir(root.path()).unwrap();
+        unsafe {
+            for name in ["HOME", "CODEX_HOME", "DUOLANE_CODEX_AUTH_FILE"] {
+                std::env::remove_var(name);
+            }
+        }
+        let (home, models) = Binding::unselected().catalog(Instant::now());
+        assert!(home.is_none() && models.is_empty());
+    }
+
+    #[test]
+    fn a_login_in_a_home_that_cannot_be_opened_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        symlink("home", &home).unwrap();
+        let binding = Binding::file(home.join("auth.json"));
+        assert!(matches!(binding.login, Login::Unreadable(_)));
+        assert!(binding.load().is_err() && binding.reload().is_err());
     }
 
     #[test]

@@ -3,12 +3,10 @@
 `duolane codex accounts` keeps several ChatGPT logins in separate Codex homes
 and saves which one the Codex route uses.
 [ADR 0008](../adr/0008-codex-accounts.md) records the decision and its reasons.
-This design owns the store, the locks, the commands, and how a request binds to
-an account.
+This design owns the store, the locks, the commands, and request binding.
 
-Slice 6a has landed: the store, selection, commands, and `auth status`. Until 6b
-lands the proxy ignores the saved selection, so 6a and 6b ship in one release.
-Sections name their slice: 6b request binding, 6c model catalog, 6d monitor.
+Slices 6a (store, commands), 6b (request binding, refresh, connection state),
+and 6c (model catalog) are implemented. Slice 6d (monitor) is not.
 
 ## Store
 
@@ -42,8 +40,8 @@ login path.
   at most 8 MiB, as today. Otherwise it counts as missing.
 - **`config.toml`** is replaced by renaming a new file over any file or symlink
   with that name, unread, because Codex CLI may have rewritten it.
-- **Identity** of a home is its device, inode, and birth time, as in
-  [profile identity](claude-accounts.md#profile-identity).
+- **Command identity** of a home is its device, inode, and birth time, as in
+  [profile identity](claude-accounts.md#profile-identity). `--expect` takes it.
 
 ### Account and user
 
@@ -52,8 +50,9 @@ access token, as today. The user is the email and the `sub` claim, each from the
 ID token, then the access token. The email is `email`, then `email` in
 `https://api.openai.com/profile`. Users are equal when their emails match
 without case, or, if either login has no email, when their `sub` values match
-exactly. Comparisons use the unfiltered values. A refresh saves a non-empty new
-ID token, which duolane drops today.
+exactly. Comparisons use the unfiltered values. A refresh changes the ID only to
+a ChatGPT account claim. An ID known only from the organization list of a login
+does not make its refreshed login another account.
 
 ## Locks
 
@@ -263,16 +262,16 @@ selection failure and starts.
 
 ## Request binding
 
-Slice 6b. One resolver serves every Codex route. It runs when a request first
-uses the `chatgpt` source and returns an immutable handle that the request keeps
-through retries, refreshes, and streaming:
+Slice 6b. One resolver serves every Codex route, once: before routing if a
+catalog may know the model, else at first `chatgpt` use, and only that use
+reports a failure. The request keeps its handle through retries and streams:
 
-- the account name, for messages only, and the home identity: canonical path,
-  device, inode, and birth time if known;
+- the account name, for messages only, and the request identity of the home: its
+  canonical path, device, inode, and birth time if known;
 - `home_fd`, the open home, and the directory handle and name of `auth.json`;
-- the state shared by all requests on that identity: the refresh mutex, the
-  exchange record, and the catalog slot. A process-wide map holds it, and
-  resolving another home drops the entries that no request holds.
+- the state shared by all requests on that identity: the refresh mutex and the
+  exchange record. A process-wide map holds it. Resolving a home drops deleted
+  homes and keeps only the 4 most recently used that no request holds.
 
 `count_tokens` resolves `.selected` only when `chatgpt` is first in `authOrder`.
 A named home must pass every [store](#store) check. If one fails and `.selected`
@@ -324,10 +323,9 @@ another login the [credential rules](security.md#credentials) apply on the
 pinned home: one new translation where the route supports it, then HTTP 409. If
 either login has no account ID, the request ends with HTTP 409 at once.
 
-[Codex continuation](continuation.md) owns which account may reuse continuation
-and compaction state. `PoolKey` and `ContinuationState` also hold the home
-identity, for `default` and overrides too. The skip marks of `CodexSources` stay
-one per source.
+[Codex continuation](continuation.md) owns which account and home may reuse
+continuation and compaction state. `PoolKey` and `ContinuationState` hold the
+request identity of every home. `CodexSources` keeps one skip mark per source.
 
 ## Refresh
 
@@ -337,8 +335,10 @@ Slice 6b. [Credential rules](security.md#credentials) stay. For a named home:
    `.duolane-ready` while the lock is busy, and stop waiting once it is gone.
 2. Through `home_fd`, check `.duolane-ready` and read `auth.json`. If the token
    was already replaced, use the one in the file.
-3. Exchange the refresh token and save the new tokens if the file still holds
-   the spent one. A failed save is handled as today.
+3. Exchange the refresh token. If the file no longer holds the spent one, use
+   its login. Refuse tokens for another known account ID; the login is then a
+   [rejected credential](openai-api-key.md#moving-to-the-next-source). Otherwise
+   save the new tokens as today, with a non-empty new ID token.
 4. Release both.
 
 If step 1 cannot take a lock in time, or the marker, `auth.json`, or the file
@@ -353,11 +353,11 @@ Only a request, or live usage of the login in use, refreshes, and only its home.
 ## Model catalog
 
 Slice 6c. The [catalog rules](codex.md#model-catalog) stay, with one cache slot
-per home identity, read through `home_fd` at most once per second. A missing
-file means the built-in models only, never another home's catalog. A request
-takes one snapshot when it binds and uses it for every catalog decision.
-Selecting a different home clears the four ChatGPT entries of the pin fallback
-log.
+in each identity's shared state, read through `home_fd` at most once per second.
+The `default` or override home is read also when its login is missing or
+unreadable. Without a file only the built-in models apply, never another home's.
+A request takes one snapshot when it binds, for every catalog decision.
+Selecting another home clears the four ChatGPT entries of the pin fallback log.
 
 On a selection failure, `GET /v1/models` leaves out the subscription's models,
 also when `api-key` is not in `authOrder`, and still lists Claude models.

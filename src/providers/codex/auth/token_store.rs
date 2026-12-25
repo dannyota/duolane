@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::identity::TokenSet;
 use super::jwt::{TokenResponse, extract_account_id, token_exp_ms};
 use crate::auth::AuthStorage;
+use crate::codex_accounts::HomeIdentity;
 
 const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const REFRESH_LOCK_POLL: Duration = Duration::from_millis(50);
@@ -150,6 +151,14 @@ impl CodexCliAuthStore {
 
     pub(crate) fn is_bound(&self) -> bool {
         !matches!(self.location, Location::Unbound)
+    }
+
+    fn home_identity(&self) -> Option<HomeIdentity> {
+        match &self.location {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => binding.home_identity(),
+            _ => None,
+        }
     }
 
     fn wait_for_lock(
@@ -417,16 +426,12 @@ pub(crate) fn unbound_store() -> CodexTokenStore<DefaultCodexAuthStore> {
 }
 
 impl CodexTokenStore<DefaultCodexAuthStore> {
-    pub(crate) fn home_identity(&self) -> Option<String> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if let Location::Bound(binding) = &self.store.location {
-            return binding.home_identity();
-        }
-        None
-    }
-
     pub(crate) fn is_bound(&self) -> bool {
         self.store.is_bound()
+    }
+
+    pub(crate) fn home_identity(&self) -> Option<HomeIdentity> {
+        self.store.home_identity()
     }
 }
 
