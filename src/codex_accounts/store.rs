@@ -44,25 +44,26 @@ pub(super) struct Store {
     path: PathBuf,
 }
 
-fn explain(error: anyhow::Error, path: &Path, mode: u32, what: &str) -> String {
+fn explain(error: anyhow::Error, path: &Path, mode: u32) -> String {
     let wrong_mode = std::fs::symlink_metadata(path).is_ok_and(|stat| {
         !stat.is_symlink()
             && stat.uid() == rustix::process::getuid().as_raw()
             && stat.mode() & 0o7777 != mode
     });
     if wrong_mode {
-        format!("{error:#}; use `chmod -- {mode:o} {what}`")
+        let quoted = path.to_string_lossy().replace('\'', r"'\''");
+        format!("{error:#}; use `chmod -- {mode:o} '{quoted}'`")
     } else {
         format!("{error:#}")
     }
 }
 
 fn explain_dir(error: anyhow::Error, path: &Path) -> String {
-    explain(error, path, 0o700, "<directory>")
+    explain(error, path, 0o700)
 }
 
 pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
-    explain(error, path, 0o600, "<file>")
+    explain(error, path, 0o600)
 }
 
 pub(super) fn parse_login(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {

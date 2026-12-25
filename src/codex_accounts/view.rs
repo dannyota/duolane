@@ -24,10 +24,10 @@ impl State {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Busy => "busy",
-            Self::Unsafe => "unsafe",
+            Self::Unsafe => "file error",
             Self::NotSignedIn => "not signed in",
             Self::SignedIn => "signed in",
-            Self::RefreshesOnUse => "refreshes on use",
+            Self::RefreshesOnUse => "signed in (idle)",
             Self::Expired => "expired",
         }
     }

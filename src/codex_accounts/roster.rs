@@ -1,6 +1,8 @@
 use super::binding::HomeIdentity;
 use super::commands::home_lock;
-use super::store::{AUTH, Auth, Checked, Store, not_signed_in, present, read_default_login};
+use super::store::{
+    AUTH, Auth, Checked, Store, explain_file, not_signed_in, present, read_default_login,
+};
 use super::view::{LoginBinding, OVERRIDE_ROW, Row, SavedLogin, State, View};
 use super::{default_login, override_login};
 use crate::account_store::store;
@@ -197,15 +199,14 @@ impl Reader {
         let _lock = if locks == Locks::Shared {
             match store::try_lock_shared(&homes.dir, &home_lock(name)) {
                 Ok(Some(lock)) => Some(lock),
-                locked => {
-                    let held = if locked.is_ok() {
-                        State::Busy
-                    } else {
-                        State::Unsafe
-                    };
-                    let mut row = row(name, None, None, held);
+                Ok(None) => {
+                    let mut row = row(name, None, None, State::Busy);
                     row.failure = unregistered(homes, name);
                     return row;
+                }
+                Err(error) => {
+                    let path = homes.home_path(name).with_file_name(home_lock(name));
+                    return unsafe_row(name, None, explain_file(error, &path));
                 }
             }
         } else {

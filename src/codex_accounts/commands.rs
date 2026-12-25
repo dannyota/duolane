@@ -1,7 +1,7 @@
 use super::override_login;
 use super::roster::{Locks, Parsed, Reader, mark_twins, state};
 use super::store::{Auth, FILE_LOCK, Store, explain_file, not_signed_in};
-use super::view::{Row, override_sentence};
+use super::view::{Row, State, override_sentence};
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
@@ -59,15 +59,21 @@ pub(super) struct Host<'a> {
     pub(super) config: &'a Path,
     pub(super) limit: Duration,
     pub(super) cancelled: &'a AtomicBool,
-    pub(super) on_wait: &'a mut dyn FnMut(),
+    pub(super) on_wait: &'a mut dyn FnMut(Option<&str>),
     pub(super) waits: Waits,
 }
 
 impl Host<'_> {
-    fn exclusive(&mut self, dir: &File, name: &str, wait: Duration) -> Result<Option<Held>> {
+    fn exclusive(
+        &mut self,
+        dir: &File,
+        file: &str,
+        wait: Duration,
+        waiting: Option<&str>,
+    ) -> Result<Option<Held>> {
         let deadline = Instant::now() + wait;
-        let lock = store::lock_until_with(dir, name, deadline, self.cancelled, || {
-            (self.on_wait)();
+        let lock = store::lock_until_with(dir, file, deadline, self.cancelled, || {
+            (self.on_wait)(waiting);
             std::thread::sleep(Duration::from_millis(10));
         })?;
         Ok(lock.map(|file| Held {
@@ -77,7 +83,8 @@ impl Host<'_> {
     }
 
     fn lock(&mut self, dir: &File, file: &str, wait: Duration, name: &str) -> Result<Held> {
-        self.exclusive(dir, file, wait)?.with_context(|| busy(name))
+        self.exclusive(dir, file, wait, Some(name))?
+            .with_context(|| busy(name))
     }
 
     pub(super) fn lock_account(&mut self, store_dir: &File, name: &str) -> Result<Held> {
@@ -89,7 +96,7 @@ impl Host<'_> {
     }
 
     pub(super) fn lock_selector(&mut self, store_dir: &File) -> Result<Held> {
-        self.exclusive(store_dir, SELECTOR_LOCK, self.waits.selector)?
+        self.exclusive(store_dir, SELECTOR_LOCK, self.waits.selector, None)?
             .context(SELECTOR_BUSY)
     }
 }
@@ -97,7 +104,21 @@ impl Host<'_> {
 const SELECTOR_BUSY: &str = "the account selection is being changed; retry";
 
 fn busy(name: &str) -> String {
-    format!("account {name} is in use by another duolane process; retry when it finishes")
+    format!(
+        "another sign-in, removal, or token refresh is running for {name}; retry when it finishes"
+    )
+}
+
+pub(super) fn waiting_notice() -> impl FnMut(Option<&str>) {
+    let mut told = false;
+    move |waiting| {
+        if let Some(name) = waiting
+            && !told
+        {
+            told = true;
+            eprintln!("waiting for another sign-in, removal, or token refresh of {name}");
+        }
+    }
 }
 
 pub(super) fn interrupted(cancelled: &AtomicBool) -> Result<()> {
@@ -206,8 +227,22 @@ pub fn list() -> Result<()> {
     let mut listing = Reader::default().listing(Locks::Shared);
     mark_twins(&mut listing.rows);
     table(&listing.rows, listing.selected.as_deref());
-    for failure in listing.failures {
-        println!("{}", crate::text::terminal_text(&failure));
+    let file_errors: Vec<(&str, &str)> = listing
+        .rows
+        .iter()
+        .filter(|row| row.state == State::Unsafe)
+        .filter_map(|row| Some((row.name.as_str(), row.failure.as_deref()?)))
+        .collect();
+    let lines = file_errors
+        .iter()
+        .map(|(name, failure)| format!("{name}: {failure}"));
+    let others = listing
+        .failures
+        .iter()
+        .filter(|failure| !file_errors.iter().any(|(_, shown)| shown == failure))
+        .cloned();
+    for line in lines.chain(others) {
+        println!("{}", crate::text::terminal_text(&line));
     }
     if let Some(sentence) = ignored {
         println!("{sentence}");
@@ -220,8 +255,29 @@ pub fn select(name: &str) -> Result<()> {
     let signals = Signals::install()?;
     let cancelled = signals.cancel_flag();
     select_in(&paths::config_dir(), name, WAITS.selector, cancelled, || {})?;
-    println!("Codex requests now use {name}.");
+    match override_login() {
+        Some((variable, _)) => println!(
+            "Saved {name}; it takes effect when {variable} is no longer set for duolane serve."
+        ),
+        None => println!("Codex requests now use {name}."),
+    }
+    if name == "default" {
+        warn_unusable_default();
+    }
     Ok(())
+}
+
+fn warn_unusable_default() {
+    let row = Reader::default().default_row();
+    let problem = match row.state {
+        State::NotSignedIn => Some("default is not signed in; run codex login".to_owned()),
+        State::Expired => Some("default login expired; run codex login".to_owned()),
+        State::Unsafe => row.failure,
+        _ => None,
+    };
+    if let Some(problem) = problem {
+        eprintln!("warning: {}", crate::text::terminal_text(&problem));
+    }
 }
 
 pub(super) fn select_in(
@@ -245,8 +301,12 @@ pub(super) fn select_in(
             store::try_lock_shared(&homes.dir, &home_lock(name))?.with_context(|| busy(name))?;
         let home = homes.registered(name).map_err(|failure| anyhow!(failure))?;
         let login = home.login.map(Parsed::from);
-        if !state(login.as_ref()).usable() {
-            bail!(not_signed_in(name));
+        match state(login.as_ref()) {
+            State::Expired => {
+                bail!("Codex account {name} login expired; run duolane codex accounts login {name}")
+            }
+            found if !found.usable() => bail!(not_signed_in(name)),
+            _ => {}
         }
         Some(lock)
     };

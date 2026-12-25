@@ -107,8 +107,7 @@ fn codex_auth_status_no_account_id_shows_none() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn codex_auth_status_expired_auth_shows_negative_seconds() -> Result<(), Box<dyn std::error::Error>>
-{
+fn codex_auth_status_expired_auth_says_it_will_refresh() -> Result<(), Box<dyn std::error::Error>> {
     let (mut cmd, _temp, auth_path) = codex_cmd();
     write_auth(&auth_path, ACCESS_EXP_2000, Some("acct_1"), None);
     let output = cmd.assert().success().get_output().stdout.clone();
@@ -117,7 +116,7 @@ fn codex_auth_status_expired_auth_shows_negative_seconds() -> Result<(), Box<dyn
     assert_eq!(lines.len(), 6, "{out}");
     assert!(lines[0].starts_with("Account:"), "{out}");
     assert!(
-        lines[1].starts_with("Expires: 2000-01-01T00:00:00.000Z (in -"),
+        lines[1] == "Expires: 2000-01-01T00:00:00.000Z (expired; refreshes on the next request)",
         "{out}"
     );
     assert!(lines[2].starts_with("Storage: "), "{out}");

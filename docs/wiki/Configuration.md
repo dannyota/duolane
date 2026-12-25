@@ -148,6 +148,15 @@ aliases. `ANTHROPIC_DEFAULT_HAIKU_MODEL` sets its small background model. Set
 `ENABLE_TOOL_SEARCH=true` in Claude Code to defer MCP tool schemas when
 supported by the selected model.
 
+## Claude Code agents
+
+Run `duolane agents setup` to create `terra.md`, `sol.md`, `astra.md`, and
+`luna.md`. They live under `$CLAUDE_CONFIG_DIR/agents` or `~/.claude/agents`.
+Setup leaves custom files alone unless you give `--force`; removal leaves
+customized files intact. The agents reach Codex only in a Claude Code session
+configured to use duolane. Set effort per Agent call or add an `effort:` field
+to the agent definition. See [Connections](Connections.md) for launcher setup.
+
 ## Sign-ins
 
 Claude Code manages the Claude login. Do not set `ANTHROPIC_AUTH_TOKEN` or
@@ -162,9 +171,16 @@ credential files for troubleshooting.
 
 ## Codex API key
 
-`DUOLANE_OPENAI_API_KEY` overrides the stored key. Stored keys are available on
-macOS and Linux only. `DUOLANE_CODEX_AUTH_ORDER` overrides `codex.authOrder` in
-`config.json` and accepts a comma-separated list of `chatgpt` and `api-key`. The
-default is `chatgpt`. A key does not opt in to API use by itself; API use is
-billed at OpenAI API rates. Restart the proxy after changing credentials or
-order. Use `duolane codex auth order --reset` to remove the saved order.
+`duolane codex auth key set` reads a key from a hidden prompt or standard input
+and verifies it before saving (`--no-verify` for offline setup), and
+`duolane codex auth key remove` removes it. `DUOLANE_OPENAI_API_KEY` overrides
+the stored key. Stored keys work on macOS and Linux; Windows uses the variable
+only. A key does not opt in to API use by itself. API use is billed at OpenAI
+API rates: opt in with `duolane codex auth order api-key` or
+`duolane codex auth order chatgpt api-key`.
+
+`DUOLANE_CODEX_AUTH_ORDER` overrides `codex.authOrder` in `config.json` and
+accepts a comma-separated list of `chatgpt` and `api-key`. The default is
+`chatgpt`. Use `duolane codex auth order --reset` to remove the saved order (the
+variable still applies). Restart the proxy after changing credentials or order;
+`duolane codex auth status` shows the result.

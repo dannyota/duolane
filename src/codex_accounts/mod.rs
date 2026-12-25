@@ -155,6 +155,20 @@ pub(crate) fn selected() -> Selected {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn named_selection() -> Option<String> {
+    if override_login().is_some() {
+        return None;
+    }
+    let name = store::Store::open().ok()??.saved().ok()??;
+    (name != "default").then_some(name)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn named_selection() -> Option<String> {
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn warn_selection() {
     if let Login::Failed(failure) = selected().login {
         eprintln!("warning: {}", crate::text::terminal_text(&failure));

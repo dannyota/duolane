@@ -65,7 +65,8 @@ offers it. A suffix wins over `codex.serviceTier` and `codex.serviceTiers`. See
 Switch in Claude Code with `/model`. The duolane picker adds `[1m]` to models
 with documented 1M context. It does not set Claude Code's compaction policy.
 `/model <codex model>` also becomes the default for new sessions; pick a Claude
-model before you run Claude Code without duolane.
+model before you run Claude Code without duolane. For agent files, see
+[Claude Code agents](Configuration.md#claude-code-agents).
 
 ## Monitor usage
 
@@ -134,6 +135,22 @@ days is yellow. `●` marks the profile saved for the next launch and `★` the
 available profile with the most room; duolane never switches on its own. The
 bottom border of the pane gives the total over the accounts with fresh usage.
 
+The local monitor's `ChatGPT accounts` table has one row per login. Its
+`STATUS`, or `5H` for an account never read, tells the next step:
+
+| State                              | Next step                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `available`                        | None                                                                                |
+| `near limit`, `limited`            | Run `duolane codex accounts use <name>` for an account with room, or wait for reset |
+| `signed in (idle)`                 | None; its login refreshes when a request uses it, so `use` it to see its usage      |
+| `not signed in`, `expired`         | Run `duolane codex accounts login <name>`; for `default`, run `codex login`         |
+| `login rejected`                   | The same as `not signed in`                                                         |
+| `file error`                       | Run `duolane codex accounts list` for the path and the fix                          |
+| `unknown`, `not checked`, or stale | Press `r`                                                                           |
+
+A white `┃` in a bar marks how much of the window has passed. `!` means 80% or
+more is used, and `▲` that a weekly window is used faster than it passes.
+
 On macOS and Linux, Claude usage normally comes from a direct HTTP request,
 limited to 10 seconds. Claude Code still verifies the profile identity. When the
 saved login needs renewal or its storage is unsupported, one Claude Code
@@ -178,18 +195,6 @@ dismisses the reminder, `Esc` or `q` closes). See
 
 An attached monitor stays read-only. It does not show local profile names,
 account emails, or Claude limits, and it runs no action.
-
-## Claude Code agents
-
-Run `duolane agents setup` to create `terra.md`, `sol.md`, `astra.md`, and
-`luna.md`. They live under `$CLAUDE_CONFIG_DIR/agents` or `~/.claude/agents`.
-Setup leaves custom files alone unless you give `--force`; removal leaves
-customized files intact. The agents reach Codex only in a Claude Code session
-configured to use duolane. Set effort per Agent call or add an `effort:` field
-to the agent definition.
-
-See [Connections](Connections.md) for launcher setup and
-[Configuration](Configuration.md) for provider settings.
 
 ## Antigravity collaboration
 
@@ -390,11 +395,5 @@ bridge.
 
 ## Codex API key
 
-`duolane codex auth key set` reads a key from a hidden prompt or standard input
-and verifies it before saving (`--no-verify` for offline setup);
-`duolane codex auth key remove` removes it. Stored keys work on macOS and Linux;
-Windows uses `DUOLANE_OPENAI_API_KEY` only. A key alone does not enable API
-billing: opt in at OpenAI API rates with `duolane codex auth order api-key` or
-`duolane codex auth order chatgpt api-key`, and remove the saved order with
-`duolane codex auth order --reset` (an environment override still applies).
-Restart the proxy after changes; `duolane codex auth status` shows the result.
+`duolane codex auth key set` and `remove` manage a stored OpenAI API key. See
+[Codex API key](Configuration.md#codex-api-key).
