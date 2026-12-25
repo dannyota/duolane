@@ -1036,3 +1036,51 @@ async fn claude_named_launch_sanitizes_settings_merges_no_proxy_and_shares_confi
 
     let _ = std::fs::remove_file(sandbox.config.join("claude-accounts/.selected"));
 }
+
+fn codex_account(sandbox: &Sandbox, selected: &str) {
+    let store = sandbox.config.join("codex-accounts");
+    let home = store.join("work");
+    std::fs::create_dir_all(&home).unwrap();
+    for dir in [&store, &home] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let catalog =
+        json!({"models": [{"slug": "gpt-toy-work", "supported_in_api": true, "visibility": "list"}]})
+            .to_string();
+    let selected = format!("{selected}\n");
+    for (path, content) in [
+        (home.join(".duolane-ready"), "ready\n"),
+        (home.join("auth.json.duolane.lock"), ""),
+        (home.join("models_cache.json"), catalog.as_str()),
+        (store.join(".selected"), selected.as_str()),
+    ] {
+        std::fs::write(&path, content).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_and_setup_add_no_codex_models_on_a_selection_failure() {
+    let (port, _) = listen().await;
+    let sandbox = Sandbox::new(hermetic_config());
+    let run = |arguments: &[&str]| {
+        let mut command = sandbox.command(port);
+        command.env_remove("CODEX_HOME").args(arguments);
+        output(command)
+    };
+
+    codex_account(&sandbox, "work");
+    let healthy = run(&["claude", "-p", "hi"]).await;
+    assert!(received(&healthy)[1].contains("gpt-toy-work"));
+
+    codex_account(&sandbox, "gone");
+    let launched = run(&["claude", "-p", "hi"]).await;
+    assert!(launched.status.success());
+    assert_eq!(received(&launched), ["-p", "hi"]);
+    assert!(text(&launched.stderr).contains("Codex account gone is not signed in"));
+
+    let setup = run(&["intercept", "setup"]).await;
+    assert!(setup.status.success());
+    assert!(text(&setup.stderr).contains("Codex account gone is not signed in"));
+    assert!(sandbox.document().get("modelPicker").is_none());
+}

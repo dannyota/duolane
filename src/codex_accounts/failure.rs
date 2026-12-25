@@ -3,7 +3,7 @@ use serde_json::{Map, json};
 
 pub(crate) const LOGIN_UNAVAILABLE: &str = "ChatGPT login unavailable";
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct SelectionFailure;
 
 impl SelectionFailure {

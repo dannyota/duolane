@@ -8,7 +8,14 @@ const FAST_SUFFIX: &str = "-fast";
 const ULTRAFAST_SUFFIX: &str = "-ultrafast";
 
 pub fn split_tier_suffix(model: &str) -> Option<(&str, ServiceTier)> {
-    let catalog = catalog_models();
+    let base = model
+        .strip_suffix(ULTRAFAST_SUFFIX)
+        .or_else(|| model.strip_suffix(FAST_SUFFIX))?;
+    let catalog = if is_family_alias(base) {
+        Vec::new()
+    } else {
+        catalog_models()
+    };
     split_tier_suffix_with(model, |id| is_allowed_model_in(id, &catalog), &catalog)
 }
 

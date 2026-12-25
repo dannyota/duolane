@@ -79,6 +79,11 @@ pub(super) async fn handler_responses(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> Response {
+    let uses_selection = state.registry.catalog_uses_selection(false);
+    crate::codex_accounts::scoped(uses_selection, dispatch_responses(state, req)).await
+}
+
+async fn dispatch_responses(state: Arc<AppState>, req: Request<Body>) -> Response {
     let started_at = Instant::now();
     let log = create_logger("server");
     let req_id = Uuid::new_v4().to_string();
@@ -161,6 +166,7 @@ pub(super) async fn handler_responses(
     let affinity = session_state
         .as_ref()
         .and_then(|session| session.affinity_provider.as_ref());
+    crate::codex_accounts::prime_for(&normalized_model).await;
     let Some(provider) = state
         .registry
         .provider_for_model(&normalized_model, affinity)
@@ -188,6 +194,7 @@ pub(super) async fn handler_responses(
         );
         return monitor_response_body(response, request_guard);
     }
+    crate::codex_accounts::prime().await;
     let prepared =
         match prepare_native_request(&body, crate::config::codex_full_lane().unwrap_or(false)) {
             Ok(prepared) => prepared,
@@ -274,6 +281,11 @@ pub(super) async fn handler_chat_completions(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> Response {
+    let uses_selection = state.registry.catalog_uses_selection(false);
+    crate::codex_accounts::scoped(uses_selection, dispatch_chat_completions(state, req)).await
+}
+
+async fn dispatch_chat_completions(state: Arc<AppState>, req: Request<Body>) -> Response {
     let started_at = Instant::now();
     let log = create_logger("server");
     let req_id = Uuid::new_v4().to_string();
@@ -349,6 +361,7 @@ pub(super) async fn handler_chat_completions(
     let api_only = state.registry.source_startup().is_some_and(|startup| {
         startup.sources().order().sources() == [crate::config::codex_auth::AuthSource::ApiKey]
     });
+    crate::codex_accounts::prime_for(&normalized_model).await;
     let provider = if api_only {
         state
             .registry
@@ -382,6 +395,7 @@ pub(super) async fn handler_chat_completions(
         );
         return monitor_response_body(response, request_guard);
     }
+    crate::codex_accounts::prime().await;
     if api_only {
         let current = session::record_session_request(
             session_id.as_deref(),

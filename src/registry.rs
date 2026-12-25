@@ -64,6 +64,19 @@ impl Registry {
         self.source_startup.as_ref()
     }
 
+    pub(crate) fn catalog_uses_selection(&self, count_tokens: bool) -> bool {
+        use crate::config::codex_auth::AuthSource;
+        let Some(startup) = &self.source_startup else {
+            return true;
+        };
+        let sources = startup.sources().order().sources();
+        if count_tokens {
+            sources.first() == Some(&AuthSource::ChatGpt)
+        } else {
+            sources.contains(&AuthSource::ChatGpt)
+        }
+    }
+
     pub fn resolve_api_model(
         &self,
         requested: &str,
@@ -197,8 +210,15 @@ impl Registry {
         use crate::config::codex_auth::AuthSource;
         use crate::providers::codex::translate::{model_allowlist::MODEL_ALIASES, model_api};
 
+        crate::codex_accounts::prime().await;
+        let subscription = |mut models: Vec<(String, String)>| {
+            if crate::codex_accounts::selection_failed() {
+                models.retain(|(_, provider)| provider != "codex");
+            }
+            models
+        };
         let Some(startup) = &self.source_startup else {
-            return self.all_supported_models();
+            return subscription(self.all_supported_models());
         };
         if !startup
             .sources()
@@ -206,7 +226,7 @@ impl Registry {
             .sources()
             .contains(&AuthSource::ApiKey)
         {
-            return self.all_supported_models();
+            return subscription(self.all_supported_models());
         }
         if let Some(api) = startup.api_client() {
             api.refresh_models().await;
@@ -224,9 +244,9 @@ impl Registry {
                 .flatten()
                 .is_some()
         {
-            tokio::task::spawn_blocking(
+            tokio::task::spawn_blocking(crate::codex_accounts::inherit(
                 crate::providers::codex::translate::model_allowlist::listed_models,
-            )
+            ))
             .await
             .ok()
         } else {
@@ -381,9 +401,9 @@ impl Registry {
 
     async fn unknown_model_message_off_thread(self: &Arc<Self>, codex_only: bool) -> String {
         let registry = self.clone();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(crate::codex_accounts::inherit(move || {
             registry.unknown_model_message_for(|provider| !codex_only || provider == "codex")
-        })
+        }))
         .await
         .unwrap_or_default()
     }

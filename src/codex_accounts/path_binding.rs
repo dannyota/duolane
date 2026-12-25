@@ -1,7 +1,12 @@
 use super::failure::SelectionFailure;
 use crate::providers::codex::auth::token_store::codex_auth_file;
+use crate::providers::codex::translate::model_catalog::{Snapshot, single_catalog};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HomeIdentity;
 
 pub(crate) struct Binding {
     path: PathBuf,
@@ -24,6 +29,10 @@ impl Binding {
 
     pub(crate) fn missing_login(&self) -> Option<String> {
         None
+    }
+
+    pub(crate) fn catalog(&self, now: Instant) -> (Option<HomeIdentity>, Snapshot) {
+        (None, single_catalog(now))
     }
 
     pub(crate) fn path(&self) -> &Path {

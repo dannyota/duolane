@@ -6,6 +6,8 @@ mod binding;
 #[path = "path_binding.rs"]
 mod binding;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod catalog_file;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod codex_cli;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod commands;
@@ -16,13 +18,17 @@ mod login;
 mod login_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod remove;
+mod request_catalog;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 
-pub(crate) use binding::{Binding, bind};
+pub(crate) use binding::Binding;
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
+pub(crate) use request_catalog::{
+    bind, catalog, inherit, prime, prime_for, scoped, selection_failed,
+};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
@@ -30,6 +36,13 @@ pub use commands::{list, select};
 pub use login::login;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use remove::remove;
+
+pub fn selection_failure() -> Option<String> {
+    match selected().login {
+        Login::Failed(failure) => Some(crate::text::terminal_text(&failure).to_string()),
+        _ => None,
+    }
+}
 
 pub fn valid_account(name: &str) -> bool {
     name == "default" || crate::account_store::valid_name(name)

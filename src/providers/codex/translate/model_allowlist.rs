@@ -167,6 +167,13 @@ fn log_pin_fallback(source: AuthSource, family: &str, pin: &PinVersion, selected
     }
 }
 
+pub(crate) fn forget_chatgpt_pin_fallbacks() {
+    let mut state = PIN_FALLBACK_LOG
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    state[0] = Default::default();
+}
+
 pub fn resolve_alias(model: &str) -> Option<Cow<'static, str>> {
     if !is_family_alias(model) {
         return alias_target(model).map(Cow::Borrowed);

@@ -7,6 +7,7 @@ use crate::account_store::store as private;
 use crate::logging::create_logger;
 use crate::paths;
 use crate::providers::codex::auth::token_store::{StoredAuth, auth_from_document};
+use crate::providers::codex::translate::model_catalog::{Slot, Snapshot};
 use anyhow::anyhow;
 use serde_json::{Map, Value, json};
 use std::ffi::{OsStr, OsString};
@@ -14,12 +15,12 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 static HOMES: Mutex<Vec<Arc<Home>>> = Mutex::new(Vec::new());
 
-#[derive(PartialEq, Eq)]
-struct HomeIdentity {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HomeIdentity {
     path: PathBuf,
     device: u64,
     inode: u64,
@@ -30,6 +31,7 @@ pub(crate) struct Home {
     identity: HomeIdentity,
     dir: File,
     refresh: Arc<tokio::sync::Mutex<()>>,
+    catalog: Slot,
 }
 
 impl Home {
@@ -51,6 +53,7 @@ impl Home {
             identity,
             dir,
             refresh: Arc::default(),
+            catalog: Slot::default(),
         });
         homes.push(home.clone());
         Ok(home)
@@ -217,6 +220,30 @@ impl Binding {
             Login::File { home, .. } => home.as_ref().map(|home| home.refresh.clone()),
             Login::Missing | Login::Unreadable(_) => None,
         }
+    }
+
+    pub(crate) fn catalog(&self, now: Instant) -> (Option<HomeIdentity>, Snapshot) {
+        let (home, named) = match &self.login {
+            Login::Named { home, .. } => (Some(home.clone()), true),
+            Login::File { home, .. } => (home.clone(), false),
+            Login::Missing | Login::Unreadable(_) => (None, false),
+        };
+        let home = home.or_else(|| {
+            let parent = self.path.parent().filter(|_| !self.path.starts_with("~"))?;
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            Home::open(parent).ok()
+        });
+        let Some(home) = home else {
+            return (None, Snapshot::default());
+        };
+        let models = home
+            .catalog
+            .load(|| super::catalog_file::open(&home.dir, named), now);
+        (Some(home.identity.clone()), models)
     }
 
     pub(crate) fn load(&self) -> anyhow::Result<Option<StoredAuth>> {
