@@ -48,6 +48,15 @@ impl ProfileState {
     }
 }
 
+pub(crate) fn suggestion_key(status: &str, fullest: u64, index: usize) -> Option<(u8, u64, usize)> {
+    match status {
+        "available" => Some((0, fullest, index)),
+        NO_LIMITS_STATUS => Some((1, 0, index)),
+        "near limit" => Some((2, fullest, index)),
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn state_for_limits(limits: Option<&Limits>, now: u64) -> ProfileState {
     unix::state_for_limits(limits, now)
@@ -177,13 +186,13 @@ mod unix {
             })
             .filter_map(|(index, (_, state))| {
                 let limits = state.limits.as_ref()?;
-                let key = match state.status.as_str() {
-                    "available" => (0u8, fuller_window(limits, now)?, index),
-                    NO_LIMITS_STATUS => (1u8, 0u64, index),
-                    "near limit" => (2u8, fuller_window(limits, now)?, index),
-                    _ => return None,
+                let fullest = fuller_window(limits, now);
+                let fullest = if state.status == NO_LIMITS_STATUS {
+                    fullest.unwrap_or_default()
+                } else {
+                    fullest?
                 };
-                Some(key)
+                suggestion_key(&state.status, fullest, index)
             })
             .min()
             .map(|(_, _, index)| index);

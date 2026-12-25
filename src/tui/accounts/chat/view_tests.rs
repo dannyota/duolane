@@ -189,7 +189,11 @@ fn click_in_other_table_lands_on_selected_row() {
     let fixture = Fixture::new();
     fixture.standard();
     let usage = usage();
-    let accounts = opened(&fixture, &usage);
+    let mut accounts = opened(&fixture, &usage);
+    assert!(settle(&mut accounts, |_| usage
+        .calls
+        .load(Ordering::SeqCst)
+        == 3));
     let calls = usage.calls.load(Ordering::SeqCst);
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     let position = |app: &mut MonitorApp, title: &str, needle: &str| {

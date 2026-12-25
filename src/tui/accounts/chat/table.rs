@@ -1,6 +1,8 @@
 use super::super::Accounts;
 use crate::account_store::clean;
-use crate::claude_accounts::profile_state::{NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView};
+use crate::claude_accounts::profile_state::{
+    NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, suggestion_key,
+};
 use crate::codex_accounts::view::{Row, State, override_sentence};
 use crate::text::terminal_text;
 use crate::tui::profile_table::{Columns, Row as TableRow, RowLabel};
@@ -102,6 +104,23 @@ fn profile(row: &Row, usage: &Usage, now: u64) -> ProfileState {
     }
 }
 
+fn suggestion(rows: &[Row], usages: &[Usage], states: &[ProfileState]) -> Option<usize> {
+    if rows.len() < 2 {
+        return None;
+    }
+    let candidates = rows
+        .iter()
+        .zip(usages)
+        .zip(states)
+        .enumerate()
+        .filter(|(_, ((row, _), _))| row.same_as.is_none() && row.state == State::SignedIn)
+        .filter_map(|(index, ((_, usage), state))| {
+            let fullest = usage.windows.iter().map(|window| window.percent).max()?;
+            suggestion_key(&state.status, fullest, index)
+        });
+    candidates.min().map(|(_, _, index)| index)
+}
+
 impl Accounts {
     fn chat_usage(&self, index: usize, now: SystemTime) -> Usage {
         let not_asked = || Usage {
@@ -111,18 +130,15 @@ impl Accounts {
         let Some(chat) = &self.chat else {
             return not_asked();
         };
-        let state = chat.view.rows[index].state;
-        if !chat.configured {
-            return not_asked();
-        }
-        if chat.view.login != Some(index) {
-            return if state == State::SignedIn {
-                Usage::default()
-            } else {
-                not_asked()
-            };
-        }
-        if !state.usable() {
+        let row = &chat.view.rows[index];
+        let state = row.state;
+        let in_use = chat.view.login == Some(index);
+        let asked = if in_use {
+            state.usable()
+        } else {
+            state == State::SignedIn
+        };
+        if !chat.configured || !asked || self.login_rejected(row) {
             return not_asked();
         }
         let unread = if state == State::SignedIn {
@@ -140,7 +156,7 @@ impl Accounts {
             let Some(live) = &self.live else {
                 return unread;
             };
-            match live.chatgpt_fresh(None, now) {
+            match live.chat_value(&row.binding, now) {
                 Live::Fresh(value, ..) => {
                     let age = now
                         .duration_since(value.observed_at)
@@ -200,13 +216,25 @@ impl Accounts {
         let usages: Vec<Usage> = (0..chat.view.rows.len())
             .map(|index| self.chat_usage(index, now))
             .collect();
-        let states: Vec<ProfileState> = chat
+        let mut states: Vec<ProfileState> = chat
             .view
             .rows
             .iter()
             .zip(&usages)
-            .map(|(row, usage)| profile(row, usage, seconds))
+            .map(|(row, usage)| {
+                let mut state = profile(row, usage, seconds);
+                if self.login_rejected(row) {
+                    state.status = "login rejected".into();
+                    state.status_tone = Tone::Bad;
+                }
+                state
+            })
             .collect();
+        if chat.view.overridden.is_none()
+            && let Some(index) = suggestion(&chat.view.rows, &usages, &states)
+        {
+            states[index].suggested = true;
+        }
         let names: Vec<String> = chat
             .view
             .rows

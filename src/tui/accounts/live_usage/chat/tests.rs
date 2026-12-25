@@ -42,11 +42,12 @@ fn chat(account: &'static str, sent: Option<LoginBinding>) -> Chat {
         |_, _, _| Err(LiveFailure::NotAvailable),
         |_| unreachable!(),
     )
-    .with_chat_reader(move |_| {
+    .with_chat_reader(move |_, _| {
         let _ = wait.lock().unwrap().recv();
         ChatReply {
             result: Ok(value(account)),
             sent: sent.clone(),
+            rejected: None,
         }
     });
     Chat { live, release }
@@ -60,7 +61,7 @@ impl Chat {
     fn answer(&mut self) {
         self.release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.live.chat_running.is_some() {
+        while self.live.chats.busy() > 0 {
             assert!(Instant::now() < deadline, "no reply");
             self.live.poll(SystemTime::now());
             std::thread::sleep(Duration::from_millis(2));

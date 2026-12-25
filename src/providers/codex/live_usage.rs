@@ -1,17 +1,21 @@
 use std::time::{Duration, SystemTime};
 
+use super::auth::identity::LoginChange;
+use super::auth::jwt::token_exp_ms;
 use super::auth::manager::{AuthFailure, CodexAuthManager, classify_auth_failure, is_missing_auth};
 use super::auth::token_store::StoredAuth;
 use super::client_headers::build_codex_headers;
 use super::client_proxy::{ProxyEnvironment, codex_http_client};
+use super::sources::CredentialId;
 use super::translate::reasoning_signature::ReasoningAccount;
 use crate::auth::AuthStorage;
-use crate::codex_accounts::view::LoginBinding;
+use crate::codex_accounts::view::{LoginBinding, SavedLogin};
 use crate::config::codex_auth::AuthSource;
 use crate::provider::RequestContext;
 
 const ENDPOINT: &str = "https://chatgpt.com/backend-api/wham/usage";
 const MAX_BODY: usize = 64 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveChatGptWindow {
@@ -34,6 +38,8 @@ pub enum LiveChatGptFailure {
     NotAvailable,
     TimedOut,
     SignedOut,
+    LoginRejected,
+    LoginChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,9 +63,132 @@ impl LiveChatGptFailure {
             Self::NotAvailable => Some("not available"),
             Self::TimedOut => Some("timed out"),
             Self::SignedOut => Some("signed out"),
-            Self::NotConfigured => None,
+            Self::LoginRejected => Some("login rejected"),
+            Self::NotConfigured | Self::LoginChanged => None,
         }
     }
+}
+
+pub(crate) struct LiveReply {
+    pub(crate) result: Result<LiveChatGptUsage, LiveChatGptError>,
+    pub(crate) sent: Option<LoginBinding>,
+    pub(crate) rejected: Option<CredentialId>,
+}
+
+#[derive(Default)]
+struct Attempted {
+    sent: std::cell::RefCell<Option<LoginBinding>>,
+    rejected: std::cell::Cell<Option<CredentialId>>,
+    tag: std::cell::RefCell<Option<String>>,
+}
+
+impl Attempted {
+    fn tag_of(&self, login: &StoredAuth) -> Result<String, LiveChatGptFailure> {
+        let account = ReasoningAccount::new(login.account_id.as_deref());
+        let tag = account
+            .tag()
+            .ok_or(LiveChatGptFailure::NotAvailable)?
+            .to_owned();
+        *self.tag.borrow_mut() = Some(tag.clone());
+        Ok(tag)
+    }
+
+    fn refuse(&self, login: &StoredAuth) -> LiveChatGptFailure {
+        self.rejected
+            .set(Some(CredentialId::for_chatgpt_auth(login)));
+        LiveChatGptFailure::LoginRejected
+    }
+
+    fn refresh_failure(&self, error: &anyhow::Error, login: &StoredAuth) -> LiveChatGptFailure {
+        match classify_auth_failure(error) {
+            AuthFailure::Rejected(id) => {
+                self.rejected.set(Some(id));
+                LiveChatGptFailure::LoginRejected
+            }
+            AuthFailure::Other if login.refresh.is_empty() => self.refuse(login),
+            _ => LiveChatGptFailure::NotAvailable,
+        }
+    }
+
+    async fn bounded(
+        &self,
+        task: impl Future<Output = Result<LiveChatGptUsage, LiveChatGptFailure>>,
+        timeout: Duration,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<LiveChatGptUsage, LiveChatGptError> {
+        let result = tokio::select! {
+            result = tokio::time::timeout(timeout, task) => result.unwrap_or(Err(LiveChatGptFailure::TimedOut)),
+            _ = async { loop {
+                if cancel.changed().await.is_err() || *cancel.borrow_and_update() { break; }
+            }} => Err(LiveChatGptFailure::NotAvailable),
+        };
+        result.map_err(|failure| LiveChatGptError {
+            failure,
+            account_tag: self.tag.borrow().clone(),
+        })
+    }
+}
+
+async fn request_usage(
+    client: &reqwest::Client,
+    endpoint: &str,
+    login: &StoredAuth,
+    tag: String,
+) -> Result<Option<LiveChatGptUsage>, LiveChatGptFailure> {
+    let ctx = RequestContext {
+        recovery_budget: Default::default(),
+        req_id: String::new(),
+        session_id: None,
+        traffic: None,
+        monitor: None,
+        passthrough: None,
+    };
+    let headers =
+        build_codex_headers(login, &ctx, false).map_err(|_| LiveChatGptFailure::SignedOut)?;
+    let mut request = client.get(endpoint);
+    for name in [
+        http::header::AUTHORIZATION,
+        http::header::HeaderName::from_static("chatgpt-account-id"),
+        http::header::USER_AGENT,
+    ] {
+        if let Some(value) = headers.get(&name) {
+            request = request.header(name, value);
+        }
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| LiveChatGptFailure::NotAvailable)?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(LiveChatGptFailure::NotAvailable);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| LiveChatGptFailure::NotAvailable)?
+    {
+        if chunk.len() > MAX_BODY.saturating_sub(body.len()) {
+            return Err(LiveChatGptFailure::NotAvailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let data: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| LiveChatGptFailure::NotAvailable)?;
+    let limits = data.get("rate_limit");
+    Ok(Some(LiveChatGptUsage {
+        primary: limits
+            .and_then(|v| v.get("primary_window"))
+            .and_then(window),
+        secondary: limits
+            .and_then(|v| v.get("secondary_window"))
+            .and_then(window),
+        observed_at: SystemTime::now(),
+        account_tag: tag,
+    }))
 }
 
 fn configured(sources: &[AuthSource], base_url: &str) -> bool {
@@ -86,15 +215,9 @@ async fn fetch_with<S: AuthStorage<StoredAuth> + 'static>(
     timeout: Duration,
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<LiveChatGptUsage, LiveChatGptError> {
+    let attempted = Attempted::default();
     fetch_sending(
-        manager,
-        sources,
-        base_url,
-        client,
-        endpoint,
-        timeout,
-        cancel,
-        &Default::default(),
+        manager, sources, base_url, client, endpoint, timeout, cancel, &attempted,
     )
     .await
 }
@@ -107,8 +230,8 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
     client: &reqwest::Client,
     endpoint: &str,
     timeout: Duration,
-    mut cancel: tokio::sync::watch::Receiver<bool>,
-    sent: &std::cell::RefCell<Option<LoginBinding>>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    attempted: &Attempted,
 ) -> Result<LiveChatGptUsage, LiveChatGptError> {
     if !configured(sources, base_url) {
         return Err(LiveChatGptFailure::NotConfigured.into());
@@ -116,101 +239,47 @@ async fn fetch_sending<S: AuthStorage<StoredAuth> + 'static>(
     if *cancel.borrow() {
         return Err(LiveChatGptFailure::NotAvailable.into());
     }
-    let account_tag = std::cell::RefCell::new(None);
     let task = async {
         let login = match manager.get_tokens().await {
             Ok(login) => login,
             Err(error) => {
-                if is_missing_auth(&error)
-                    || matches!(classify_auth_failure(&error), AuthFailure::Rejected(_))
-                {
+                if is_missing_auth(&error) {
                     return Err(LiveChatGptFailure::SignedOut);
+                }
+                if let AuthFailure::Rejected(id) = classify_auth_failure(&error) {
+                    attempted.rejected.set(Some(id));
+                    return Err(LiveChatGptFailure::LoginRejected);
                 }
                 return Err(LiveChatGptFailure::NotAvailable);
             }
         };
-        *sent.borrow_mut() = Some(LoginBinding {
+        *attempted.sent.borrow_mut() = Some(LoginBinding {
             home: None,
             account: login.account_id().map(str::to_owned),
             email: login.email(),
             subject: login.subject(),
         });
-        let auth = login.auth;
-        if auth.access.is_empty() {
+        if login.auth.access.is_empty() {
             return Err(LiveChatGptFailure::SignedOut);
         }
-        let account = ReasoningAccount::new(auth.account_id.as_deref());
-        let tag = account
-            .tag()
-            .ok_or(LiveChatGptFailure::NotAvailable)?
-            .to_owned();
-        *account_tag.borrow_mut() = Some(tag.clone());
-        let ctx = RequestContext {
-            recovery_budget: Default::default(),
-            req_id: String::new(),
-            session_id: None,
-            traffic: None,
-            monitor: None,
-            passthrough: None,
-        };
-        let headers =
-            build_codex_headers(&auth, &ctx, false).map_err(|_| LiveChatGptFailure::SignedOut)?;
-        let mut request = client.get(endpoint);
-        for name in [
-            http::header::AUTHORIZATION,
-            http::header::HeaderName::from_static("chatgpt-account-id"),
-            http::header::USER_AGENT,
-        ] {
-            if let Some(value) = headers.get(&name) {
-                request = request.header(name, value);
-            }
+        let tag = attempted.tag_of(&login.auth)?;
+        if let Some(usage) = request_usage(client, endpoint, &login.auth, tag.clone()).await? {
+            return Ok(usage);
         }
-        let mut response = request
-            .send()
+        manager.bind_login(Some(&login));
+        let latest = manager
+            .replace_rejected(&login.auth.access)
             .await
-            .map_err(|_| LiveChatGptFailure::NotAvailable)?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(LiveChatGptFailure::SignedOut);
+            .map_err(|error| attempted.refresh_failure(&error, &login.auth))?;
+        let account = ReasoningAccount::new(login.auth.account_id.as_deref());
+        if manager.login_change(&account, &latest) != LoginChange::Same {
+            return Err(LiveChatGptFailure::LoginChanged);
         }
-        if !response.status().is_success() {
-            return Err(LiveChatGptFailure::NotAvailable);
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| LiveChatGptFailure::NotAvailable)?
-        {
-            if chunk.len() > MAX_BODY.saturating_sub(body.len()) {
-                return Err(LiveChatGptFailure::NotAvailable);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let data: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|_| LiveChatGptFailure::NotAvailable)?;
-        let limits = data.get("rate_limit");
-        let result = LiveChatGptUsage {
-            primary: limits
-                .and_then(|v| v.get("primary_window"))
-                .and_then(window),
-            secondary: limits
-                .and_then(|v| v.get("secondary_window"))
-                .and_then(window),
-            observed_at: SystemTime::now(),
-            account_tag: tag,
-        };
-        Ok(result)
+        request_usage(client, endpoint, &latest.auth, tag)
+            .await?
+            .ok_or_else(|| attempted.refuse(&latest.auth))
     };
-    let result = tokio::select! {
-        result = tokio::time::timeout(timeout, task) => result.unwrap_or(Err(LiveChatGptFailure::TimedOut)),
-        _ = async { loop {
-            if cancel.changed().await.is_err() || *cancel.borrow_and_update() { break; }
-        }} => Err(LiveChatGptFailure::NotAvailable),
-    };
-    result.map_err(|failure| LiveChatGptError {
-        failure,
-        account_tag: account_tag.into_inner(),
-    })
+    attempted.bounded(task, timeout, cancel).await
 }
 
 fn window(value: &serde_json::Value) -> Option<LiveChatGptWindow> {
@@ -243,53 +312,87 @@ impl super::CodexProvider {
         configured(sources, &self.client.base_url)
     }
 
-    pub(crate) async fn read_live_usage_sent(
-        &self,
-        sources: &[crate::config::codex_auth::AuthSource],
-        cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> (
-        Result<LiveChatGptUsage, LiveChatGptError>,
-        Option<LoginBinding>,
-    ) {
-        let client = codex_http_client(&ProxyEnvironment::from_env());
-        self.send_as_bound(sources, &client, ENDPOINT, cancel).await
-    }
-
-    async fn send_as_bound(
+    pub(crate) async fn read_live_usage(
         &self,
         sources: &[AuthSource],
-        client: &reqwest::Client,
-        endpoint: &str,
+        endpoint: Option<&str>,
         cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> (
-        Result<LiveChatGptUsage, LiveChatGptError>,
-        Option<LoginBinding>,
-    ) {
+    ) -> LiveReply {
+        let (client, endpoint) = usage_route(endpoint);
+        let attempted = Attempted::default();
         if !configured(sources, &self.client.base_url) {
-            return (Err(LiveChatGptFailure::NotConfigured.into()), None);
+            return reply(Err(LiveChatGptFailure::NotConfigured.into()), attempted);
         }
         let Ok(bound) = self.bind().await else {
-            return (Err(LiveChatGptFailure::NotAvailable.into()), None);
+            return reply(Err(LiveChatGptFailure::NotAvailable.into()), attempted);
         };
         let manager = bound.client.auth_manager();
         let home = manager.store.home_identity();
-        let sent = Default::default();
         let result = fetch_sending(
             manager,
             sources,
             &bound.client.base_url,
-            client,
-            endpoint,
-            Duration::from_secs(10),
+            &client,
+            &endpoint,
+            TIMEOUT,
             cancel,
-            &sent,
+            &attempted,
         )
         .await;
-        let sent = sent
-            .into_inner()
-            .map(|login| LoginBinding { home, ..login });
-        (result, sent)
+        let mut reply = reply(result, attempted);
+        reply.sent = reply.sent.map(|login| LoginBinding { home, ..login });
+        reply
     }
+
+    pub(crate) async fn read_saved_usage(
+        &self,
+        sources: &[AuthSource],
+        saved: impl FnOnce() -> Option<SavedLogin>,
+        endpoint: Option<&str>,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> LiveReply {
+        let (client, endpoint) = usage_route(endpoint);
+        let attempted = Attempted::default();
+        if !configured(sources, &self.client.base_url) {
+            return reply(Err(LiveChatGptFailure::NotConfigured.into()), attempted);
+        }
+        let Some(saved) = saved().filter(|saved| !lapsed(&saved.auth)) else {
+            return reply(Err(LiveChatGptFailure::LoginChanged.into()), attempted);
+        };
+        *attempted.sent.borrow_mut() = Some(saved.binding);
+        let task = async {
+            let tag = attempted.tag_of(&saved.auth)?;
+            request_usage(&client, &endpoint, &saved.auth, tag)
+                .await?
+                .ok_or_else(|| attempted.refuse(&saved.auth))
+        };
+        let result = attempted.bounded(task, TIMEOUT, cancel).await;
+        reply(result, attempted)
+    }
+}
+
+fn reply(result: Result<LiveChatGptUsage, LiveChatGptError>, attempted: Attempted) -> LiveReply {
+    LiveReply {
+        result,
+        sent: attempted.sent.into_inner(),
+        rejected: attempted.rejected.get(),
+    }
+}
+
+fn lapsed(login: &StoredAuth) -> bool {
+    let now = jiff::Timestamp::now().as_millisecond();
+    token_exp_ms(&login.access)
+        .is_some_and(|expires| i64::try_from(expires).is_ok_and(|expires| expires <= now))
+}
+
+fn usage_route(endpoint: Option<&str>) -> (reqwest::Client, String) {
+    #[cfg(test)]
+    if let Some(endpoint) = endpoint {
+        let client = crate::tls::client_builder().build().unwrap();
+        return (client, endpoint.to_owned());
+    }
+    let client = codex_http_client(&ProxyEnvironment::from_env());
+    (client, endpoint.unwrap_or(ENDPOINT).to_owned())
 }
 
 #[cfg(test)]
@@ -318,18 +421,5 @@ impl super::CodexProvider {
             "https://chatgpt.com/backend-api".into(),
         );
         Self::with_client(std::sync::Arc::new(client))
-    }
-
-    pub(crate) async fn read_live_usage_at(
-        &self,
-        sources: &[AuthSource],
-        endpoint: &str,
-        cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> (
-        Result<LiveChatGptUsage, LiveChatGptError>,
-        Option<LoginBinding>,
-    ) {
-        let client = crate::tls::client_builder().build().unwrap();
-        self.send_as_bound(sources, &client, endpoint, cancel).await
     }
 }

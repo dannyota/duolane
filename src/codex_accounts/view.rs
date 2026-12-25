@@ -1,4 +1,5 @@
 use crate::codex_accounts::HomeIdentity;
+use crate::providers::codex::auth::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
 
 pub(crate) const OVERRIDE_ROW: &str = "(override)";
@@ -53,6 +54,11 @@ impl PartialEq for LoginBinding {
 }
 
 impl Eq for LoginBinding {}
+
+pub(crate) struct SavedLogin {
+    pub(crate) binding: LoginBinding,
+    pub(crate) auth: StoredAuth,
+}
 
 #[derive(Clone)]
 pub(crate) struct Row {

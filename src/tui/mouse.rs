@@ -221,7 +221,7 @@ impl super::MonitorApp {
                 self.accounts.refresh_claude_card(&profile)
             }
             ArmedTarget::CardRefresh(CardRefresh::Codex) => self.accounts.refresh_codex_card(),
-            ArmedTarget::CardRefresh(CardRefresh::All) => self.accounts.reload_overview(),
+            ArmedTarget::CardRefresh(CardRefresh::All) => self.accounts.refresh_by_key(),
             ArmedTarget::RequestFilter(filter) => self.set_request_filter(filter, state),
         }
     }

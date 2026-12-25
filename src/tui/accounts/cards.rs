@@ -203,15 +203,14 @@ impl Accounts {
         snapshot: &MonitorSnapshot,
         now: SystemTime,
     ) -> PlanCardData {
-        let extra = format!(
-            "API key requests {} · outside the plan",
-            api_key_request_count(snapshot)
-        );
+        let requests = api_key_request_count(snapshot);
+        let extra = format!("API key requests {requests} · outside the plan");
         if !self.local {
             return codex_reported_card(snapshot, now, extra);
         }
         #[cfg(unix)]
         {
+            let extra = self.other_accounts(requests, now).unwrap_or(extra);
             self.name_login_in_use(self.codex_card_local(now, extra))
         }
         #[cfg(not(unix))]

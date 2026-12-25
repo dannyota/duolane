@@ -1,9 +1,11 @@
 use super::Accounts;
 use super::cards::{CardContent, CardHeaderRight, PlanCardData};
+#[cfg(unix)]
+use super::live_usage::{ChatAsk, ChatReply, ChatTarget};
 use crate::codex_accounts::view::{LoginBinding, State, View};
 use crate::text::terminal_text;
 use ratatui::layout::Rect;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 mod table;
 
@@ -100,24 +102,25 @@ impl Chat {
 #[cfg(unix)]
 pub(super) fn reader(
     chat: super::ChatContext,
-) -> impl Fn(tokio::sync::watch::Receiver<bool>) -> super::live_usage::ChatReply {
-    move |cancel| {
+) -> impl Fn(ChatAsk, tokio::sync::watch::Receiver<bool>) -> ChatReply {
+    move |ask, cancel| {
         #[cfg(test)]
-        let (result, sent) = match &chat.endpoint {
-            Some(endpoint) => chat.runtime.block_on(chat.provider.read_live_usage_at(
+        let endpoint = chat.endpoint.as_deref();
+        #[cfg(not(test))]
+        let endpoint = None;
+        match ask {
+            ChatAsk::InUse => chat.runtime.block_on(chat.provider.read_live_usage(
                 &chat.sources,
                 endpoint,
                 cancel,
             )),
-            None => chat
-                .runtime
-                .block_on(chat.provider.read_live_usage_sent(&chat.sources, cancel)),
-        };
-        #[cfg(not(test))]
-        let (result, sent) = chat
-            .runtime
-            .block_on(chat.provider.read_live_usage_sent(&chat.sources, cancel));
-        super::live_usage::ChatReply { result, sent }
+            ChatAsk::Saved(name) => chat.runtime.block_on(chat.provider.read_saved_usage(
+                &chat.sources,
+                || crate::codex_accounts::saved_login(&name),
+                endpoint,
+                cancel,
+            )),
+        }
     }
 }
 
@@ -156,7 +159,7 @@ impl Accounts {
         if let Some(chat) = &mut self.chat {
             chat.read();
         }
-        self.sync_chat_login();
+        self.sync_chat_targets();
     }
 
     #[cfg(unix)]
@@ -170,15 +173,114 @@ impl Accounts {
         }
     }
 
-    fn sync_chat_login(&mut self) {
+    fn sync_chat_targets(&mut self) {
         #[cfg(unix)]
         if let (Some(chat), Some(live)) = (&self.chat, &mut self.live) {
-            let login = chat
+            let targets = chat
                 .view
-                .login_row()
-                .filter(|row| chat.configured && row.state.usable())
-                .map(|row| row.binding.clone());
-            live.set_chat_login(login);
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|_| chat.configured)
+                .map(|(index, row)| ChatTarget {
+                    name: row.name.clone(),
+                    binding: row.binding.clone(),
+                    credential: row.credential,
+                    in_use: chat.view.login == Some(index),
+                    state: row.state,
+                })
+                .collect();
+            live.set_chat_targets(targets);
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn other_accounts(&self, requests: usize, now: SystemTime) -> Option<String> {
+        let chat = self.chat.as_ref()?;
+        let view = &chat.view;
+        let others = view.rows.len() - usize::from(view.login_row().is_some());
+        if others == 0 {
+            return None;
+        }
+        if requests > 0 {
+            return Some(format!(
+                "{others} more accounts · API key requests {requests}"
+            ));
+        }
+        let used = view.login_row().and_then(|row| row.identity());
+        let fullest = view
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                view.login != Some(*index)
+                    && row.state == State::SignedIn
+                    && (used.is_none() || row.identity() != used)
+                    && !self.login_rejected(row)
+            })
+            .filter_map(|(_, row)| {
+                let week = self.week_used(&row.binding, now)?;
+                Some((week, row.name.as_str()))
+            })
+            .reduce(|best, next| if next.0 > best.0 { next } else { best });
+        Some(match fullest {
+            Some((week, name)) => {
+                let left = if self.display.is_left() { " left" } else { "" };
+                format!(
+                    "{others} more accounts · fullest week {}%{left} {}",
+                    self.display.shown(week),
+                    terminal_text(name)
+                )
+            }
+            None => format!("{others} more accounts · none fresh"),
+        })
+    }
+
+    #[cfg(unix)]
+    fn week_used(&self, login: &LoginBinding, now: SystemTime) -> Option<u64> {
+        use crate::tui::usage_limits::pace::SEVEN_DAY_SECONDS;
+        let live = self.live.as_ref()?;
+        let super::live_usage::Row::Fresh(value, ..) = live.chat_value(login, now) else {
+            return None;
+        };
+        [value.primary, value.secondary]
+            .into_iter()
+            .flatten()
+            .find(|window| window.window_seconds == SEVEN_DAY_SECONDS)
+            .and_then(|window| window.used_percent)
+            .map(|used| used.floor() as u64)
+    }
+
+    pub(super) fn login_rejected(&self, row: &crate::codex_accounts::view::Row) -> bool {
+        #[cfg(unix)]
+        if let Some(live) = &self.live {
+            return live.chat_rejected(&row.binding.home, row.credential);
+        }
+        let _ = row;
+        false
+    }
+
+    pub(in crate::tui) fn refresh_by_key(&mut self) {
+        let open = {
+            #[cfg(unix)]
+            {
+                self.live
+                    .as_ref()
+                    .is_some_and(super::live_usage::LiveUsage::is_open)
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        };
+        if open {
+            self.reload();
+        } else {
+            self.reload_overview();
+        }
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live {
+            live.ask_by_key();
         }
     }
 
@@ -226,6 +328,16 @@ impl Accounts {
             card.content = CardContent::Unusable(text.into());
             card.header_right = CardHeaderRight::None;
             card.refresh_source = None;
+        } else if view.login_row().is_some_and(|row| self.login_rejected(row))
+            && !matches!(
+                card.header_right,
+                CardHeaderRight::Button {
+                    refreshing: true,
+                    ..
+                }
+            )
+        {
+            card.content = CardContent::Unusable("login rejected".into());
         }
         card
     }
@@ -392,5 +504,9 @@ mod privacy_tests;
 mod table_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod test_support;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod usage_mock;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod usage_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod view_tests;

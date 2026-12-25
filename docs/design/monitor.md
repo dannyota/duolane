@@ -183,13 +183,14 @@ other card.
   `Primary` or `Secondary` otherwise. The in-process monitor on Unix shows the
   same live value as the ChatGPT pane in Usage, and `Unknown` with no refresh
   button when it cannot ask for live ChatGPT usage.
-- Slice 6d adds the account name and a summary of the other accounts to the
-  in-process [Codex card](monitor-codex-accounts.md#codex-card).
-- The Codex card's last line reads `API key requests N · outside the plan`. N
-  counts the active and recent requests in the snapshot whose `codex_source`
-  label is `api key` or starts with `api key (from`, the label the proxy writes
-  when a request goes out with an OpenAI API key. Every snapshot already carries
-  that label, so no field is added; a request without it is not counted.
+- The in-process [Codex card](monitor-codex-accounts.md#codex-card) also names
+  the ChatGPT account and summarizes the other accounts.
+- With no other account, the Codex card's last line reads
+  `API key requests N · outside the plan`. N counts the active and recent
+  requests in the snapshot whose `codex_source` label is `api key` or starts
+  with `api key (from`, the label the proxy writes when a request goes out with
+  an OpenAI API key. Every snapshot already carries that label, so no field is
+  added; a request without it is not counted.
 - The attached and demo monitors, and the in-process monitor off Unix, title the
   Claude card `Claude` and show `Unknown` with no last line. Their Codex card
   shows the [reported limits](#reported-limits) and their stale rule, with the
