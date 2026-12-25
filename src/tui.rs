@@ -42,6 +42,7 @@ mod selection_tests;
 mod session_config;
 mod sessions;
 mod subscription;
+pub(crate) mod terminal_input;
 mod usage_limits;
 mod usage_stats;
 use cells::format_duration;
@@ -188,7 +189,8 @@ fn run_monitor_loop(
     config: UiSession,
 ) -> Result<MonitorExit, anyhow::Error> {
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
-    let (mut guard, mut terminal) = setup_terminal(pointer_supported)?;
+    let (mut guard, terminal) = setup_terminal(pointer_supported)?;
+    let mut terminal = std::mem::ManuallyDrop::new(terminal);
     let shutdown_signal = config.shutdown_signal.clone();
     let mut app = MonitorApp::from_session(config);
 
@@ -222,9 +224,14 @@ fn run_monitor_loop(
     }
     let _ = guard.pointer.reset(terminal.backend_mut());
     let cursor_result = terminal.show_cursor();
-    let exit = run_result?;
-    cursor_result?;
-    Ok(exit)
+    let exit = run_result.and_then(|exit| {
+        cursor_result?;
+        Ok(exit)
+    });
+    if exit.is_err() && terminal_input::closed() {
+        return Ok(MonitorExit::ShutdownComplete);
+    }
+    exit
 }
 
 fn run_monitor_events(
@@ -259,7 +266,10 @@ fn run_monitor_events(
         if app.shutdown_is_complete() {
             return Ok(MonitorExit::ShutdownComplete);
         }
-        let input = app.next_input(&mut input::TerminalInput, Duration::from_millis(250))?;
+        let input = app.next_input(
+            &mut terminal_input::TerminalInput,
+            Duration::from_millis(250),
+        )?;
         if let Some(input) = input
             && let Some(exit) =
                 monitor_selection::handle_event(input, app, state, &targets, pointer, terminal)?

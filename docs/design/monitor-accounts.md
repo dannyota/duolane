@@ -303,10 +303,10 @@ passes the profile name rule.
   `Esc` and `Ctrl-C` act at once. Input that does not stop within 1 second
   closes the confirmation with
   `Confirmation closed: keys kept arriving; nothing ran` on the message line of
-  its table, and no key acts until the input was quiet once. This holds for the
-  quit prompt and for every profile, account, and session confirmation, also
-  when its name changes. Every action that signs out or deletes has one, so keys
-  typed ahead can at most open it.
+  its table, and no key acts until the input was quiet once. The quit prompt
+  closes without a message. The rule holds for it and for every profile,
+  account, and session confirmation, also when its name changes. Every action
+  that signs out or deletes has one, so keys typed ahead can at most open it.
 - The monitor turns bracketed paste on while it owns the terminal, and off for
   each handoff and on exit. A marked paste only fills an open name entry, with
   the characters a key could type there, and never submits it.

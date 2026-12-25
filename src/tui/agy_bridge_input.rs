@@ -1,4 +1,4 @@
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::io;
 use std::sync::{
     Arc,
@@ -52,17 +52,7 @@ pub(super) struct EventSource {
 
 impl EventSource {
     pub(super) fn terminal(stop: Arc<AtomicBool>) -> Self {
-        Self::spawn_with_stop(
-            stop,
-            |timeout| {
-                if event::poll(timeout)? {
-                    event::read().map(Some)
-                } else {
-                    Ok(None)
-                }
-            },
-            || {},
-        )
+        Self::spawn_with_stop(stop, crate::tui::terminal_input::read_terminal, || {})
     }
 
     #[cfg(test)]

@@ -115,7 +115,7 @@ pub(super) fn interactive(
         start,
         width as usize,
         color,
-        || Ok(crossterm::event::read()?),
+        || Ok(crate::tui::terminal_input::next_event()?),
         &mut out,
     )
 }

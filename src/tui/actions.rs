@@ -1,6 +1,5 @@
-use super::input::{
-    Input, Settled, TerminalInput, enable_modes, is_interrupt, set_bracketed_paste, settle,
-};
+use super::input::{Input, Settled, enable_modes, is_interrupt, set_bracketed_paste, settle};
+use super::terminal_input::TerminalInput;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,

@@ -12,22 +12,6 @@ pub(super) trait Input {
     fn read(&mut self) -> io::Result<Event>;
 }
 
-pub(super) struct TerminalInput;
-
-impl Input for TerminalInput {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn waiting(&mut self, timeout: Duration) -> io::Result<bool> {
-        event::poll(timeout)
-    }
-
-    fn read(&mut self) -> io::Result<Event> {
-        event::read()
-    }
-}
-
 pub(super) enum Settled {
     Quiet,
     Stopped(Event),

@@ -68,6 +68,14 @@ the server information. `u`, its footer hint, or a click on the body of the
 Claude or Codex card opens Usage, and `Esc` returns to Overview, as
 [bands](tui-layout.md#bands) defines.
 
+When the terminal closes, the dashboard ends, also when no signal arrives:
+`duolane monitor` and `duolane demo` exit, and `duolane serve` shuts down as on
+`SIGHUP` and does not keep serving without its dashboard. The terminal is
+checked for a hang-up beside every read, on a thread that the dashboard never
+waits for without a limit, because crossterm 0.29 does not return from a read of
+a closed terminal
+([source](https://github.com/crossterm-rs/crossterm/blob/0.29/src/event/source/unix/mio.rs)).
+
 The footer shows the hints that apply to the open view:
 
 - Overview: `q`, `?`, `b`, `Tab`, `Enter`, `u`, `f`, and `l`.
