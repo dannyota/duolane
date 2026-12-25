@@ -26,7 +26,7 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
     mcp.input.flush().unwrap();
     let line = mcp
         .output
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(crate::wall_time::TEST_WATCHDOG)
         .expect("ninth long poll did not return");
     let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["id"], 108);
@@ -35,10 +35,11 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
         let frame = json!({"jsonrpc":"2.0","id":100+n,"method":"tools/call","params":{"name":"agy_get_status","arguments":{"task_id":id,"cursor":cursor,"wait_secs":20}}});
         writeln!(mcp.input, "{frame}").unwrap();
     }
+    let started = Instant::now();
     let cancel = json!({"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"agy_cancel","arguments":{"task_id":id}}});
     writeln!(mcp.input, "{cancel}").unwrap();
     mcp.input.flush().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
     loop {
         let line = mcp
             .output
@@ -47,6 +48,7 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
         let reply: Value = serde_json::from_str(&line).unwrap();
         if reply["id"] == 200 {
             assert_ne!(reply["result"]["isError"], true);
+            assert!(started.elapsed() < Duration::from_secs(10));
             break;
         }
     }
@@ -88,11 +90,11 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
         writeln!(stream, "{status_request}").unwrap();
         waiters.push(stream);
     }
-    let fill_deadline = Instant::now() + Duration::from_secs(30);
+    let fill_deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
     loop {
         let mut probe = connect_socket(&socket);
         probe
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(crate::wall_time::TEST_WATCHDOG))
             .unwrap();
         writeln!(probe, "{load_probe}").unwrap();
         let mut line = String::new();
@@ -109,7 +111,7 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     }
     let mut reserved = connect_socket(&socket);
     reserved
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(crate::wall_time::TEST_WATCHDOG))
         .unwrap();
     writeln!(reserved, "{status_request}").unwrap();
     let mut line = String::new();
@@ -125,7 +127,7 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     loop {
         let mut stream = connect_socket(&socket);
         stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(crate::wall_time::TEST_WATCHDOG))
             .unwrap();
         writeln!(stream, "{}", frame(json!({"op":"list","cursor":null}))).unwrap();
         let mut line = String::new();
@@ -147,7 +149,7 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
     loop {
         let mut probe = connect_socket(&socket);
         probe
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(crate::wall_time::TEST_WATCHDOG))
             .unwrap();
         writeln!(probe, "{load_probe}").unwrap();
         let mut line = String::new();
@@ -172,7 +174,7 @@ fn reserved_status_is_immediate_and_disconnected_waiter_frees_slot() {
 }
 
 fn connect_socket(socket: &Path) -> std::os::unix::net::UnixStream {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
     loop {
         match std::os::unix::net::UnixStream::connect(socket) {
             Ok(stream) => return stream,
@@ -190,11 +192,11 @@ fn connect_socket(socket: &Path) -> std::os::unix::net::UnixStream {
 }
 
 fn wait_for_bridge_idle(socket: &Path, probe_frame: &Value) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
     loop {
         let mut probe = connect_socket(socket);
         probe
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(crate::wall_time::TEST_WATCHDOG))
             .unwrap();
         writeln!(probe, "{probe_frame}").unwrap();
         let mut line = String::new();
@@ -218,7 +220,7 @@ fn wait_for_mcp_status_waiter(
     mut next_id: u64,
     args: Value,
 ) -> u64 {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
     loop {
         let wait_id = next_id;
         next_id += 1;
@@ -240,7 +242,7 @@ fn wait_for_mcp_status_waiter(
         waiting.input.flush().unwrap();
         let line = waiting
             .output
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(crate::wall_time::TEST_WATCHDOG)
             .expect("ping timed out");
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_ne!(reply["id"], wait_id, "status wait returned before trigger");
@@ -272,7 +274,7 @@ fn wait_for_mcp_status_waiter(
             }
             let mut probe = connect_socket(socket);
             probe
-                .set_read_timeout(Some(Duration::from_secs(10)))
+                .set_read_timeout(Some(crate::wall_time::TEST_WATCHDOG))
                 .unwrap();
             writeln!(probe, "{probe_frame}").unwrap();
             let mut line = String::new();
@@ -572,7 +574,7 @@ fn cli_wait_validates_args_workspace_exit_codes_and_sigint() {
         .spawn()
         .unwrap();
     waiting_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(crate::wall_time::TEST_WATCHDOG)
         .expect("wait did not issue long poll");
     assert_eq!(
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },

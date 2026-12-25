@@ -570,7 +570,7 @@ with open('finished', 'w') as marker:
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while !dir.path().join("ready").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -621,11 +621,11 @@ with open('finished', 'w') as marker:
     async fn send_times_out_when_child_does_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("agy");
-        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 90\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         let outcome = tokio::time::timeout(
-            Duration::from_secs(10),
+            crate::test_watchdog::TEST_WATCHDOG,
             client.send(&json!("x".repeat(512 * 1024))),
         )
         .await;

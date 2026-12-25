@@ -1,7 +1,7 @@
 use super::{Fixture, Run, SECRET, WATCHDOG, chmod, private_dir};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -103,6 +103,13 @@ impl Tty {
     }
 }
 
+impl Drop for Tty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub struct Gate(PathBuf);
 
 impl Gate {
@@ -113,10 +120,18 @@ impl Gate {
     }
 
     pub fn wait(&self) {
+        assert!(self.arrived(), "fake codex never ran");
+    }
+
+    pub fn arrived(&self) -> bool {
         let path = self.0.clone();
         let (send, done) = channel();
-        std::thread::spawn(move || send.send(std::fs::read(path).is_ok()));
-        assert!(done.recv_timeout(WATCHDOG).expect("fake codex never ran"));
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let read = File::open(path).and_then(|file| BufReader::new(file).read_line(&mut line));
+            send.send(read.is_ok() && line.ends_with('\n'))
+        });
+        done.recv_timeout(WATCHDOG) == Ok(true)
     }
 
     pub fn open(&self) {
@@ -154,6 +169,7 @@ impl Fixture {
             private_dir(&bin);
             std::fs::write(bin.join("codex"), FAKE).unwrap();
             chmod(&bin.join("codex"), 0o700);
+            Gate::new(bin.join("hold"));
         }
         bin
     }

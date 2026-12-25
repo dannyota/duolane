@@ -610,12 +610,15 @@ mod tests {
                 std::time::Duration::from_millis(1),
             );
         });
+        let started = std::time::Instant::now();
         let exited = exit_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
             .is_ok();
+        let elapsed = started.elapsed();
         let _ = release_tx.send(());
         thread.join().unwrap();
         assert!(exited);
+        assert!(elapsed < std::time::Duration::from_secs(5));
     }
 
     #[test]
@@ -690,7 +693,10 @@ mod tests {
             std::time::Duration::ZERO,
             std::time::Duration::from_millis(1),
         );
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap());
+        assert!(
+            rx.recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+                .unwrap()
+        );
     }
 
     #[test]

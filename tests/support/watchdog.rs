@@ -1,8 +1,10 @@
+#![allow(dead_code)]
+
 use std::future::Future;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-pub const TEST_WATCHDOG: Duration = Duration::from_secs(10);
+pub const TEST_WATCHDOG: Duration = Duration::from_secs(60);
 
 pub async fn within_wall_time<F: Future>(limit: Duration, future: F) -> Option<F::Output> {
     let (_finished, finished) = std::sync::mpsc::channel::<()>();

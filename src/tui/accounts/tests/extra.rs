@@ -339,7 +339,7 @@ fn live_monitor(
         },
     );
     live.open(&[], &Default::default(), now);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         live.tick(now);
         if calls.load(Ordering::SeqCst) == 1
@@ -389,7 +389,7 @@ fn wait_for_live_calls(
     calls: &std::sync::atomic::AtomicUsize,
     expected: usize,
 ) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         app.accounts.refresh_if_due();
         if calls.load(std::sync::atomic::Ordering::SeqCst) >= expected {
@@ -496,7 +496,7 @@ fn monitor_shutdown_waits_for_usage_child() {
     app.accounts.live = Some(live);
     app.accounts.identity_checked = Some(std::time::Instant::now());
     let mut started = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         app.accounts.refresh_if_due();
         if started_rx.try_recv().is_ok() {

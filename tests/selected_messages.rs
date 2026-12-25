@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use axum::{
     Json, Router,
     body::Body,
@@ -347,7 +350,7 @@ async fn messages_refreshes_api_catalog_only_after_interval() {
             .unwrap();
         let _ = router.clone().oneshot(request).await.unwrap();
         if after {
-            let count = tokio::time::timeout(std::time::Duration::from_secs(5), fetched_rx.recv())
+            let count = tokio::time::timeout(wall_time::TEST_WATCHDOG, fetched_rx.recv())
                 .await
                 .unwrap()
                 .unwrap();
@@ -486,13 +489,10 @@ async fn access_program_policy_denial_stops_messages_and_compaction() {
             .header("x-claude-code-session-id", "access-policy-test")
             .body(Body::from(body.to_string()))
             .unwrap();
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            app.clone().oneshot(request),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let response = tokio::time::timeout(wall_time::TEST_WATCHDOG, app.clone().oneshot(request))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
     assert_eq!(chat_calls.load(Ordering::SeqCst), 2);

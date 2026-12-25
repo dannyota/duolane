@@ -3,6 +3,10 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/fifos.rs"]
+mod fifos;
+#[path = "support/hold.rs"]
+mod hold;
 #[path = "codex_accounts/login.rs"]
 mod login;
 #[path = "codex_accounts/remove.rs"]
@@ -29,6 +33,12 @@ const WATCHDOG: Duration = Duration::from_secs(60);
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fifos::release(&self.root);
+    }
 }
 
 struct Run {

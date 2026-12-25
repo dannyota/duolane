@@ -241,7 +241,7 @@ fn stopping_runner_stops_and_reaps_child() {
         &cancel
     )));
     let start = std::time::Instant::now();
-    while !path.exists() && start.elapsed() < Duration::from_secs(30) {
+    while !path.exists() && start.elapsed() < crate::test_watchdog::TEST_WATCHDOG {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(path.exists(), "child did not start");

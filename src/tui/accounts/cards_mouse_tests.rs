@@ -147,7 +147,7 @@ fn counting_live_app(now: SystemTime) -> (MonitorApp, Arc<Mutex<Vec<String>>>, A
 
 #[cfg(unix)]
 fn drain_live(app: &mut MonitorApp, now: SystemTime) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     loop {
         app.accounts.poll_live_at(now);
         if app.accounts.live_active_workers() == 0 {

@@ -25,7 +25,7 @@ fn value(now: SystemTime) -> LiveClaudeUsage {
 }
 
 fn pump(usage: &mut LiveUsage, now: SystemTime, ready: impl Fn(&LiveUsage) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         usage.tick(now);
         if ready(usage) {

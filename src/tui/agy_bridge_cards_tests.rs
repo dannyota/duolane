@@ -258,7 +258,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     let t0 = Instant::now();
 
     dashboard.usage.refresh_at(t0);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while dashboard.usage.is_refreshing() && Instant::now() < deadline {
         dashboard.usage.poll();
         std::thread::sleep(Duration::from_millis(10));
@@ -299,7 +299,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     dashboard.key(key_event(KeyCode::Esc), &screen, false);
     assert!(!dashboard.usage_open);
     assert!(dashboard.usage.is_refreshing());
-    let wait_pid = Instant::now() + Duration::from_secs(5);
+    let wait_pid = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !pid_file.exists() && Instant::now() < wait_pid {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -311,7 +311,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     assert_eq!(unsafe { libc::kill(child_pid, 0) }, 0);
 
     std::fs::remove_file(&gate_file).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while dashboard.usage.is_refreshing() && Instant::now() < deadline {
         dashboard.usage.poll();
         std::thread::sleep(Duration::from_millis(10));
@@ -336,7 +336,7 @@ fn usage_schedule_skips_at_40_runs_at_39_fails_at_50_survives_close_and_keeps_fr
     let _ = std::fs::remove_file(&pid_file);
     dashboard.usage.refresh_at(t11 + Duration::from_secs(35));
     assert!(dashboard.usage.is_refreshing());
-    let wait_pid2 = Instant::now() + Duration::from_secs(5);
+    let wait_pid2 = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !pid_file.exists() && Instant::now() < wait_pid2 {
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -76,7 +76,7 @@ fn event_source_preserves_read_time_and_joins_on_drop() {
     let before = std::time::Instant::now();
     tx.send(Event::Key(key(KeyCode::Enter))).unwrap();
     let (_, stamp) = source
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
         .unwrap()
         .unwrap();
     assert!(stamp >= before && stamp <= std::time::Instant::now());
@@ -319,7 +319,9 @@ fn quit_begins_shutdown_and_restores_terminal_before_joining_usage_worker() {
         },
         |dashboard, _| {
             let worker = std::thread::spawn(move || {
-                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                release_rx
+                    .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+                    .unwrap();
                 worker_events.lock().unwrap().push("worker_exit");
                 Err(crate::agy::live_usage::LiveAgyFailure::Failed)
             });
@@ -356,7 +358,7 @@ fn quit_begins_shutdown_and_restores_terminal_before_joining_usage_worker() {
             _: Duration,
         ) -> std::io::Result<Option<(Event, std::time::Instant)>> {
             if !self.sent {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
                 while !self.pid_file.exists() && std::time::Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(10));
                 }

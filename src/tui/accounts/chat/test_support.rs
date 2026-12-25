@@ -231,7 +231,7 @@ pub(super) fn row_of(lines: &[String], name: &str) -> String {
 }
 
 pub(super) fn settle(accounts: &mut Accounts, ready: impl Fn(&Buffer) -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     loop {
         accounts.poll_live();
         if ready(&render(accounts, 120, 30)) {

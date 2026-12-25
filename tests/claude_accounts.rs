@@ -3,6 +3,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -16,7 +19,7 @@ case "$*" in
     [ "$LOGOUT_FAIL" = 1 ] && exit 1
     if [ -n "$WAIT_DIR" ]; then
         : >"$WAIT_DIR/started"
-        while [ ! -e "$WAIT_DIR/release" ]; do /bin/sleep 0.05; done
+        while [ ! -e "$WAIT_DIR/release" ] && [ -d "$WAIT_DIR" ]; do /bin/sleep 0.05; done
     fi
     printf '%s' "$CLAUDE_CONFIG_DIR" >"$LOGOUT_FILE"
     ;;
@@ -231,7 +234,7 @@ fn claude_accounts_status_interrupt_cleans_up_child() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + wall_time::TEST_WATCHDOG;
         while !ready.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -262,7 +265,7 @@ fn claude_accounts_status_interrupt_cleans_up_child() {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            let deadline = Instant::now() + Duration::from_secs(4);
+            let deadline = Instant::now() + wall_time::TEST_WATCHDOG;
             while alive(pid) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -326,7 +329,7 @@ fn claude_accounts_remove_preserves_concurrent_selection() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + wall_time::TEST_WATCHDOG;
     while !sandbox.root.path().join("started").exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

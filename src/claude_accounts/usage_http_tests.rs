@@ -140,7 +140,7 @@ fn endpoint(listener: &TcpListener) -> String {
 fn request(listener: &TcpListener) -> (std::net::TcpStream, Vec<u8>) {
     let (mut stream, _) = listener.accept().unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(crate::test_watchdog::TEST_WATCHDOG))
         .unwrap();
     let mut request = Vec::new();
     let mut buf = [0; 1024];
@@ -364,7 +364,7 @@ async fn cancels_or_times_out_without_retry() {
     let (expired_tx, expired) = tokio::sync::oneshot::channel::<()>();
     let watchdog = thread::spawn(move || {
         if matches!(
-            finished_rx.recv_timeout(Duration::from_secs(10)),
+            finished_rx.recv_timeout(crate::test_watchdog::TEST_WATCHDOG),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
             let _ = expired_tx.send(());
@@ -460,7 +460,9 @@ fn dns_timeout_and_cancellation_finish_after_runtime_teardown() {
             );
             finished.send(result).unwrap();
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+            .unwrap();
         if cancel_case {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -472,7 +474,7 @@ fn dns_timeout_and_cancellation_finish_after_runtime_teardown() {
             })
             .unwrap();
         let result = finished_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
             .unwrap_or_else(|_| panic!("fetch did not finish: cancel_case={cancel_case}"));
         if cancel_case {
             assert!(matches!(result, Err(LiveFailure::NotAvailable)));
@@ -527,7 +529,7 @@ fn forbidden_returns_access_disabled_without_reading_body_and_404_stays_not_avai
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 131072\r\n\r\n"
         )
         .unwrap();
-        let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        let _ = done_rx.recv_timeout(crate::test_watchdog::TEST_WATCHDOG);
         drop(stream);
         forbidden
     });

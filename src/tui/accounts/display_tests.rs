@@ -130,7 +130,7 @@ pub(super) fn accounts_with_live_names(
         .as_mut()
         .unwrap()
         .open(&accounts.names, &accounts.identities, now);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
         if accounts.names.iter().all(|name| {

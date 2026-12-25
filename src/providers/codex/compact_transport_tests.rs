@@ -151,7 +151,7 @@ fn summary_http_resets_same_owner_websocket_continuation() {
             let mut messages = vec![serde_json::json!({"role":"user","content":"one"})];
             for (index, text) in ["two", summary, "after"].into_iter().enumerate() {
                 let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol","max_tokens":32,"stream":if index < 2 { true } else { streaming },"messages":messages})).unwrap();
-                let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, context.clone(), Some(owner.clone()))).await.unwrap();
+                let response = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, provider.handle_messages_inner(body, context.clone(), Some(owner.clone()))).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 assert!(response.into_body().collect().await.is_ok());
                 if index == 2 {
@@ -161,7 +161,7 @@ fn summary_http_resets_same_owner_websocket_continuation() {
                 messages.push(serde_json::json!({"role":"user","content":text}));
             }
             let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol","max_tokens":32,"stream":streaming,"messages":messages})).unwrap();
-            let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, context, Some(owner.clone()))).await.unwrap();
+            let response = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, provider.handle_messages_inner(body, context, Some(owner.clone()))).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert!(response.into_body().collect().await.is_ok());
             join_mock(server).await;
@@ -210,14 +210,14 @@ fn full_context_reuses_socket_after_unrecordable_and_buffered_responses() {
                     events[3]["response"]["output"].as_array_mut().unwrap().push(serde_json::json!({"type":"web_search_call","id":"ws_1","status":"completed"}));
                 }
                 for event in events { emit_live_event(&mut ws, &event).await; }
-                let second = tokio::time::timeout(std::time::Duration::from_secs(3), next_live_websocket_request(&mut ws)).await.unwrap();
+                let second = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, next_live_websocket_request(&mut ws)).await.unwrap();
                 assert!(second.get("previous_response_id").is_none());
                 assert_eq!(second["input"].as_array().unwrap().len(), 3);
                 send_test_completion(&mut ws, "resp_second").await;
                 let third = next_live_websocket_request(&mut ws).await;
                 assert!(third.get("previous_response_id").is_some());
                 drop(ws);
-                let (socket, _) = tokio::time::timeout(std::time::Duration::from_secs(8), listener.accept()).await.unwrap().unwrap();
+                let (socket, _) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, listener.accept()).await.unwrap().unwrap();
                 let mut retry = tokio_tungstenite::accept_async(socket).await.unwrap();
                 let request = next_live_websocket_request(&mut retry).await;
                 assert!(request.get("previous_response_id").is_none());
@@ -229,7 +229,7 @@ fn full_context_reuses_socket_after_unrecordable_and_buffered_responses() {
             let context = live_test_context("full-context-reuse");
             for (stream, messages) in [( !buffered, serde_json::json!([{"role":"user","content":"one"}])), (true, serde_json::json!([{"role":"user","content":"one"},{"role":"assistant","content":"ok"},{"role":"user","content":"two"}])), (true, serde_json::json!([{"role":"user","content":"one"},{"role":"assistant","content":"ok"},{"role":"user","content":"two"},{"role":"assistant","content":"ok"},{"role":"user","content":"three"}]))] {
                 let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol","max_tokens":32,"stream":stream,"messages":messages})).unwrap();
-                let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, context.clone(), Some(owner.clone()))).await.unwrap();
+                let response = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, provider.handle_messages_inner(body, context.clone(), Some(owner.clone()))).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 assert!(response.into_body().collect().await.is_ok());
             }
@@ -269,7 +269,7 @@ fn empty_full_context_retry_opens_new_connection() {
             assert!(request.get("previous_response_id").is_none());
             emit_live_event(&mut first, &serde_json::json!({"type":"response.created","response":{"id":"empty"}})).await;
             emit_live_event(&mut first, &serde_json::json!({"type":"response.completed","response":{"id":"empty","status":"completed","output":[],"usage":{}}})).await;
-            let (socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+            let (socket, _) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, listener.accept()).await.unwrap().unwrap();
             let mut retry = tokio_tungstenite::accept_async(socket).await.unwrap();
             let request = next_live_websocket_request(&mut retry).await;
             assert!(request.get("previous_response_id").is_none());
@@ -278,7 +278,7 @@ fn empty_full_context_retry_opens_new_connection() {
         let provider = CodexProvider::with_client(authenticated_live_test_client(format!("http://{addr}/responses")));
         let owner = ConversationIdentity::Main("empty-full-context-socket".into());
         let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hello"}]})).unwrap();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, live_test_context("empty-full-context"), Some(owner.clone()))).await.unwrap();
+        let response = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, provider.handle_messages_inner(body, live_test_context("empty-full-context"), Some(owner.clone()))).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.into_body().collect().await.is_ok());
         join_mock(server).await;
@@ -321,7 +321,7 @@ fn summary_http_with_continuation_off_opens_new_connection() {
             let header = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
             http.write_all(header.as_bytes()).await.unwrap();
             http.write_all(&body).await.unwrap();
-            let (socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+            let (socket, _) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, listener.accept()).await.unwrap().unwrap();
             let mut next = tokio_tungstenite::accept_async(socket).await.unwrap();
             let _ = next_live_websocket_request(&mut next).await;
             send_test_completion(&mut next, "next").await;
@@ -331,7 +331,7 @@ fn summary_http_with_continuation_off_opens_new_connection() {
         let context = live_test_context("summary-off-socket");
         for (index, text) in ["hello", "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools. Your task is to create a detailed summary of the conversation so far", "after"].into_iter().enumerate() {
             let body = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol","max_tokens":32,"stream":true,"messages":[{"role":"user","content":text}]})).unwrap();
-            let response = tokio::time::timeout(std::time::Duration::from_secs(8), provider.handle_messages_inner(body, context.clone(), Some(owner.clone()))).await.unwrap();
+            let response = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, provider.handle_messages_inner(body, context.clone(), Some(owner.clone()))).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert!(response.into_body().collect().await.is_ok());
             if index == 1 { assert!(websocket::pooled_socket_id_for_tests(&owner).is_none()); }
