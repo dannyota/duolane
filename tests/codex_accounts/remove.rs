@@ -211,9 +211,10 @@ fn a_gate_opens_on_a_line_while_the_writer_stays_open() {
         .arg(fixture.root.join("ready"))
         .spawn()
         .unwrap();
-    gate.wait();
+    let arrived = gate.arrived();
     writer.kill().unwrap();
     writer.wait().unwrap();
+    assert!(arrived);
 }
 
 #[test]

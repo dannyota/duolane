@@ -113,6 +113,10 @@ impl Gate {
     }
 
     pub fn wait(&self) {
+        assert!(self.arrived(), "fake codex never ran");
+    }
+
+    pub fn arrived(&self) -> bool {
         let path = self.0.clone();
         let (send, done) = channel();
         std::thread::spawn(move || {
@@ -120,7 +124,7 @@ impl Gate {
             let read = File::open(path).and_then(|file| BufReader::new(file).read_line(&mut line));
             send.send(read.is_ok() && line.ends_with('\n'))
         });
-        assert!(done.recv_timeout(WATCHDOG).expect("fake codex never ran"));
+        done.recv_timeout(WATCHDOG) == Ok(true)
     }
 
     pub fn open(&self) {

@@ -2,6 +2,7 @@ use super::commands::{Host, WAITS, Waits, select_in};
 use super::login::login_in;
 use super::remove::{delete_home, open_target, remove_in};
 use std::fs::{File, Permissions};
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -228,8 +229,9 @@ fn a_logout_timeout_keeps_the_account() {
 fn remove_is_busy_while_login_runs() {
     let fixture = Fixture::new();
     let [ready, go] = ["ready", "go"].map(|name| fixture.fifo(name));
-    let codex = fixture
-        .codex("[ \"$1\" != login ] || { : > \"$dir/ready\"; read line < \"$dir/go\"; exit 1; }");
+    let codex = fixture.codex(
+        "[ \"$1\" != login ] || { echo > \"$dir/ready\"; read line < \"$dir/go\"; exit 1; }",
+    );
     let config = fixture.temp.path().to_path_buf();
     let program = codex.clone();
     let login = std::thread::spawn(move || {
@@ -244,7 +246,11 @@ fn remove_is_busy_while_login_runs() {
         login_in(&mut host, &program, "work", None, false).is_err()
     });
     let (send, started) = std::sync::mpsc::channel();
-    std::thread::spawn(move || send.send(std::fs::read(ready).is_ok()));
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = File::open(ready).and_then(|file| BufReader::new(file).read_line(&mut line));
+        send.send(read.is_ok() && line.ends_with('\n'))
+    });
     assert!(started.recv_timeout(LONG).unwrap());
 
     let cancelled = AtomicBool::new(false);
