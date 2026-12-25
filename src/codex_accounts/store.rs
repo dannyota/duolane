@@ -213,15 +213,19 @@ impl Store {
             .transpose()
             .map_err(|_| format!("{auth_path:?} is not valid JSON"))?
             .flatten();
-        let ready = store::private_read(&dir, READY, 64)
-            .map_err(|error| explain_file(error, &path.join(READY)))?
-            .is_some();
+        let ready = self.marker(&dir, name)?;
         Ok(Some(Home {
             ready,
             auth,
             auth_path,
             dir,
         }))
+    }
+
+    pub(super) fn marker(&self, dir: &File, name: &str) -> Checked<bool> {
+        Ok(store::private_read(dir, READY, 64)
+            .map_err(|error| explain_file(error, &self.home_path(name).join(READY)))?
+            .is_some())
     }
 
     pub(super) fn registered(&self, name: &str) -> Checked<Home> {
@@ -232,17 +236,22 @@ impl Store {
         let home = home
             .filter(|home| home.ready)
             .ok_or_else(|| not_signed_in(name))?;
+        self.check_file_lock(&home.dir, name)?;
+        Ok(home)
+    }
+
+    pub(super) fn check_file_lock(&self, dir: &File, name: &str) -> Checked<()> {
         let path = self.path.join(name).join(FILE_LOCK);
-        store::open_existing_private_readonly(&home.dir, FILE_LOCK)
+        store::open_existing_private_readonly(dir, FILE_LOCK)
             .map_err(|error| explain_file(error, &path))?
             .ok_or_else(|| {
                 let missing = anyhow::anyhow!("the lock file is missing");
                 format!(
                     "{:#}",
-                    access_hint::file_error(&home.dir, FILE_LOCK, "use", missing)
+                    access_hint::file_error(dir, FILE_LOCK, "use", missing)
                 )
             })?;
-        Ok(home)
+        Ok(())
     }
 
     pub(super) fn selected_path(&self) -> PathBuf {

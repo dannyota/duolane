@@ -19,6 +19,18 @@ impl Accounts {
             .iter()
             .map(|name| (name.clone(), self.identities.get(name).cloned()))
             .collect();
+        let chat = self.chat.as_ref().map(|chat| {
+            let rows = chat
+                .view
+                .rows
+                .iter()
+                .map(|row| (row.name.clone(), row.binding.clone()))
+                .collect();
+            [
+                (RegionId::ChatRows(rows), chat.rows, chat.area),
+                (RegionId::ChatMessage, chat.message, chat.area),
+            ]
+        });
         [
             (
                 RegionId::Profiles(roster),
@@ -46,6 +58,7 @@ impl Accounts {
             ),
         ]
         .into_iter()
+        .chain(chat.into_iter().flatten())
         .filter(|(_, area, _)| !area.is_empty())
         .collect()
     }
@@ -57,6 +70,9 @@ impl Accounts {
         use crate::tui::monitor_selection::Action;
         if self.confirming() || self.controls.button_at(at).is_some() {
             return None;
+        }
+        if let Some(action) = self.chat_action(at) {
+            return Some(action);
         }
         if self
             .subscription
@@ -84,7 +100,9 @@ impl Accounts {
         if let Some(key) = self.controls.button_at(at) {
             return Some(key);
         }
-        if self.subscription.contains(at) {
+        if self.chat.is_some() {
+            self.chat_click(at);
+        } else if self.subscription.contains(at) {
             self.focus = self.names.len();
             #[cfg(unix)]
             if let Some(live) = &mut self.live {

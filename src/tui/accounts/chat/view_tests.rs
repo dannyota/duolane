@@ -1,0 +1,293 @@
+use super::test_support::*;
+use crate::codex_accounts::test_support::login;
+use crate::monitor::snapshot::MonitorSnapshot;
+use crate::tui::MonitorApp;
+use crate::tui::accounts::Accounts;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use std::sync::atomic::Ordering;
+use std::time::SystemTime;
+
+fn usage() -> Usage {
+    Usage::serve(window(91.0, 18_000, 2_520), window(55.0, 604_800, 183_600))
+}
+
+fn opened(fixture: &Fixture, usage: &Usage) -> Accounts {
+    let mut accounts = fixture.accounts(fixture.provider("acct-work"), usage);
+    open(&mut accounts);
+    assert!(settle(&mut accounts, |buffer| {
+        chat(buffer).iter().any(|line| line.contains("91%"))
+    }));
+    accounts
+}
+
+fn title_row(lines: &[String], title: &str) -> Option<usize> {
+    lines.iter().position(|line| line.contains(title))
+}
+
+fn highlighted(accounts: &mut Accounts, title: &str) -> Vec<String> {
+    let buffer = render(accounts, 120, 30);
+    let lines = lines(&buffer);
+    let Some(top) = title_row(&lines, title) else {
+        return Vec::new();
+    };
+    let end = top + table(&buffer, title).len();
+    (top + 1..end)
+        .filter(|&y| buffer[(4, y as u16)].bg == crate::tui::SELECTED_BG)
+        .map(|y| lines[y].clone())
+        .collect()
+}
+
+fn focused_name(accounts: &mut Accounts) -> (String, String) {
+    let pick = |rows: Vec<String>| {
+        rows.first()
+            .map(|row| {
+                row.trim_start_matches(['│', ' ', '●', '★'])
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .unwrap_or_default()
+    };
+    (
+        pick(highlighted(accounts, "Claude profiles")),
+        pick(highlighted(accounts, "ChatGPT accounts")),
+    )
+}
+
+#[test]
+fn tables_stack_at_every_width() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    for width in [60, 120, 180, 240] {
+        let buffer = render(&mut accounts, width, 30);
+        let lines = lines(&buffer);
+        let claude = title_row(&lines, "Claude profiles");
+        let chat = title_row(&lines, "ChatGPT accounts");
+        assert!(claude == Some(0) && chat == Some(7), "{width}");
+        let right = width - 1;
+        assert!(buffer[(right, 7)].symbol() == "╮", "{width}");
+    }
+    let mut plain = Accounts::new(true);
+    let buffer = render(&mut plain, 200, 20);
+    let lines = lines(&buffer);
+    let chat = title_row(&lines, "ChatGPT subscription");
+    assert!(chat.is_some_and(|y| y > 0 && lines[y].starts_with('╭')));
+}
+
+#[test]
+fn table_without_focus_shrinks_first() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let heights = |accounts: &mut Accounts, height| {
+        let buffer = render(accounts, 120, height);
+        (table(&buffer, "Claude profiles").len(), chat(&buffer).len())
+    };
+    assert!(heights(&mut accounts, 16) == (7, 9));
+    assert!(heights(&mut accounts, 13) == (7, 6));
+    assert!(heights(&mut accounts, 10) == (6, 4));
+    assert!(heights(&mut accounts, 7) == (7, 0));
+    for _ in 0..3 {
+        accounts.down();
+    }
+    assert!(heights(&mut accounts, 13) == (4, 9));
+    assert!(heights(&mut accounts, 7) == (0, 7));
+}
+
+#[test]
+fn arrows_cross_from_claude_to_chatgpt_rows() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let buttons = |accounts: &mut Accounts| {
+        let buffer = render(accounts, 120, 30);
+        (
+            table(&buffer, "Claude profiles")
+                .iter()
+                .any(|line| line.contains("[R Refresh]")),
+            chat(&buffer)
+                .iter()
+                .any(|line| line.contains("[R Refresh]")),
+        )
+    };
+    let on = |claude: &str, chat: &str| (claude.to_owned(), chat.to_owned());
+    assert!(focused_name(&mut accounts) == on("default", ""));
+    assert!(buttons(&mut accounts) == (true, false));
+    accounts.down();
+    assert!(focused_name(&mut accounts) == on("backup", ""));
+    accounts.down();
+    assert!(focused_name(&mut accounts) == on("", "default"));
+    assert!(buttons(&mut accounts) == (false, true));
+    for name in ["backup", "team", "work", "work"] {
+        accounts.down();
+        assert!(focused_name(&mut accounts) == on("", name));
+    }
+    for name in ["team", "backup", "default"] {
+        accounts.up();
+        assert!(focused_name(&mut accounts) == on("", name));
+    }
+    accounts.up();
+    assert!(focused_name(&mut accounts) == on("backup", ""));
+    accounts.down();
+    accounts.down();
+    fixture.select("work");
+    std::fs::remove_dir_all(fixture.root.join("config/codex-accounts/backup")).unwrap();
+    accounts.expire_chat_check();
+    accounts.poll_live();
+    assert!(focused_name(&mut accounts) == on("", "work"));
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let state: MonitorSnapshot = crate::monitor::mock_state().into();
+    for code in ['a', 'l', 'd', 's'] {
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char(code), KeyModifiers::NONE),
+            &state,
+        );
+        assert!(!app.accounts.confirming() && !app.accounts.typing());
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &state);
+    assert!(!app.accounts.confirming());
+}
+
+fn left_click(app: &mut MonitorApp, (column, row): (u16, u16)) {
+    let state: MonitorSnapshot = crate::monitor::mock_state().into();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let mut targets = Default::default();
+        crate::tui::tests::draw(120, 44, |frame| {
+            targets = crate::tui::render_at(
+                frame,
+                app,
+                &state,
+                SystemTime::now(),
+                jiff::tz::TimeZone::UTC,
+            );
+        });
+        app.handle_mouse(
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            &state,
+            &targets,
+        );
+    }
+}
+
+#[test]
+fn click_in_other_table_lands_on_selected_row() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let accounts = opened(&fixture, &usage);
+    let calls = usage.calls.load(Ordering::SeqCst);
+    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
+    let position = |app: &mut MonitorApp, title: &str, needle: &str| {
+        let state: MonitorSnapshot = crate::monitor::mock_state().into();
+        let buffer = crate::tui::tests::draw(120, 44, |frame| {
+            crate::tui::render_at(
+                frame,
+                app,
+                &state,
+                SystemTime::now(),
+                jiff::tz::TimeZone::UTC,
+            );
+        });
+        let lines = lines(&buffer);
+        let top = title_row(&lines, title).unwrap_or_default();
+        let y = (top..lines.len())
+            .find(|&y| lines[y].contains(needle))
+            .unwrap_or_default();
+        (6, y as u16)
+    };
+    let at = position(&mut app, "ChatGPT accounts", "STATUS");
+    left_click(&mut app, at);
+    assert!(focused_name(&mut app.accounts).1 == "work");
+    let at = position(&mut app, "ChatGPT accounts", "team");
+    left_click(&mut app, at);
+    assert!(focused_name(&mut app.accounts).1 == "team");
+    let at = position(&mut app, "Claude profiles", "PROFILE");
+    left_click(&mut app, at);
+    assert!(focused_name(&mut app.accounts).0 == "default");
+    let top = position(&mut app, "ChatGPT accounts", "ChatGPT accounts");
+    left_click(&mut app, top);
+    assert!(focused_name(&mut app.accounts).1 == "work");
+    assert!(usage.calls.load(Ordering::SeqCst) == calls);
+}
+
+#[test]
+fn value_hides_when_binding_changes() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let shown = |accounts: &mut Accounts| {
+        let pane = chat(&render(accounts, 120, 30));
+        let card = accounts.codex_card(&crate::monitor::mock_state().into(), SystemTime::now());
+        (
+            row_of(&pane, "work").contains("91%"),
+            matches!(
+                card.content,
+                crate::tui::accounts::cards::CardContent::Windows { .. }
+            ),
+        )
+    };
+    let change = |accounts: &mut Accounts, email: &str| {
+        fixture.home("work", &login("work", Some("acct-work"), Some(email)));
+        accounts.expire_chat_check();
+        accounts.poll_live();
+    };
+    assert!(shown(&mut accounts) == (true, true));
+    change(&mut accounts, "other@example.com");
+    assert!(shown(&mut accounts) == (false, false));
+    change(&mut accounts, "OPS@example.com");
+    assert!(shown(&mut accounts) == (true, true));
+}
+
+#[test]
+fn codex_card_title_names_login_in_use() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    let title = |accounts: &Accounts| {
+        accounts
+            .codex_card(&crate::monitor::mock_state().into(), SystemTime::now())
+            .title
+    };
+    assert!(title(&accounts) == "Codex · work");
+    fixture.select("backup");
+    accounts.expire_chat_check();
+    accounts.poll_live();
+    assert!(title(&accounts) == "Codex · backup");
+    fixture.override_home(&login("over", Some("acct-work"), None));
+    accounts.expire_chat_check();
+    accounts.poll_live();
+    assert!(title(&accounts) == "Codex · (override)");
+}
+
+#[test]
+fn selection_from_another_terminal_appears() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = opened(&fixture, &usage);
+    accounts.action_key('a');
+    assert!(accounts.typing());
+    fixture.select("backup");
+    accounts.expire_chat_check();
+    accounts.poll_live();
+    let pane = chat(&render(&mut accounts, 120, 30));
+    assert!(row_of(&pane, "backup").starts_with("│●"));
+    assert!(!row_of(&pane, "work").starts_with("│●"));
+    assert!(pane[0].contains("● Selected: backup"));
+    assert!(accounts.typing());
+}

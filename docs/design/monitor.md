@@ -277,9 +277,10 @@ defines. It shows the Claude profiles and the ChatGPT subscription with their
 limits, then Speed by model and Tokens by session. The in-process monitor adds
 the [profile state](monitor-accounts.md#profile-state), the
 [account details](monitor-accounts.md#account-details), and the
-[account actions](monitor-accounts.md#account-actions). Slice 6d replaces its
-ChatGPT pane with a table of [ChatGPT accounts](monitor-codex-accounts.md),
-which owns that table, its layout, and its focus.
+[account actions](monitor-accounts.md#account-actions). On macOS and Linux with
+the `chatgpt` source enabled, it shows a table of
+[ChatGPT accounts](monitor-codex-accounts.md) in place of the ChatGPT pane; that
+page owns the table, its layout, and its focus.
 
 [TUI text selection](tui-selection.md#selectable-panes) covers visible
 profile/account text and emails, the message line, and text in the Claude and
@@ -329,11 +330,12 @@ selects text, as the [gesture contract](tui-selection.md#gesture-and-click)
 defines. `Enter` opens a confirmation for a different Claude profile; `Enter`
 confirms it and `Esc` cancels. With no confirmation open, `Esc` returns to
 Overview. Display both the focused row and the profile selected for the next
-launch. Keep the existing shutdown and help controls in both views. At narrow
-widths the Claude profiles and the ChatGPT subscription stack; at wide widths
-they sit side by side. The read-only monitors sit side by side from 90 cells.
-The in-process monitor does so from 180 cells, because its table needs the
-width, and gives the ChatGPT pane 52 cells.
+launch. Keep the existing shutdown and help controls in both views. The
+in-process monitor stacks the Claude profiles above the ChatGPT accounts or pane
+at every width, as
+[layout and focus](monitor-codex-accounts.md#layout-and-focus) defines. The
+read-only monitors stack them below 90 cells and put them side by side from
+there.
 
 Only the in-process monitor on Unix can change the profile. It reuses the
 checked selector and locks from [`accounts use`](claude-accounts.md#commands)

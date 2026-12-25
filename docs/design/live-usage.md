@@ -275,11 +275,13 @@ is up, and asks for more only while its usage details are open.
   skipped while 40 or more of the 50 process slots are reserved, and it is due
   again 5 minutes later. The other triggers still run, and fail as
   `process limit reached` when no slot is free.
-- A left click on the proxy monitor's ChatGPT pane in Usage focuses it and
-  refreshes only that source. Clicks are ignored while a confirmation or other
-  overlay is open. `Up` and `Down` move the focus through the Claude rows, then
-  the ChatGPT pane. Profile actions (`Enter`, `l`, `d`, `s`) do nothing and
-  their buttons are dim while a pane has the focus.
+- A left click on the proxy monitor's plain ChatGPT pane in Usage focuses it and
+  refreshes only that source. `Up` and `Down` move the focus through the Claude
+  rows, then that pane. Profile actions (`Enter`, `l`, `d`, `s`) do nothing and
+  their buttons are dim while the pane has the focus. With the ChatGPT accounts
+  table, a click refreshes nothing, and
+  [layout and focus](monitor-codex-accounts.md#layout-and-focus) owns focus and
+  keys. Clicks are ignored while a confirmation or other overlay is open.
 - A screen does not ask a source (a Claude account, the ChatGPT subscription, or
   the Antigravity plan) again within 30 seconds of its last attempt's start,
   measured on the monotonic clock, failed or not; an attempt cancelled when the

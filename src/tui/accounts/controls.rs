@@ -128,6 +128,14 @@ impl Controls {
         self.message = message;
     }
 
+    pub(super) fn add_button(&mut self, area: ratatui::layout::Rect, key: KeyCode) {
+        self.buttons.push((area, key));
+    }
+
+    pub(super) fn clear_buttons(&mut self) {
+        self.buttons.clear();
+    }
+
     pub(super) fn button_at(&self, at: ratatui::layout::Position) -> Option<KeyCode> {
         self.buttons
             .iter()
@@ -214,7 +222,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn action_key(&mut self, key: char) {
-        if !self.local || self.confirming() || self.reminder_open() {
+        if !self.local || self.confirming() || self.reminder_open() || self.chat_focused() {
             return;
         }
         if let Some(label) = self.busy_label() {

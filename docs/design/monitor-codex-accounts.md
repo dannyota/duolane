@@ -4,8 +4,8 @@ How the in-process monitor shows the [ChatGPT accounts](codex-accounts.md),
 reads their live usage, and selects, signs in to, and removes them.
 [ADR 0008](../adr/0008-codex-accounts.md) fixes the contract.
 
-Slice 6d adds everything on this page; until then the monitor shows one ChatGPT
-pane. Where this page states no difference, the rules of the Claude views hold:
+Slice 6d adds this page; actions, chips, and other accounts' usage are missing.
+Where this page states no difference, the rules of the Claude views hold:
 [profile table](monitor-accounts.md#profile-table),
 [quick switch](monitor-accounts.md#quick-switch),
 [account actions](monitor-accounts.md#account-actions), and

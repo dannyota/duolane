@@ -38,13 +38,8 @@ impl Accounts {
         now: std::time::SystemTime,
         zone: jiff::tz::TimeZone,
     ) {
-        use ratatui::{
-            layout::{Constraint, Direction, Layout},
-            style::Style,
-            text::Line,
-            widgets::{Block, Borders, Paragraph},
-        };
-        let horizontal = area.width >= if self.local { 180 } else { 90 };
+        use ratatui::layout::{Constraint, Direction, Layout};
+        let horizontal = !self.local && area.width >= 90;
         let claude_height = if self.local {
             let wanted = u16::try_from(self.names.len().saturating_add(5)).unwrap_or(u16::MAX);
             let reserved = 5;
@@ -59,18 +54,57 @@ impl Accounts {
             let wanted = if self.display_notice.is_some() { 4 } else { 3 };
             wanted.min(area.height.saturating_sub(5))
         };
+        let chat_focused = self.chat_focused();
+        let stacked = self.chat.as_ref().map(|chat| {
+            super::chat::stack(
+                area.height,
+                u16::try_from(self.names.len().saturating_add(5)).unwrap_or(u16::MAX),
+                chat.height(),
+                chat_focused,
+            )
+        });
         let panes = Layout::default()
             .direction(if horizontal {
                 Direction::Horizontal
             } else {
                 Direction::Vertical
             })
-            .constraints(match (horizontal, self.local) {
-                (false, _) => [Constraint::Length(claude_height), Constraint::Min(0)],
-                (true, true) => [Constraint::Min(0), Constraint::Length(52)],
-                (true, false) => [Constraint::Percentage(50), Constraint::Percentage(50)],
+            .constraints(match stacked {
+                Some((claude, chat)) => [Constraint::Length(claude), Constraint::Length(chat)],
+                None if horizontal => [Constraint::Percentage(50), Constraint::Percentage(50)],
+                None => [Constraint::Length(claude_height), Constraint::Min(0)],
             })
             .split(area);
+        self.controls.clear_buttons();
+        self.rows = Default::default();
+        self.selection_border = Default::default();
+        self.selection_message = Default::default();
+        self.selection_claude = Default::default();
+        if panes[0].height > 0 {
+            self.render_profiles(frame, panes[0], raw_snapshot, now, zone.clone());
+        }
+        self.confirmation_visible = false;
+        if self.chat.is_some() {
+            self.subscription = Default::default();
+            self.render_chat(frame, panes[1], now);
+            return;
+        }
+        self.render_provider_panes(frame, panes[1], snapshot, now, zone);
+    }
+
+    fn render_profiles(
+        &mut self,
+        frame: &mut ratatui::Frame<'_>,
+        area: ratatui::layout::Rect,
+        raw_snapshot: &crate::monitor::snapshot::MonitorSnapshot,
+        now: std::time::SystemTime,
+        zone: jiff::tz::TimeZone,
+    ) {
+        use ratatui::{
+            style::Style,
+            text::Line,
+            widgets::{Block, Borders, Paragraph},
+        };
         let seconds = now
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -120,15 +154,15 @@ impl Accounts {
                     .style(Style::default().fg(crate::tui::DIM_WHITE)),
             );
         }
-        let inner = block.inner(panes[0]);
-        self.selection_border = panes[0];
+        let inner = block.inner(area);
+        self.selection_border = area;
         self.selection_claude = if self.local {
             Default::default()
         } else {
             inner
         };
         self.selection_message = Default::default();
-        frame.render_widget(block, panes[0]);
+        frame.render_widget(block, area);
         self.rows = inner;
         self.row_height = 1;
         if !self.local {
@@ -144,6 +178,12 @@ impl Accounts {
                 inner,
             );
         } else {
+            let chat_focused = self.chat_focused();
+            let target = if chat_focused {
+                self.selected_index()
+            } else {
+                self.focus
+            };
             let rows: Vec<crate::tui::profile_table::Row<'_>> = self
                 .names
                 .iter()
@@ -151,7 +191,7 @@ impl Accounts {
                 .map(|(index, name)| crate::tui::profile_table::Row {
                     name,
                     saved: *name == self.selected,
-                    focused: index == self.focus,
+                    focused: !chat_focused && index == self.focus,
                     state: states.get(index),
                     label: labels.get(name),
                 })
@@ -159,10 +199,11 @@ impl Accounts {
             let columns = crate::tui::profile_table::Columns::fit(&rows, usize::from(inner.width));
             let height = usize::from(inner.height);
             let line = |y: u16| ratatui::layout::Rect::new(inner.x, y, inner.width, 1);
+            let spare = usize::from(chat_focused);
             let (buttons, message, header) = (
-                height >= 2,
-                height >= rows.len() + 2,
-                height >= rows.len() + 3,
+                height >= if chat_focused { rows.len() + 3 } else { 2 },
+                height >= (rows.len() + 2 - spare).max(2),
+                height >= rows.len() + 3 - spare,
             );
             if header {
                 frame.render_widget(Paragraph::new(columns.header(self.display)), line(inner.y));
@@ -172,8 +213,7 @@ impl Accounts {
                 .height
                 .saturating_sub(u16::from(header) + u16::from(buttons) + u16::from(message));
             let count = usize::from(self.rows.height);
-            self.first = self
-                .focus
+            self.first = target
                 .min(rows.len().saturating_sub(1))
                 .saturating_add(1)
                 .saturating_sub(count.max(1));
@@ -185,7 +225,7 @@ impl Accounts {
                 .collect();
             frame.render_widget(Paragraph::new(lines), self.rows);
             let note = self.note_line_at(
-                rows.get(self.focus),
+                rows.get(target),
                 usize::from(inner.width),
                 now,
                 &zone,
@@ -196,11 +236,9 @@ impl Accounts {
                 self.selection_message = line(inner.bottom() - 1);
                 frame.render_widget(Paragraph::new(note), line(inner.bottom() - 1));
             }
-            if buttons {
+            if buttons && !chat_focused {
                 self.render_buttons(frame, line(inner.bottom() - 1 - u16::from(message)));
             }
         }
-        self.confirmation_visible = false;
-        self.render_provider_panes(frame, panes[1], snapshot, now, zone);
     }
 }

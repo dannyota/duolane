@@ -1,4 +1,5 @@
 pub(super) mod cards;
+mod chat;
 mod controls;
 #[cfg(unix)]
 mod live_usage;
@@ -38,6 +39,7 @@ pub(super) struct Accounts {
     #[cfg(unix)]
     chat_configured: bool,
     controls: controls::Controls,
+    chat: Option<chat::Chat>,
     #[cfg(unix)]
     live: Option<live_usage::LiveUsage>,
     pub(super) local: bool,
@@ -111,6 +113,7 @@ impl Accounts {
                 .with_chat_enabled(false)
             }),
             controls: Default::default(),
+            chat: None,
             limits: Default::default(),
             used: Default::default(),
             details: Default::default(),
@@ -165,6 +168,9 @@ impl Accounts {
         }
         #[cfg(unix)]
         if let Some(chat) = chat {
+            let views = chat
+                .sources
+                .contains(&crate::config::codex_auth::AuthSource::ChatGpt);
             let monitor = chat.monitor.clone();
             self.chat_monitor = Some(monitor.clone());
             self.chat_configured = {
@@ -195,6 +201,7 @@ impl Accounts {
             )
             .with_chat_enabled(self.chat_configured);
             self.live = Some(live);
+            self.show_chat_accounts(views);
         }
         #[cfg(not(unix))]
         let _ = chat;
@@ -481,6 +488,14 @@ impl Accounts {
     }
 
     fn load_roster(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
+        let held = self.held_claude_row();
+        let loaded = self.load_profiles(clamp_panes, policy);
+        self.hold_claude_row(held);
+        self.reload_chat();
+        loaded
+    }
+
+    fn load_profiles(&mut self, clamp_panes: bool, policy: quick::StatusPolicy) -> bool {
         #[cfg(unix)]
         {
             #[cfg(test)]
@@ -639,9 +654,15 @@ impl Accounts {
         self.confirmation_visible = false;
     }
     pub(super) fn down(&mut self) {
+        if self.chat_down() {
+            return;
+        }
         self.focus = self.focus.saturating_add(1).min(self.max_focus());
     }
     pub(super) fn up(&mut self) {
+        if self.chat_up() {
+            return;
+        }
         self.focus = self.focus.saturating_sub(1);
     }
 }

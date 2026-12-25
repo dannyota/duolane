@@ -58,6 +58,7 @@ impl LiveUsage {
 
     pub(super) fn start_chat(&mut self) {
         if !self.chat_enabled
+            || matches!(self.chat_login, Some(None))
             || self.paused
             || !self.is_active()
             || self.chat_running.is_some()
@@ -69,6 +70,8 @@ impl LiveUsage {
         let id = self.next_id();
         let (sender, receiver) = watch::channel(false);
         let cancel = receiver.clone();
+        self.previous_bound = self.chat_bound.take();
+        self.chat_bound = self.chat_login.clone().flatten();
         self.chat_previous = match self.chat_state.take() {
             Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
             _ => None,
@@ -406,6 +409,11 @@ impl LiveUsage {
         {
             return Row::Unknown;
         }
+        if !matches!(self.chat_state, Some(ResultState::Refreshing))
+            && !self.chat_bound_holds(self.chat_bound.as_ref(), self.chat_tag.as_deref())
+        {
+            return Row::Unknown;
+        }
         match self.chat_state.as_ref() {
             Some(ResultState::Refreshing) => Row::Refreshing,
             Some(ResultState::Failed(error)) => Row::Failed(*error),
@@ -471,6 +479,7 @@ impl LiveUsage {
         if matches!(self.chat_state, Some(ResultState::Refreshing)) {
             if let Some((value, tag, observed)) = &self.chat_previous
                 && (current_tag.is_none() || current_tag == Some(tag.as_str()))
+                && self.chat_bound_holds(self.previous_bound.as_ref(), Some(tag))
                 && chatgpt_is_fresh(value, *observed, now)
             {
                 return CardRow::Fresh {

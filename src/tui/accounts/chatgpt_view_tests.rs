@@ -289,6 +289,7 @@ fn scheduler_chatgpt_preserves_proxy_quota_and_observer() {
         r#"{"tokens":{"access_token":"toy-access","account_id":"live-account"}}"#,
     )
     .unwrap();
+    unsafe { std::env::set_var("DUOLANE_CODEX_AUTH_FILE", &auth) };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/wham/usage", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {

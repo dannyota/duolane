@@ -2,7 +2,9 @@
 #![allow(dead_code)]
 
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
+use crate::codex_accounts::view::LoginBinding;
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptFailure, LiveChatGptUsage};
+use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -193,6 +195,9 @@ pub(super) struct LiveUsage {
     paused_at: Option<Instant>,
     open_epoch: u64,
     chat_enabled: bool,
+    chat_login: Option<Option<LoginBinding>>,
+    chat_bound: Option<LoginBinding>,
+    previous_bound: Option<LoginBinding>,
     chat_running: Option<RunningChat>,
     finishing_chats: Vec<std::thread::JoinHandle<()>>,
     chat_attempt: Option<Instant>,
@@ -304,6 +309,9 @@ impl LiveUsage {
             paused_at: None,
             open_epoch: 0,
             chat_enabled: true,
+            chat_login: None,
+            chat_bound: None,
+            previous_bound: None,
             chat_running: None,
             finishing_chats: Vec::new(),
             chat_attempt: None,
@@ -313,6 +321,22 @@ impl LiveUsage {
             chat_previous: None,
             tx,
             rx,
+        }
+    }
+
+    pub(in crate::tui::accounts) fn set_chat_login(&mut self, login: Option<LoginBinding>) {
+        self.chat_login = Some(login);
+    }
+
+    fn chat_bound_holds(&self, bound: Option<&LoginBinding>, tag: Option<&str>) -> bool {
+        match &self.chat_login {
+            None => true,
+            Some(login) => login.as_ref().is_some_and(|login| {
+                bound == Some(login)
+                    && tag.is_none_or(|tag| {
+                        ReasoningAccount::new(login.account.as_deref()).tag() == Some(tag)
+                    })
+            }),
         }
     }
 
