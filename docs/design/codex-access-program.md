@@ -55,9 +55,9 @@ auto-selection; the evidence supports no re-login or hardware emulation change.
   search, images, transcription, token counting, and the byte-exact Claude route
   receive neither program injection nor Blue validation.
 - Read optional `available_access_programs.cyber` for the final resolved model
-  from the request's [Codex catalog](codex-accounts.md#model-catalog). A string
-  array is authoritative: a selected program absent from it fails locally with
-  HTTP 400. Empty means none; unrelated names grant no support.
+  from the request's [Codex catalog](codex-accounts-requests.md#model-catalog).
+  A string array is authoritative: a selected program absent from it fails
+  locally with HTTP 400. Empty means none; unrelated names grant no support.
 - Missing, null, or malformed capability metadata is unknown and must not
   discard the model. With unknown capability, attempt explicit standard and let
   the backend decide; Blue requires advertised `daybreak_blue` and otherwise

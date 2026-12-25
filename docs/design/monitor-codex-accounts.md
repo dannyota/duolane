@@ -43,7 +43,7 @@ monitor, so both show the same rows, order, states, and same accounts.
   [user](codex-accounts.md#account-and-user). It is unchanged when all three are
   equal. An account ID or user that is unknown on both sides counts as equal,
   and one that is unknown on one side only does not.
-- `signed in` becomes `refreshes on use` or `expired` at the token's expiry.
+- `signed in` becomes `signed in (idle)` or `expired` at the token's expiry.
 - Every shown text passes the
   [terminal text filter](security.md#terminal-output). Emails also have the
   display limit of [Claude account details](claude-accounts.md#account-details).
@@ -95,9 +95,9 @@ columns. At 80 columns it looks as at 60 but keeps the reset times and
 
 | `STATUS`                                        | When                                                                            | Color    |
 | ----------------------------------------------- | ------------------------------------------------------------------------------- | -------- |
-| `unsafe`, `not signed in`, `expired`            | The [login state](codex-accounts.md#list) of `list`                             | Red      |
+| `file error`, `not signed in`, `expired`        | The [login state](codex-accounts.md#list) of `list`                             | Red      |
 | `login rejected`                                | ChatGPT [rejected](#live-usage) this login                                      | Red      |
-| `refreshes on use`                              | The login state of `list`                                                       | Dim      |
+| `signed in (idle)`                              | The login state of `list`                                                       | Dim      |
 | `limited`, `near limit`, `available`, `unknown` | The [profile state](monitor-accounts.md#profile-state) rules, over every window | As there |
 
 `5H` shows `not checked` only for a `signed in` account that was never read. For
@@ -167,10 +167,10 @@ The call, its headers, limits, and parsing stay as
 [ChatGPT subscription](live-usage.md#chatgpt-subscription) defines. This section
 owns which login a call uses and which row shows the result.
 
-| Account           | How the login is read                                                                       | Token refresh           | Asked                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------- | ----------------------- | ----------------------------------------------------------- |
-| The login in use  | Through the [resolver](codex-accounts.md#request-binding) and its home's auth manager       | As a request may        | On Overview and in Usage, `signed in` or `refreshes on use` |
-| Any other account | One read of `auth.json` with the checks of [`list`](codex-accounts.md#list), without a lock | Never, by any code path | While Usage is open, `signed in`                            |
+| Account           | How the login is read                                                                          | Token refresh           | Asked                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------- | ----------------------- | ----------------------------------------------------------- |
+| The login in use  | Through the [resolver](codex-accounts-requests.md#request-binding) and its home's auth manager | As a request may        | On Overview and in Usage, `signed in` or `signed in (idle)` |
+| Any other account | One read of `auth.json` with the checks of [`list`](codex-accounts.md#list), without a lock    | Never, by any code path | While Usage is open, `signed in`                            |
 
 - **Login in use:** on an HTTP 401 the attempt forces one refresh and sends once
   more, as a request does, within the same 10 seconds. A login that changed
@@ -242,8 +242,8 @@ has no button: it shows the refusal of `Enter`, `<name> is already selected`, or
 
 - `l` and `d` need a listed name and `a` an unlisted one. `list` shows a home
   without its marker, so a cancelled sign-in is finished with `l`, not `a`.
-- `l` and `d` also run on an `unsafe` account whose home identity is known. The
-  command names the path and the fix in the terminal.
+- `l` and `d` also run on a `file error` account whose home identity is known.
+  The command names the path and the fix in the terminal.
 - `codex accounts login` and `remove` need a terminal as standard input and
   standard error. When the monitor's own standard error is not a terminal, the
   handoff passes them its terminal for both.
@@ -309,7 +309,7 @@ A button is dim when its key is refused, and `Enter` also on the selected row.
 │   default   dev@example.com   ███░░░  42%  ████░░  61%     │
 │ ✓ work      ops@example.com   █████░  91%  ███░░░  55%     │
 │ ★ backup    lab@example.com   ░░░░░░   8%  █░░░░░  12%     │
-│   team      dev@team.example  refreshes on use             │
+│   team      dev@team.example  signed in (idle)             │
 ├────────────────────────────────────────────────────────────┤
 │ Enter use  L sign in  A add  M manage  Esc close           │
 ╰────────────────────────────────────────────────────────────╯
@@ -321,7 +321,7 @@ A button is dim when its key is refused, and `Enter` also on the selected row.
   `not signed in` come last in their section, without a `Signed out` line.
 - A **target** in the ChatGPT section is an account that is not selected, is not
   the same account as the selected one, and is `signed in` or
-  `refreshes on use`. The first target is the suggested account, otherwise the
+  `signed in (idle)`. The first target is the suggested account, otherwise the
   next target after the selected one in table order.
 - `n` opens the switcher with the focus on the first Claude target, on the saved
   profile without one, or in the ChatGPT section when `CLAUDE_CONFIG_DIR`
@@ -370,8 +370,8 @@ nothing, and `Ctrl-C` keeps its meaning everywhere.
 
 - The title is `Codex · <name>` for the selected account and
   `Codex · (override)` under an override. The card shows the live usage of the
-  login in use, with the refresh button. `unsafe`, `not signed in`, `expired`,
-  or `login rejected` shows in place of the numbers.
+  login in use, with the refresh button. `file error`, `not signed in`,
+  `expired`, or `login rejected` shows in place of the numbers.
 - On a selection failure the card reads `account not usable` in red, without
   numbers or a button. With no usable name the title is `Codex`.
 - The last line follows the Claude card:

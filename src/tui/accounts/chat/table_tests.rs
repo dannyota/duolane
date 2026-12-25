@@ -39,7 +39,7 @@ fn accounts_table_snapshot_120() {
                 "│   NAME     ACCOUNT           5H                       WEEK                     STATUS            SEEN                │",
                 "│ ★ default  dev@example.com   █████┃█  91% ! 42m       ███░┃░░  55% 2d3h        near limit        now                 │",
                 "│   backup   lab@example.com   █████┃█  91% ! 42m       ███░┃░░  55% 2d3h        near limit        now                 │",
-                "│   team     dev@team.example  -                        -                        refreshes on use  -                   │",
+                "│   team     dev@team.example  -                        -                        signed in (idle)  -                   │",
                 "│●  work     ops@example.com   █████┃█  91% ! 42m       ███░┃░░  55% 2d3h        near limit        now                 │",
                 "│ [Enter Use]  [L Sign in]  [D Remove]  [A Add]  [R Refresh]                                                           │",
                 "│ work · ops@example.com                                                                                               │",
@@ -60,7 +60,7 @@ fn accounts_table_snapshot_80() {
                 "│   NAME     5H               WEEK             STATUS                          │",
                 "│ ★ default   91% ! 42m        55% 2d3h        near limit                      │",
                 "│   backup    91% ! 42m        55% 2d3h        near limit                      │",
-                "│   team     -                -                refreshes on use                │",
+                "│   team     -                -                signed in (idle)                │",
                 "│●  work      91% ! 42m        55% 2d3h        near limit                      │",
                 "│ [Enter Use]  [L Sign in]  [D Remove]  [A Add]  [R Refresh]                   │",
                 "│ work · ops@example.com                                                       │",
@@ -81,7 +81,7 @@ fn accounts_table_snapshot_60() {
                 "│   NAME     5H         WEEK       STATUS                  │",
                 "│ ★ default   91% !      55%       near limit              │",
                 "│   backup    91% !      55%       near limit              │",
-                "│   team     -          -          refreshes on use        │",
+                "│   team     -          -          signed in (idle)        │",
                 "│●  work      91% !      55%       near limit              │",
                 "│ [Enter Use]  [L Sign in]  [D Remove]  [A Add]            │",
                 "│ work · ops@example.com                                   │",
@@ -117,7 +117,7 @@ fn override_table_snapshot() {
                 "│   (override)   91% ! 42m        55% 2d3h        near limit                   │",
                 "│   default      91% ! 42m        55% 2d3h        near limit                   │",
                 "│   backup       91% ! 42m        55% 2d3h        near limit                   │",
-                "│   team        -                -                refreshes on use             │",
+                "│   team        -                -                signed in (idle)             │",
                 "│●  work         91% ! 42m        55% 2d3h        near limit                   │",
                 "│ [Enter Use]  [L Sign in]  [D Remove]  [A Add]  [R Refresh]                   │",
                 "│ ! CODEX_HOME is set, so duolane ignores the selected account                 │",
@@ -179,7 +179,7 @@ fn login_state_wins_over_usage_status() {
     let buffer = render(&mut accounts, 120, 30);
     let pane = chat(&buffer);
     let work = row_of(&pane, "work");
-    assert!(work.contains("refreshes on use") && !work.contains("limited"));
+    assert!(work.contains("signed in (idle)") && !work.contains("limited"));
     let backup = row_of(&pane, "backup");
     assert!(backup.contains("expired"));
     let y = lines(&buffer)

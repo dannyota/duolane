@@ -119,10 +119,10 @@ Valid setup settings allow a launch while disabling switching in place.
   and models with smaller windows keep their plain IDs. A local Codex model
   override must also be supported and have a documented window of at least 1
   million tokens. The lineup reads the
-  [selected account's catalog](codex-accounts.md#model-catalog); on a selection
-  failure `duolane claude` and `intercept setup` warn and add no Codex models.
-  The hints reflect the catalog and override when the lineup is built; rerun
-  `duolane intercept setup` to refresh a saved duolane lineup. `[1m]` is a
+  [selected account's catalog](codex-accounts-requests.md#model-catalog); on a
+  selection failure `duolane claude` and `intercept setup` warn and add no Codex
+  models. The hints reflect the catalog and override when the lineup is built;
+  rerun `duolane intercept setup` to refresh a saved duolane lineup. `[1m]` is a
   [Claude Code hint](https://code.claude.com/docs/en/model-config#correct-the-window-for-a-gateway-or-custom-model-id),
   not an upstream setting. duolane strips it before routing and does not set
   Claude Code's compaction window.

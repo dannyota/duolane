@@ -1,9 +1,10 @@
 use super::codex_cli::{self, Codex};
 use super::commands::{self, Held, Host, WAITS, interrupted};
+use super::roster::{Locks, Reader};
 use super::store::{AUTH, FILE_LOCK, READY, Store, explain_file, present, unlink};
 use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
-use crate::account_store::{identity::identity, store, tree};
+use crate::account_store::{clean, identity::identity, store, tree};
 use crate::paths;
 use anyhow::{Context, Result, anyhow, ensure};
 use rustix::fs::Mode;
@@ -31,7 +32,7 @@ pub(super) struct Removed {
 pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<bool> {
     commands::require_terminal("remove")?;
     let target = open_target(&paths::config_dir(), name, expected)?;
-    if !yes && !confirmed(name)? {
+    if !yes && !confirmed(&target)? {
         println!("Kept {name}.");
         return Ok(false);
     }
@@ -40,7 +41,7 @@ pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<bool> {
         config: &paths::config_dir(),
         limit: codex_cli::RUN_LIMIT,
         cancelled: signals.cancel_flag(),
-        on_wait: &mut || {},
+        on_wait: &mut commands::waiting_notice(),
         waits: WAITS,
     };
     let removed = remove_in(&mut host, codex_cli::find, &target)?;
@@ -52,7 +53,10 @@ pub fn remove(name: &str, yes: bool, expected: Option<&str>) -> Result<bool> {
 }
 
 pub(super) fn open_target(config: &Path, name: &str, expected: Option<&str>) -> Result<Target> {
-    ensure!(name != "default", "the default login cannot be removed");
+    ensure!(
+        name != "default",
+        "default (~/.codex) belongs to Codex CLI and cannot be removed"
+    );
     let unknown = || format!("unknown Codex account {name}");
     let homes = Store::open_in(config)
         .map_err(|failure| anyhow!(failure))?
@@ -75,8 +79,18 @@ fn walk(home: &File, path: &Path) -> Result<()> {
     tree::walk(home, 0).with_context(|| format!("cannot remove {path:?}; nothing changed"))
 }
 
-fn confirmed(name: &str) -> Result<bool> {
-    eprint!("Sign out of ChatGPT account {name} and delete its Codex home? Type yes to confirm: ");
+fn confirmed(target: &Target) -> Result<bool> {
+    let Target { homes, name, .. } = target;
+    let shown = Reader::default()
+        .named_row(homes, name, Locks::None)
+        .email()
+        .map(clean)
+        .filter(|email| !email.is_empty())
+        .map(|email| format!(" ({email})"))
+        .unwrap_or_default();
+    eprint!(
+        "Sign out of ChatGPT account {name}{shown} and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm: "
+    );
     std::io::stderr().flush()?;
     let mut answer = String::new();
     std::io::stdin().lock().take(65).read_line(&mut answer)?;

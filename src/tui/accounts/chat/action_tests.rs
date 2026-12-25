@@ -245,7 +245,7 @@ fn use_reports_busy_lock_without_waiting() {
         ),
         (
             ".account-backup.lock",
-            "! account backup is in use by another duolane process; retry when it finishes",
+            "! another sign-in, removal, or token refresh is running for backup; retry when it finishes",
         ),
     ] {
         let busy = held(&rig.home_path(lock));
