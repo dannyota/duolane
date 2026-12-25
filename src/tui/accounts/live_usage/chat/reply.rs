@@ -56,22 +56,26 @@ impl Chats {
         let user = user_key(&login);
         let own = FloorKey::Slot(login.clone());
         let keys = [user.clone().unwrap_or_else(|| own.clone()), own];
-        if self
+        let flying: Vec<FloorKey> = self
             .running
             .iter()
-            .any(|run| run.job.floors().iter().any(|key| keys.contains(key)))
-        {
-            return;
-        }
+            .flat_map(|run| run.job.floors())
+            .collect();
+        let shared_flying = flying.contains(&keys[0]);
+        let own_flying = flying.contains(&keys[1]);
         for key in keys {
+            let due = !marked && !flying.contains(&key);
             let clock = self.clocks.entry(key).or_default();
             clock.asked = clock.asked.max(Some(started_at));
-            if !marked {
+            if due {
                 clock.due = Some(started_at + super::super::PERIOD);
             }
         }
+        if own_flying {
+            return;
+        }
         let mut logins = vec![login];
-        if user.is_some() && !marked {
+        if user.is_some() && !marked && !shared_flying {
             logins.extend(
                 self.targets
                     .iter()

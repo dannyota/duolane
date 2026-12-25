@@ -8,6 +8,7 @@ use crate::providers::codex::live_usage::{
 };
 use crate::providers::codex::sources::CredentialId;
 use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -256,4 +257,47 @@ fn row_added_again_is_asked_after_its_floor() {
 
     assert!(chat.live.chats.busy() == 1);
     chat.answer();
+}
+
+fn pump(live: &mut LiveUsage) {
+    for _ in 0..100 {
+        live.poll(SystemTime::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while live.chats.busy() > 0 && Instant::now() < deadline {
+        live.poll(SystemTime::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn unread_login_files_nothing_and_waits_for_the_floor() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mut live = LiveUsage::new(
+        |_, _| Err(LiveFailure::NotAvailable),
+        |_, _, _| Err(LiveFailure::NotAvailable),
+        |_| unreachable!(),
+    )
+    .with_chat_reader(move |_, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        ChatReply {
+            result: Err(LiveChatGptFailure::NotAvailable.into()),
+            login: None,
+        }
+    });
+    live.set_chat_targets(vec![target(None, State::SignedIn)], true);
+    live.open(&[], &Default::default(), SystemTime::now());
+    pump(&mut live);
+    assert!(calls.load(Ordering::SeqCst) == 1);
+    let row = binding("one", "a@x.example");
+    assert!(matches!(
+        live.chat_value(&row, SystemTime::now()),
+        Row::Unknown
+    ));
+
+    live.expire_chat_floors();
+    pump(&mut live);
+    assert!(calls.load(Ordering::SeqCst) == 2);
 }

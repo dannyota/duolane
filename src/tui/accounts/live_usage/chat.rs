@@ -504,6 +504,9 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn expire_chat_floors(&mut self) {
+        for held in &mut self.chats.held {
+            held.since -= super::COOLDOWN;
+        }
         for clock in self.chats.clocks.values_mut() {
             if let Some(asked) = &mut clock.asked {
                 *asked -= super::COOLDOWN;

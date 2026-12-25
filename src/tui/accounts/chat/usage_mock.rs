@@ -17,6 +17,7 @@ struct State {
     weeks: HashMap<String, f64>,
     refused: Vec<String>,
     held: bool,
+    held_bearer: Option<String>,
     refresh_rejected: bool,
     claims: Option<Value>,
     flying: usize,
@@ -86,6 +87,10 @@ impl Mock {
 
     pub(super) fn refuse(&self, bearer: &str) {
         self.with(|state| state.refused.push(format!("Bearer {bearer}")));
+    }
+
+    pub(super) fn hold_as(&self, bearer: Option<&str>) {
+        self.with(|state| state.held_bearer = bearer.map(|bearer| format!("Bearer {bearer}")));
     }
 
     pub(super) fn allow(&self) {
@@ -172,7 +177,7 @@ fn answer(shared: &(Mutex<State>, Condvar), request: &str) -> (u16, String) {
     state.asked.push((account.clone(), bearer.clone()));
     state.flying += 1;
     state.most_flying = state.most_flying.max(state.flying);
-    while state.held {
+    while state.held || state.held_bearer.as_ref() == Some(&bearer) {
         state = shared.1.wait(state).unwrap();
     }
     state.flying -= 1;
