@@ -133,7 +133,7 @@ pub(crate) mod probe {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    const WATCHDOG: Duration = Duration::from_secs(60);
+    pub(crate) const WATCHDOG: Duration = Duration::from_secs(60);
 
     type Probe = Box<dyn FnMut(Point, &[u32])>;
 

@@ -1,4 +1,4 @@
-use super::probe::LateMembers;
+use super::probe::{LateMembers, WATCHDOG};
 use super::*;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
@@ -36,7 +36,9 @@ fn a_round_that_outlasts_the_bound_is_followed_by_another() {
 fn stopping_a_group_reaches_a_member_that_joins_after_the_first_kill() {
     let mut child = sleeping_leader();
     let late = LateMembers::join(1);
+    let started = Instant::now();
     stop_group(child.id());
+    assert!(started.elapsed() < WATCHDOG);
     late.assert_killed();
     child.wait().unwrap();
 }
@@ -45,7 +47,9 @@ fn stopping_a_group_reaches_a_member_that_joins_after_the_first_kill() {
 fn stopping_a_group_kills_again_after_the_leader_exits() {
     let mut child = sleeping_leader();
     let late = LateMembers::join_after_exit(1);
+    let started = Instant::now();
     stop_group(child.id());
+    assert!(started.elapsed() < WATCHDOG);
     late.assert_killed();
     child.wait().unwrap();
 }

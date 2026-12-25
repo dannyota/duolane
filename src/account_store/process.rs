@@ -127,7 +127,9 @@ mod tests {
         let (mut command, _reader) = shell("exec sleep 90");
         let cancelled = AtomicBool::new(false);
         let late = crate::process_group::probe::LateMembers::join(1);
+        let started = Instant::now();
         run_bounded(&mut command, Duration::from_millis(100), &cancelled).unwrap();
+        assert!(started.elapsed() < crate::process_group::probe::WATCHDOG);
         late.assert_killed();
     }
 

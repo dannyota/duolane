@@ -1,10 +1,11 @@
 use crate::agy::acp::{Client, Launch};
 use crate::agy::children::Children;
-use crate::process_group::probe::LateMembers;
+use crate::process_group::probe::{LateMembers, WATCHDOG};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[test]
 fn registry_kill_reaches_a_member_that_joins_after_the_first_kill() {
@@ -118,7 +119,9 @@ async fn dropping_a_running_session_reaches_a_late_member() {
 async fn abandoning_a_session_kills_again_after_the_leader_exits() {
     let (_dir, client) = session();
     let late = LateMembers::join_after_exit(1);
+    let started = Instant::now();
     client.abandon();
+    assert!(started.elapsed() < WATCHDOG);
     late.assert_killed();
 }
 
@@ -127,7 +130,9 @@ async fn a_refused_session_kills_again_after_the_leader_exits() {
     let children = Children::new();
     children.kill();
     let late = LateMembers::join_after_exit(1);
+    let started = Instant::now();
     start_refused(children);
+    assert!(started.elapsed() < WATCHDOG);
     late.assert_killed();
 }
 
@@ -141,6 +146,8 @@ fn a_session_without_pipes_kills_again_after_the_leader_exits() {
     drop(runtime);
     let _context = handle.enter();
     let late = LateMembers::join_after_exit(1);
+    let started = Instant::now();
     start_refused(Children::new());
+    assert!(started.elapsed() < WATCHDOG);
     late.assert_killed();
 }
