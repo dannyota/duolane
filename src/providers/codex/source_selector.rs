@@ -93,6 +93,23 @@ pub enum Selection<T, R, E> {
     },
 }
 
+pub trait ObserveError {
+    fn is_final(&self) -> bool {
+        false
+    }
+}
+
+impl ObserveError for () {}
+
+#[cfg(test)]
+impl ObserveError for &str {}
+
+impl ObserveError for anyhow::Error {
+    fn is_final(&self) -> bool {
+        self.is::<crate::codex_accounts::SelectionFailure>()
+    }
+}
+
 pub async fn select<T, R, E, M, O, OF, Resolve, Attempt, AF>(
     sources: &CodexSources,
     context: &RequestContext,
@@ -103,6 +120,7 @@ pub async fn select<T, R, E, M, O, OF, Resolve, Attempt, AF>(
     mut attempt: Attempt,
 ) -> Selection<T, R, E>
 where
+    E: ObserveError,
     O: FnMut(AuthSource) -> OF,
     OF: Future<Output = Result<Option<ObservedCredential>, E>>,
     Resolve: FnMut(AuthSource, &str) -> Option<M>,
@@ -120,6 +138,9 @@ where
         let mut skip = None;
         for _ in 0..2 {
             let current = match observe(source).await {
+                Err(error) if error.is_final() => {
+                    return Selection::ObservationError { source, error };
+                }
                 Err(err) => {
                     return match previous {
                         Some((source, failure)) => Selection::Failed {
@@ -187,11 +208,17 @@ where
                 if matches!(
                     failure.failure.kind,
                     FailureKind::UsageLimit | FailureKind::RejectedCredential
-                ) && let Ok(Some(latest)) = observe(source).await
-                    && failure.failure.credential == Some(latest.id)
-                {
-                    sources.register(source, latest.id, latest.observation);
-                    sources.mark(source, &failure.failure, Instant::now());
+                ) {
+                    match observe(source).await {
+                        Ok(Some(latest)) if failure.failure.credential == Some(latest.id) => {
+                            sources.register(source, latest.id, latest.observation);
+                            sources.mark(source, &failure.failure, Instant::now());
+                        }
+                        Err(error) if error.is_final() => {
+                            return Selection::ObservationError { source, error };
+                        }
+                        _ => {}
+                    }
                 }
                 if !gate.may_switch(failure.failure.kind, failure.failure.send) {
                     return Selection::Failed {

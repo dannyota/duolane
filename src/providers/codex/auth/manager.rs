@@ -2,12 +2,13 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::constants::{CLIENT_ID, REFRESH_MARGIN_MS, TOKEN_ENDPOINT};
-use super::jwt::{TokenResponse, extract_account_id, validate_token_response};
-use super::token_store::{CodexTokenStore, StoredAuth};
+use super::identity::{LoginChange, LoginIdentity, RefreshState, TokenSet};
+use super::jwt::{TokenResponse, validate_token_response};
+use super::token_store::{CodexCliAuthStore, CodexTokenStore, StoredAuth};
 use crate::auth::AuthStorage;
+use crate::codex_accounts::{Binding, LoginBusy, SelectionFailure};
 use crate::config::codex_auth::AuthSource;
 use crate::providers::codex::sources::{CredentialId, CredentialObservation};
 use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
@@ -16,15 +17,17 @@ use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
 pub enum AuthFailure {
     Rejected(CredentialId),
     Transient,
+    Busy,
+    Selection,
     Other,
 }
 
 #[derive(Debug)]
-struct MissingAuth;
+struct MissingAuth(Option<String>);
 
 impl std::fmt::Display for MissingAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json")
+        f.write_str(self.0.as_deref().unwrap_or("No Codex credentials. Log in with the Codex CLI (`codex login`) to create ~/.codex/auth.json"))
     }
 }
 
@@ -62,17 +65,23 @@ pub(crate) fn test_transient_error() -> anyhow::Error {
 }
 
 pub fn classify_auth_failure(error: &anyhow::Error) -> AuthFailure {
+    if error.is::<SelectionFailure>() {
+        return AuthFailure::Selection;
+    }
+    if error.is::<LoginBusy>() {
+        return AuthFailure::Busy;
+    }
     error
         .downcast_ref::<AuthFailureContext>()
         .map_or(AuthFailure::Other, |context| context.kind)
 }
 
 const MAX_REFRESH_RESPONSE_BYTES: usize = 64 * 1024;
+const REFRESH_MUTEX_TIMEOUT: Duration = Duration::from_secs(15);
 const SAVE_ATTEMPTS: u32 = 3;
 const SAVE_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
-static CODEX_REFRESH_LOCK: LazyLock<Arc<AsyncMutex<()>>> =
-    LazyLock::new(|| Arc::new(AsyncMutex::new(())));
+static SHARED_REFRESH_STATE: LazyLock<Arc<RefreshState>> = LazyLock::new(Arc::default);
 static SNAPSHOT_SEQUENCE: Mutex<u64> = Mutex::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,10 +94,32 @@ pub struct CodexAuthManager<S: AuthStorage<StoredAuth>> {
     pub store: Arc<CodexTokenStore<S>>,
     #[cfg(test)]
     test_auth: Arc<Mutex<Option<StoredAuth>>>,
-    refresh_lock: Arc<AsyncMutex<()>>,
+    refresh_state: Arc<RefreshState>,
+    request_login: Option<Mutex<Option<LoginIdentity>>>,
     refresh_client: reqwest::Client,
     #[cfg(test)]
     token_endpoint: String,
+}
+
+impl CodexAuthManager<CodexCliAuthStore> {
+    pub(crate) fn is_bound(&self) -> bool {
+        self.store.is_bound()
+    }
+
+    pub(crate) fn bound(&self, binding: Arc<Binding>) -> Self {
+        Self {
+            refresh_state: binding
+                .refresh_state()
+                .unwrap_or_else(|| self.refresh_state.clone()),
+            request_login: Some(Mutex::default()),
+            store: Arc::new(CodexTokenStore::new(CodexCliAuthStore::bound(binding))),
+            #[cfg(test)]
+            test_auth: self.test_auth.clone(),
+            refresh_client: self.refresh_client.clone(),
+            #[cfg(test)]
+            token_endpoint: self.token_endpoint.clone(),
+        }
+    }
 }
 
 impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
@@ -97,7 +128,8 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             store: Arc::new(store),
             #[cfg(test)]
             test_auth: Arc::new(Mutex::new(None)),
-            refresh_lock: CODEX_REFRESH_LOCK.clone(),
+            refresh_state: SHARED_REFRESH_STATE.clone(),
+            request_login: None,
             refresh_client: crate::tls::client_builder()
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(30))
@@ -110,7 +142,10 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
     }
 
     #[cfg(test)]
-    fn new_with_token_endpoint(store: CodexTokenStore<S>, token_endpoint: String) -> Self {
+    pub(in crate::providers::codex) fn new_with_token_endpoint(
+        store: CodexTokenStore<S>,
+        token_endpoint: String,
+    ) -> Self {
         let mut manager = Self::new(store);
         manager.token_endpoint = token_endpoint;
         manager
@@ -157,28 +192,73 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
     }
 
     pub async fn get_auth(&self) -> Result<StoredAuth, anyhow::Error> {
-        let stored = self
-            .load_auth()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!(MissingAuth))?;
+        Ok(self.get_tokens().await?.auth)
+    }
 
-        if stored.expires > now_ms() + REFRESH_MARGIN_MS {
+    #[cfg(test)]
+    pub async fn force_refresh(&self, rejected_access: &str) -> Result<StoredAuth, anyhow::Error> {
+        Ok(self.replace_rejected(rejected_access).await?.auth)
+    }
+
+    pub(crate) async fn get_tokens(&self) -> Result<TokenSet, anyhow::Error> {
+        let stored = self
+            .read_tokens(CodexTokenStore::load_tokens)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!(MissingAuth(self.store.missing_login())))?;
+
+        if stored.auth.expires > now_ms() + REFRESH_MARGIN_MS {
             return Ok(stored);
         }
 
-        self.refresh(false, &stored.access).await
+        let stale_access = stored.auth.access.clone();
+        self.refresh(&stale_access, Some(stored)).await
     }
 
-    pub async fn force_refresh(&self, rejected_access: &str) -> Result<StoredAuth, anyhow::Error> {
-        self.refresh(true, rejected_access).await
+    pub(crate) async fn replace_rejected(
+        &self,
+        rejected_access: &str,
+    ) -> Result<TokenSet, anyhow::Error> {
+        self.refresh(rejected_access, None).await
     }
 
     pub async fn reasoning_account(&self) -> ReasoningAccount {
-        let auth = self.load_auth().await.ok().flatten();
-        ReasoningAccount::new(auth.as_ref().and_then(|auth| auth.account_id.as_deref()))
+        let tokens = self.read_tokens(CodexTokenStore::load_tokens).await;
+        let login = tokens.ok().flatten();
+        self.bind_login(login.as_ref());
+        ReasoningAccount::new(
+            login
+                .as_ref()
+                .and_then(|login| login.auth.account_id.as_deref()),
+        )
     }
 
-    async fn load_auth(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
+    pub(crate) fn bind_login(&self, login: Option<&TokenSet>) {
+        if let Some(bound) = &self.request_login {
+            *bound.lock().unwrap_or_else(|err| err.into_inner()) = login.map(LoginIdentity::of);
+        }
+    }
+
+    pub(crate) fn login_change(
+        &self,
+        account: &ReasoningAccount,
+        latest: &TokenSet,
+    ) -> LoginChange {
+        if let Some(bound) = &self.request_login
+            && let Some(bound) = &*bound.lock().unwrap_or_else(|err| err.into_inner())
+        {
+            return bound.change(&LoginIdentity::of(latest), &self.refresh_state);
+        }
+        if *account != ReasoningAccount::new(latest.auth.account_id.as_deref()) {
+            return LoginChange::Other;
+        }
+        self.bind_login(Some(latest));
+        LoginChange::Same
+    }
+
+    async fn read_tokens(
+        &self,
+        read: fn(&CodexTokenStore<S>) -> Result<Option<TokenSet>, anyhow::Error>,
+    ) -> Result<Option<TokenSet>, anyhow::Error> {
         #[cfg(test)]
         if let Some(auth) = self
             .test_auth
@@ -186,49 +266,99 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .clone()
         {
-            return Ok(Some(auth));
+            return Ok(Some(auth.into()));
         }
 
-        with_store(&self.store, |store| store.load_auth()).await
+        with_store(&self.store, read).await
     }
 
-    async fn refresh(&self, force: bool, stale_access: &str) -> Result<StoredAuth, anyhow::Error> {
-        let refresh_guard = self.refresh_lock.clone().lock_owned().await;
-        let file_lock = match with_store(&self.store, |store| store.lock_for_refresh()).await {
-            Ok(file_lock) => file_lock,
-            Err(err) if force => return Err(classified(err, AuthFailure::Transient)),
+    async fn refresh(
+        &self,
+        stale_access: &str,
+        kept: Option<TokenSet>,
+    ) -> Result<TokenSet, anyhow::Error> {
+        let (held, current) = match self.lock_and_reload().await {
+            Ok(ready) => ready,
             Err(err) => {
-                return match self.load_auth().await {
-                    Ok(Some(current)) if current.expires > now_ms() => Ok(current),
-                    _ => Err(classified(err, AuthFailure::Transient)),
+                return match kept {
+                    Some(kept) if classify_auth_failure(&err) != AuthFailure::Other => {
+                        self.unexpired_or(kept, err).await
+                    }
+                    _ => Err(err),
                 };
             }
         };
 
-        let current = self
-            .load_auth()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Not authenticated"))?;
-
-        if current.access != stale_access
-            || (!force && current.expires > now_ms() + REFRESH_MARGIN_MS)
+        if current.auth.access != stale_access
+            || (kept.is_some() && current.auth.expires > now_ms() + REFRESH_MARGIN_MS)
         {
             return Ok(current);
         }
 
+        let store = self.store.clone();
+        let state = self.refresh_state.clone();
         let exchange = exchange_refresh_token(
             self.refresh_client.clone(),
             #[cfg(test)]
             self.token_endpoint.clone(),
-            self.store.clone(),
-            current,
+            store.clone(),
+            current.clone(),
         );
         tokio::spawn(async move {
-            let _held = (refresh_guard, file_lock);
-            exchange.await
+            let _held = held;
+            let mut next = match exchange.await? {
+                Exchange::Replaced(latest) => return Ok(latest),
+                Exchange::Done(next) => next,
+            };
+            if next.is_known_other_account(&current) {
+                return match replaced_login(&store, &current.auth).await? {
+                    Some(latest) => Ok(latest),
+                    None => Err(returned_another_account(
+                        &current.auth,
+                        &store.login_command(),
+                    )),
+                };
+            }
+            state.record_exchange(&current.auth, &next.auth);
+            next.id_token = next.id_token.or(current.id_token);
+            with_store(&store, move |store| {
+                persist_refreshed(store, &current.auth.refresh, next)
+            })
+            .await
         })
         .await
         .map_err(|e| anyhow::anyhow!("Codex token refresh task failed: {e}"))?
+    }
+
+    async fn lock_and_reload(&self) -> Result<(RefreshLocks, TokenSet), anyhow::Error> {
+        let mutex = self.refresh_state.mutex.clone().lock_owned();
+        let mutex = tokio::time::timeout(REFRESH_MUTEX_TIMEOUT, mutex)
+            .await
+            .map_err(|_| {
+                let error = anyhow::anyhow!("timed out waiting for another Codex token refresh");
+                classified(error, AuthFailure::Transient)
+            })?;
+        let file = with_store(&self.store, |store| store.lock_for_refresh())
+            .await
+            .map_err(|err| classified(err, AuthFailure::Transient))?;
+        let current = self
+            .read_tokens(CodexTokenStore::reload_tokens)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Not authenticated"))?;
+        Ok(((mutex, file), current))
+    }
+
+    async fn unexpired_or(
+        &self,
+        kept: TokenSet,
+        error: anyhow::Error,
+    ) -> Result<TokenSet, anyhow::Error> {
+        let latest = self.read_tokens(CodexTokenStore::load_tokens).await;
+        [latest.ok().flatten(), Some(kept)]
+            .into_iter()
+            .flatten()
+            .find(|tokens| tokens.auth.expires > now_ms())
+            .ok_or(error)
     }
 
     #[cfg(test)]
@@ -237,6 +367,13 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
             *guard = Some(auth);
         }
     }
+}
+
+type RefreshLocks = (tokio::sync::OwnedMutexGuard<()>, Option<std::fs::File>);
+
+enum Exchange {
+    Done(TokenSet),
+    Replaced(TokenSet),
 }
 
 fn now_ms() -> u64 {
@@ -260,10 +397,14 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     client: reqwest::Client,
     #[cfg(test)] token_endpoint: String,
     store: Arc<CodexTokenStore<S>>,
-    current: StoredAuth,
-) -> Result<StoredAuth, anyhow::Error> {
+    spent: TokenSet,
+) -> Result<Exchange, anyhow::Error> {
+    let current = &spent.auth;
     if current.refresh.is_empty() {
-        anyhow::bail!("No refresh token stored; run `codex login` to sign in again");
+        anyhow::bail!(
+            "No refresh token stored; run `{}` to sign in again",
+            store.login_command()
+        );
     }
 
     let form = [
@@ -286,18 +427,15 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let status = resp.status().as_u16();
     if resp.status().is_client_error() {
         drop(resp);
-        if let Some(latest) = with_store(&store, |store| store.load_auth())
-            .await
-            .map_err(|error| {
-                if matches!(status, 408 | 429) {
-                    classified(error, AuthFailure::Transient)
-                } else {
-                    error
-                }
-            })?
-            && latest.refresh != current.refresh
-        {
-            return Ok(latest);
+        let replaced = replaced_login(&store, current).await.map_err(|error| {
+            if matches!(status, 408 | 429) {
+                classified(error, AuthFailure::Transient)
+            } else {
+                error
+            }
+        })?;
+        if let Some(latest) = replaced {
+            return Ok(Exchange::Replaced(latest));
         }
         if matches!(status, 408 | 429) {
             return Err(classified(
@@ -308,7 +446,8 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
         let id = CredentialId::new(AuthSource::ChatGpt, current.refresh.as_bytes());
         return Err(classified(
             anyhow::anyhow!(
-                "Codex rejected the stored refresh token ({status}); run `codex login` to sign in again"
+                "Codex rejected the stored refresh token ({status}); run `{}` to sign in again",
+                store.login_command()
             ),
             AuthFailure::Rejected(id),
         ));
@@ -327,33 +466,56 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
     let tokens: TokenResponse = serde_json::from_slice(&body)
         .map_err(|e| anyhow::anyhow!("failed to parse token response: {e}"))?;
     validate_token_response(&tokens)?;
-    let account_id = extract_account_id(&tokens).or_else(|| current.account_id.clone());
+    let account_id = spent.refreshed_account_id(&tokens);
     let expires = now_ms() + (tokens.expires_in.unwrap_or(3600) * 1000);
-    let next = StoredAuth {
-        access: tokens.access_token,
-        refresh: tokens.refresh_token,
-        expires,
-        account_id,
-    };
-    with_store(&store, move |store| {
-        persist_refreshed(store, &current.refresh, next)
-    })
-    .await
+    Ok(Exchange::Done(TokenSet {
+        auth: StoredAuth {
+            access: tokens.access_token,
+            refresh: tokens.refresh_token,
+            expires,
+            account_id,
+        },
+        id_token: tokens.id_token.filter(|token| !token.trim().is_empty()),
+    }))
+}
+
+async fn replaced_login<S: AuthStorage<StoredAuth> + 'static>(
+    store: &Arc<CodexTokenStore<S>>,
+    spent: &StoredAuth,
+) -> Result<Option<TokenSet>, anyhow::Error> {
+    let latest = with_store(store, |store| store.reload_tokens()).await?;
+    Ok(latest.filter(|latest| latest.auth.refresh != spent.refresh))
+}
+
+fn returned_another_account(spent: &StoredAuth, login_command: &str) -> anyhow::Error {
+    const MESSAGE: &str = "a ChatGPT token refresh returned another account and was not saved";
+    crate::logging::create_logger("codex").warn(
+        "codex_refresh_refused",
+        Some(serde_json::Map::from_iter([(
+            "error".to_owned(),
+            MESSAGE.into(),
+        )])),
+    );
+    let id = CredentialId::for_chatgpt_auth(spent);
+    let error = anyhow::anyhow!("{MESSAGE}; run `{login_command}` to sign in again");
+    classified(error, AuthFailure::Rejected(id))
 }
 
 fn persist_refreshed<S: AuthStorage<StoredAuth>>(
     store: &CodexTokenStore<S>,
     spent_refresh: &str,
-    next: StoredAuth,
-) -> Result<StoredAuth, anyhow::Error> {
+    next: TokenSet,
+) -> Result<TokenSet, anyhow::Error> {
     let mut attempt = 1;
     loop {
-        let saved = match store.load_auth() {
-            Ok(Some(latest)) if latest.refresh != spent_refresh => return Ok(latest),
-            Ok(Some(_)) => store.save_auth(next.clone()),
+        let saved = match store.reload_tokens() {
+            Ok(Some(latest)) if latest.auth.refresh != spent_refresh => return Ok(latest),
+            Ok(Some(_)) => store.save_tokens(next.clone()),
             Ok(None) => anyhow::bail!(
-                "the Codex login was removed during a token refresh; run `codex login` to sign in again"
+                "the Codex login was removed during a token refresh; run `{}` to sign in again",
+                store.login_command()
             ),
+            Err(err) if classify_auth_failure(&err) == AuthFailure::Selection => return Err(err),
             Err(err) => Err(err),
         };
         match saved {
@@ -388,6 +550,10 @@ async fn read_refresh_body(mut resp: reqwest::Response) -> Result<Vec<u8>, anyho
     }
     Ok(body)
 }
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[path = "refresh_tests.rs"]
+mod refresh_tests;
 
 #[cfg(test)]
 mod tests {
@@ -587,7 +753,8 @@ mod tests {
                         refresh: "toy-refresh".into(),
                         expires: 0,
                         account_id: None,
-                    },
+                    }
+                    .into(),
                 ),
             )
             .await;

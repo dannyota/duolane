@@ -51,10 +51,11 @@ fn claude_accounts_live_refresh_rejects_changed_account_and_signed_out() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join(".claude")).unwrap();
     let config = root.path().join("config");
-    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
-        .unwrap()
-        .unwrap();
-    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let profile =
+        crate::account_store::store::checked_dir(&config.join("claude-accounts/backup"), true)
+            .unwrap()
+            .unwrap();
+    crate::account_store::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
     let fake = root.path().join("claude");
     std::fs::write(
         &fake,
@@ -303,10 +304,11 @@ fn injected_refresh_probe() {
 fn injected_direct_refresh_and_fallback() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config");
-    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
-        .unwrap()
-        .unwrap();
-    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let profile =
+        crate::account_store::store::checked_dir(&config.join("claude-accounts/backup"), true)
+            .unwrap()
+            .unwrap();
+    crate::account_store::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
     let fake = root.path().join("claude");
     std::fs::write(&fake, r##"#!/bin/sh
 if [ "$1" = auth ]; then
@@ -400,10 +402,11 @@ fn no_limits_refresh_probe() {
 fn no_limits_refresh_binds_account_and_rejects_expired_reset() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config");
-    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
-        .unwrap()
-        .unwrap();
-    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let profile =
+        crate::account_store::store::checked_dir(&config.join("claude-accounts/backup"), true)
+            .unwrap()
+            .unwrap();
+    crate::account_store::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
     let fake = root.path().join("claude");
     std::fs::write(
         &fake,
@@ -494,10 +497,11 @@ fn access_disabled_refresh_probe() {
 fn access_disabled_binds_credential_and_account_without_fallback() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config");
-    let profile = super::super::store::checked_dir(&config.join("claude-accounts/backup"), true)
-        .unwrap()
-        .unwrap();
-    super::super::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
+    let profile =
+        crate::account_store::store::checked_dir(&config.join("claude-accounts/backup"), true)
+            .unwrap()
+            .unwrap();
+    crate::account_store::store::private_replace(&profile, ".duolane-ready", b"ready\n").unwrap();
     let fake = root.path().join("claude");
     std::fs::write(
         &fake,

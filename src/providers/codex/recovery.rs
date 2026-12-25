@@ -309,7 +309,10 @@ impl RecoveryBudget {
             .map(|trace| *trace.lock().unwrap_or_else(|err| err.into_inner()))
             .unwrap_or_default();
         SourceFailure {
-            kind: if error.access_denial {
+            kind: if error.access_denial
+                || error.is_selection_failure()
+                || error.is_account_change()
+            {
                 FailureKind::Final
             } else {
                 trace.kind
@@ -539,6 +542,16 @@ mod tests {
         let failure = budget.failure(denial);
         assert!(failure.kind == FailureKind::Final);
         assert!(failure.error.access_denial);
+    }
+
+    #[test]
+    fn a_changed_login_never_moves_to_another_source() {
+        let budget = RecoveryBudget::with_gate(super::super::sources::ReplayGate::new(false));
+        budget.set_kind(FailureKind::UsageLimit);
+        for retry in [true, false] {
+            let failure = budget.failure(CodexError::account_change(retry));
+            assert!(failure.kind == FailureKind::Final);
+        }
     }
 
     #[test]

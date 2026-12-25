@@ -6,9 +6,6 @@ struct IdTokenClaims {
     chatgpt_account_id: Option<String>,
     #[serde(default)]
     organizations: Option<Vec<OrgClaim>>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    email: Option<String>,
     #[serde(default)]
     #[serde(rename = "https://api.openai.com/auth")]
     openai_auth: Option<OpenAiAuthClaim>,
@@ -57,6 +54,30 @@ fn parse_jwt_claims(token: &str) -> Option<IdTokenClaims> {
     serde_json::from_slice(&decode_jwt_payload(token)?).ok()
 }
 
+pub(crate) fn extract_email(token: &str) -> Option<String> {
+    let claims: serde_json::Value = serde_json::from_slice(&decode_jwt_payload(token)?).ok()?;
+    [
+        claims.get("email"),
+        claims
+            .get("https://api.openai.com/profile")
+            .and_then(|profile| profile.get("email")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(serde_json::Value::as_str)
+    .find(|email| !email.is_empty())
+    .map(str::to_owned)
+}
+
+pub(crate) fn extract_subject(token: &str) -> Option<String> {
+    let claims: serde_json::Value = serde_json::from_slice(&decode_jwt_payload(token)?).ok()?;
+    claims
+        .get("sub")
+        .and_then(serde_json::Value::as_str)
+        .filter(|subject| !subject.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn token_exp_ms(token: &str) -> Option<u64> {
     #[derive(Deserialize)]
     struct ExpClaim {
@@ -66,13 +87,25 @@ pub fn token_exp_ms(token: &str) -> Option<u64> {
     claim.exp.map(|secs| secs.saturating_mul(1000))
 }
 
-fn extract_account_id_from_claims(claims: &IdTokenClaims) -> Option<String> {
+fn chatgpt_account_id(claims: &IdTokenClaims) -> Option<String> {
     claims
         .chatgpt_account_id
         .clone()
         .or_else(|| claims.openai_auth.as_ref()?.chatgpt_account_id.clone())
         .or_else(|| claims.openai_chatgpt_account_id.clone())
-        .or_else(|| claims.organizations.as_ref()?.first()?.id.clone().into())
+}
+
+fn extract_account_id_from_claims(claims: &IdTokenClaims) -> Option<String> {
+    chatgpt_account_id(claims).or_else(|| claims.organizations.as_ref()?.first()?.id.clone().into())
+}
+
+pub(crate) fn extract_chatgpt_account_id(token: &str) -> Option<String> {
+    chatgpt_account_id(&parse_jwt_claims(token)?).filter(|id| !id.is_empty())
+}
+
+pub(crate) fn lists_organization(token: &str, id: &str) -> bool {
+    let organizations = parse_jwt_claims(token).and_then(|claims| claims.organizations);
+    organizations.is_some_and(|listed| listed.iter().any(|organization| organization.id == id))
 }
 
 pub fn validate_token_response(tokens: &TokenResponse) -> anyhow::Result<()> {

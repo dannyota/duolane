@@ -48,6 +48,20 @@ pub trait Provider: Send + Sync {
     async fn handle_count_tokens(&self, body: MessagesRequest, ctx: RequestContext) -> Response;
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MonitoredError(pub(crate) &'static str);
+
+#[derive(Debug)]
+pub struct AlreadyReported;
+
+impl std::fmt::Display for AlreadyReported {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("already reported")
+    }
+}
+
+impl std::error::Error for AlreadyReported {}
+
 pub trait CliHandlers: Send + Sync {
     fn login(&self) -> Result<()>;
     fn device(&self) -> Result<()>;

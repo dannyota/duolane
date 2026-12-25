@@ -2,6 +2,8 @@ use axum::response::{IntoResponse, Response};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 use crate::anthropic::error::json_error;
+use crate::codex_accounts::LOGIN_UNAVAILABLE;
+use crate::provider::MonitoredError;
 
 #[cfg(test)]
 use super::live_completion::*;
@@ -78,6 +80,14 @@ pub(super) fn usage_limit_response(limit: &events::CodexUsageLimit) -> Response 
 #[derive(Clone)]
 pub(super) struct CodexAccountChanged;
 
+pub(super) fn unavailable_login(message: &str) -> Response {
+    let mut response = json_error(StatusCode::UNAUTHORIZED, "authentication_error", message);
+    response
+        .extensions_mut()
+        .insert(MonitoredError(LOGIN_UNAVAILABLE));
+    response
+}
+
 pub(super) fn map_codex_error_to_response(err: &client::CodexError) -> Response {
     if err.access_denial {
         return json_error(
@@ -89,9 +99,14 @@ pub(super) fn map_codex_error_to_response(err: &client::CodexError) -> Response 
     if let Some(limit) = err.usage_limit.as_ref() {
         return usage_limit_response(limit);
     }
-    if err.detail.as_deref() == Some(client::CODEX_ACCOUNT_CHANGED_DETAIL) {
+    if let Some(message) = err.named_login_error() {
+        return unavailable_login(message);
+    }
+    if err.is_account_change() {
         let mut response = json_error(StatusCode::CONFLICT, "api_error", &err.message);
-        response.extensions_mut().insert(CodexAccountChanged);
+        if err.detail.as_deref() == Some(client::CODEX_ACCOUNT_CHANGED_DETAIL) {
+            response.extensions_mut().insert(CodexAccountChanged);
+        }
         return response;
     }
     if err.is_gzip_input_limit() {

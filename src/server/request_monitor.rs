@@ -2,7 +2,7 @@ use super::error_capture;
 use crate::{
     logging::{Logger, is_credential_key},
     monitor::MonitorHandle,
-    provider::MAX_BUFFERED_RESPONSE_BYTES,
+    provider::{MAX_BUFFERED_RESPONSE_BYTES, MonitoredError},
     providers::codex::native::NativeResponseOutcome,
     request_identity::{CLAUDE_AGENT_HEADER, CLAUDE_PARENT_AGENT_HEADER},
 };
@@ -163,6 +163,10 @@ pub(super) async fn record_failed_response(
     }
     log.info("request_failed", Some(fields));
 
+    let message = parts
+        .extensions
+        .get::<MonitoredError>()
+        .map_or(message, |error| error.0.to_owned());
     (
         Response::from_parts(parts, Body::from(bytes)),
         Some(FailedResponseDetails { message }),

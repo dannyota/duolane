@@ -91,7 +91,7 @@ mod unix_recorder {
 
     use super::LaunchId;
     use super::control::open_launch_dir_in;
-    use crate::claude_accounts::store;
+    use crate::account_store::store;
 
     const SESSION: &str = "session";
     pub(super) const MAX_TRACKED: usize = 64;

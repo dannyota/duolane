@@ -29,18 +29,17 @@ fn real_store_switcher_probe() {
     }
     let config = std::path::PathBuf::from(config);
     let store = |name: &str| {
-        let dir = crate::claude_accounts::store::checked_dir(
+        let dir = crate::account_store::store::checked_dir(
             &config.join("claude-accounts").join(name),
             true,
         )
         .unwrap()
         .unwrap();
-        crate::claude_accounts::store::private_replace(&dir, ".duolane-ready", b"ready\n").unwrap();
+        crate::account_store::store::private_replace(&dir, ".duolane-ready", b"ready\n").unwrap();
     };
-    let selector =
-        crate::claude_accounts::store::checked_dir(&config.join("claude-accounts"), true)
-            .unwrap()
-            .unwrap();
+    let selector = crate::account_store::store::checked_dir(&config.join("claude-accounts"), true)
+        .unwrap()
+        .unwrap();
     store("backup");
 
     let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
@@ -51,7 +50,7 @@ fn real_store_switcher_probe() {
     assert_eq!(app.accounts.selected, "default");
 
     store("work");
-    crate::claude_accounts::store::private_replace(&selector, ".selected", b"backup\n").unwrap();
+    crate::account_store::store::private_replace(&selector, ".selected", b"backup\n").unwrap();
     press(&mut app, KeyCode::Char('n'));
     assert!(app.accounts.picker_open());
     assert_eq!(app.accounts.names, ["default", "backup", "work"]);
@@ -107,7 +106,7 @@ fn real_store_switcher_probe() {
 
     press(&mut app, KeyCode::Char('n'));
     assert!(app.accounts.picker_open());
-    crate::claude_accounts::store::private_replace(&selector, ".selected", b"default\n").unwrap();
+    crate::account_store::store::private_replace(&selector, ".selected", b"default\n").unwrap();
     while app.accounts.picker_focus_name() != Some("work") {
         press(&mut app, KeyCode::Down);
     }

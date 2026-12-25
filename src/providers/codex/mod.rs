@@ -1,6 +1,7 @@
 mod access_program;
 pub mod api;
 pub mod auth;
+mod bound_provider;
 pub mod chat_completions;
 mod cli;
 pub mod cli_api_key;
@@ -34,6 +35,8 @@ pub(super) const EMPTY_CODEX_COMPLETION_DETAIL: &str = "empty_codex_completion";
 mod live_echo;
 mod live_response;
 pub mod live_usage;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod login_change_tests;
 pub mod native;
 #[cfg(test)]
 mod provider_test_support;
@@ -57,7 +60,6 @@ mod websocket_request;
 mod websocket_stream;
 #[cfg(test)]
 mod websocket_test_support;
-use self::auth::token_store::file_store;
 use self::client::CodexHttpClient;
 use self::compaction::{
     CompactionError, abort_compaction_attempt, apply_compaction_replay, begin_compaction,
@@ -284,15 +286,14 @@ impl CodexProvider {
                         );
                     }
                 }
-                Err(CompactionError::Upstream(error))
-                    if error.detail.as_deref() == Some(client::CODEX_ACCOUNT_CHANGED_DETAIL) =>
-                {
+                Err(CompactionError::Upstream(error)) if error.is_account_change() => {
                     abort_compaction_attempt(Some(session_id), Some(attempt));
                     return map_codex_error_to_response(&error);
                 }
                 Err(CompactionError::Upstream(error))
                     if error.usage_limit.is_some()
                         || error.is_recovery_exhausted()
+                        || error.is_selection_failure()
                         || error.access_denial =>
                 {
                     abort_compaction_attempt(Some(session_id), Some(attempt));
@@ -325,6 +326,7 @@ impl CodexProvider {
         let previous_response_id_enabled = config::codex_previous_response_id();
         let continuation = continuation::messages_candidate(
             conversation_identity.as_ref(),
+            self.client.auth_manager().store.home_identity(),
             &translated,
             previous_response_id_enabled,
             compact_boundary,
@@ -628,12 +630,7 @@ impl Provider for CodexProvider {
     }
 
     fn missing_login_hint(&self) -> Option<&'static str> {
-        file_store()
-            .load_auth()
-            .ok()
-            .flatten()
-            .is_none()
-            .then_some("run `codex login`")
+        bound_provider::missing_login_hint()
     }
 
     fn supported_models(&self) -> Vec<String> {

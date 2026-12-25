@@ -164,7 +164,7 @@ pub(super) async fn request_compaction_for_turn(
         )
         .await
         .inspect_err(|error| {
-            if error.detail.as_deref() == Some(super::client::CODEX_ACCOUNT_CHANGED_DETAIL)
+            if error.is_account_change()
                 && let (Some(owner), Some(pooled)) = (owner, pooled.as_ref())
             {
                 super::websocket::invalidate_codex_websocket_pool_snapshot(owner, pooled);

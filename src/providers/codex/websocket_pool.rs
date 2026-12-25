@@ -2,12 +2,15 @@
 mod bound;
 #[path = "websocket_pool_freshness.rs"]
 mod freshness;
+#[path = "websocket_pool_key.rs"]
+mod key;
 use bound::IDLE_POOL_BOUND;
 #[cfg(test)]
 use bound::idle_pool_bound;
 #[cfg(test)]
 use futures_util::{SinkExt, StreamExt};
 use http::HeaderMap;
+pub(super) use key::{PoolKey, reservation_pool_owner};
 use std::collections::HashMap;
 #[cfg(test)]
 use std::pin::Pin;
@@ -34,7 +37,6 @@ use crate::request_identity::ConversationIdentity;
 
 use super::client::CodexError;
 use super::continuation::ContinuationReservation;
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::websocket::*;
 #[cfg(test)]
 use super::websocket_stream::*;
@@ -141,8 +143,6 @@ pub(super) static POOLED_VALIDATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static POOL_ACTIVITY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static POOL_RETURN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub(super) type PoolKey = (ConversationIdentity, ReasoningAccount, bool);
-
 static WS_POOL: once_cell::sync::Lazy<Mutex<HashMap<PoolKey, Arc<PoolEntry>>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(HashMap::new()));
 
@@ -231,7 +231,7 @@ pub(crate) fn pooled_socket_id_for_tests(owner: &ConversationIdentity) -> Option
         .lock()
         .unwrap()
         .iter()
-        .find(|((pooled_owner, _, _), _)| pooled_owner == owner)
+        .find(|(key, _)| &key.owner == owner)
         .map(|(_, entry)| entry.socket_id)
 }
 
@@ -240,7 +240,7 @@ pub(super) fn snapshot_codex_websocket_pool(owner: &ConversationIdentity) -> Vec
         .lock()
         .unwrap()
         .iter()
-        .filter(|((pooled_owner, _, _), _)| pooled_owner == owner)
+        .filter(|(key, _)| &key.owner == owner)
         .map(|(_, entry)| entry.return_id.load(Ordering::Relaxed))
         .collect()
 }
@@ -249,23 +249,20 @@ pub(super) fn invalidate_codex_websocket_pool_snapshot(
     owner: &ConversationIdentity,
     return_ids: &[u64],
 ) {
-    WS_POOL
-        .lock()
-        .unwrap()
-        .retain(|(pooled_owner, _, _), entry| {
-            pooled_owner != owner || !return_ids.contains(&entry.return_id.load(Ordering::Relaxed))
-        });
+    WS_POOL.lock().unwrap().retain(|key, entry| {
+        &key.owner != owner || !return_ids.contains(&entry.return_id.load(Ordering::Relaxed))
+    });
 }
 
 pub fn invalidate_codex_websocket_pool_owner(owner: &ConversationIdentity) {
     let mut guard = WS_POOL.lock().unwrap();
-    guard.retain(|(pooled_owner, _, _), _| pooled_owner != owner);
+    guard.retain(|key, _| &key.owner != owner);
 }
 
 #[deprecated(note = "use typed conversation ownership internally")]
 pub fn invalidate_codex_websocket_pool_key(session_id: &str) {
     let mut guard = WS_POOL.lock().unwrap();
-    guard.retain(|(owner, _, _), _| match owner {
+    guard.retain(|key, _| match &key.owner {
         ConversationIdentity::Main(owner_session_id)
         | ConversationIdentity::Agent(owner_session_id, _) => owner_session_id != session_id,
     });
@@ -279,9 +276,9 @@ pub(super) fn invalidate_codex_websocket_pool_reservation(reservation: &Continua
         WS_POOL
             .lock()
             .unwrap()
-            .retain(|(owner, _, enabled), _| owner != &key.0 || *enabled != key.2);
+            .retain(|pooled, _| pooled.owner != key.owner || pooled.continues != key.continues);
     };
-    if key.2 {
+    if key.continues {
         super::continuation::with_current_turn_for_owner(reservation, remove);
     } else {
         remove();
@@ -297,7 +294,7 @@ pub(crate) fn invalidate_codex_websocket_pool_turn_for_owner(
         WS_POOL
             .lock()
             .unwrap()
-            .retain(|(pooled_owner, _, enabled), _| pooled_owner != owner || !enabled);
+            .retain(|key, _| &key.owner != owner || !key.continues);
     });
 }
 
@@ -327,21 +324,9 @@ pub(super) fn invalidate_pool_owner(owner: Option<&PoolKey>, entry: Option<&Arc<
     }
 }
 
-pub(super) fn reservation_pool_owner(
-    reservation: Option<&ContinuationReservation>,
-) -> Option<PoolKey> {
-    let reservation = reservation?;
-    let enabled = reservation.candidate().disabled_reason.as_deref() != Some("disabled");
-    Some((
-        reservation.owner()?.clone(),
-        reservation.account().clone(),
-        enabled,
-    ))
-}
-
 fn pool_take_for_turn(reservation: &ContinuationReservation) -> Option<Arc<PoolEntry>> {
     let owner = reservation_pool_owner(Some(reservation))?;
-    if !owner.2 {
+    if !owner.continues {
         return WS_POOL.lock().ok()?.remove(&owner);
     }
     super::continuation::if_current_turn_for_owner(reservation, || {
@@ -394,7 +379,7 @@ pub(super) fn pool_insert_for_turn_token(
     entry: Arc<PoolEntry>,
 ) -> Option<u64> {
     let owner = reservation_pool_owner(Some(reservation))?;
-    if !owner.2 {
+    if !owner.continues {
         return pool_insert_token(owner, entry, true);
     }
     super::continuation::if_current_turn_for_owner(reservation, || {
@@ -498,7 +483,7 @@ fn pool_insert_token(owner: PoolKey, entry: Arc<PoolEntry>, returned: bool) -> O
 fn pool_insert(owner: ConversationIdentity, entry: Arc<PoolEntry>) {
     entry.touch();
     let mut guard = WS_POOL.lock().unwrap();
-    guard.insert((owner, ReasoningAccount::default(), true), entry);
+    guard.insert(PoolKey::for_tests(owner, true), entry);
 }
 
 struct ConnectGateState {
@@ -707,7 +692,7 @@ mod tests {
     use super::*;
 
     fn pool_key_for(owner: &ConversationIdentity) -> PoolKey {
-        (owner.clone(), ReasoningAccount::default(), true)
+        PoolKey::for_tests(owner.clone(), true)
     }
 
     fn main_owner(session_id: &str) -> ConversationIdentity {
@@ -1140,7 +1125,7 @@ mod tests {
         pool_insert(old_owner.clone(), old);
         let new = Arc::new(PoolEntry::new(raw_test_stream(None).await));
         assert!(pool_insert_if_vacant_or_same(
-            (main_owner("sweep-new"), ReasoningAccount::default(), false),
+            PoolKey::for_tests(main_owner("sweep-new"), false),
             new,
         ));
         assert!(pooled_socket_id_for_tests(&old_owner).is_none());
@@ -1342,7 +1327,7 @@ mod tests {
             false,
         );
         let retry = reservation.full_context_retry();
-        assert!(!reservation_pool_owner(Some(&retry)).unwrap().2);
+        assert!(!reservation_pool_owner(Some(&retry)).unwrap().continues);
         let entry = Arc::new(PoolEntry::new(raw_test_stream(None).await));
         assert!(pool_insert_for_turn(&reservation, entry.clone()));
         let checkout = take_pool_entry_for_request(Some(&reservation), None)

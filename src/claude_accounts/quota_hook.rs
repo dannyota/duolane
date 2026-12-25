@@ -1,8 +1,7 @@
 use super::limits::{self, Limits};
 use super::profile_state::{self, NEAR_LIMIT_PERCENT, ProfileState, WindowView};
-use super::roster;
-use super::store;
 use super::unix;
+use crate::account_store::store;
 use crate::intercept::{LiveProfile, MAX_CONTROL_FILE, QUOTA_NOTICE, QUOTA_NOTICE_LOCK};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -426,7 +425,7 @@ fn load_roster() -> RosterCheck {
     if profiles.is_empty() {
         return RosterCheck::Unavailable;
     }
-    let Ok(mut signals) = roster::Signals::install() else {
+    let Ok(mut signals) = crate::account_store::signals::Signals::install() else {
         return RosterCheck::Unavailable;
     };
     let outcome = check_roster_bounded(

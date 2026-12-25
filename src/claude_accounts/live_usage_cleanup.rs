@@ -6,12 +6,12 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{self, AtFlags, FileType};
 
+use crate::account_store::store;
 use crate::claude_accounts::session_data::open_dir_nofollow;
 use crate::claude_accounts::shared_config::paths::{
     check_profile_root, current_uid, file_id, list_dir_entries_bounded, read_link_raw,
     resolve_checked_dir,
 };
-use crate::claude_accounts::store;
 
 const MAX_FOLDER_BYTES: usize = 200;
 

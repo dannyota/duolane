@@ -12,12 +12,12 @@ use super::ops::{
 };
 use super::overlap::ensure_no_overlap;
 use super::{LEGACY_PROJECTS_DIR, Limits, SHARED_SESSION_DIRS};
+use crate::account_store::store;
 use crate::claude_accounts::shared_config::copies::{BACKUPS_DIR, META_DIR};
 use crate::claude_accounts::shared_config::paths::{
     FileId, ResolvedDir, check_profile_root, check_single_name, current_uid, file_id,
     list_dir_entries_bounded, read_link_raw, resolve_checked_dir,
 };
-use crate::claude_accounts::store;
 
 pub(super) struct LegacyProjectRoots {
     pub(super) raw_checked_home: PathBuf,

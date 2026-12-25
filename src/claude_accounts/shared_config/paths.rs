@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::claude_accounts::store;
+use crate::account_store::store;
 
 pub(crate) const LINKED_DIRS: [&str; 8] = [
     "agents",

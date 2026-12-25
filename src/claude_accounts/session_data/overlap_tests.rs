@@ -9,7 +9,7 @@ use super::core_tests::make_profile;
 use super::hook_ops::HookOps;
 use super::safety_tests::{assert_refused_zero_mutation, setup_case, snapshot_tree};
 use super::{Limits, SHARED_SESSION_DIRS, check, prepare, prepare_with};
-use crate::claude_accounts::store::open_private_lock;
+use crate::account_store::store::open_private_lock;
 
 fn precreate_lock(profile: &Path) {
     let store = File::open(profile.parent().unwrap()).unwrap();

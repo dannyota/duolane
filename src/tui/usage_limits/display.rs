@@ -16,10 +16,10 @@ impl UsageDisplay {
 
     #[cfg(unix)]
     pub(in crate::tui) fn load_from(state_dir: &Path) -> Self {
-        crate::claude_accounts::store::checked_dir(state_dir, false)
+        crate::account_store::store::checked_dir(state_dir, false)
             .ok()
             .flatten()
-            .and_then(|dir| crate::claude_accounts::store::private_read(&dir, FILE, 16).ok())
+            .and_then(|dir| crate::account_store::store::private_read(&dir, FILE, 16).ok())
             .flatten()
             .filter(|bytes| bytes.trim_ascii() == b"left")
             .map_or(Self::Used, |_| Self::Left)
@@ -37,11 +37,11 @@ impl UsageDisplay {
 
     #[cfg(unix)]
     pub(in crate::tui) fn save_to(self, state_dir: &Path) -> bool {
-        crate::claude_accounts::store::checked_dir(state_dir, true)
+        crate::account_store::store::checked_dir(state_dir, true)
             .ok()
             .flatten()
             .is_some_and(|dir| {
-                crate::claude_accounts::store::private_replace(
+                crate::account_store::store::private_replace(
                     &dir,
                     FILE,
                     match self {

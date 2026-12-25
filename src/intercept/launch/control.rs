@@ -9,7 +9,7 @@ use rustix::io::Errno;
 
 use super::records::{MAX_CONTROL_FILE, MAX_SESSION, SwitchRequest, SwitchResult, SwitchStatus};
 use super::{canonical_session, valid_id};
-use crate::claude_accounts::store;
+use crate::account_store::store;
 
 const DIR: &str = "launches";
 pub(super) const SESSION: &str = "session";

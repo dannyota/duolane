@@ -11,6 +11,7 @@ use http::{HeaderMap, HeaderName, StatusCode};
 use serde_json::{Map, Value, json};
 
 use crate::anthropic::sse::parse_sse_events;
+use crate::codex_accounts::Binding;
 use crate::provider::RequestContext;
 use crate::registry::normalize_incoming_model;
 use crate::traffic::{
@@ -18,7 +19,7 @@ use crate::traffic::{
     MAX_STREAM_CAPTURE_FRAME_BYTES,
 };
 
-use super::client::{CODEX_ACCOUNT_CHANGED_DETAIL, CodexError, CodexHttpClient};
+use super::client::{CodexError, CodexHttpClient};
 use super::translate::model_allowlist::{
     PendingPinFallback, ResolvedModel, alias_target, allowed_models_display,
     apply_full_lane_web_search_model, family_alias_with_tier, resolve_tier_model_alias,
@@ -40,6 +41,12 @@ impl CodexNativeBackend {
     pub fn new() -> Self {
         Self {
             client: Arc::new(CodexHttpClient::new()),
+        }
+    }
+
+    pub(crate) fn bound(&self, binding: Arc<Binding>) -> Self {
+        Self {
+            client: self.client.bound(binding),
         }
     }
 
@@ -202,7 +209,7 @@ fn has_native_hosted_web_search(object: &Map<String, Value>) -> bool {
         })
 }
 
-fn local_codex_error(error: CodexError) -> Response {
+pub(super) fn local_codex_error(error: CodexError) -> Response {
     if error.is_recovery_exhausted() {
         let mut response = openai_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -216,7 +223,7 @@ fn local_codex_error(error: CodexError) -> Response {
             .insert("x-should-retry", http::HeaderValue::from_static("false"));
         return response;
     }
-    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+    if error.is_account_change() {
         return openai_error(StatusCode::CONFLICT, "api_error", error.message, None, None);
     }
     if error.is_gzip_input_limit() {

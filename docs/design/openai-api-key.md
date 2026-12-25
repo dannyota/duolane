@@ -9,10 +9,10 @@ storage, and moving a request from one source to the next. The
 
 ## Sources
 
-| Source    | Credential                             | Upstream                    | Billing                            |
-| --------- | -------------------------------------- | --------------------------- | ---------------------------------- |
-| `chatgpt` | Codex login in `$CODEX_HOME/auth.json` | ChatGPT Codex backend       | ChatGPT plan limits                |
-| `api-key` | OpenAI API key                         | `https://api.openai.com/v1` | OpenAI Platform account, API rates |
+| Source    | Credential                                              | Upstream                    | Billing                            |
+| --------- | ------------------------------------------------------- | --------------------------- | ---------------------------------- |
+| `chatgpt` | The [selected Codex login](codex-accounts.md#selection) | ChatGPT Codex backend       | ChatGPT plan limits                |
+| `api-key` | OpenAI API key                                          | `https://api.openai.com/v1` | OpenAI Platform account, API rates |
 
 ## Order
 
@@ -157,10 +157,11 @@ only for these failures:
 
 - a spent plan window (`usage_limit_reached`) on `chatgpt`, or exhausted credit
   (`insufficient_quota`) on `api-key`;
-- a rejected credential: a refresh token the token endpoint rejected, or HTTP
-  401 for the API key. A refresh that failed on the network, timed out, could
-  not take the lock, or got HTTP 408, 429, or 5xx from the token endpoint is
-  transient, as the Codex login manager classifies it today;
+- a rejected credential: a refresh token the token endpoint rejected or
+  exchanged for another account's tokens, or HTTP 401 for the API key. A refresh
+  that failed on the network, timed out, could not take the lock, or got HTTP
+  408, 429, or 5xx from the token endpoint is transient, as the Codex login
+  manager classifies it today;
 - a transient failure after the source spent its retry budget, for a request
   without hosted tools. The same-source retry rules already replay such a
   request after a post-send drop. The first source may still have finished work
@@ -184,7 +185,9 @@ Replay eligibility belongs to the whole request:
 A request never moves on for an invalid request, a context window overflow, a
 header timeout, empty completions after their retries, or any failure after
 output, because the next source would fail the same way or repeat work the
-client already saw.
+client already saw. It also never moves on for a
+[selection failure](codex-accounts.md#failures), so a broken account selection
+does not turn API billing on.
 
 - The Codex route reports a typed failure with its replay eligibility to the
   source selector, which never infers either from the final HTTP status.
@@ -195,8 +198,9 @@ client already saw.
 - A spent window or exhausted credit skips that credential until its reset time,
   or for one hour when no reset time is known. A rejected credential is skipped
   until it changes: a new ChatGPT login or refresh token, or a different key.
-  Marks belong to the credential, so a change clears them. Transient failures
-  leave no mark.
+  Marks belong to the credential, so a change clears them. Each source holds one
+  mark, so selecting a Codex account with another login clears the mark of the
+  first. Transient failures leave no mark.
 - When every source fails, the client receives the error of the last source
   tried. When every source is already skipped, duolane answers as the first
   skipped source would: HTTP 429 with the

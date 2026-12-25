@@ -2256,6 +2256,82 @@ async fn matching_streamed_output_continues_with_new_items() {
     harness.shutdown().await;
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn write_private(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, bytes).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn write_codex_home(config_dir: &Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let store = config_dir.join("codex-accounts");
+    let home = store.join(name);
+    std::fs::create_dir_all(&home).unwrap();
+    for dir in [&store, &home] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let login = std::fs::read(config_dir.join("codex/auth.json")).unwrap();
+    write_private(&home.join("auth.json"), &login);
+    write_private(&home.join("auth.json.duolane.lock"), b"");
+    write_private(&home.join(".duolane-ready"), b"ready\n");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn homes_with_the_same_login_never_share_a_socket() {
+    let _environment_lock = env_lock();
+    let mut harness = TestHarness::start().await;
+    let config_dir = harness._config_dir.path().to_path_buf();
+    let _codex_home = EnvGuard::unset("CODEX_HOME");
+    let headers = IdentityHeaders::main(&unique("homes"));
+    for home in ["work", "personal"] {
+        write_codex_home(&config_dir, home);
+    }
+    let other = config_dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::copy(config_dir.join("codex/auth.json"), other.join("auth.json")).unwrap();
+    let turns = [
+        ("one", "work", None),
+        ("two", "personal", None),
+        ("three", "work", Some("codex")),
+        ("four", "work", Some("other")),
+        ("five", "work", None),
+    ];
+    let mut history = Vec::new();
+    let mut sockets = Vec::new();
+    for (turn, account, override_home) in turns {
+        let selected = config_dir.join("codex-accounts/.selected");
+        write_private(&selected, format!("{account}\n").as_bytes());
+        let override_file = match override_home {
+            Some(home) => config_dir.join(home).join("auth.json").into_os_string(),
+            None => OsString::new(),
+        };
+        let override_file = EnvGuard::set("DUOLANE_CODEX_AUTH_FILE", override_file);
+        history.push(message("user", turn));
+        let request = harness.start_request(messages_body(true, history.clone()), headers.clone());
+        let response = format!("response-{turn}");
+        let captured = harness.pending(turn, &headers).await.respond_with_events(vec![
+            json!({"type":"response.created","response":{"id":response}}),
+            json!({"type":"response.output_text.delta","output_index":0,"delta":"reply"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message"}}),
+            json!({"type":"response.completed","response":{"id":response,"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"reply"}]}]}}),
+        ]).await;
+        drained(request).await.assert_success("reply");
+        drop(override_file);
+        history.push(message("assistant", "reply"));
+        assert!(captured.previous_response_id().is_none(), "turn {turn}");
+        sockets.push(captured.socket_ordinal);
+    }
+    let last = sockets.pop();
+    assert_eq!(last, Some(sockets[0]), "a home keeps its own socket");
+    let distinct: HashSet<_> = sockets.iter().collect();
+    assert_eq!(distinct.len(), 4, "homes shared a socket: {sockets:?}");
+    harness.shutdown().await;
+}
+
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stored_web_search_sends_full_context() {

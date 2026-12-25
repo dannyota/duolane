@@ -1,6 +1,4 @@
 #[cfg(unix)]
-mod access_hint;
-#[cfg(unix)]
 mod auth_overrides;
 #[cfg(unix)]
 mod default_login;
@@ -20,12 +18,12 @@ mod quota_hook;
 mod remove_preflight;
 #[cfg(unix)]
 pub(crate) mod roster;
+#[cfg(all(test, unix))]
+mod selector_dir_tests;
 #[cfg(unix)]
 pub(crate) mod session_data;
 #[cfg(unix)]
 pub(crate) mod shared_config;
-#[cfg(unix)]
-pub(crate) mod store;
 #[cfg(unix)]
 mod switch;
 #[cfg(unix)]
@@ -35,18 +33,7 @@ mod usage_credentials;
 #[cfg(unix)]
 mod usage_http;
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name != "default"
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
+use crate::account_store::valid_name;
 
 pub(crate) fn valid_profile_tag(name: &str) -> bool {
     name == "default" || valid_name(name)
@@ -56,12 +43,12 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 mod unix {
     use super::{
         auth_overrides::{reject_auth_overrides, strip_child_env},
-        default_login::{inherit_login_lock, start_claude},
-        identity::identity,
-        limits, picker, remove_preflight, roster, session_data, shared_config, store,
+        default_login::start_claude,
+        limits, picker, remove_preflight, roster, session_data, shared_config,
         switch_target::recheck_cwd,
         valid_name,
     };
+    use crate::account_store::{identity::identity, process::inherit_login_lock, store};
     use crate::paths;
     use anyhow::{Context, Result, bail, ensure};
     use std::fs::File;
@@ -70,6 +57,7 @@ mod unix {
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    const SETTINGS_LIMIT: u64 = 1024 * 1024;
     pub(crate) struct Profile {
         path: PathBuf,
         pub(super) dir: File,
@@ -84,7 +72,7 @@ mod unix {
             self.path.file_name().and_then(|name| name.to_str())
         }
         pub(crate) fn settings(&self) -> Result<Option<Vec<u8>>> {
-            store::settings_read(&self.dir)
+            store::settings_read(&self.dir, "settings.json", SETTINGS_LIMIT)
         }
         pub(super) fn set_cwd(&mut self, cwd: PathBuf) {
             self.cwd = Some(cwd);
@@ -217,7 +205,7 @@ mod unix {
         let path = root.join("claude-accounts");
         let dir = store::checked_dir(&path, create)?;
         if let Some(dir) = &dir {
-            super::access_hint::ensure_owner_rwx(dir, &path)?;
+            crate::account_store::access_hint::ensure_owner_rwx(dir, &path)?;
         }
         Ok(dir)
     }
