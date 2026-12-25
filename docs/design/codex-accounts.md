@@ -26,7 +26,7 @@ login path.
 | `<name>/.duolane-ready`                       | `0600` | `ready` and a newline; its presence registers a home |
 | `<name>/config.toml`                          | `0600` | `cli_auth_credentials_store = "file"` and a newline  |
 | `<name>/auth.json`                            | `0600` | Written by Codex CLI and by a duolane refresh        |
-| `<name>/auth.json.duolane.lock`               | `0600` | Empty; the refresh lock                              |
+| `<name>/auth.json.duolane.lock`               | `0600` | Empty; the home's file lock, created by `login` only |
 | `<name>/models_cache.json`                    | Safe   | Written by Codex CLI                                 |
 
 - **Names** follow the [Claude profile rule](claude-accounts.md#commands), and
@@ -49,37 +49,40 @@ login path.
 ### Account and user
 
 The account ID comes from `tokens.account_id`, then the ID token, then the
-access token, as today. The user is the `email` claim of the ID token, then of
-the access token, or the `sub` claim when either login has no email. Comparisons
-use the full values, emails without case, before any display filter. A refresh
-saves a non-empty new ID token, which duolane drops today.
+access token, as today. The user is the email and the `sub` claim, each from the
+ID token, then the access token. The email is `email`, then `email` in
+`https://api.openai.com/profile`. Users are equal when their emails match
+without case, or, if either login has no email, when their `sub` values match
+exactly. Comparisons use the unfiltered values. A refresh saves a non-empty new
+ID token, which duolane drops today.
 
 ## Locks
 
-All locks are `flock` locks. Slice 6a adds the command locks, 6b the refresh
-locks.
+All locks but the mutex are `flock` locks. The file lock is the home's
+`auth.json.duolane.lock`. Slice 6a adds the command locks, 6b the request locks.
 
-| Taken by                               | Lock                              | Mode      | Wait                                |
-| -------------------------------------- | --------------------------------- | --------- | ----------------------------------- |
-| `login`, `remove`                      | `.account-<name>.lock`            | Exclusive | 10 seconds                          |
-| `use`, `list`, for each named home     | `.account-<name>.lock`            | Shared    | None                                |
-| `use`, `remove`, to change `.selected` | `.selector.lock`                  | Exclusive | 10 seconds                          |
-| Refresh, first                         | The home's in-process async mutex | Exclusive | 15 seconds                          |
-| Refresh, starting                      | `.account-<name>.lock`            | Shared    | None                                |
-| Refresh, starting                      | `auth.json.duolane.lock`          | Exclusive | 10 seconds                          |
-| Refresh, saving                        | `.account-<name>.lock`            | Shared    | 40 seconds, [with a stop](#refresh) |
+| Taken by                                          | Lock                              | Mode      | Wait       |
+| ------------------------------------------------- | --------------------------------- | --------- | ---------- |
+| `login`, `remove`, first                          | `.account-<name>.lock`            | Exclusive | 10 seconds |
+| `login`, `remove`, second                         | The file lock                     | Exclusive | 40 seconds |
+| `use`, `list`, for each named home                | `.account-<name>.lock`            | Shared    | None       |
+| `use`, `remove`, last, to change `.selected`      | `.selector.lock`                  | Exclusive | 10 seconds |
+| Refresh, first                                    | The home's in-process async mutex | Exclusive | 15 seconds |
+| Refresh, second                                   | The file lock                     | Exclusive | 10 seconds |
+| A request, after a [failed later read](#failures) | `.account-<name>.lock`            | Shared    | None       |
 
-`default` has no account lock, because no command changes that login. Reading
-`.selected`, `auth.json`, or `models_cache.json` for a request takes no lock. A
-busy lock fails a command with
-`account <name> is in use by another duolane command; retry when it finishes`,
+`login` and `remove` hold both locks from before their first change until they
+end, so no token exchange overlaps a sign-out. Their 40 seconds outlast an
+exchange, which has 30. `default` has no account lock, because no command
+changes that login. Other reads for a request take no lock. A busy lock fails a
+command with
+`account <name> is in use by another duolane process; retry when it finishes`,
 or `the account selection is being changed; retry` for the selector.
 
-This order cannot deadlock. The holder of `.selector.lock` waits for no lock. An
-exclusive account holder waits only for `.selector.lock` and for Codex CLI,
-which takes no duolane lock. A refresh takes the mutex first, and while it holds
-`auth.json.duolane.lock` it waits only for a shared account lock, which only an
-exclusive holder blocks.
+This order cannot deadlock. Commands wait in the order account, file, selector.
+A refresh waits for the mutex, then the file lock, and for no lock after that.
+Codex CLI takes no duolane lock. `login` can hold the file lock for as long as a
+person signs in, so a refresh stops at its own limit.
 
 ## Selection
 
@@ -95,13 +98,13 @@ Rules 1 and 2 are the override. Under an override duolane does not use
 `.selected` to choose a login, so a broken selection cannot fail a request.
 Otherwise these states are a selection failure:
 
-| State                                                                                  | Text the commands print                                                               |
-| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `.selected` holds no valid name or no newline                                          | `the saved Codex account selection is invalid; run duolane codex accounts use <name>` |
-| The home is missing or has no `.duolane-ready`                                         | `Codex account <name> is not signed in; run duolane codex accounts login <name>`      |
-| The store, `.selected`, the home, or its `auth.json` fails a check or cannot be parsed | The error, which names the path and any `chmod` fix                                   |
+| State                                                                                                          | Text the commands print                                                               |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `.selected` holds no valid name or no newline                                                                  | `the saved Codex account selection is invalid; run duolane codex accounts use <name>` |
+| The home is missing or has no `.duolane-ready`                                                                 | `Codex account <name> is not signed in; run duolane codex accounts login <name>`      |
+| The store, `.selected`, the home, its `auth.json`, or its file lock fails a check, or the file lock is missing | The error, which names the path and any `chmod` fix                                   |
 
-A registered home without `auth.json` is a missing login instead.
+For a request, a registered home without `auth.json` is a missing login.
 
 `use` writes `.selected` through the store's atomic replace. It does not parse
 the old content, so it repairs an invalid name, but it refuses an old file that
@@ -117,9 +120,8 @@ standard error, and `list` prints that sentence after its rows.
 
 `login` and `remove` require standard input and standard error to be terminals,
 and otherwise fail before they take a lock or change a file, so a process
-without a terminal cannot sign an account out. Ctrl-C or a signal stops the
-command and its child at any step. Running the same command again continues from
-any state an interruption leaves.
+without one cannot sign an account out. Ctrl-C or a signal stops the command and
+its child at any step; running it again recovers.
 
 ### Running Codex CLI
 
@@ -128,20 +130,19 @@ any state an interruption leaves.
   `cannot find codex; install Codex CLI or put it on PATH`.
 - Check that every direct entry of the home is a regular file or a directory,
   belongs to the user, and, if a file, has one link. Otherwise refuse and name
-  the path, because Codex CLI could change another account's login through a
-  link. The check does not descend: Codex CLI keeps
+  the path. This keeps a stray login link from signing out another account; it
+  is no defense against the user's own processes, an
+  [accepted risk](security.md#trust-boundaries). Codex CLI keeps
   [its own symlinks](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/arg0/src/lib.rs)
-  under `tmp/`.
+  under `tmp/`, so the check does not descend.
 - Then replace `config.toml`. Do both immediately before each run.
 - Remove every variable whose name starts with `CODEX_`, `OPENAI_`, or
   `DUOLANE_`, except `CODEX_CA_CERTIFICATE`, then set `CODEX_HOME` to the home.
-  This drops the
-  [variables](https://learn.chatgpt.com/docs/config-file/environment-variables)
-  that select another login or state directory.
+  This drops variables that select another login or state directory.
 - Use the home as the working directory and umask `077`.
-- Let the child inherit the account lock, so the lock outlives a killed duolane
-  until the child and its descendants exit. On normal completion duolane unlocks
-  explicitly, so a browser that inherited the handle does not keep the lock.
+- Let the child inherit the account and file locks, so they outlive a killed
+  duolane until the child and its descendants exit. On normal completion duolane
+  unlocks explicitly, so a browser that inherited a handle keeps no lock.
 - `codex login` uses the terminal and has no time limit. `codex debug models`
   and `codex logout` get no input and 30 seconds, and their output is discarded.
 
@@ -150,20 +151,20 @@ any state an interruption leaves.
 `duolane codex accounts login <name> [--expect <identity> | --expect-absent]`
 
 `login default` fails with
-`the default login belongs to Codex CLI; run codex login`. The two options are
-hidden and serve the [monitor](#monitor).
+`the default login belongs to Codex CLI; run codex login`. The
+[monitor](#monitor) uses the two hidden options.
 
-1. Check the terminal and the name, print any override warning, and find
-   `codex`.
-2. Open or create the config directory and the store. Take the exclusive lock.
+1. Check the terminal and name, print any override warning, and find `codex`.
+2. Open or create the config directory and the store. Take the account lock.
 3. Open the home if it exists. `--expect` must equal its identity, which must
    include a birth time, and `--expect-absent` refuses a home with
    `.duolane-ready`. A refusal fails with
-   `account changed or identity unknown; reload and retry`. Run the
-   [entry check](#running-codex-cli) on everything that step 4 does not delete.
-4. Create the home, or in an existing one delete `.duolane-ready`, run
-   `codex logout` if every entry passes the check, so OpenAI can revoke the old
-   login, and whatever its result delete `models_cache.json`, `auth.json`,
+   `account changed or identity unknown; reload and retry`. Create a missing
+   home and a missing file lock, take the file lock, and run the
+   [entry check](#running-codex-cli) on every entry.
+4. Delete `.duolane-ready`. If `auth.json` exists, run `codex logout`, as
+   `codex login` itself does first, and ignore its result. Running requests on
+   that login may then get HTTP 401. Delete `models_cache.json`, `auth.json`,
    `auth.json.lock`, and `auth.lock`, and `fsync`. From here until step 8 the
    account is signed out, also when the sign-in is cancelled or fails. If it is
    selected, warn that Codex requests fail until the sign-in finishes.
@@ -174,7 +175,7 @@ hidden and serve the [monitor](#monitor).
    `Codex CLI did not save a private ChatGPT login in <path>; the account was not registered`.
 7. Run `codex debug models`. Its failure or timeout does not stop `login`.
 8. Write `.duolane-ready` and unlock. Print `Signed in to <name> as <email>.`,
-   without the email if it is unknown. Warn if another row is the
+   or without an unknown email. Warn if another row is the
    [same account](#list); otherwise print the `use` command if `<name>` is not
    selected. Without a usable `models_cache.json`, say that the account uses the
    built-in models until Codex CLI writes one.
@@ -209,9 +210,10 @@ text after the rows, and `list` still exits 0.
 
 1. Check the name and print any override warning.
 2. For a named account, take the shared lock and require a home without a
-   [selection failure](#selection). `use default` takes no account lock; without
-   a store it succeeds and creates nothing.
-3. Take `.selector.lock`, replace `.selected`, and unlock.
+   [selection failure](#selection) whose login is `signed in` or
+   `refreshes on use`; otherwise fail with the `is not signed in` text. Without
+   a store, `use default` succeeds and creates nothing.
+3. Take `.selector.lock`, replace `.selected`, and only then release all locks.
 4. Print `Codex requests now use <name>.`
 
 ### Remove
@@ -222,20 +224,24 @@ text after the rows, and `list` still exits 0.
    `the default login cannot be removed`, and an absent home with
    `unknown Codex account <name>`. Accept a home without `.duolane-ready`.
 2. Open the home without following a symlink, whatever its mode, and compare
-   `--expect`. Walk it read-only and refuse, changing nothing, when a directory
-   cannot be read, belongs to another user, or lies deeper than 128 levels.
+   `--expect`. Walk it read-only and refuse, changing nothing, when the home or
+   a directory in it cannot be read, belongs to another user, or lies deeper
+   than 128 levels.
 3. Without `--yes`, ask for the answer `yes`. Any other answer prints
    `Kept <name>.` and exits 0. The prompt holds no lock.
-4. Take the exclusive lock. Refuse if the path no longer names the directory
-   opened in step 2, and repeat the walk. Refuse if `.selected` exists and is
-   not a private file; an invalid name in it does not matter.
+4. Take the account lock, then the file lock. Skip a missing or unsafe file
+   lock, because no refresh can take it either. Refuse if the path no longer
+   names the directory opened in step 2, and repeat the walk. Refuse if
+   `.selected` exists and is not a private file; an invalid name in it does not
+   matter.
 5. If `auth.json` exists, run `codex logout`; a failure or timeout stops with
    `Codex logout failed; account kept`. If the home, `auth.json`, or another
    entry fails its check, skip the run and print
    `skipped codex logout because <path> is unsafe`. Only a run needs `codex`.
 6. Take `.selector.lock`, write `default` if `.selected` names this account, and
    unlock.
-7. Delete `.duolane-ready`, then the rest of the home without following links.
+7. Set the home to `0700` if needed. Delete `.duolane-ready`, then the rest of
+   the home without following links.
 8. Unlock and print `Removed <name>.`, and say so if `default` is now selected.
 
 ### Auth status and startup
@@ -247,10 +253,11 @@ override; a broken `.selected` under an override adds no line and no error.
 Otherwise the output is unchanged. A missing login names
 `duolane codex accounts login <name>` for a named account and `codex login`
 otherwise. A selection failure prints its text once in place of the login lines,
-keeps the API key lines, and exits 1.
+keeps the API key lines, and exits 1. `duolane codex auth login`, `device`, and
+`logout` still only point to Codex CLI for the default login or the override,
+and print the path of that login.
 
-From slice 6b, `duolane serve` prints a selection failure as a warning and
-starts, because the Claude route still works and `use` needs no restart.
+From slice 6b, `duolane serve` warns about a selection failure and starts.
 
 ## Request binding
 
@@ -258,18 +265,17 @@ Slice 6b. One resolver serves every Codex route. It runs when a request first
 uses the `chatgpt` source and returns an immutable handle that the request keeps
 through retries, refreshes, and streaming:
 
-- the account name, for messages only;
-- the home identity: canonical path, device, inode, and birth time if known;
+- the account name, for messages only, and the home identity: canonical path,
+  device, inode, and birth time if known;
 - `home_fd`, the open home, and the directory handle and name of `auth.json`;
-- the state shared by all requests on that identity: the refresh mutex and the
-  catalog slot. A process-wide map holds it, and resolving another home drops
-  the entries that no request holds.
+- the state shared by all requests on that identity: the refresh mutex, the
+  exchange record, and the catalog slot. A process-wide map holds it, and
+  resolving another home drops the entries that no request holds.
 
 `count_tokens` resolves `.selected` only when `chatgpt` is first in `authOrder`.
-
 A named home must pass every [store](#store) check. If one fails and `.selected`
-has changed since it was read, the resolver starts over once, because `remove`
-changes the selection before it deletes the home.
+has changed since it was read, as during `remove`, the resolver starts over
+once.
 
 `default` and an override keep every setup that works today. They get no new
 owner, mode, or link check, and their directory, `auth.json`, and
@@ -278,8 +284,7 @@ opens the target's directory, and opens the final file with `O_NOFOLLOW`. An
 override file may have another name, which its lock and temporary files then
 use. Its home is the directory in the variable, before links of the file are
 resolved, and `models_cache.json` is read there. An absent directory, file, or
-link target is a missing login, and nothing is created. Without the directory
-there is no handle.
+link target is a missing login, and nothing is created.
 
 ### Failures
 
@@ -289,11 +294,10 @@ Only the log has the cause. The request never moves to another source, and the
 500 also replaces an earlier failure of `api-key`. A missing login
 [moves on](openai-api-key.md#moving-to-the-next-source) as today.
 
-If `auth.json` of a named home fails its check or cannot be parsed, at bind time
-or on a later read, duolane tries the shared account lock without waiting. If a
-command holds it exclusively, the error is transient and the request retries
-within its recovery budget. If the lock is free or the retries end, the error is
-a selection failure.
+If `auth.json` of a named home fails its check or cannot be parsed on a read
+after binding, duolane tries the shared account lock without waiting. If a
+command holds it exclusively, the request retries within its recovery budget. If
+the lock is free or the budget ends, the error is a selection failure and final.
 
 Login errors sent to the client name the account's login command. The monitor
 records `ChatGPT login unavailable`, because HTTP `/monitor` must not show
@@ -301,54 +305,50 @@ account names.
 
 ### Account changes
 
-| Change while requests run | New requests                     | Running requests                                        |
-| ------------------------- | -------------------------------- | ------------------------------------------------------- |
-| `use` another account     | Use the new home                 | Finish on their home and may refresh it                 |
-| `login` again, same home  | HTTP 500 until it is registered  | Keep their token; a later read sees the new login       |
-| `remove`                  | Use `default` if it was selected | Keep their token; a refresh reports a missing login     |
-| `remove`, then `login`    | Bind to the new identity         | Stay on the deleted directory and never see the new one |
+| Change while requests run | New requests                     | Running requests                                                        |
+| ------------------------- | -------------------------------- | ----------------------------------------------------------------------- |
+| `use` another account     | Use the new home                 | Finish on their home and may refresh it                                 |
+| `login` again, same home  | HTTP 500 until it is registered  | Keep their token until it is revoked, then fail or read the new login   |
+| `remove`                  | Use `default` if it was selected | Keep their token until it is revoked, then end with a selection failure |
+| `remove`, then `login`    | Bind to the new identity         | Stay on the deleted directory and never see the new one                 |
 
-A request keeps the [account ID and user](#account-and-user) of the login it was
-translated for. Every later credential read compares both, on every route,
-including the 401 refresh of search, images, and transcription, which compare
-nothing today. An unknown user never matches. On a mismatch the
-[credential rules](security.md#credentials) apply on the pinned home: one new
-translation where the route supports it, then HTTP 409. If either login has no
-account ID, the request does not switch logins and ends with HTTP 409. Tokens
-from the request's own refresh are the same login and need no comparison.
+A request keeps the credential ID, [account ID, and user](#account-and-user) of
+the login it was translated for. A later read, on every route and including the
+401 refresh of search, images, and transcription, is the same login when its
+credential ID is the bound one or descends from it through exchanges in this
+process. Any other credential changed outside the process, also when a refresh
+read it from disk instead of exchanging, and is the same login only if both
+account IDs and both users are known and equal.
+
+For another login the [credential rules](security.md#credentials) apply on the
+pinned home: one new translation where the route supports it, then HTTP 409. If
+either login has no account ID, the request ends with HTTP 409 at once.
 
 [Codex continuation](continuation.md) owns which account may reuse continuation
-and compaction state. Named homes add the home identity to `PoolKey` and
-`ContinuationState`. The skip marks of `CodexSources` stay one per source and
-clear when the credential changes.
+and compaction state. `PoolKey` and `ContinuationState` also hold the home
+identity, for `default` and overrides too. The skip marks of `CodexSources` stay
+one per source.
 
 ## Refresh
 
-Slice 6b. The [credential rules](security.md#credentials) stay. For a named
-home:
+Slice 6b. [Credential rules](security.md#credentials) stay. For a named home:
 
-1. Take the home's async mutex.
-2. In one blocking step, take the shared account lock and
-   `auth.json.duolane.lock`, read `auth.json` again, and release the account
-   lock. Stop if the token was already replaced.
-3. Exchange the refresh token. `auth.json.duolane.lock` stays held, so no other
-   process spends the same token. The account lock is never held across an
-   `.await`.
-4. In one blocking step, poll for the shared account lock while `home_fd` still
-   has `.duolane-ready` and `auth.json`. Under the lock check both again, read
-   `auth.json`, and save the new tokens if it still holds the spent one. One
-   hold covers all three save attempts.
-5. Release `auth.json.duolane.lock` and the mutex.
+1. Take the home's async mutex, then its existing file lock. Check
+   `.duolane-ready` while the lock is busy, and stop waiting once it is gone.
+2. Through `home_fd`, check `.duolane-ready` and read `auth.json`. If the token
+   was already replaced, use the one in the file.
+3. Exchange the refresh token and save the new tokens if the file still holds
+   the spent one. A failed save is handled as today.
+4. Release both.
 
-If step 1 or 2 cannot take a lock in time, an unexpired token stays in use
-unless Codex rejected it; otherwise the failure is transient. Step 4 may wait
-longer than `codex logout` runs, so a `remove` whose logout fails does not leave
-a spent token in a kept home. If the marker or `auth.json` disappears, a `login`
-or `remove` has ended that login, and the refresh stops at once and reports a
-missing login.
+If step 1 cannot take a lock in time, or the marker, `auth.json`, or the file
+lock is gone or unsafe, the token in memory stays in use while it is unexpired
+and Codex has not rejected it. Otherwise a timeout is transient, and a gone or
+unsafe file is a [selection failure](#failures), so a sign-in or `remove` never
+moves a running request to another source. A refresh creates no file lock here.
 
-duolane never creates the home for a save. `default` and overrides skip the
-account lock and the marker. Only a request refreshes, and only its own home.
+`default` and overrides skip the marker and create their lock file as today.
+Only a request refreshes, and only its own home.
 
 ## Model catalog
 
@@ -375,8 +375,8 @@ It opens unselected homes only to read, without a lock.
 
 ## Unverified behavior
 
-No signed-in check has run yet. The source of codex-cli 0.177.4 answers yes to
-every question
+No signed-in check has run. The source of codex-cli 0.177.4 answers every
+question yes
 ([login file](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/storage.rs),
 [logout](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/auth/revoke.rs),
 [catalog](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/models-manager/src/manager.rs)),
@@ -397,5 +397,4 @@ claim, and whether members of one workspace share an account ID.
 
 Hermetic tests use a fake `codex` on `PATH`, toy tokens, and a temporary config
 directory and `HOME`. They unset both override variables unless they test the
-override, and no test output contains a token. The
-[plan](../plans/account-switcher.md) lists the cases of slice 6a.
+override, and no test output contains a token.

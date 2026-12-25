@@ -218,3 +218,8 @@ stripped env variables, `--expect` identity checks, preflight depth limits,
 
 - 2026-12-24: proposed for issue #149; revised after design review.
 - 2026-12-25: accepted by the owner, with the OpenAI terms risk above.
+- 2026-12-25: the [design](../design/codex-accounts.md) refines three mechanics.
+  A refresh takes the home's file lock and no account lock, and `login` and
+  `remove` take both, so no token exchange overlaps a sign-out. `use default`
+  takes no account lock, because nothing takes that lock exclusively. `default`
+  and overrides may keep a symlinked `models_cache.json`, as they can today.
