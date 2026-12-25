@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::identity::TokenSet;
-use super::jwt::{TokenResponse, extract_account_id, token_exp_ms};
+use super::jwt::token_exp_ms;
 use crate::auth::AuthStorage;
 use crate::codex_accounts::HomeIdentity;
 
@@ -318,6 +318,13 @@ fn with_tokens(
     document: Option<serde_json::Value>,
     value: &TokenSet,
 ) -> Result<Vec<u8>, anyhow::Error> {
+    let TokenSet { auth, id_token } = value;
+    let spent = document.as_ref().and_then(saved_tokens);
+    let kept = spent.as_ref().and_then(|spent| spent.id_token.clone());
+    let next = TokenSet {
+        auth: auth.clone(),
+        id_token: id_token.clone().or(kept),
+    };
     let mut doc = document
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
@@ -327,11 +334,12 @@ fn with_tokens(
         *tokens = serde_json::json!({});
     }
     let tokens = tokens.as_object_mut().expect("tokens is a json object");
-    let TokenSet { auth, id_token } = value;
     tokens.insert("access_token".into(), auth.access.as_str().into());
     tokens.insert("refresh_token".into(), auth.refresh.as_str().into());
-    if let Some(account_id) = auth.account_id.as_deref() {
+    if let Some(account_id) = next.known_account() {
         tokens.insert("account_id".into(), account_id.into());
+    } else if spent.is_some_and(|spent| spent.has_organization_id()) {
+        tokens.insert("account_id".into(), serde_json::Value::Null);
     }
     if let Some(id_token) = id_token.as_deref() {
         tokens.insert("id_token".into(), id_token.into());
@@ -365,6 +373,10 @@ fn create_lock_file(path: &Path) -> Result<Option<(File, PathBuf)>, anyhow::Erro
 }
 
 pub(crate) fn tokens_from_document(doc: &serde_json::Value) -> Option<TokenSet> {
+    saved_tokens(doc).map(TokenSet::with_derived_account_id)
+}
+
+fn saved_tokens(doc: &serde_json::Value) -> Option<TokenSet> {
     let tokens = doc.get("tokens")?;
     let access = tokens
         .get("access_token")
@@ -387,16 +399,7 @@ pub(crate) fn tokens_from_document(doc: &serde_json::Value) -> Option<TokenSet> 
     let account_id = tokens
         .get("account_id")
         .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .or_else(|| {
-            let probe = TokenResponse {
-                id_token: id_token.clone(),
-                access_token: access.clone(),
-                refresh_token: refresh.clone(),
-                expires_in: None,
-            };
-            extract_account_id(&probe)
-        });
+        .map(str::to_string);
     let expires = token_exp_ms(&access).unwrap_or_else(|| now_ms() + 3_600_000);
     Some(TokenSet {
         auth: StoredAuth {

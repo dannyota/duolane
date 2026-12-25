@@ -126,6 +126,25 @@ fn monitor_rows_match_codex_accounts_list() {
 }
 
 #[test]
+fn a_row_has_the_account_id_that_requests_send() {
+    let store = Store::new();
+    let legacy = |access: Value| {
+        json!({"tokens": {
+            "id_token": jwt(&json!({"organizations": [{"id": "toy-org"}]})),
+            "access_token": jwt(&access),
+            "account_id": "toy-org",
+        }})
+    };
+    let claim = json!({"chatgpt_account_id": "toy-account"});
+    store.home("claimed", &legacy(claim));
+    store.home("listed", &legacy(json!({})));
+    let view = Reader::default().read();
+    let account = |name| view.row(name).unwrap().binding.account.as_deref();
+    assert!(account("claimed") == Some("toy-account"));
+    assert!(account("listed") == Some("toy-org"));
+}
+
+#[test]
 fn reading_accounts_takes_no_lock_and_writes_nothing() {
     let store = Store::new();
     store.default(&login("default", Some("one"), None));
