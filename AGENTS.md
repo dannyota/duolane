@@ -55,16 +55,16 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |Implementer|See the routing table|One bounded task in named paths, with tests; never commits|
 |Reviewer|See the routing table|Independent review of designs, ADRs, and code; never edits files or changes Git|
 
-|Work|First|Fallback|Claude stand-in|
-|-|-|-|-|
-|Write a design|Sol (`sol`)|Neon (`gemini-4-neon`)|Opus|
-|Review a design or ADR|Carbon (`gemini-4-carbon`)|Astra (`astra`)|Fable|
-|Implement|Terra (`terra`)|Neon (`gemini-4-neon`)|Sonnet|
-|Review code|Sol (`sol`)|Carbon (`gemini-4-carbon`)|Opus|
+|Work|First|Fallback|
+|-|-|-|
+|Write a design|Opus|Fable|
+|Review a design or ADR|Carbon (`gemini-4-carbon`)|Neon (`gemini-4-neon`)|
+|Implement|Sonnet|Opus|
+|Review code|Carbon (`gemini-4-carbon`)|Neon (`gemini-4-neon`)|
 
-The owner set this routing on 2026-12-04. Use the next column when the first is unavailable or fails. Run GPT models directly. Run Gemini models and the Opus and Sonnet stand-ins through the duolane Antigravity bridge: `agy_send_message` for writing and implementing, `agy_send_review` for review. The bridge runs any model in a session's `model_options`, not only Gemini; pass the newest `claude-opus-*` or `claude-sonnet-*` it lists, and run that stand-in through Claude Code only when the bridge is down or lists none (owner, 2026-12-05). Fable runs only through Claude Code. Use `effort` `xhigh` for Neon on hard work and `high` for Carbon and the Claude models. Name the worktree by absolute path in every writing or implementing brief, because the bridge lets Antigravity act without asking. Tell every reviewer to use only file reads.
+The owner set this routing on 2026-12-25. Claude models write designs and code, and run directly in Claude Code. Gemini models only review, through `agy_send_review` on the duolane Antigravity bridge, with `effort` `high`; use Carbon unless it is unavailable or fails. When the bridge is down or has no quota, a Claude model reviews instead: Fable for a design, Opus for code. Do not route work to GPT models unless the owner asks for it.
 
-Outside the bridge, use the family alias, not a pinned id: duolane resolves it to the newest model of that family, or to the version `codex.pinVersion` pins (owner, 2026-11-18). Astra and Fable design and review only; they never write code. A reviewer always runs on a different model from the author; when the first reviewer wrote the work, use the fallback. The owner chooses the primary session's model.
+A reviewer always runs on a different model from the author. Fable designs and reviews only; it never writes code. Use the family alias, not a pinned id. Name the worktree by absolute path in every brief, and tell every reviewer to use only file reads. The owner chooses the primary session's model.
 
 ## Rules for every task
 
