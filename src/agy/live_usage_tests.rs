@@ -211,10 +211,12 @@ fn expired_run_times_out_and_kills_the_process_group() {
         now: &now,
         ..Hooks::REAL
     };
+    let started = Instant::now();
     assert_eq!(
         run_usage_with(&script, WATCHDOG, &cancel, &shutdown, &children, hooks),
         Err(LiveAgyFailure::TimedOut)
     );
+    assert!(started.elapsed() < WATCHDOG);
     assert!(wait_process_gone(read_pid(&ready)));
 }
 
@@ -439,6 +441,7 @@ fn usage_started_after_children_are_killed_fails() {
     let script = fake_agy(root.path(), "#!/bin/sh\nexec /bin/sleep 90\n");
     let bridge = crate::agy::Bridge::new(script.clone(), false, true);
     bridge.kill_children();
+    let started = Instant::now();
     assert_eq!(
         run_usage_with(
             &script,
@@ -450,6 +453,10 @@ fn usage_started_after_children_are_killed_fails() {
         ),
         Err(LiveAgyFailure::Failed)
     );
+    let waited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!((waited, error), (-1, Some(libc::ECHILD)));
+    assert!(started.elapsed() < WATCHDOG);
 }
 
 #[test]
