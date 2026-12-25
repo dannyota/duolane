@@ -2,6 +2,7 @@
 #[path = "../tests/support/hermetic.rs"]
 mod hermetic;
 
+pub(crate) mod account_store;
 pub mod agents;
 #[cfg(unix)]
 pub mod agy;

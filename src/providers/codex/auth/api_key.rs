@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use crate::claude_accounts::store;
+use crate::account_store::store;
 
 pub struct OpenAiKey(String);
 

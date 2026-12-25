@@ -7,7 +7,7 @@ use super::core_tests::make_profile;
 use super::hook_ops::HookOps;
 use super::safety_tests::snapshot_tree;
 use super::{Limits, SHARED_SESSION_DIRS, ops::RealOps, prepare_with};
-use crate::claude_accounts::store::open_private_lock;
+use crate::account_store::store::open_private_lock;
 
 const LOCK_NAME: &str = ".session-migration.lock";
 

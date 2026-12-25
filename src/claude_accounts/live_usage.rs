@@ -484,10 +484,10 @@ fn refresh_profile_with_backend<B: UsageBackend>(
                 .join(".claude")
         }
     };
-    let dir = super::store::checked_dir(&path, false)
+    let dir = crate::account_store::store::checked_dir(&path, false)
         .map_err(|_| LiveFailure::NotAvailable)?
         .ok_or(LiveFailure::NotAvailable)?;
-    let checked_identity = super::identity::identity(&dir)
+    let checked_identity = crate::account_store::identity::identity(&dir)
         .ok()
         .flatten()
         .ok_or(LiveFailure::NotAvailable)?;
@@ -499,10 +499,10 @@ fn refresh_profile_with_backend<B: UsageBackend>(
         if let Some(profile) = &profile {
             profile.recheck().map_err(|_| LiveFailure::NotAvailable)?;
         }
-        let current = super::store::checked_dir(&path, false)
+        let current = crate::account_store::store::checked_dir(&path, false)
             .map_err(|_| LiveFailure::NotAvailable)?
             .ok_or(LiveFailure::NotAvailable)?;
-        if super::identity::identity(&current)
+        if crate::account_store::identity::identity(&current)
             .ok()
             .flatten()
             .as_deref()

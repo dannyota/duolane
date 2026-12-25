@@ -1,5 +1,5 @@
 use super::*;
-use crate::claude_accounts::store;
+use crate::account_store::store;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 

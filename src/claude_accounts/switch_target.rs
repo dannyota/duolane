@@ -7,15 +7,15 @@ use rustix::io::Errno;
 
 use super::auth_overrides::reject_auth_overrides;
 use super::default_login;
-use super::identity::{default_identity, identity};
+use super::identity::default_identity;
 use super::session_data;
 use super::shared_config;
-use super::store;
 use super::unix::{
     Profile, checked_target, current_selection, profile_expected, profile_names, registered,
     selector_dir,
 };
 use super::valid_name;
+use crate::account_store::{identity::identity, store};
 use crate::paths;
 
 const SELECTOR_LOCK_WAIT: Duration = Duration::from_secs(5);

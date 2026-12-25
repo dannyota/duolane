@@ -7,8 +7,8 @@ use rustix::fs::{self, FlockOperation, Mode, OFlags, flock};
 use rustix::io::Errno;
 
 use super::ops::{Ops, safe_path};
+use crate::account_store::store;
 use crate::claude_accounts::shared_config::paths::{check_dir_fd, file_id};
-use crate::claude_accounts::store;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const LOCK_NAME: &str = ".session-migration.lock";

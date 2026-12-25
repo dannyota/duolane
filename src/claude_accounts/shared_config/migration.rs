@@ -13,7 +13,7 @@ use super::paths::{
     FileId, LinkDestState, check_profile_root, check_reg_fd, cleanup_created_dir,
     inspect_link_dest, open_profile_skills, private_file_mode, rename_noreplace,
 };
-use crate::claude_accounts::store;
+use crate::account_store::store;
 
 #[derive(Clone, Debug)]
 pub(super) struct CopyConflict {

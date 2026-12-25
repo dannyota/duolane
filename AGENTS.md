@@ -38,6 +38,7 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |`src/inbound_auth.rs`|Host, Origin, content type, and token guard|
 |`src/providers/anthropic/`|Claude passthrough and reasoning conversion|
 |`src/providers/codex/`|Codex translation, transport, and login|
+|`src/account_store/`|Checked directories, locks, and atomic files shared by Claude and Codex accounts|
 |`src/monitor.rs`, `src/tui.rs`|Dashboard|
 |`src/agy.rs`, `src/agy/`, `src/tui/agy_bridge.rs`|Antigravity bridge, its MCP adapter, and its review screen|
 |`tests/support/hermetic.rs`|Test isolation every test binary includes|

@@ -421,9 +421,10 @@ fn persist_in(
     now: u64,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
-    let dir = super::store::checked_dir(state_dir, true)?.context("state directory unavailable")?;
-    let _lock = super::store::lock(&dir, ".claude-usage-lock", true)?;
-    let (mut profiles, disk_used) = super::store::private_read(&dir, FILE, MAX_FILE)
+    let dir = crate::account_store::store::checked_dir(state_dir, true)?
+        .context("state directory unavailable")?;
+    let _lock = crate::account_store::store::lock(&dir, ".claude-usage-lock", true)?;
+    let (mut profiles, disk_used) = crate::account_store::store::private_read(&dir, FILE, MAX_FILE)
         .ok()
         .flatten()
         .map(|bytes| decode_document(&bytes, now))
@@ -449,7 +450,7 @@ fn persist_in(
         profiles: &profiles,
         used: &used_map,
     })?;
-    super::store::private_replace(&dir, FILE, &bytes)
+    crate::account_store::store::private_replace(&dir, FILE, &bytes)
 }
 
 #[cfg(not(unix))]
@@ -459,11 +460,11 @@ fn persist(_: BTreeMap<String, Limits>, _: BTreeMap<String, u64>) -> anyhow::Res
 
 #[cfg(unix)]
 fn load_from_disk(state_dir: &std::path::Path) -> BTreeMap<String, Limits> {
-    super::store::checked_dir(state_dir, false)
+    crate::account_store::store::checked_dir(state_dir, false)
         .ok()
         .flatten()
         .and_then(|dir| {
-            super::store::private_read(&dir, FILE, MAX_FILE)
+            crate::account_store::store::private_read(&dir, FILE, MAX_FILE)
                 .ok()
                 .flatten()
         })
@@ -473,11 +474,11 @@ fn load_from_disk(state_dir: &std::path::Path) -> BTreeMap<String, Limits> {
 
 #[cfg(unix)]
 fn read_used_from(state_dir: &std::path::Path, now: u64) -> BTreeMap<String, u64> {
-    super::store::checked_dir(state_dir, false)
+    crate::account_store::store::checked_dir(state_dir, false)
         .ok()
         .flatten()
         .and_then(|dir| {
-            super::store::private_read(&dir, FILE, MAX_FILE)
+            crate::account_store::store::private_read(&dir, FILE, MAX_FILE)
                 .ok()
                 .flatten()
         })

@@ -1,27 +1,6 @@
-use anyhow::Result;
-use std::fs::{File, Metadata};
-use std::os::unix::fs::MetadataExt;
+use crate::account_store::identity::identity_from_metadata;
 
 pub(super) const ABSENT_DEFAULT_IDENTITY: &str = "absent";
-
-fn identity_from_metadata(stat: &Metadata) -> Option<String> {
-    let birth = stat
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())?;
-    Some(format!(
-        "{}:{}:{}:{}",
-        stat.dev(),
-        stat.ino(),
-        birth.as_secs(),
-        birth.subsec_nanos()
-    ))
-}
-
-pub(super) fn identity(dir: &File) -> Result<Option<String>> {
-    let stat = dir.metadata()?;
-    Ok(identity_from_metadata(&stat))
-}
 
 pub(super) fn default_identity() -> Option<String> {
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
@@ -44,7 +23,9 @@ pub(super) fn default_identity() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_store::identity::identity;
     use std::ffi::CString;
+    use std::fs::File;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::process::Command;

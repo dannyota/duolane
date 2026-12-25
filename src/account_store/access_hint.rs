@@ -56,7 +56,7 @@ pub(super) fn open_child(
     syscall(err, action, &path, Some((*stat, &path)))
 }
 
-pub(super) fn ensure_owner_rwx(dir: &File, path: &Path) -> Result<()> {
+pub(crate) fn ensure_owner_rwx(dir: &File, path: &Path) -> Result<()> {
     match owner_lacks_access(&fs::fstat(dir)?) {
         Some(mode) => Err(Error::msg(owner_hint(path, mode))),
         None => Ok(()),
