@@ -274,6 +274,7 @@ impl LiveUsage {
                 result: chat(cancel),
                 sent: None,
                 rejected: None,
+                home: None,
             })),
             profiles: HashMap::new(),
             selected: Vec::new(),

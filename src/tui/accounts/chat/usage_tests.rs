@@ -11,6 +11,67 @@ fn open_and_read(accounts: &mut crate::tui::accounts::Accounts, names: &[&str]) 
     })
 }
 
+fn starred(accounts: &mut crate::tui::accounts::Accounts) -> Vec<String> {
+    chat(&render(accounts, 120, 30))
+        .iter()
+        .skip(1)
+        .filter(|line| line.contains('★'))
+        .map(|line| {
+            line.trim_start_matches(['│', ' ', '●', '★'])
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn line(accounts: &crate::tui::accounts::Accounts, keyed: bool) -> String {
+    let mut snapshot: crate::monitor::snapshot::MonitorSnapshot =
+        crate::monitor::mock_state().into();
+    snapshot.active.clear();
+    snapshot.recent.truncate(1);
+    for row in &mut snapshot.recent {
+        row.codex_source = keyed.then(|| "api key".into());
+    }
+    accounts
+        .codex_card(&snapshot, SystemTime::now())
+        .extra_line
+        .unwrap_or_default()
+}
+
+fn card_numbers(accounts: &crate::tui::accounts::Accounts) -> bool {
+    let card = accounts.codex_card(&crate::monitor::mock_state().into(), SystemTime::now());
+    matches!(
+        card.content,
+        crate::tui::accounts::cards::CardContent::Windows { .. }
+    )
+}
+
+fn reject_backup_then_allow(mock: &Mock, accounts: &mut crate::tui::accounts::Accounts) {
+    mock.refuse("toy-backup");
+    open_usage(accounts);
+    assert!(until(accounts, |accounts| shows(
+        accounts,
+        "backup",
+        "login rejected"
+    )));
+    quiet(accounts);
+    mock.allow();
+    accounts.live.as_mut().unwrap().expire_chat_floors();
+    accounts.refresh_by_key();
+    drain(accounts);
+}
+
+fn twin_of_work(fixture: &Fixture) {
+    fixture.standard();
+    fixture.default(&login(
+        "default",
+        Some("acct-work"),
+        Some("ops@example.com"),
+    ));
+}
+
 fn open_usage(accounts: &mut crate::tui::accounts::Accounts) {
     accounts.open_live();
 }
@@ -259,10 +320,11 @@ fn new_selection_is_asked_at_once() {
         "backup",
         "available"
     )));
+    accounts.live.as_mut().unwrap().expire_chat_floors();
     fixture.select("work");
     poll(&mut accounts);
     quiet(&mut accounts);
-    assert!(mock.asked() == ["acct-work", "acct-backup"]);
+    assert!(mock.asked() == ["acct-work", "acct-backup", "acct-work"]);
 }
 
 #[test]
@@ -295,20 +357,6 @@ fn refreshes_on_use_and_rejected_logins_are_never_suggested() {
     mock.week("acct-work", 79.0);
     mock.week("acct-backup", 1.0);
     let mut accounts = mock.production(&fixture);
-    let starred = |accounts: &mut crate::tui::accounts::Accounts| {
-        chat(&render(accounts, 120, 30))
-            .iter()
-            .skip(1)
-            .filter(|line| line.contains('★'))
-            .map(|line| {
-                line.trim_start_matches(['│', ' ', '●', '★'])
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
-    };
     assert!(open_and_read(&mut accounts, &["default", "backup", "work"]));
     assert!(starred(&mut accounts) == ["backup"]);
 
@@ -355,19 +403,6 @@ fn codex_card_summary_names_fullest_other_account() {
     mock.week("acct-backup", 88.0);
     mock.week("acct-work", 95.0);
     let mut accounts = mock.production(&fixture);
-    let line = |accounts: &crate::tui::accounts::Accounts, keyed: bool| {
-        let mut snapshot: crate::monitor::snapshot::MonitorSnapshot =
-            crate::monitor::mock_state().into();
-        snapshot.active.clear();
-        snapshot.recent.truncate(1);
-        for row in &mut snapshot.recent {
-            row.codex_source = keyed.then(|| "api key".into());
-        }
-        accounts
-            .codex_card(&snapshot, SystemTime::now())
-            .extra_line
-            .unwrap_or_default()
-    };
     overview(&mut accounts);
     assert!(until(&mut accounts, |accounts| shows(
         accounts,
@@ -391,4 +426,215 @@ fn codex_card_summary_names_fullest_other_account() {
     poll(&mut accounts);
     assert!(line(&accounts, false) == "1 more accounts · none fresh");
     assert!(line(&accounts, true) == "1 more accounts · API key requests 1");
+}
+
+#[test]
+fn rejection_is_filed_under_the_login_that_was_sent() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-backup");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    fixture.select("backup");
+    overview(&mut accounts);
+    drain(&mut accounts);
+    assert!(mock.asked() == ["acct-backup", "acct-backup"]);
+
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "backup", "login rejected"));
+    assert!(!shows(&mut accounts, "work", "login rejected"));
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "work",
+        "available"
+    )));
+    assert!(mock.count("acct-work") == 1);
+}
+
+#[test]
+fn success_of_another_login_keeps_the_rejection() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+
+    fixture.select("backup");
+    later(&mut accounts);
+    accounts.live.as_mut().unwrap().ask_by_key();
+    drain(&mut accounts);
+    assert!(mock.count("acct-backup") == 1);
+    poll(&mut accounts);
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+    assert!(shows(&mut accounts, "backup", "available"));
+}
+
+#[test]
+fn rejected_refresh_marks_the_login() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.reject_refresh();
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    poll(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+    later(&mut accounts);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 1 && mock.refreshes() == 1);
+}
+
+#[test]
+fn login_changed_during_the_attempt_is_not_retried() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.hold(true);
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 1));
+    save(
+        &fixture,
+        "work",
+        &login("other", Some("acct-other"), Some("other@example.com")),
+    );
+    mock.hold(false);
+    drain(&mut accounts);
+    assert!(mock.asked() == ["acct-work"]);
+}
+
+#[test]
+fn login_lapsed_since_the_roster_read_sends_nothing() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    save(
+        &fixture,
+        "backup",
+        &lapsed("acct-backup", "lab@example.com", true),
+    );
+    open_usage(&mut accounts);
+    drain(&mut accounts);
+    assert!(mock.count("acct-default") == 1 && mock.count("acct-work") == 1);
+    assert!(mock.count("acct-backup") == 0);
+}
+
+#[test]
+fn success_clears_the_rejection_mark() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    reject_backup_then_allow(&mock, &mut accounts);
+    assert!(mock.count("acct-backup") == 2);
+    assert!(shows(&mut accounts, "backup", "available"));
+}
+
+#[test]
+fn success_by_key_is_not_asked_again_before_due() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    reject_backup_then_allow(&mock, &mut accounts);
+    assert!(mock.count("acct-backup") == 2);
+    accounts.live.as_mut().unwrap().expire_chat_floors();
+    quiet(&mut accounts);
+    assert!(mock.count("acct-backup") == 2);
+}
+
+#[test]
+fn next_row_of_the_account_sends_after_a_rejection() {
+    let fixture = Fixture::new();
+    twin_of_work(&fixture);
+    fixture.select("backup");
+    let mock = Mock::serve();
+    mock.refuse("toy-default");
+    let mut accounts = mock.production(&fixture);
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "default",
+        "login rejected"
+    )));
+    quiet(&mut accounts);
+    assert!(mock.sent_as("toy-default") == 1 && mock.sent_as("toy-work") == 0);
+    later(&mut accounts);
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "work",
+        "available"
+    )));
+    quiet(&mut accounts);
+    assert!(mock.sent_as("toy-default") == 1 && mock.sent_as("toy-work") == 1);
+}
+
+#[test]
+fn usable_twin_of_a_rejected_row_can_be_suggested() {
+    let fixture = Fixture::new();
+    twin_of_work(&fixture);
+    fixture.select("backup");
+    let mock = Mock::serve();
+    mock.refuse("toy-default");
+    mock.week("acct-backup", 70.0);
+    let mut accounts = mock.production(&fixture);
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "default",
+        "login rejected"
+    )));
+    quiet(&mut accounts);
+    later(&mut accounts);
+    assert!(until(&mut accounts, |accounts| {
+        shows(accounts, "work", "available") && shows(accounts, "backup", "available")
+    }));
+    assert!(starred(&mut accounts) == ["work"]);
+}
+
+#[test]
+fn card_summary_never_names_the_account_in_use() {
+    let fixture = Fixture::new();
+    twin_of_work(&fixture);
+    let mock = Mock::serve();
+    mock.week("acct-work", 95.0);
+    mock.week("acct-backup", 10.0);
+    let mut accounts = mock.production(&fixture);
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |accounts| {
+        shows(accounts, "default", "near limit") && shows(accounts, "backup", "available")
+    }));
+    assert!(line(&accounts, false) == "3 more accounts · fullest week 10% backup");
+}
+
+#[test]
+fn override_at_the_default_home_keeps_card_numbers_while_refreshing() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    unsafe { std::env::set_var("CODEX_HOME", fixture.root.join("home/.codex")) };
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    overview(&mut accounts);
+    drain(&mut accounts);
+    assert!(card_numbers(&accounts));
+    mock.hold(true);
+    later(&mut accounts);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 2));
+    assert!(card_numbers(&accounts));
+    mock.hold(false);
+    drain(&mut accounts);
 }

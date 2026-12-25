@@ -5,7 +5,9 @@ use super::live_usage::{ChatAsk, ChatReply, ChatTarget};
 use crate::codex_accounts::view::{LoginBinding, State, View};
 use crate::text::terminal_text;
 use ratatui::layout::Rect;
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(unix)]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 mod table;
 

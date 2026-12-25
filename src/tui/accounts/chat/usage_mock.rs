@@ -17,6 +17,7 @@ struct State {
     weeks: HashMap<String, f64>,
     refused: Vec<String>,
     held: bool,
+    refresh_rejected: bool,
     flying: usize,
     most_flying: usize,
 }
@@ -86,6 +87,14 @@ impl Mock {
         self.with(|state| state.refused.push(format!("Bearer {bearer}")));
     }
 
+    pub(super) fn allow(&self) {
+        self.with(|state| state.refused.clear());
+    }
+
+    pub(super) fn reject_refresh(&self) {
+        self.with(|state| state.refresh_rejected = true);
+    }
+
     pub(super) fn hold(&self, held: bool) {
         self.with(|state| state.held = held);
     }
@@ -143,6 +152,9 @@ fn answer(shared: &(Mutex<State>, Condvar), request: &str) -> (u16, String) {
     let mut state = shared.0.lock().unwrap();
     if request.starts_with("POST") {
         state.refreshes += 1;
+        if state.refresh_rejected {
+            return (400, "{}".into());
+        }
         let access = format!("toy-renewed-{}", state.refreshes);
         let body = json!({"access_token": access, "refresh_token": format!("toy-next-{}", state.refreshes)});
         return (200, body.to_string());
@@ -219,12 +231,21 @@ pub(super) fn until(accounts: &mut Accounts, ready: impl Fn(&mut Accounts) -> bo
 }
 
 pub(super) fn quiet(accounts: &mut Accounts) {
-    let end = Instant::now() + Duration::from_millis(250);
-    while Instant::now() < end {
+    accounts.poll_live();
+    assert!(until(accounts, |accounts| accounts.live_active_workers() == 0));
+}
+
+pub(super) fn drain(accounts: &mut Accounts) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        accounts.chat.as_mut().unwrap().checked = Some(Instant::now());
         accounts.poll_live();
+        if accounts.live_active_workers() == 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(until(accounts, |accounts| accounts.live_active_workers() == 0));
 }
 
 pub(super) fn later(accounts: &mut Accounts) {

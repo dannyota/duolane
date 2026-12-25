@@ -1,4 +1,5 @@
 use super::test_support::*;
+use super::usage_mock::{Mock, quiet, shows, until};
 use crate::codex_accounts::test_support::{login, private_file};
 use crate::config::codex_auth::AuthSource;
 use crate::monitor::snapshot::MonitorSnapshot;
@@ -16,8 +17,22 @@ fn usage() -> Usage {
 fn opened(fixture: &Fixture, usage: &Usage) -> Accounts {
     let mut accounts = fixture.accounts(fixture.provider(usage), usage);
     open(&mut accounts);
+    let signed_in: Vec<String> = accounts
+        .chat
+        .as_ref()
+        .unwrap()
+        .view
+        .rows
+        .iter()
+        .filter(|row| row.state == crate::codex_accounts::view::State::SignedIn)
+        .map(|row| row.name.clone())
+        .collect();
+    assert!(!signed_in.is_empty());
     assert!(settle(&mut accounts, |buffer| {
-        chat(buffer).iter().any(|line| line.contains("91%"))
+        let pane = chat(buffer);
+        signed_in
+            .iter()
+            .all(|name| row_of(&pane, name).contains("91%"))
     }));
     accounts
 }
@@ -325,11 +340,11 @@ fn usage_starts_after_the_login_is_repaired() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.home("work", &lapsed("acct-work", "ops@example.com", false));
-    let usage = usage();
-    let mut accounts = fixture.accounts(fixture.provider(&usage), &usage);
-    open(&mut accounts);
-    accounts.poll_live();
-    assert!(usage.calls.load(Ordering::SeqCst) == 0);
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 0);
 
     fixture.home(
         "work",
@@ -338,9 +353,12 @@ fn usage_starts_after_the_login_is_repaired() {
     accounts.expire_chat_check();
     accounts.live.as_mut().unwrap().expire_chat_timers();
 
-    assert!(settle(&mut accounts, |buffer| {
-        row_of(&chat(buffer), "work").contains("91%")
-    }));
+    assert!(until(&mut accounts, |accounts| shows(
+        accounts,
+        "work",
+        "available"
+    )));
+    assert!(mock.count("acct-work") == 1);
 }
 
 #[test]

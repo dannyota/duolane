@@ -1,4 +1,5 @@
 use crate::codex_accounts::HomeIdentity;
+#[cfg(unix)]
 use crate::providers::codex::auth::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
 
@@ -55,6 +56,7 @@ impl PartialEq for LoginBinding {
 
 impl Eq for LoginBinding {}
 
+#[cfg(unix)]
 pub(crate) struct SavedLogin {
     pub(crate) binding: LoginBinding,
     pub(crate) auth: StoredAuth,

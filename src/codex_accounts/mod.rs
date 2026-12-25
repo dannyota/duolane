@@ -39,7 +39,7 @@ pub(crate) use request_catalog::{
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use roster::{Reader, saved_login};
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 pub(crate) fn saved_login(_: &str) -> Option<view::SavedLogin> {
     None
 }

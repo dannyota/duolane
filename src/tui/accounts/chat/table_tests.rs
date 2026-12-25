@@ -129,7 +129,7 @@ fn override_table_snapshot() {
 }
 
 #[test]
-fn selection_failure_shows_its_text_and_no_numbers() {
+fn selection_failure_shows_its_text_and_no_card_numbers() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.select("ghost");

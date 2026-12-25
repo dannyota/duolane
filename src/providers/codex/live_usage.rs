@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::auth::identity::LoginChange;
+#[cfg(unix)]
 use super::auth::jwt::token_exp_ms;
 use super::auth::manager::{AuthFailure, CodexAuthManager, classify_auth_failure, is_missing_auth};
 use super::auth::token_store::StoredAuth;
@@ -9,7 +10,10 @@ use super::client_proxy::{ProxyEnvironment, codex_http_client};
 use super::sources::CredentialId;
 use super::translate::reasoning_signature::ReasoningAccount;
 use crate::auth::AuthStorage;
-use crate::codex_accounts::view::{LoginBinding, SavedLogin};
+use crate::codex_accounts::HomeIdentity;
+use crate::codex_accounts::view::LoginBinding;
+#[cfg(unix)]
+use crate::codex_accounts::view::SavedLogin;
 use crate::config::codex_auth::AuthSource;
 use crate::provider::RequestContext;
 
@@ -73,6 +77,7 @@ pub(crate) struct LiveReply {
     pub(crate) result: Result<LiveChatGptUsage, LiveChatGptError>,
     pub(crate) sent: Option<LoginBinding>,
     pub(crate) rejected: Option<CredentialId>,
+    pub(crate) home: Option<Option<HomeIdentity>>,
 }
 
 #[derive(Default)]
@@ -340,10 +345,15 @@ impl super::CodexProvider {
         )
         .await;
         let mut reply = reply(result, attempted);
-        reply.sent = reply.sent.map(|login| LoginBinding { home, ..login });
+        reply.sent = reply.sent.map(|login| LoginBinding {
+            home: home.clone(),
+            ..login
+        });
+        reply.home = Some(home);
         reply
     }
 
+    #[cfg(unix)]
     pub(crate) async fn read_saved_usage(
         &self,
         sources: &[AuthSource],
@@ -359,6 +369,7 @@ impl super::CodexProvider {
         let Some(saved) = saved().filter(|saved| !lapsed(&saved.auth)) else {
             return reply(Err(LiveChatGptFailure::LoginChanged.into()), attempted);
         };
+        let home = saved.binding.home.clone();
         *attempted.sent.borrow_mut() = Some(saved.binding);
         let task = async {
             let tag = attempted.tag_of(&saved.auth)?;
@@ -367,7 +378,10 @@ impl super::CodexProvider {
                 .ok_or_else(|| attempted.refuse(&saved.auth))
         };
         let result = attempted.bounded(task, TIMEOUT, cancel).await;
-        reply(result, attempted)
+        LiveReply {
+            home: Some(home),
+            ..reply(result, attempted)
+        }
     }
 }
 
@@ -376,9 +390,11 @@ fn reply(result: Result<LiveChatGptUsage, LiveChatGptError>, attempted: Attempte
         result,
         sent: attempted.sent.into_inner(),
         rejected: attempted.rejected.get(),
+        home: None,
     }
 }
 
+#[cfg(unix)]
 fn lapsed(login: &StoredAuth) -> bool {
     let now = jiff::Timestamp::now().as_millisecond();
     token_exp_ms(&login.access)

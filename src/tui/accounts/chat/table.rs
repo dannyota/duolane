@@ -104,7 +104,12 @@ fn profile(row: &Row, usage: &Usage, now: u64) -> ProfileState {
     }
 }
 
-fn suggestion(rows: &[Row], usages: &[Usage], states: &[ProfileState]) -> Option<usize> {
+fn suggestion(
+    rows: &[Row],
+    usages: &[Usage],
+    states: &[ProfileState],
+    rejected: &[bool],
+) -> Option<usize> {
     if rows.len() < 2 {
         return None;
     }
@@ -113,7 +118,14 @@ fn suggestion(rows: &[Row], usages: &[Usage], states: &[ProfileState]) -> Option
         .zip(usages)
         .zip(states)
         .enumerate()
-        .filter(|(_, ((row, _), _))| row.same_as.is_none() && row.state == State::SignedIn)
+        .filter(|(index, ((row, _), _))| {
+            let covered = row.same_as.is_some()
+                && rows[..*index]
+                    .iter()
+                    .zip(rejected)
+                    .any(|(earlier, rejected)| !rejected && earlier.identity() == row.identity());
+            !covered && row.state == State::SignedIn
+        })
         .filter_map(|(index, ((_, usage), state))| {
             let fullest = usage.windows.iter().map(|window| window.percent).max()?;
             suggestion_key(&state.status, fullest, index)
@@ -216,14 +228,21 @@ impl Accounts {
         let usages: Vec<Usage> = (0..chat.view.rows.len())
             .map(|index| self.chat_usage(index, now))
             .collect();
+        let rejected: Vec<bool> = chat
+            .view
+            .rows
+            .iter()
+            .map(|row| self.login_rejected(row))
+            .collect();
         let mut states: Vec<ProfileState> = chat
             .view
             .rows
             .iter()
             .zip(&usages)
-            .map(|(row, usage)| {
+            .zip(&rejected)
+            .map(|((row, usage), rejected)| {
                 let mut state = profile(row, usage, seconds);
-                if self.login_rejected(row) {
+                if *rejected {
                     state.status = "login rejected".into();
                     state.status_tone = Tone::Bad;
                 }
@@ -231,7 +250,7 @@ impl Accounts {
             })
             .collect();
         if chat.view.overridden.is_none()
-            && let Some(index) = suggestion(&chat.view.rows, &usages, &states)
+            && let Some(index) = suggestion(&chat.view.rows, &usages, &states, &rejected)
         {
             states[index].suggested = true;
         }

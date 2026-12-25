@@ -105,10 +105,9 @@ an account the monitor does not ask, and for every account under a custom Codex
 base URL, which has no live usage, both windows and `SEEN` show `-`. The
 `refreshing`, `stale`, and `unknown · <reason>` labels follow the profile table.
 
-`★` follows the suggestion rules of the
-[profile state](monitor-accounts.md#profile-state), without its
-`no limits reported` group. It needs a `signed in` account with a fresh value,
-so `refreshes on use` is never suggested. Under an override no row has it.
+`★` follows the [profile state](monitor-accounts.md#profile-state) suggestion
+rules without `no limits reported`: a `signed in` account, a fresh value, and no
+override. A row may carry it under a selection failure, without a border legend.
 
 ### Message line
 
@@ -178,16 +177,17 @@ owns which login a call uses and which row shows the result.
   refreshes a token close to its expiry, and never retries. Which row of the
   table applies is settled when the attempt starts.
 - **Value:** a value has the binding of the login that was sent, with the
-  account tag standing for the account ID. A row shows it only while its own
-  binding is unchanged. Without an account ID it shows
-  `unknown · not available`.
-- **Rejected login:** a second 401 or a rejected refresh for the login in use,
-  or any 401 for another account, marks that credential ID of that home as
-  rejected, in memory only. A rejected login counts as `not signed in` for the
-  suggestion, for switcher targets, for the same-account sender, and for every
-  call the monitor starts itself: on the timer, when Usage opens, and on a
-  selection change. Only `r` and the card's button ask it again. Its own
-  success, or an `auth.json` with another credential, clears the mark.
+  account tag standing for the account ID, and is filed with its rejection under
+  that login's home. A row shows it only while its binding is unchanged. Without
+  an account ID it shows `unknown · not available`.
+- **Rejected login:** for the login in use a second 401, a rejected refresh, or
+  a 401 without a refresh token, and for another account any 401, marks that
+  credential ID of that home rejected, in memory only. A rejected login counts
+  as `not signed in` for the suggestion, for switcher targets, for the
+  same-account sender, and for every call the monitor starts itself: on the
+  timer, when Usage opens, and on a selection change. Only `r` and the card's
+  button ask it again. Its own success, or an `auth.json` with another
+  credential, clears the mark.
 - **Same account:** rows that `list` calls the same account share one attempt
   and one 30 second floor, and each stores the result under its own binding. The
   sender is the login in use when it is among them, otherwise the first
@@ -197,8 +197,8 @@ owns which login a call uses and which row shows the result.
   account that is not within its floor; the exception to the floor is for Claude
   only. At most two ChatGPT calls run at once: the login in use, then table
   order.
-- **Selection change:** the new login in use is asked at once, unless it is
-  within its floor. A running attempt finishes on its own home.
+- **Selection change:** the new login in use is asked at once, unless within its
+  floor. A running attempt finishes on its own home.
 - **Closing Usage** cancels the attempts of every account but the login in use.
 - **After `l` or `d`** the monitor drops that account's value and rejection.
 
