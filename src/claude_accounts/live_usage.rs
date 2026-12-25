@@ -290,9 +290,7 @@ fn run_usage_with_clock(
             }
         }
     })();
-    if let Some(pid) = pid {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
+    crate::process_group::stop_group(child.id());
     let _ = child.wait();
     if let Some(home) = std::env::var_os("HOME") {
         cleanup::remove_probe_project(std::path::Path::new(&home), config, &dir.0);

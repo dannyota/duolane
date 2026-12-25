@@ -312,9 +312,10 @@ passes the profile name rule.
   its own process group. Its output is kept up to 64 KiB with control characters
   and escape sequences removed. One loop watches the deadline, the exit, and the
   output, so a process that keeps the pipe open cannot delay the result. After
-  60 seconds or 64 KiB the monitor kills the process group and reports a
-  failure; success needs exit status 0 within both limits. The message line
-  shows the action while it runs, then the result with the last line of output.
+  60 seconds or 64 KiB the monitor [kills](antigravity.md#sessions-and-tasks)
+  the process group and reports a failure; success needs exit status 0 within
+  both limits. The message line shows the action while it runs, then the result
+  with the last line of output.
 - When the monitor stops, by a key, a shutdown, or `SIGTERM`, `SIGINT`, or
   `SIGHUP`, it kills a running captured action's process group and waits for it
   before the proxy exits. A signal that arrives during a handoff is handled when

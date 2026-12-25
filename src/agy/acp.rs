@@ -1,9 +1,9 @@
 use super::{
-    group_kill::{Leader, kill_group_after_exit, kill_groups, leader},
     review_launch::ReviewLaunch,
     review_tracker::{Answer, ReviewTracker, Violation},
     wire,
 };
+use crate::process_group::{Leader, kill_group_after_exit, kill_groups, leader};
 #[path = "acp_review.rs"]
 mod review;
 use anyhow::{Result, anyhow, bail};
@@ -353,7 +353,7 @@ impl Client {
         loop {
             let state = leader(self.child_id);
             if state == Leader::Exited {
-                kill_groups(&[self.child_id]);
+                kill_group_after_exit(self.child_id);
             }
             let done = if state == Leader::Running {
                 false

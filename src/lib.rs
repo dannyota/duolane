@@ -17,6 +17,8 @@ pub mod logging;
 pub mod monitor;
 pub mod openai_compat;
 pub mod paths;
+#[cfg(unix)]
+pub(crate) mod process_group;
 pub mod project;
 pub mod provider;
 pub mod providers;

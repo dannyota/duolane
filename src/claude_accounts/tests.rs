@@ -609,11 +609,13 @@ fn claude_auth_status_descendant_probe() {
     if !fake_claude_fixture() {
         return;
     }
+    let late = crate::process_group::probe::LateMembers::join(1);
     assert!(super::super::roster::query_timed(
         None,
         &std::sync::atomic::AtomicBool::new(false),
         &std::sync::atomic::AtomicBool::new(false),
     ).is_some());
+    late.assert_killed();
 }
 
 #[test]

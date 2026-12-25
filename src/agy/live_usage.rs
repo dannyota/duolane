@@ -1,4 +1,4 @@
-use super::group_kill::{kill_group_after_exit, kill_groups};
+use crate::process_group::{kill_group_after_exit, kill_groups};
 use serde_json::Value;
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;

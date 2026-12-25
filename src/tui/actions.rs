@@ -94,22 +94,13 @@ fn summarize(code: Option<i32>, output: &[u8]) -> Finished {
 }
 
 #[cfg(unix)]
-fn kill_group(child: &std::process::Child) {
-    if let Some(pid) = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
-}
-
-#[cfg(unix)]
 pub(super) fn capture(
     program: &Path,
     args: &[String],
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Finished {
+    use crate::process_group::{Leader, leader, stop_group};
     use std::io::{ErrorKind, Read};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -135,7 +126,7 @@ pub(super) fn capture(
     let deadline = Instant::now() + timeout;
     let mut output = Vec::new();
     let mut eof = false;
-    let mut status = None;
+    let mut exited = false;
     let result = loop {
         if cancelled.load(Ordering::Acquire) {
             break Err("cancelled".to_owned());
@@ -159,24 +150,28 @@ pub(super) fn capture(
                 Err(error) => break Err(format!("could not read: {}", error.kind())),
             }
         }
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(value) => status = value,
-                Err(error) => break Err(format!("could not wait: {}", error.kind())),
+        if !exited {
+            match leader(child.id()) {
+                Leader::Running => {}
+                Leader::Exited => exited = true,
+                Leader::Reaped => break Err("could not wait".to_owned()),
             }
         }
-        if eof && let Some(status) = status {
-            break Ok(status);
+        if eof && exited {
+            break Ok(());
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    kill_group(&child);
-    if let Err(error) = child.wait() {
-        eprintln!("could not reap account action child: {}", error.kind());
-        return Finished::failed(format!("could not reap child: {}", error.kind()));
-    }
+    stop_group(child.id());
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("could not reap account action child: {}", error.kind());
+            return Finished::failed(format!("could not reap child: {}", error.kind()));
+        }
+    };
     match result {
-        Ok(status) => summarize(status.code(), &output),
+        Ok(()) => summarize(status.code(), &output),
         Err(reason) => Finished::failed(reason),
     }
 }
@@ -262,12 +257,30 @@ pub(super) fn terminal_handoff_error(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(unix)]
+fn continue_until_exit(pid: rustix::process::Pid) -> Finished {
+    use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    let _ = kill_process_group(pid, Signal::CONT);
+    let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Ok(Some(status)) if status.stopped() => {
+                let _ = kill_process_group(pid, Signal::CONT);
+            }
+            Ok(Some(status)) => break summarize(status.exit_status(), &[]),
+            Ok(None) | Err(rustix::io::Errno::INTR) => {}
+            Err(_) => break Finished::failed("could not wait"),
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(super) fn handoff(
     program: &Path,
     args: &[String],
     terminal: &std::fs::File,
 ) -> std::io::Result<Finished> {
-    use rustix::process::{Signal, WaitOptions, kill_process_group, waitpid};
+    use crate::process_group::stop_group;
+    use rustix::process::{WaitOptions, waitpid};
     use std::os::unix::process::CommandExt;
 
     let _ignore = IgnoreTtou::install();
@@ -290,7 +303,7 @@ pub(super) fn handoff(
         .ok()
         .and_then(rustix::process::Pid::from_raw)
     else {
-        kill_group(&child);
+        stop_group(child.id());
         return Err(std::io::Error::other("invalid child process id"));
     };
     struct Ops<'a> {
@@ -309,20 +322,10 @@ pub(super) fn handoff(
             })
         }
         fn wait(&mut self) -> Finished {
-            let _ = kill_process_group(self.pid, Signal::CONT);
-            loop {
-                match waitpid(Some(self.pid), WaitOptions::UNTRACED) {
-                    Ok(Some((_, status))) if status.stopped() => {
-                        let _ = kill_process_group(self.pid, Signal::CONT);
-                    }
-                    Ok(Some((_, status))) => break summarize(status.exit_status(), &[]),
-                    Ok(None) | Err(rustix::io::Errno::INTR) => {}
-                    Err(_) => break Finished::failed("could not wait"),
-                }
-            }
+            continue_until_exit(self.pid)
         }
         fn take(&mut self) -> std::io::Result<()> {
-            let _ = kill_process_group(self.pid, Signal::KILL);
+            stop_group(self.pid.as_raw_pid() as u32);
             rustix::termios::tcsetpgrp(self.terminal, self.ours).map_err(|e| {
                 std::io::Error::other(format!("could not reclaim terminal foreground: {e}"))
             })
@@ -339,7 +342,7 @@ pub(super) fn handoff(
         pid,
         ours,
     });
-    kill_group(&child);
+    stop_group(child.id());
     let _ = waitpid(Some(pid), WaitOptions::empty());
     result.map_err(|error| std::io::Error::other(TerminalHandoffError(error)))
 }

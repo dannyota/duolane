@@ -195,6 +195,37 @@ fn capture_rejects_excess_output_from_exited_child() {
 
 #[cfg(unix)]
 #[test]
+fn capture_reaches_a_member_that_joins_after_the_first_kill() {
+    let late = crate::process_group::probe::LateMembers::join(1);
+    assert!(shell("exit 0", CAPTURE_TIMEOUT).ok);
+    late.assert_killed();
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
+    use crate::process_group::{Leader, leader, stop_group};
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "kill -STOP $$; exit 3"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+    let (send, done) = mpsc::channel();
+    std::thread::spawn(move || send.send(continue_until_exit(pid)));
+    let finished = done.recv_timeout(Duration::from_secs(60));
+    if finished.is_err() {
+        child.kill().unwrap();
+    }
+    assert_eq!(finished.unwrap().summary, "failed with exit status 3");
+    assert_eq!(leader(child.id()), Leader::Exited);
+    stop_group(child.id());
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn stopping_runner_stops_and_reaps_child() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pid");

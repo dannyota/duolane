@@ -162,10 +162,11 @@ through the display filter and bound below.
   [intercept environment](intercept.md#environment) rules.
 - Each status run has a 10 second limit and a 64 KiB output limit. The child
   must exit within the deadline with the expected status code for its JSON. A
-  failed check shows the profile as unknown. On interruption, duolane stops the
-  active status process groups and waits for the children before returning an
-  error. The Unix roster uses the locked `libc` version to restore the previous
-  signal handlers when collection finishes.
+  failed check shows the profile as unknown. On interruption, duolane
+  [kills](antigravity.md#sessions-and-tasks) the active status process groups
+  and waits for the children before returning an error. The Unix roster uses the
+  locked `libc` version to restore the previous signal handlers when collection
+  finishes.
 - The monitor reads the same details for its
   [Usage view](monitor-accounts.md#account-details) on a background thread. That
   reader installs no signal handler, because a handler would swallow a signal

@@ -42,7 +42,7 @@ impl Children {
     pub(super) fn kill(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
-        super::group_kill::kill_groups(&state.groups);
+        crate::process_group::kill_groups(&state.groups);
     }
 }
 
