@@ -56,10 +56,37 @@ pub(super) enum LockOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeliveryOutcome {
-    Acknowledged,
+pub(crate) enum DeliveryOutcome<P> {
+    Acknowledged(P),
     TimedOut,
     Aborted,
+}
+
+enum Cleanup {
+    Remove,
+    Defer,
+    Leave,
+}
+
+struct Undelivered {
+    aborted: bool,
+    cleanup: Cleanup,
+}
+
+impl Undelivered {
+    fn timed_out(cleanup: Cleanup) -> Self {
+        Self {
+            aborted: false,
+            cleanup,
+        }
+    }
+
+    fn aborted() -> Self {
+        Self {
+            aborted: true,
+            cleanup: Cleanup::Remove,
+        }
+    }
 }
 
 pub(super) enum RequestFile {
@@ -454,15 +481,17 @@ impl Registration {
         }
     }
 
-    pub(crate) fn accept_and_wait_delivery(
+    pub(crate) fn accept_and_wait_delivery<P>(
         &mut self,
         request_id: &str,
         message: &str,
+        preparation: P,
         abort: impl FnMut() -> bool,
-    ) -> DeliveryOutcome {
+    ) -> DeliveryOutcome<P> {
         self.accept_and_wait_delivery_with(
             request_id,
             message,
+            preparation,
             ACCEPT_MIN_WAIT,
             ACCEPT_MAX_WAIT,
             ACCEPT_POLL,
@@ -470,7 +499,39 @@ impl Registration {
         )
     }
 
-    pub(super) fn accept_and_wait_delivery_with(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn accept_and_wait_delivery_with<P>(
+        &mut self,
+        request_id: &str,
+        message: &str,
+        preparation: P,
+        min_wait: Duration,
+        max_wait: Duration,
+        poll: Duration,
+        abort: impl FnMut() -> bool,
+    ) -> DeliveryOutcome<P> {
+        let Err(undelivered) =
+            self.wait_delivery(request_id, message, min_wait, max_wait, poll, abort)
+        else {
+            return DeliveryOutcome::Acknowledged(preparation);
+        };
+        drop(preparation);
+        match undelivered.cleanup {
+            Cleanup::Remove => self.cleanup_attempt(request_id, || false),
+            Cleanup::Defer => {
+                self.active_id = None;
+                self.finished_id = Some(request_id.to_owned());
+            }
+            Cleanup::Leave => self.active_id = None,
+        }
+        if undelivered.aborted {
+            DeliveryOutcome::Aborted
+        } else {
+            DeliveryOutcome::TimedOut
+        }
+    }
+
+    fn wait_delivery(
         &mut self,
         request_id: &str,
         message: &str,
@@ -478,11 +539,10 @@ impl Registration {
         max_wait: Duration,
         poll: Duration,
         mut abort: impl FnMut() -> bool,
-    ) -> DeliveryOutcome {
+    ) -> Result<(), Undelivered> {
         let result = SwitchResult::new(request_id, SwitchStatus::Accepted, message);
         let Ok(bytes) = result.encode() else {
-            self.cleanup_attempt(request_id, &mut abort);
-            return DeliveryOutcome::TimedOut;
+            return Err(Undelivered::timed_out(Cleanup::Remove));
         };
         let published_at = match acquire_mailbox_lock(&self.dir, None, &mut abort) {
             Ok(LockOutcome::Acquired(_lock)) => {
@@ -491,27 +551,16 @@ impl Registration {
                     RequestFile::Valid(req) if req.id == request_id
                 );
                 if !matches {
-                    self.active_id = None;
-                    return DeliveryOutcome::TimedOut;
+                    return Err(Undelivered::timed_out(Cleanup::Leave));
                 }
                 if store::private_replace(&self.dir, RESULT, &bytes).is_err() {
-                    let cleaned = cleanup_matching_locked(&self.dir, request_id);
-                    self.active_id = None;
-                    if !cleaned {
-                        self.finished_id = Some(request_id.to_owned());
-                    }
-                    return DeliveryOutcome::TimedOut;
+                    return Err(Undelivered::timed_out(Cleanup::Remove));
                 }
                 Instant::now()
             }
-            Ok(LockOutcome::Cancelled) => {
-                self.cleanup_attempt(request_id, || false);
-                return DeliveryOutcome::Aborted;
-            }
+            Ok(LockOutcome::Cancelled) => return Err(Undelivered::aborted()),
             Ok(LockOutcome::TimedOut) | Err(_) => {
-                self.active_id = None;
-                self.finished_id = Some(request_id.to_owned());
-                return DeliveryOutcome::TimedOut;
+                return Err(Undelivered::timed_out(Cleanup::Defer));
             }
         };
         let min_deadline = published_at + min_wait;
@@ -519,8 +568,7 @@ impl Registration {
         let mut acknowledged = false;
         loop {
             if abort() {
-                self.cleanup_attempt(request_id, || false);
-                return DeliveryOutcome::Aborted;
+                return Err(Undelivered::aborted());
             }
             if !acknowledged {
                 match acquire_mailbox_lock(&self.dir, Some(max_deadline), &mut abort) {
@@ -530,12 +578,7 @@ impl Registration {
                             RequestFile::Valid(req) if req.id == request_id
                         );
                         if !request_matches {
-                            let cleaned = cleanup_matching_locked(&self.dir, request_id);
-                            self.active_id = None;
-                            if !cleaned {
-                                self.finished_id = Some(request_id.to_owned());
-                            }
-                            return DeliveryOutcome::TimedOut;
+                            return Err(Undelivered::timed_out(Cleanup::Remove));
                         }
                         match inspect_result_locked(&self.dir) {
                             ResultFile::Valid(res) if res.id == request_id => {}
@@ -543,39 +586,25 @@ impl Registration {
                                 acknowledged = true;
                             }
                             ResultFile::Valid(_) | ResultFile::Invalid | ResultFile::Unsafe(_) => {
-                                let cleaned = cleanup_matching_locked(&self.dir, request_id);
-                                self.active_id = None;
-                                if !cleaned {
-                                    self.finished_id = Some(request_id.to_owned());
-                                }
-                                return DeliveryOutcome::TimedOut;
+                                return Err(Undelivered::timed_out(Cleanup::Remove));
                             }
                         }
                     }
-                    Ok(LockOutcome::Cancelled) => {
-                        self.cleanup_attempt(request_id, || false);
-                        return DeliveryOutcome::Aborted;
-                    }
-                    Ok(LockOutcome::TimedOut) => {
-                        self.cleanup_attempt(request_id, || false);
-                        return DeliveryOutcome::TimedOut;
-                    }
-                    Err(_) => {
-                        self.cleanup_attempt(request_id, || false);
-                        return DeliveryOutcome::TimedOut;
+                    Ok(LockOutcome::Cancelled) => return Err(Undelivered::aborted()),
+                    Ok(LockOutcome::TimedOut) | Err(_) => {
+                        return Err(Undelivered::timed_out(Cleanup::Remove));
                     }
                 }
             }
             let now = Instant::now();
             if acknowledged && now >= min_deadline {
-                return DeliveryOutcome::Acknowledged;
+                return Ok(());
             }
             if now >= max_deadline {
                 if acknowledged {
-                    return DeliveryOutcome::Acknowledged;
+                    return Ok(());
                 }
-                self.cleanup_attempt(request_id, || false);
-                return DeliveryOutcome::TimedOut;
+                return Err(Undelivered::timed_out(Cleanup::Remove));
             }
             let target = if acknowledged {
                 min_deadline
@@ -812,6 +841,7 @@ mod tests {
         let outcome = reg.accept_and_wait_delivery_with(
             &req.id,
             "Switching",
+            (),
             Duration::from_millis(20),
             Duration::from_millis(80),
             Duration::from_millis(10),
@@ -832,6 +862,7 @@ mod tests {
         let outcome = reg.accept_and_wait_delivery_with(
             &req.id,
             "Switching",
+            (),
             Duration::from_millis(200),
             Duration::from_millis(400),
             Duration::from_millis(10),
@@ -853,12 +884,13 @@ mod tests {
         let outcome = reg.accept_and_wait_delivery_with(
             &req.id,
             "Switching",
+            (),
             Duration::from_millis(80),
             Duration::from_millis(500),
             Duration::from_millis(10),
             || false,
         );
-        assert_eq!(outcome, DeliveryOutcome::Acknowledged);
+        assert_eq!(outcome, DeliveryOutcome::Acknowledged(()));
         assert!(started.elapsed() >= Duration::from_millis(75));
         assert!(dir.join(REQUEST).exists());
         assert!(matches!(
@@ -867,6 +899,51 @@ mod tests {
         ));
         reg.release_reservation(&req.id, || false);
         assert!(!dir.join(REQUEST).exists());
+    }
+
+    #[test]
+    fn an_abandoned_delivery_releases_the_preparation_before_removing_the_reservation() {
+        struct Preparation<'a> {
+            dir: &'a Path,
+            seen: &'a std::cell::Cell<Option<bool>>,
+        }
+        impl Drop for Preparation<'_> {
+            fn drop(&mut self) {
+                self.seen.set(Some(self.dir.join(REQUEST).exists()));
+            }
+        }
+
+        let (_root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut reg = Registration::create_in(&state, id, "default").unwrap();
+        let dir = state.join("launches").join(id);
+
+        for (abort, expected) in [(false, "timed out"), (true, "aborted")] {
+            publish_request_in(&state, id, "backup", None, None, None, || false).unwrap();
+            let req = reg.poll_request(|| false).unwrap();
+            let seen = std::cell::Cell::new(None);
+            let preparation = Preparation {
+                dir: &dir,
+                seen: &seen,
+            };
+            let outcome = reg.accept_and_wait_delivery_with(
+                &req.id,
+                "Switching",
+                preparation,
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::from_millis(10),
+                || abort,
+            );
+            let outcome = match outcome {
+                DeliveryOutcome::Acknowledged(_) => "acknowledged",
+                DeliveryOutcome::TimedOut => "timed out",
+                DeliveryOutcome::Aborted => "aborted",
+            };
+            assert_eq!(outcome, expected);
+            assert_eq!(seen.get(), Some(true), "{expected}");
+            assert!(!dir.join(REQUEST).exists());
+        }
     }
 
     #[test]
@@ -952,6 +1029,7 @@ mod tests {
             let outcome = reg.accept_and_wait_delivery_with(
                 &req.id,
                 "Switching",
+                (),
                 Duration::from_millis(30),
                 Duration::from_millis(500),
                 Duration::from_millis(10),
