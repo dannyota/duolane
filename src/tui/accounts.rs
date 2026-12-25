@@ -12,7 +12,8 @@ mod selection;
 mod session_reminder;
 mod session_switch;
 
-pub(super) use picker::PickerAction;
+pub(super) use chat::switch::ChatChip;
+pub(super) use picker::{PickerAction, Provider};
 pub(super) use session_switch::SwitchOrigin;
 
 const SELECTION_REFUSED: &str = "Selection not saved; reload and retry";

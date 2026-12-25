@@ -617,12 +617,7 @@ fn chip_visibility_click_no_fresh_window_q_and_outside_click() {
             && !header_line.contains("Unknown")
     );
 
-    let chip_rect = targets
-        .keys
-        .iter()
-        .find(|(rect, code)| rect.y == 0 && *code == KeyCode::Char('n'))
-        .unwrap()
-        .0;
+    let chip_rect = targets.chips.first().unwrap().0;
     app.handle_mouse(
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

@@ -27,10 +27,10 @@ struct Window {
 }
 
 #[derive(Default)]
-struct Usage {
+pub(super) struct Usage {
     windows: Vec<Window>,
-    label: Option<RowLabel>,
-    seen: Option<String>,
+    pub(super) label: Option<RowLabel>,
+    pub(super) seen: Option<String>,
 }
 
 impl Usage {
@@ -241,15 +241,11 @@ impl Accounts {
         }
     }
 
-    pub(in crate::tui::accounts) fn render_chat(
-        &mut self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        now: SystemTime,
-    ) {
-        let focused = self.chat_focused();
+    pub(super) fn chat_states(&self, now: SystemTime) -> (Vec<Usage>, Vec<ProfileState>) {
         let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let Some(chat) = &self.chat else { return };
+        let Some(chat) = &self.chat else {
+            return Default::default();
+        };
         let usages: Vec<Usage> = (0..chat.view.rows.len())
             .map(|index| self.chat_usage(index, now))
             .collect();
@@ -279,6 +275,19 @@ impl Accounts {
         if let Some(index) = suggested {
             states[index].suggested = true;
         }
+        (usages, states)
+    }
+
+    pub(in crate::tui::accounts) fn render_chat(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        now: SystemTime,
+    ) {
+        let focused = self.chat_focused();
+        let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let (usages, states) = self.chat_states(now);
+        let Some(chat) = &self.chat else { return };
         let names: Vec<String> = chat
             .view
             .rows

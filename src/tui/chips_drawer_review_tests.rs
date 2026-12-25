@@ -331,7 +331,7 @@ fn footer_uses_short_profile_and_session_labels_with_two_spaces_at_120_and_fallb
     let footer_120 = row_text(&overview_120, 35);
     assert!(
         footer_120.contains(
-            "q detach  ? help  b setup  ↑↓/j/k move  Tab pane  Enter open  u usage  f filter  l detail  n profile  s session"
+            "q detach  ? help  b setup  ↑↓/j/k move  Tab pane  Enter open  u usage  f filter  l detail  n switch  s session"
         ),
         "{footer_120:?}"
     );
@@ -342,7 +342,7 @@ fn footer_uses_short_profile_and_session_labels_with_two_spaces_at_120_and_fallb
     let footer_106 = row_text(&overview_106, 35);
     assert!(
         footer_106.contains(
-            "q detach ? help b setup ↑↓/j/k move Tab pane Enter open u usage f filter l detail n profile s session"
+            "q detach ? help b setup ↑↓/j/k move Tab pane Enter open u usage f filter l detail n switch s session"
         ),
         "{footer_106:?}"
     );
@@ -351,7 +351,7 @@ fn footer_uses_short_profile_and_session_labels_with_two_spaces_at_120_and_fallb
     let (usage_120, _) = frame_of(120, 36, &mut app, &state);
     let usage_footer = row_text(&usage_120, 35);
     assert!(
-        usage_footer.contains("Esc back  n profile"),
+        usage_footer.contains("Esc back  n switch"),
         "{usage_footer:?}"
     );
     assert!(!usage_footer.contains("s session"), "{usage_footer:?}");

@@ -104,13 +104,38 @@ impl MonitorApp {
             && !self.accounts.action_busy()
     }
 
-    pub(super) fn help_keys(&self) -> overlay::HelpKeys {
-        if !self.usage_open || !self.accounts.local {
+    pub(super) fn help_keys(&self) -> overlay::Help {
+        let keys = if !self.usage_open || !self.accounts.local {
             overlay::HelpKeys::All
         } else if self.accounts.chat_focused() {
             overlay::HelpKeys::ChatGptTable
         } else {
             overlay::HelpKeys::ClaudeTable
+        };
+        overlay::Help {
+            keys,
+            switch: self.accounts.switch_help(),
+        }
+    }
+
+    fn usage_from_switcher(&mut self) {
+        if !self.usage_open {
+            self.accounts.clear_overview_banner();
+            self.usage_open = true;
+            self.detail = None;
+            self.accounts.open();
+        }
+    }
+
+    fn open_switcher(&mut self) {
+        let confirmed = self.accounts.confirming_chat_use();
+        if confirmed {
+            self.accounts.cancel();
+        }
+        if confirmed || self.usage_open && self.accounts.chat_focused() {
+            self.accounts.open_picker_in(accounts::Provider::ChatGpt);
+        } else {
+            self.accounts.open_picker();
         }
     }
 
@@ -211,30 +236,23 @@ impl MonitorApp {
             _ if self.accounts.picker_open() && !self.show_help && !self.show_setup => {
                 match self.accounts.picker_key(key.code) {
                     accounts::PickerAction::None => {}
-                    accounts::PickerAction::Manage => {
-                        self.accounts.clear_overview_banner();
-                        self.usage_open = true;
-                        self.detail = None;
-                        self.accounts.open();
+                    accounts::PickerAction::Manage(provider, name) => {
+                        self.usage_from_switcher();
+                        self.accounts.focus_row(provider, &name);
                     }
-                    accounts::PickerAction::Add => {
-                        if !self.usage_open {
-                            self.accounts.clear_overview_banner();
-                            self.usage_open = true;
-                            self.detail = None;
-                            self.accounts.open();
-                        }
-                        self.accounts.focus_claude();
+                    accounts::PickerAction::Add(provider) => {
+                        self.usage_from_switcher();
+                        self.accounts.focus_section(provider);
                         self.accounts.action_key('a');
                     }
-                    accounts::PickerAction::Login(name) => {
+                    accounts::PickerAction::Login(provider, name) => {
+                        self.usage_from_switcher();
+                        self.accounts.login_row(provider, &name);
+                    }
+                    accounts::PickerAction::Refused(refusal) => {
                         if !self.usage_open {
-                            self.accounts.clear_overview_banner();
-                            self.usage_open = true;
-                            self.detail = None;
-                            self.accounts.open();
+                            self.accounts.show_overview_refusal(&refusal);
                         }
-                        self.accounts.login_named(&name);
                     }
                 }
             }
@@ -303,7 +321,7 @@ impl MonitorApp {
             KeyCode::Char('n' | 'N')
                 if self.accounts.local && !self.show_help && !self.show_setup =>
             {
-                self.accounts.open_picker();
+                self.open_switcher();
             }
             KeyCode::Char('r' | 'R') if self.usage_open && !self.show_help && !self.show_setup => {
                 self.accounts.refresh_by_key();

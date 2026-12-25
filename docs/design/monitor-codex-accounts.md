@@ -3,8 +3,7 @@
 How the in-process monitor shows the [ChatGPT accounts](codex-accounts.md),
 reads their live usage, and selects, signs in to, and removes them.
 [ADR 0008](../adr/0008-codex-accounts.md) fixes the contract. Slice 6d adds this
-page; the switcher section and header chips are missing. Where it states no
-difference, the Claude rules hold:
+page. Where it states no difference, the Claude rules hold:
 [profile table](monitor-accounts.md#profile-table),
 [quick switch](monitor-accounts.md#quick-switch),
 [account actions](monitor-accounts.md#account-actions),
@@ -152,8 +151,8 @@ line too long drops the name, `seen <age>`, the account, then ends with `…`.
   the Claude rows, then the ChatGPT rows, and stop at both ends. When the
   focused row is gone, the focus moves to the selected row of its table, or to
   the first row when none is selected.
-- With the focus in a table, the footer and `?` show only its keys; `n` shows
-  for the Claude table alone until the switcher has both sections.
+- With the focus in a table, the footer and `?` show only its keys, and the
+  footer reads `n switch`.
 - A row click moves the focus and refreshes nothing. Any other click in the
   table without the focus moves it to that table's selected row likewise.
 - The rows and the message line are separate
@@ -296,74 +295,28 @@ A button is dim when its key is refused, and `Enter` also on the selected row.
 
 ## Switcher
 
-`n` opens one switcher with a section per provider:
-
-```text
-╭ Switch account ────────────────────────────────────────────╮
-│   NAME      ACCOUNT           5H           WEEK            │
-│ Claude: next launch                                        │
-│ ✓ default   dev@example.com   ███░░░  58%  ██░░░░  33%     │
-│ ★ work      ops@example.com   █░░░░░  12%  ██░░░░  25%     │
-│ ChatGPT: new Codex requests                                │
-│   default   dev@example.com   ███░░░  42%  ████░░  61%     │
-│ ✓ work      ops@example.com   █████░  91%  ███░░░  55%     │
-│ ★ backup    lab@example.com   ░░░░░░   8%  █░░░░░  12%     │
-│   team      dev@team.example  signed in (idle)             │
-├────────────────────────────────────────────────────────────┤
-│ Enter use  L sign in  A add  M manage  Esc close           │
-╰────────────────────────────────────────────────────────────╯
-```
-
-- Both sections share the columns, and the account column drops for both. The
-  section lines scroll with the rows. A row without fresh numbers shows its
-  `STATUS` or label in place of both windows. ChatGPT accounts that are
-  `not signed in` come last in their section, without a `Signed out` line.
-- A **target** in the ChatGPT section is an account that is not selected, is not
-  the same account as the selected one, and is `signed in` or
-  `signed in (idle)`. The first target is the suggested account, otherwise the
-  next target after the selected one in table order.
-- `n` opens the switcher with the focus on the first Claude target, on the saved
-  profile without one, or in the ChatGPT section when `CLAUDE_CONFIG_DIR`
-  overrides the Claude one. A click on a chip opens it in that chip's section.
-- `Enter` or a click on a row uses that account without a confirmation, with the
-  checks of [use](#use), the [account check](#account-check) against the row as
-  last drawn, and the [refusals](#refusals). The ChatGPT line shows the result.
-- When the binding of the focused ChatGPT row changes, the switcher closes and
-  the message line shows `<name> changed; check it and try again`.
-- `L` and `M` from the ChatGPT section open Usage with the focus on the row the
-  switcher had, and `A` by the rule of [layout](#layout-and-focus).
-- Under an override of one provider, its section holds only the override text of
-  its table and takes no focus. Under both, the switcher does not open.
-- The single-profile notice never shows next to a ChatGPT section, also under a
-  Codex override with one Claude profile.
+[Monitor account switcher](monitor-switcher.md#switcher) owns the switcher that
+`n` opens, with a section per provider.
 
 ## Keys and precedence
 
 The first open item in this list takes the key. Keys it does not name do
 nothing, and `Ctrl-C` keeps its meaning everywhere.
 
-| Open                              | Keys                                                                                                                                                                                                                                                                                                                                                             |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Held text selection               | `Esc` clears it. Any other key clears it and then acts below                                                                                                                                                                                                                                                                                                     |
-| Shutdown prompt, help, or setup   | As today. No account key acts under them                                                                                                                                                                                                                                                                                                                         |
-| Switcher                          | `Up`, `Down`, `j`, `k`: every row of both sections, wrapping. `Tab`: the first target of the other section, or its selected row; nothing when that section takes no focus. Only help lists `Tab`, because the footer has no room at 60 columns. `n`: the next target in this section. `Enter`: use. `L`, `A`, `M`, `Esc`, `q`: as today, for the focused section |
-| Session reminder                  | Its own keys, for Claude only                                                                                                                                                                                                                                                                                                                                    |
-| Name entry                        | Name characters, `Backspace`, `Enter`, `Esc`                                                                                                                                                                                                                                                                                                                     |
-| Confirmation                      | `Enter` confirms, `Esc` and `r` cancel, `q`, `?`, and `b` as today. On `Use this ChatGPT account?`, `n` closes it and opens the switcher in the ChatGPT section                                                                                                                                                                                                  |
-| Usage, focus in the ChatGPT table | `Up`, `Down`, `Enter`, `a`, `l`, `d`, `r`, `%`, `n`, `Esc`, and the global keys                                                                                                                                                                                                                                                                                  |
+| Open                              | Keys                                                                                                                                                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Held text selection               | `Esc` clears it. Any other key clears it and then acts below                                                                                                                                                                   |
+| Shutdown prompt, help, or setup   | As today. No account key acts under them                                                                                                                                                                                       |
+| Switcher                          | `Up`, `Down`, `j`, `k`: every row of both sections, wrapping. `Tab`: the other section; nothing when it takes no focus. `n`: the next target in this section. `Enter`: use. `L`, `A`, `M`, `Esc`, `q`: for the focused section |
+| Session reminder                  | Its own keys, for Claude only                                                                                                                                                                                                  |
+| Name entry                        | Name characters, `Backspace`, `Enter`, `Esc`                                                                                                                                                                                   |
+| Confirmation                      | `Enter` confirms, `Esc` and `r` cancel, `q`, `?`, and `b` as today. On `Use this ChatGPT account?`, `n` closes it and opens the switcher                                                                                       |
+| Usage, focus in the ChatGPT table | `Up`, `Down`, `Enter`, `a`, `l`, `d`, `r`, `%`, `n`, `Esc`, and the global keys                                                                                                                                                |
 
 ## Header chips
 
-- With these views on, the header has a Claude chip and then a ChatGPT chip, and
-  each names its provider: `● Claude work  5h ███░░░  58%` and
-  `● ChatGPT work  5h █████░  91%`. The window, bar, percent, and dot colors
-  follow the [Claude chip](monitor-accounts.md#quick-switch), and the ChatGPT
-  dot is red whenever the row's `STATUS` is red.
-- A selection failure shows a red dot and `ChatGPT not usable`. An override
-  hides the chip of its own provider only.
-- When the header is too narrow, parts give way in this order: the server
-  information, both bars, the ChatGPT window and percent, and the ChatGPT chip.
-  Names cut at 16 cells.
+[Monitor account switcher](monitor-switcher.md#header-chips) owns the Claude and
+ChatGPT chips.
 
 ## Codex card
 

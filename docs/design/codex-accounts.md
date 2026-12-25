@@ -7,9 +7,8 @@ This design owns the store, the locks, and the commands.
 [Codex account requests](codex-accounts-requests.md) owns request binding,
 refresh, and the model catalog.
 
-Slices 6a (store, commands), 6b (request binding, refresh, connection state),
-and 6c (model catalog) are implemented. Slice 6d (monitor) lacks its switcher
-and chips.
+Slices 6a (store, commands), 6b (request binding, refresh, connection state), 6c
+(model catalog), and 6d (monitor) are implemented.
 
 ## Store
 

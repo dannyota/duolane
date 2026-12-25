@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 pub(super) mod actions;
 mod overlay;
+pub(super) mod switch;
 mod table;
 
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -175,6 +176,7 @@ impl Accounts {
             chat.read();
         }
         self.sync_chat_targets();
+        self.reconcile_chat_picker();
     }
 
     #[cfg(unix)]
@@ -548,6 +550,8 @@ mod action_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod action_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod chips_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod filing_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod overlay_tests;
@@ -555,6 +559,10 @@ mod overlay_tests;
 mod privacy_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod readability_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod switcher_support;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod switcher_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod table_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

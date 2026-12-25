@@ -135,21 +135,9 @@ days is yellow. `●` marks the profile saved for the next launch and `★` the
 available profile with the most room; duolane never switches on its own. The
 bottom border of the pane gives the total over the accounts with fresh usage.
 
-The local monitor's `ChatGPT accounts` table has one row per login. Its
-`STATUS`, or `5H` for an account never read, tells the next step:
-
-| State                              | Next step                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------------------- |
-| `available`                        | None                                                                                |
-| `near limit`, `limited`            | Run `duolane codex accounts use <name>` for an account with room, or wait for reset |
-| `signed in (idle)`                 | None; its login refreshes when a request uses it, so `use` it to see its usage      |
-| `not signed in`, `expired`         | Run `duolane codex accounts login <name>`; for `default`, run `codex login`         |
-| `login rejected`                   | The same as `not signed in`                                                         |
-| `file error`                       | Run `duolane codex accounts list` for the path and the fix                          |
-| `unknown`, `not checked`, or stale | Press `r`                                                                           |
-
-A white `┃` in a bar marks how much of the window has passed. `!` means 80% or
-more is used, and `▲` that a weekly window is used faster than it passes.
+The local monitor also lists your ChatGPT logins in a `ChatGPT accounts` table,
+with the same percent bars. [ChatGPT Accounts](ChatGPT-Accounts.md) explains how
+to add an account, read the table, and switch.
 
 On macOS and Linux, Claude usage normally comes from a direct HTTP request,
 limited to 10 seconds. Claude Code still verifies the profile identity. When the
@@ -167,10 +155,12 @@ The details come from `claude auth status`, checked in the background for the
 card profile on startup and for all profiles when Usage opens, and kept for 5
 minutes. The pane shows when they were last checked.
 
-Press `n` in either view to pick another profile for the next launch without
-moving focus: it proposes the suggested profile first, `n` cycles, `Enter`
-saves, `Esc` cancels, and clicking the header chip does the same. Press `%` to
-toggle percent used and left (saved in `monitor-usage-display` in state dir).
+Press `n` in either view, or click a `Claude` or `ChatGPT` chip in the header,
+to switch without leaving the view: arrows or `j` and `k` move, `Tab` changes
+provider, `n` proposes the next account, `Enter` uses it, and `Esc` cancels. A
+Claude choice applies to the next `duolane claude`; a ChatGPT choice applies to
+the next request to ChatGPT. Press `%` to toggle percent used and left (saved in
+`monitor-usage-display` in state dir).
 
 Below the table, a line of buttons shows every action for the focused profile.
 Click a button or press its key. The line under the buttons shows the result.

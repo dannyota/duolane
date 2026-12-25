@@ -377,18 +377,18 @@ fn usage_footer_and_help_show_only_keys_of_the_focused_table() {
         "Detail drawer",
         "filter chip",
         "selected session",
-        "Tab",
+        "switch pane",
         "open Usage",
     ];
     let claude = ["for the next launch", "previous profile", "a l d s"];
     let shown = help(&mut rig);
-    assert!(footer(&mut rig).contains("Enter use") && footer(&mut rig).contains("n profile"));
+    assert!(footer(&mut rig).contains("Enter use") && footer(&mut rig).contains("n switch"));
     assert!(both.iter().chain(&claude).all(|text| shown.contains(text)));
     assert!(!elsewhere.iter().any(|text| shown.contains(text)));
 
     rig.focus("backup");
     let shown = help(&mut rig);
-    assert!(footer(&mut rig).contains("Enter use") && !footer(&mut rig).contains("n profile"));
+    assert!(footer(&mut rig).contains("Enter use") && footer(&mut rig).contains("n switch"));
     assert!(both.iter().all(|text| shown.contains(text)));
     assert!(
         !elsewhere

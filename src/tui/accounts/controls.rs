@@ -1,5 +1,6 @@
 use super::Accounts;
 use super::chat::actions::{ChatAction, Overlay};
+use super::picker::Provider;
 use crate::claude_accounts::profile_state::Tone;
 use crate::tui::actions::{self, Finished};
 use crossterm::event::KeyCode;
@@ -137,6 +138,14 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 impl Accounts {
     pub(in crate::tui) fn close_flooded_question(&mut self) {
         const CLOSED: &str = "Confirmation closed: keys kept arriving; nothing ran";
+        if let Some(provider) = self.picker.take().map(|picker| picker.provider) {
+            const SWITCHER: &str = "Switcher closed: keys kept arriving; nothing ran";
+            match provider {
+                Provider::Claude => self.say(Tone::Warn, SWITCHER.into()),
+                Provider::ChatGpt => self.say_chat(Tone::Warn, SWITCHER),
+            }
+            return;
+        }
         let chat = self.controls.chat.is_some();
         self.cancel();
         if chat {
@@ -163,10 +172,16 @@ impl Accounts {
         let shown = quitting.then(|| "Quit".to_owned());
         let shown = shown
             .or_else(|| selection.map(|(name, _)| format!("Select {name}")))
-            .or_else(|| self.controls.confirmation());
+            .or_else(|| self.controls.confirmation())
+            .or_else(|| self.switcher_shown());
         let first = shown.is_some() && shown != self.controls.drawn;
         self.controls.drawn = shown;
         first
+    }
+
+    fn switcher_shown(&self) -> Option<String> {
+        let picker = self.picker.as_ref()?;
+        picker.drawn.as_ref().map(|_| "Switcher".to_owned())
     }
 
     pub(super) fn say(&mut self, tone: Tone, message: String) {

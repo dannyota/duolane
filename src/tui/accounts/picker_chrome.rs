@@ -67,6 +67,10 @@ impl FooterButton {
         }
     }
 
+    pub(in crate::tui::accounts) const fn code(self) -> KeyCode {
+        self.code
+    }
+
     pub(in crate::tui::accounts) const fn width(self) -> usize {
         self.key.len() + self.label.len() + self.gap.len() + if self.bracketed { 2 } else { 0 }
     }

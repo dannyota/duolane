@@ -150,7 +150,7 @@ the values, not the bar.
 
 In the usage details nothing else changes. The profile table's window columns
 reserve the tick cell and the cells of both marks on every row, so their width
-does not move as values change. The header chip and the profile switcher keep
+does not move as values change. The header chips and the account switcher keep
 plain bars, without a tick or marks.
 
 ## Filter chips

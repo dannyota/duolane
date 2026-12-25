@@ -167,6 +167,10 @@ impl Accounts {
         }
     }
 
+    pub(in crate::tui) fn show_overview_refusal(&mut self, refusal: &str) {
+        self.session_switch.overview_banner = Some(refusal.to_owned());
+    }
+
     pub(in crate::tui) fn switch_session(&mut self, session: Option<&str>, project: Option<&str>) {
         if self.reminder_open() {
             return;

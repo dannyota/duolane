@@ -85,7 +85,19 @@ pub(super) enum HelpKeys {
     ChatGptTable,
 }
 
-fn table_keys(keys: HelpKeys) -> Vec<(&'static str, &'static str)> {
+#[derive(Clone, Copy)]
+pub(super) struct Help {
+    pub(super) keys: HelpKeys,
+    pub(super) switch: SwitchHelp,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SwitchHelp {
+    pub(super) n: &'static str,
+    pub(super) tab: bool,
+}
+
+fn table_keys(keys: HelpKeys, switch: SwitchHelp) -> Vec<(&'static str, &'static str)> {
     let claude = keys == HelpKeys::ClaudeTable;
     let mut lines = vec![
         ("r", "refresh usage / reload accounts"),
@@ -96,14 +108,18 @@ fn table_keys(keys: HelpKeys) -> Vec<(&'static str, &'static str)> {
         lines.extend([
             ("Enter", "use for the next launch"),
             ("a l d s", "add / sign in / remove / switch"),
-            ("n", "switch profile for the next launch"),
+            ("n", switch.n),
             ("o", "sessions left on previous profile"),
         ]);
     } else {
         lines.extend([
             ("Enter", "use for new Codex requests"),
             ("a l d", "add / sign in / remove"),
+            ("n", switch.n),
         ]);
+    }
+    if switch.tab {
+        lines.push(("Tab", "other provider in the switcher"));
     }
     lines.push(("Esc", "back / close overlay"));
     lines
@@ -113,8 +129,9 @@ pub(super) fn render_help_overlay(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     attached: bool,
-    keys: HelpKeys,
+    help: Help,
 ) {
+    let Help { keys, switch } = help;
     let mut lines = vec![
         (
             "q / Ctrl-C",
@@ -132,7 +149,7 @@ pub(super) fn render_help_overlay(
             ("u", "open Usage"),
             ("f", "cycle request filter chip"),
             ("l", "toggle Detail drawer / sign in"),
-            ("n", "switch profile for the next launch"),
+            ("n", switch.n),
             ("s", "switch the selected session in place"),
             ("o", "sessions left on previous profile"),
             ("r", "refresh usage / reload accounts"),
@@ -140,12 +157,19 @@ pub(super) fn render_help_overlay(
             ("a l d s", "add / sign in / remove / switch"),
             ("arrows", "navigate rows and panes"),
             ("j / k", "previous / next row"),
-            ("Tab", "switch pane"),
+            (
+                "Tab",
+                if switch.tab {
+                    "switch pane / switcher provider"
+                } else {
+                    "switch pane"
+                },
+            ),
             ("Enter", "open detail (or click a row)"),
             ("Esc", "back / close overlay / detail"),
         ]);
     } else {
-        lines.extend(table_keys(keys));
+        lines.extend(table_keys(keys, switch));
     }
     let width = 48.min(area.width.saturating_sub(4)).max(24);
     let height = (lines.len() as u16 + 2)
@@ -236,7 +260,15 @@ mod tests {
     #[test]
     fn help_overlay_names_usage_view() {
         let buffer = crate::tui::tests::draw(80, 24, |frame| {
-            super::render_help_overlay(frame, frame.area(), false, super::HelpKeys::All);
+            let switch = super::SwitchHelp {
+                n: "switch Claude account",
+                tab: false,
+            };
+            let help = super::Help {
+                keys: super::HelpKeys::All,
+                switch,
+            };
+            super::render_help_overlay(frame, frame.area(), false, help);
         });
         let text = crate::tui::tests::buffer_text(&buffer);
         assert!(
