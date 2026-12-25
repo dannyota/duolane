@@ -215,14 +215,14 @@ only the checks of
 [request binding](codex-accounts-requests.md#request-binding), among them a
 regular `auth.json` of at most 256 KiB. `LOGIN` is the first match:
 
-| `LOGIN`            | Meaning                                                   |
-| ------------------ | --------------------------------------------------------- |
-| `busy`             | A `login` or `remove` holds the account lock              |
-| `file error`       | A check or parsing fails, or the file lock is missing     |
-| `not signed in`    | A named home without `.duolane-ready`, or no access token |
-| `signed in`        | The access token has not expired                          |
-| `signed in (idle)` | It has expired and a refresh token exists                 |
-| `expired`          | It has expired and no refresh token exists                |
+| `LOGIN`            | Meaning                                                              |
+| ------------------ | -------------------------------------------------------------------- |
+| `busy`             | A `login` or `remove` holds the account lock                         |
+| `file error`       | A check or parsing fails, or a registered home has no safe file lock |
+| `not signed in`    | A named home without `.duolane-ready`, or no access token            |
+| `signed in`        | The access token has not expired                                     |
+| `signed in (idle)` | It has expired and a refresh token exists                            |
+| `expired`          | It has expired and no refresh token exists                           |
 
 Two rows are the same account when their account IDs and emails both exist and
 match; the later row ends with `same as <name>`. After the rows, `list` prints
