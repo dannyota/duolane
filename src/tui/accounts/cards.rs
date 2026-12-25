@@ -34,6 +34,7 @@ pub(in crate::tui) enum CardContent {
         text: String,
         warning: bool,
     },
+    Unusable(String),
 }
 
 pub(in crate::tui) struct PlanCardData {
@@ -211,7 +212,7 @@ impl Accounts {
         }
         #[cfg(unix)]
         {
-            self.codex_card_local(now, extra)
+            self.name_login_in_use(self.codex_card_local(now, extra))
         }
         #[cfg(not(unix))]
         {
@@ -451,6 +452,7 @@ impl Accounts {
         let current_tag = self
             .chat_monitor
             .as_ref()
+            .filter(|_| !self.chat_loaded())
             .and_then(|m| m.codex_quota_account_tag());
         let row = self.live.as_ref().map_or(CardRow::Unknown, |live| {
             live.card_chatgpt(current_tag.as_deref(), now)

@@ -1,7 +1,7 @@
-use super::store::{
-    Auth, FILE_LOCK, READY, Store, explain_file, not_signed_in, present, read_default_login,
-};
-use super::{default_login, override_login};
+use super::override_login;
+use super::roster::{Locks, Parsed, Reader, mark_twins, state};
+use super::store::{Auth, FILE_LOCK, Store, explain_file, not_signed_in};
+use super::view::{Row, override_sentence};
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
@@ -122,134 +122,28 @@ pub(super) fn warn_override() {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum State {
-    Busy,
-    Unsafe,
-    NotSignedIn,
-    SignedIn,
-    RefreshesOnUse,
-    Expired,
-}
-
-impl State {
-    fn of(login: Option<&Auth>, ready: bool) -> Self {
-        let Some(login) = login.filter(|_| ready) else {
-            return Self::NotSignedIn;
-        };
-        let now = jiff::Timestamp::now().as_millisecond();
-        if i64::try_from(login.stored.expires).is_ok_and(|expires| expires <= now) {
-            if login.stored.refresh.is_empty() {
-                Self::Expired
-            } else {
-                Self::RefreshesOnUse
-            }
-        } else {
-            Self::SignedIn
-        }
-    }
-
-    fn usable(self) -> bool {
-        matches!(self, Self::SignedIn | Self::RefreshesOnUse)
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Busy => "busy",
-            Self::Unsafe => "unsafe",
-            Self::NotSignedIn => "not signed in",
-            Self::SignedIn => "signed in",
-            Self::RefreshesOnUse => "refreshes on use",
-            Self::Expired => "expired",
-        }
-    }
-}
-
-struct Row {
-    name: String,
-    email: Option<String>,
-    account: Option<String>,
-    state: State,
-    failure: Option<String>,
-}
-
-impl Row {
-    fn new(name: &str, login: Option<&Auth>, state: State) -> Self {
-        Self {
-            name: name.to_owned(),
-            email: login.and_then(|login| login.email.clone()),
-            account: login.and_then(|login| login.stored.account_id.clone()),
-            state,
-            failure: None,
-        }
-    }
-
-    fn identity(&self) -> Option<(&str, String)> {
-        Some((
-            self.account.as_deref()?,
-            self.email.as_ref()?.to_lowercase(),
-        ))
-    }
-}
-
-fn default_row() -> Row {
-    match default_login().map(|path| read_default_login(&path)) {
-        Some(Err(_)) => Row::new("default", None, State::Unsafe),
-        Some(Ok(login)) => Row::new("default", login.as_ref(), State::of(login.as_ref(), true)),
-        None => Row::new("default", None, State::NotSignedIn),
-    }
-}
-
-fn named_row(homes: &Store, name: &str) -> Row {
-    let _lock = match store::try_lock_shared(&homes.dir, &home_lock(name)) {
-        Ok(Some(lock)) => lock,
-        locked => {
-            let state = if locked.is_ok() {
-                State::Busy
-            } else {
-                State::Unsafe
-            };
-            let mut row = Row::new(name, None, state);
-            row.failure = unregistered(homes, name);
-            return row;
-        }
-    };
-    match homes.home(name) {
-        Ok(home) => {
-            let login = home.as_ref().and_then(|home| home.login.as_ref());
-            let ready = home.as_ref().is_some_and(|home| home.ready);
-            let mut row = Row::new(name, login, State::of(login, ready));
-            row.failure = homes.require_registered(name, home).err();
-            row
-        }
-        Err(failure) => {
-            let mut row = Row::new(name, None, State::Unsafe);
-            row.failure = Some(failure);
-            row
-        }
-    }
-}
-
-fn unregistered(homes: &Store, name: &str) -> Option<String> {
-    match homes.open_home(name, false) {
-        Ok(Some(home)) if matches!(present(&home, READY), Ok(true)) => None,
-        Ok(_) => Some(not_signed_in(name)),
-        Err(failure) => Some(failure),
-    }
-}
-
 pub(super) fn twin(homes: &Store, name: &str, login: &Auth) -> Option<String> {
-    let added = Row::new(name, Some(login), State::SignedIn);
-    let identity = added.identity()?;
+    let added = (
+        login
+            .stored
+            .account_id
+            .clone()
+            .filter(|id| !id.is_empty())?,
+        login.email.as_ref()?.to_lowercase(),
+    );
+    let mut reader = Reader::default();
     let others = homes.names().unwrap_or_default();
-    std::iter::once(default_row())
+    std::iter::once(reader.default_row())
         .chain(
             others
                 .iter()
                 .filter(|other| *other != name)
-                .map(|other| named_row(homes, other)),
+                .map(|other| reader.named_row(homes, other, Locks::Shared)),
         )
-        .find(|row| row.identity().as_ref() == Some(&identity))
+        .find(|row| {
+            row.identity()
+                .is_some_and(|(account, email)| account == added.0 && email == added.1)
+        })
         .map(|row| row.name)
 }
 
@@ -258,29 +152,23 @@ pub(super) fn home_lock(name: &str) -> String {
 }
 
 fn overridden() -> Option<String> {
-    override_login()
-        .map(|(variable, _)| format!("{variable} is set, so duolane ignores the selected account"))
+    override_login().map(|(variable, _)| override_sentence(variable))
 }
 
 fn table(rows: &[Row], selected: Option<&str>) {
     let cells: Vec<[String; 4]> = rows
         .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let same = row.identity().and_then(|identity| {
-                rows[..index]
-                    .iter()
-                    .find(|other| other.identity().as_ref() == Some(&identity))
-            });
+        .map(|row| {
             [
                 row.name.clone(),
-                row.email
-                    .as_deref()
+                row.email()
                     .map(clean)
                     .filter(|email| !email.is_empty())
                     .unwrap_or_else(|| "unknown".into()),
                 row.state.label().into(),
-                same.map(|other| format!("same as {}", other.name))
+                row.same_as
+                    .as_ref()
+                    .map(|other| format!("same as {other}"))
                     .unwrap_or_default(),
             ]
         })
@@ -315,49 +203,10 @@ fn table(rows: &[Row], selected: Option<&str>) {
 
 pub fn list() -> Result<()> {
     let ignored = overridden();
-    let mut rows = vec![default_row()];
-    let mut failures = Vec::new();
-    let mut selected = Some("default".to_owned());
-    match Store::open() {
-        Ok(None) => {}
-        Err(failure) => {
-            selected = None;
-            failures.push(failure);
-        }
-        Ok(Some(homes)) => {
-            let listed = match homes.names() {
-                Ok(names) => {
-                    rows.extend(names.iter().map(|name| named_row(&homes, name)));
-                    true
-                }
-                Err(failure) => {
-                    failures.push(failure);
-                    false
-                }
-            };
-            match homes.saved() {
-                Ok(saved) => {
-                    let saved = saved.unwrap_or_else(|| "default".into());
-                    if ignored.is_none() && saved != "default" {
-                        match rows.iter().find(|row| row.name == saved) {
-                            Some(row) => failures.extend(row.failure.clone()),
-                            None if listed => failures.push(not_signed_in(&saved)),
-                            None => {}
-                        }
-                    }
-                    selected = Some(saved);
-                }
-                Err(failure) => {
-                    selected = None;
-                    if ignored.is_none() {
-                        failures.push(failure);
-                    }
-                }
-            }
-        }
-    }
-    table(&rows, selected.as_deref());
-    for failure in failures {
+    let mut listing = Reader::default().listing(Locks::Shared);
+    mark_twins(&mut listing.rows);
+    table(&listing.rows, listing.selected.as_deref());
+    for failure in listing.failures {
         println!("{}", crate::text::terminal_text(&failure));
     }
     if let Some(sentence) = ignored {
@@ -395,7 +244,8 @@ pub(super) fn select_in(
         let lock =
             store::try_lock_shared(&homes.dir, &home_lock(name))?.with_context(|| busy(name))?;
         let home = homes.registered(name).map_err(|failure| anyhow!(failure))?;
-        if !State::of(home.login.as_ref(), true).usable() {
+        let login = home.login.map(Parsed::from);
+        if !state(login.as_ref()).usable() {
             bail!(not_signed_in(name));
         }
         Some(lock)

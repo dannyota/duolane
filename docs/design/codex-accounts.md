@@ -348,7 +348,7 @@ unsafe file is a [selection failure](#failures), so a sign-in or `remove` never
 moves a running request to another source. A refresh creates no file lock here.
 
 `default` and overrides skip the marker and create their lock file as today.
-Only a request refreshes, and only its own home.
+Only a request, or live usage of the login in use, refreshes, and only its home.
 
 ## Model catalog
 
@@ -366,12 +366,12 @@ also when `api-key` is not in `authOrder`, and still lists Claude models.
 
 ## Monitor
 
-Slice 6d. [Monitor accounts](monitor-accounts.md) will own the views. The
-monitor selects through the steps of [use](#use), and under `.selector.lock`
-also requires an unchanged `.selected` and the expected identity. It refuses
-under an override. It runs `login` and `remove --yes` with `--expect` or
-`--expect-absent` as [terminal handoffs](monitor-accounts.md#account-actions).
-It opens unselected homes only to read, without a lock.
+Slice 6d. [Monitor Codex accounts](monitor-codex-accounts.md) owns the views and
+live usage. The monitor selects through the steps of [use](#use), and under
+`.selector.lock` also requires an unchanged `.selected`, home identity, account
+ID, and user. It refuses under an override. It runs `login` and `remove --yes`
+with `--expect` or `--expect-absent` as terminal handoffs. It opens unselected
+homes only to read, without a lock.
 
 ## Unverified behavior
 

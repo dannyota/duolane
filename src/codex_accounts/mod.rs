@@ -20,17 +20,25 @@ mod login_file;
 mod remove;
 mod request_catalog;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod roster;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod roster_tests;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) mod test_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 
+pub(crate) mod view;
+
 pub(crate) use binding::{Binding, HomeIdentity};
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 pub(crate) use request_catalog::{
     CatalogUse, bind, catalog, inherit, load, load_for, request_failure, scoped, without_catalog,
 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use roster::Reader;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
