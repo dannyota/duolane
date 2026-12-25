@@ -383,6 +383,7 @@ fn action_results_stay_visible_when_reload_closes_switcher() {
             "Remove backup",
             &crate::tui::actions::Finished {
                 ok,
+                warned: false,
                 summary: summary.into(),
             },
         );
@@ -479,6 +480,7 @@ fn n_under_override_changes_nothing() {
         "Remove old",
         &crate::tui::actions::Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         },
     );

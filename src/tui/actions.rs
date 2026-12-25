@@ -1,3 +1,4 @@
+use super::input::{Input, TerminalInput, discard_waiting};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -13,6 +14,7 @@ const SUMMARY_CHARS: usize = 120;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Finished {
     pub(super) ok: bool,
+    pub(super) warned: bool,
     pub(super) summary: String,
 }
 
@@ -20,6 +22,7 @@ impl Finished {
     fn failed(summary: impl Into<String>) -> Self {
         Self {
             ok: false,
+            warned: false,
             summary: summary.into(),
         }
     }
@@ -29,6 +32,21 @@ impl Finished {
 pub(super) struct HandoffMode {
     pub(super) terminal_stderr: bool,
     pub(super) returns_on_success: bool,
+    pub(super) warning: Option<(i32, &'static str)>,
+}
+
+#[cfg(unix)]
+impl HandoffMode {
+    fn finish(self, code: Option<i32>) -> Finished {
+        match self.warning {
+            Some((status, summary)) if code == Some(status) => Finished {
+                ok: true,
+                warned: true,
+                summary: summary.into(),
+            },
+            _ => summarize(code, &[]),
+        }
+    }
 }
 
 pub(super) fn program() -> std::io::Result<PathBuf> {
@@ -88,6 +106,7 @@ fn summarize(code: Option<i32>, output: &[u8]) -> Finished {
     match code {
         Some(0) => Finished {
             ok: true,
+            warned: false,
             summary: if line.is_empty() {
                 "finished".into()
             } else {
@@ -263,7 +282,7 @@ pub(super) fn terminal_handoff_error(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(unix)]
-fn continue_until_exit(pid: rustix::process::Pid) -> Finished {
+fn continue_until_exit(pid: rustix::process::Pid, mode: HandoffMode) -> Finished {
     use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
     let _ = kill_process_group(pid, Signal::CONT);
     let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
@@ -272,7 +291,7 @@ fn continue_until_exit(pid: rustix::process::Pid) -> Finished {
             Ok(Some(status)) if status.stopped() => {
                 let _ = kill_process_group(pid, Signal::CONT);
             }
-            Ok(Some(status)) => break summarize(status.exit_status(), &[]),
+            Ok(Some(status)) => break mode.finish(status.exit_status()),
             Ok(None) | Err(rustix::io::Errno::INTR) => {}
             Err(_) => break Finished::failed("could not wait"),
         }
@@ -326,6 +345,7 @@ pub(super) fn handoff(
         terminal: &'a std::fs::File,
         pid: rustix::process::Pid,
         ours: rustix::process::Pid,
+        mode: HandoffMode,
     }
     impl TerminalOps for Ops<'_> {
         type Saved = rustix::termios::Termios;
@@ -338,7 +358,7 @@ pub(super) fn handoff(
             })
         }
         fn wait(&mut self) -> Finished {
-            continue_until_exit(self.pid)
+            continue_until_exit(self.pid, self.mode)
         }
         fn take(&mut self) -> std::io::Result<()> {
             stop_group(self.pid.as_raw_pid() as u32);
@@ -357,6 +377,7 @@ pub(super) fn handoff(
         terminal,
         pid,
         ours,
+        mode,
     });
     stop_group(child.id());
     let _ = waitpid(Some(pid), WaitOptions::empty());
@@ -449,7 +470,6 @@ fn run_handoff_ready(
     tty: std::fs::File,
     mode: HandoffMode,
 ) -> std::io::Result<Finished> {
-    use crossterm::event;
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     let mut stdout = std::io::stdout();
     leave_dashboard(&mut stdout)?;
@@ -461,7 +481,7 @@ fn run_handoff_ready(
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
     enable_raw_mode()?;
-    show_result(&mut stdout, label, &finished, mode, event::read)?;
+    show_result(&mut stdout, label, &finished, mode, &mut TerminalInput)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
@@ -473,18 +493,19 @@ fn show_result(
     label: &str,
     finished: &Finished,
     mode: HandoffMode,
-    mut next: impl FnMut() -> std::io::Result<crossterm::event::Event>,
+    input: &mut impl Input,
 ) -> std::io::Result<()> {
     use crossterm::event::{Event, KeyCode, KeyEventKind};
+    discard_waiting(input)?;
     let failed = if finished.ok { "" } else { "failed, " };
     write!(writer, "\r\n{label}: {failed}{}\r\n", finished.summary)?;
-    if finished.ok && mode.returns_on_success {
+    if finished.ok && !finished.warned && mode.returns_on_success {
         return writer.flush();
     }
     write!(writer, "Press Enter to return to the dashboard.\r\n")?;
     writer.flush()?;
     loop {
-        if let Event::Key(key) = next()?
+        if let Event::Key(key) = input.read()?
             && key.kind == KeyEventKind::Press
             && key.code == KeyCode::Enter
         {

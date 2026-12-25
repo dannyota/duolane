@@ -1,11 +1,14 @@
 use super::commands::{Host, WAITS, Waits, select_in};
 use super::login::login_in;
 use super::remove::{delete_home, open_target, remove_in};
+use super::view::{ACCOUNT_CHANGED, Expected, LoginBinding, SavedSelection};
+use crate::account_store::store::LOCK_POLLS;
+use crate::codex_accounts::HomeIdentity;
 use std::fs::{File, Permissions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const LONG: Duration = Duration::from_secs(60);
@@ -93,6 +96,73 @@ fn use_holds_both_locks_until_the_selection_is_written() {
     })
     .unwrap();
     assert!(observed && locks.iter().all(|lock| fixture.free(lock)));
+}
+
+#[test]
+fn use_checks_selection_and_login_after_it_gets_the_selector_lock() {
+    for login_changes in [false, true] {
+        let fixture = Fixture::new();
+        let write = |path: PathBuf, content: &str| {
+            std::fs::write(&path, content).unwrap();
+            chmod(&path, 0o600);
+        };
+        let (selected, auth) = (
+            fixture.store().join(".selected"),
+            fixture.home().join("auth.json"),
+        );
+        write(selected.clone(), "default\n");
+        write(fixture.store().join(".selector.lock"), "");
+        let home = File::open(fixture.home()).unwrap();
+        let config = fixture.temp.path().canonicalize().unwrap();
+        let binding = LoginBinding {
+            home: Some(HomeIdentity::new(
+                config.join("codex-accounts/work"),
+                &home.metadata().unwrap(),
+            )),
+            ..Default::default()
+        };
+        let selection = SavedSelection::Content(b"default\n".to_vec());
+        let expected = Expected {
+            selection: &selection,
+            binding: &binding,
+        };
+        let cancelled = AtomicBool::new(false);
+        let select = || select_in(&config, "work", LONG, &cancelled, Some(expected), || {});
+
+        let held = fixture.held(&fixture.store().join(".selector.lock"));
+        let before = LOCK_POLLS.load(Ordering::SeqCst);
+        let refused = std::thread::scope(|scope| {
+            let waiting = scope.spawn(select);
+            while LOCK_POLLS.load(Ordering::SeqCst) == before && !waiting.is_finished() {
+                std::thread::yield_now();
+            }
+            if login_changes {
+                write(
+                    auth.clone(),
+                    r#"{"tokens":{"access_token":"toy","refresh_token":"toy","account_id":"other"}}"#,
+                );
+            } else {
+                write(selected.clone(), "other\n");
+            }
+            drop(held);
+            waiting.join().unwrap().unwrap_err().to_string()
+        });
+        let (text, kept) = if login_changes {
+            (ACCOUNT_CHANGED, "default\n")
+        } else {
+            ("Selection not saved; reload and retry", "other\n")
+        };
+        assert!(refused == text, "{login_changes}");
+        assert!(std::fs::read(&selected).unwrap() == kept.as_bytes());
+
+        write(selected.clone(), "default\n");
+        write(
+            auth,
+            r#"{"tokens":{"access_token":"toy","refresh_token":"toy"}}"#,
+        );
+        select().unwrap();
+        assert!(std::fs::read(&selected).unwrap() == b"work\n");
+    }
 }
 
 #[test]

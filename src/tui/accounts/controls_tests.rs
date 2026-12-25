@@ -338,6 +338,7 @@ mod local {
                 *record.lock().unwrap() = args;
                 Finished {
                     ok: false,
+                    warned: false,
                     summary: "failed with exit status 1: Error: Claude logout failed; profile kept"
                         .into(),
                 }

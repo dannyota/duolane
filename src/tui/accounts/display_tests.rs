@@ -228,6 +228,7 @@ fn unsaved_display_notice_is_visible_in_read_only_and_survives_roster_reload() {
             "Remove old",
             &crate::tui::actions::Finished {
                 ok: true,
+                warned: false,
                 summary: "done".into(),
             },
         );

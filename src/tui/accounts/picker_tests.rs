@@ -108,6 +108,7 @@ fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save() {
         "Remove old",
         &crate::tui::actions::Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         },
     );

@@ -57,6 +57,7 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
         .run_handoff_with(|_, _| {
             Ok(Finished {
                 ok: true,
+                warned: false,
                 summary: "signed in".into(),
             })
         })
@@ -104,6 +105,7 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
         .run_handoff_with(|_, _| {
             Ok(Finished {
                 ok: true,
+                warned: false,
                 summary: "signed in again".into(),
             })
         })

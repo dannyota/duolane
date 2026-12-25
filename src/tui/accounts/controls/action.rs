@@ -1,4 +1,5 @@
 use crate::claude_accounts::profile_state::Tone;
+use crate::codex_accounts::SIGN_OUT_SKIPPED;
 use crate::tui::accounts::chat::actions::{ChatAction, ChatKind};
 use crate::tui::actions::{Finished, HandoffMode};
 
@@ -93,13 +94,17 @@ impl Handoff {
             Self::ChatGpt(action) => HandoffMode {
                 terminal_stderr: true,
                 returns_on_success: action.kind == ChatKind::Remove,
+                warning: (action.kind == ChatKind::Remove)
+                    .then_some((SIGN_OUT_SKIPPED, "removed, but its sign-out was skipped")),
             },
         }
     }
 }
 
 pub(in crate::tui::accounts) fn outcome(label: &str, finished: &Finished) -> (Tone, String) {
-    let (tone, failed) = if finished.ok {
+    let (tone, failed) = if finished.warned {
+        (Tone::Warn, "")
+    } else if finished.ok {
         (Tone::Good, "")
     } else {
         (Tone::Bad, "failed, ")

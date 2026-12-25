@@ -32,6 +32,8 @@ mod tests;
 
 pub(crate) mod view;
 
+pub const SIGN_OUT_SKIPPED: i32 = 3;
+
 pub(crate) use binding::{Binding, HomeIdentity};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use commands::select_expected;
@@ -195,6 +197,6 @@ pub fn login(_: &str, _: Option<&str>, _: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<()> {
+pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<bool> {
     anyhow::bail!("ChatGPT accounts are unavailable on this platform")
 }

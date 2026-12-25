@@ -230,6 +230,30 @@ fn a_public_login_file_skips_the_logout() {
 }
 
 #[test]
+fn a_skipped_logout_has_its_own_exit_status_only_with_an_expected_identity() {
+    for (entry, skipped) in [("auth.json", true), ("stray", true), ("none", false)] {
+        for expected in [false, true] {
+            let (fixture, home) = account("work");
+            match entry {
+                "auth.json" => chmod(&home.join(entry), 0o644),
+                "stray" => std::os::unix::fs::symlink("/", home.join(entry)).unwrap(),
+                _ => {}
+            }
+            let current = identity(&home);
+            let mut args = vec!["remove", "work", "--yes"];
+            if expected {
+                args.extend(["--expect", &current]);
+            }
+            let run = fixture.run_tty(&args);
+            let status = if skipped && expected { 3 } else { 0 };
+            assert!(run.code == Some(status), "{entry} {expected}");
+            assert!(!home.exists() && run.out == "Removed work.\n");
+            assert!(run.err.contains("skipped codex logout") == skipped);
+        }
+    }
+}
+
+#[test]
 fn the_remove_prompt_holds_no_lock() {
     let (fixture, home) = account("work");
     let mut tty = fixture.tty(&["remove", "work"], &[]);

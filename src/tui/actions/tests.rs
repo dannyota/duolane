@@ -103,33 +103,73 @@ fn handoff_restores_attributes_before_returning_or_reporting_foreground_failure(
     }
 }
 
-#[test]
-fn successful_handoff_returns_without_a_key_only_when_asked() {
-    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-    let keys = |ok, returns_on_success| {
-        let finished = Finished {
-            ok,
-            summary: "done".into(),
+struct Keys {
+    waiting: usize,
+    later: std::collections::VecDeque<crossterm::event::KeyCode>,
+}
+
+impl Input for Keys {
+    fn waiting(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(self.waiting > 0)
+    }
+
+    fn read(&mut self) -> std::io::Result<crossterm::event::Event> {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let code = if self.waiting > 0 {
+            self.waiting -= 1;
+            KeyCode::Enter
+        } else {
+            self.later.pop_front().unwrap()
         };
+        Ok(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+}
+
+#[test]
+fn handoff_result_needs_a_new_key_unless_a_success_returns() {
+    use crossterm::event::KeyCode;
+    let left = |finished: Finished, returns_on_success| {
         let mode = HandoffMode {
             returns_on_success,
             ..Default::default()
         };
-        let mut read = 0;
+        let mut input = Keys {
+            waiting: 3,
+            later: [KeyCode::Char('x'), KeyCode::Enter].into(),
+        };
         let mut output = Vec::new();
-        show_result(&mut output, "Remove", &finished, mode, || {
-            read += 1;
-            let code = [KeyCode::Char('x'), KeyCode::Enter][read - 1];
-            Ok(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
-        })
-        .unwrap();
+        show_result(&mut output, "Remove", &finished, mode, &mut input).unwrap();
         let asked = String::from_utf8(output).unwrap().contains("Press Enter");
-        assert_eq!(asked, read > 0);
-        read
+        assert_eq!(asked, input.later.is_empty());
+        assert_eq!(input.waiting, 0);
+        input.later.len()
     };
-    assert_eq!(keys(true, true), 0);
-    assert_eq!(keys(false, true), 2);
-    assert_eq!(keys(true, false), 2);
+    let done = |ok, warned| Finished {
+        ok,
+        warned,
+        summary: "done".into(),
+    };
+    assert_eq!(left(done(true, false), true), 2);
+    assert_eq!(left(done(true, true), true), 0);
+    assert_eq!(left(done(false, false), true), 0);
+    assert_eq!(left(done(true, false), false), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_named_exit_status_is_a_warning() {
+    let mode = HandoffMode {
+        warning: Some((3, "skipped")),
+        ..Default::default()
+    };
+    let read = |mode: HandoffMode, code| {
+        let finished = mode.finish(Some(code));
+        (finished.ok, finished.warned)
+    };
+    assert_eq!(read(mode, 3), (true, true));
+    assert_eq!(read(mode, 0), (true, false));
+    assert_eq!(read(mode, 1), (false, false));
+    assert_eq!(read(HandoffMode::default(), 3), (false, false));
 }
 
 #[test]
@@ -156,6 +196,7 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         ok,
         Finished {
             ok: true,
+            warned: false,
             summary: "Removed backup.".into()
         }
     );
@@ -242,7 +283,7 @@ fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
         .unwrap();
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     let (send, done) = mpsc::channel();
-    std::thread::spawn(move || send.send(continue_until_exit(pid)));
+    std::thread::spawn(move || send.send(continue_until_exit(pid, HandoffMode::default())));
     let finished = done.recv_timeout(Duration::from_secs(60));
     if finished.is_err() {
         child.kill().unwrap();
@@ -293,6 +334,7 @@ fn runner_runs_one_action_at_a_time_and_returns_its_result() {
         let _ = gate.recv();
         Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         }
     }));

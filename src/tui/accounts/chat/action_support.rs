@@ -2,10 +2,12 @@ use super::test_support::*;
 use super::usage_mock::*;
 use crate::tui::MonitorApp;
 use crate::tui::actions::Finished;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::tui::input::Input;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const ROWS: [&str; 6] = ["", "", "default", "backup", "team", "work"];
 
@@ -15,7 +17,31 @@ pub(super) struct Rig {
     pub(super) fixture: Fixture,
 }
 
+struct Burst(VecDeque<KeyEvent>);
+
+impl Input for Burst {
+    fn waiting(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(!self.0.is_empty())
+    }
+
+    fn read(&mut self) -> std::io::Result<Event> {
+        Ok(Event::Key(self.0.pop_front().unwrap()))
+    }
+}
+
 impl Rig {
+    pub(super) fn burst(&mut self, keys: &[KeyEvent]) {
+        let mut input = Burst(keys.iter().copied().collect());
+        let state = crate::monitor::mock_state().into();
+        loop {
+            self.screen(80);
+            match self.app.next_input(&mut input, Duration::ZERO).unwrap() {
+                Some(Event::Key(key)) => assert!(self.app.handle_key(key, &state).is_none()),
+                _ => return,
+            }
+        }
+    }
+
     pub(super) fn new(fixture: Fixture) -> Self {
         let mock = Mock::serve();
         let mut accounts = mock.production(&fixture);
@@ -51,8 +77,12 @@ impl Rig {
     }
 
     pub(super) fn screen(&mut self, width: u16) -> Buffer {
+        self.sized_screen(width, 44)
+    }
+
+    pub(super) fn sized_screen(&mut self, width: u16, height: u16) -> Buffer {
         let state = crate::monitor::mock_state().into();
-        crate::tui::tests::draw(width, 44, |frame| {
+        crate::tui::tests::draw(width, height, |frame| {
             crate::tui::render_at(
                 frame,
                 &mut self.app,
@@ -134,6 +164,7 @@ impl Rig {
                 ran = Some((label.to_owned(), args.to_vec()));
                 Ok(Finished {
                     ok,
+                    warned: false,
                     summary: "toy result".into(),
                 })
             })

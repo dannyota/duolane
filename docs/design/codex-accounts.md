@@ -3,10 +3,9 @@
 `duolane codex accounts` keeps several ChatGPT logins in separate Codex homes
 and saves which one the Codex route uses.
 [ADR 0008](../adr/0008-codex-accounts.md) records the decision and its reasons.
-This design owns the store, the locks, the commands, and request binding.
-
-Slices 6a (store, commands), 6b (request binding, refresh, connection state),
-and 6c (model catalog) are implemented. Slice 6d (monitor) is not.
+This design owns the store, the locks, the commands, and request binding. Slices
+6a (store, commands), 6b (request binding, refresh), and 6c (model catalog) are
+implemented. Slice 6d (monitor) lacks its switcher and chips.
 
 ## Store
 
@@ -246,7 +245,8 @@ text after the rows, and `list` still exits 0.
 5. If `auth.json` exists, run `codex logout`; a failure or timeout stops with
    `Codex logout failed; account kept`. If the home, `auth.json`, or another
    entry fails its check, skip the run and print
-   `skipped codex logout because <path> is unsafe`. Only a run needs `codex`.
+   `skipped codex logout because <path> is unsafe`. Such a removal exits 3 with
+   `--expect`, which only the monitor passes. Only a run needs `codex`.
 6. Take `.selector.lock`. From then on ignore signals, so no home stays half
    deleted. Write `default` if `.selected` names this account, and unlock.
 7. Set the home to `0700` if needed. Delete `.duolane-ready`, then the rest of

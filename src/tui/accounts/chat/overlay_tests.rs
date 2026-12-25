@@ -213,6 +213,13 @@ fn chatgpt_refusal_texts() {
     );
     chmod(&rig.home_path("backup").join("auth.json"), 0o644);
     rig.poll();
+    chmod(&rig.home_path("team"), 0o755);
+    rig.poll();
+    let unknown = "team: home identity unknown; run duolane codex accounts list";
+    check(&mut rig, "team", l, "[L Sign in]", unknown);
+    check(&mut rig, "team", d, "[D Remove]", unknown);
+    chmod(&rig.home_path("team"), 0o700);
+    rig.poll();
     let label = State::Unsafe.label();
     let list = format!("backup: {label}; run duolane codex accounts list");
     check(&mut rig, "backup", enter, "[Enter Use]", &list);

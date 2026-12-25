@@ -19,6 +19,7 @@ pub(super) struct Controls {
     pending: Option<Action>,
     pub(super) chat: Option<Overlay>,
     visible: bool,
+    drawn: Option<String>,
     runner: actions::Runner,
     handoff: Option<Handoff>,
     message: String,
@@ -48,6 +49,15 @@ impl Controls {
 
     pub(super) fn visible(&self) -> bool {
         (self.pending.is_some() || matches!(self.chat, Some(Overlay::Confirm(_)))) && self.visible
+    }
+
+    fn confirmation(&self) -> Option<String> {
+        match (&self.pending, &self.chat) {
+            _ if !self.visible() => None,
+            (Some(action), _) => Some(action.label()),
+            (None, Some(Overlay::Confirm(action))) => Some(action.label()),
+            _ => None,
+        }
     }
 
     pub(super) fn take_chat_confirmation(&mut self) -> Option<ChatAction> {
@@ -124,6 +134,16 @@ fn local_roster() -> Option<(Vec<String>, String)> {
 }
 
 impl Accounts {
+    pub(in crate::tui) fn confirmation_first_drawn(&mut self) -> bool {
+        let selection = self.pending.as_ref().filter(|_| self.confirmation_visible);
+        let shown = selection
+            .map(|(name, _)| format!("Select {name}"))
+            .or_else(|| self.controls.confirmation());
+        let first = shown.is_some() && shown != self.controls.drawn;
+        self.controls.drawn = shown;
+        first
+    }
+
     pub(super) fn say(&mut self, tone: Tone, message: String) {
         self.display_notice = None;
         self.controls.say(tone, message);
@@ -226,6 +246,7 @@ impl Accounts {
             Ok(program) => actions::capture(&program, &args, actions::CAPTURE_TIMEOUT, &cancel),
             Err(error) => Finished {
                 ok: false,
+                warned: false,
                 summary: format!("could not start: {}", error.kind()),
             },
         });

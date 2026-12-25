@@ -129,6 +129,7 @@ fn account_action_and_session_switch_join_running_usage_before_locking() {
             acquired_capture.store(exclusive.is_ok(), Ordering::SeqCst);
             Finished {
                 ok: true,
+                warned: false,
                 summary: "removed".into(),
             }
         },
@@ -282,6 +283,7 @@ fn fake_claude_lock_probe() {
         );
         Finished {
             ok: true,
+            warned: false,
             summary: "ok".into(),
         }
     });
@@ -411,6 +413,7 @@ fn handoff_cancels_all_workers_pauses_due_times_and_resumes_open_view() {
             assert_eq!(flight_during.load(Ordering::SeqCst), 0);
             Ok(Finished {
                 ok: true,
+                warned: false,
                 summary: "done".into(),
             })
         })

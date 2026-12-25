@@ -103,6 +103,9 @@ impl Accounts {
         {
             return Some(override_sentence(variable));
         }
+        let unknown = name != "default" && row.binding.command_identity().is_none();
+        let unidentified =
+            || format!("{name}: home identity unknown; run duolane codex accounts list");
         match kind {
             ChatKind::Login if name == "default" => Some(DEFAULT_LOGIN.into()),
             ChatKind::Remove if name == "default" => Some(DEFAULT_REMOVE.into()),
@@ -115,11 +118,13 @@ impl Accounts {
                     Some(format!("{name} is not signed in; {}", fix(name)))
                 }
                 State::Expired => Some(format!("{name} login expired; {}", fix(name))),
-                State::SignedIn | State::RefreshesOnUse => {
-                    self.login_rejected(row).then(|| rejected_text(name))
-                }
+                State::SignedIn | State::RefreshesOnUse => self
+                    .login_rejected(row)
+                    .then(|| rejected_text(name))
+                    .or_else(|| unknown.then(unidentified)),
             },
-            ChatKind::Add | ChatKind::Login | ChatKind::Remove => None,
+            ChatKind::Login | ChatKind::Remove => unknown.then(unidentified),
+            ChatKind::Add => None,
         }
     }
 

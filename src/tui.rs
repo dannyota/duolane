@@ -17,6 +17,7 @@ mod clipboard;
 mod clipboard_tests;
 mod detail;
 mod drawer;
+mod input;
 mod key;
 mod layout;
 mod monitor_selection;
@@ -61,15 +62,15 @@ use std::{
 
 #[cfg(test)]
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use crossterm::{
-    event::{self, EnableFocusChange, EnableMouseCapture, KeyCode, KeyModifiers},
-    execute,
-    terminal::{EnterAlternateScreen, enable_raw_mode},
-};
 #[cfg(unix)]
 use crossterm::{
-    event::{Event, KeyEventKind},
+    event::{self, Event, KeyEventKind},
     terminal::{LeaveAlternateScreen, disable_raw_mode},
+};
+use crossterm::{
+    event::{EnableFocusChange, EnableMouseCapture, KeyCode, KeyModifiers},
+    execute,
+    terminal::{EnterAlternateScreen, enable_raw_mode},
 };
 use ratatui::{
     Terminal,
@@ -245,13 +246,12 @@ fn run_monitor_events(
         if app.shutdown_is_complete() {
             return Ok(MonitorExit::ShutdownComplete);
         }
-        if event::poll(Duration::from_millis(250))? {
-            let input = event::read()?;
-            if let Some(exit) =
+        let input = app.next_input(&mut input::TerminalInput, Duration::from_millis(250))?;
+        if let Some(input) = input
+            && let Some(exit) =
                 monitor_selection::handle_event(input, app, state, &targets, pointer, terminal)?
-            {
-                return Ok(exit);
-            }
+        {
+            return Ok(exit);
         }
     }
 }

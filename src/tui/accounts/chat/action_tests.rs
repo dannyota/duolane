@@ -3,7 +3,7 @@ use super::test_support::*;
 use super::usage_mock::*;
 use crate::codex_accounts::test_support::{chmod, login, private_file};
 use crate::tui::actions::Finished;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
@@ -68,16 +68,121 @@ fn actions_refuse_changed_account() {
             assert!(rig.selected() == b"work\n" && runner_is_idle(&mut rig));
         }
     }
-    let mut rig = Rig::standard();
-    chmod(&rig.home_path("backup"), 0o755);
-    rig.poll();
     for key in ['l', 'd'] {
+        let mut rig = Rig::standard();
         rig.focus("backup");
         rig.key(key);
+        chmod(&rig.home_path("backup"), 0o755);
         rig.confirm();
         assert!(rig.message() == CHANGED, "{key}");
         assert!(runner_is_idle(&mut rig));
     }
+}
+
+fn plain(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+#[test]
+fn keys_waiting_when_a_confirmation_is_first_drawn_do_not_confirm_it() {
+    let enter = plain(KeyCode::Enter);
+    let [a, d, l, x] = ['a', 'd', 'l', 'x'].map(|key| plain(KeyCode::Char(key)));
+    let mut rig = Rig::standard();
+    rig.focus("backup");
+    for opener in [d, l] {
+        rig.burst(&[opener, enter, opener, enter]);
+        assert!(rig.open() && runner_is_idle(&mut rig));
+        rig.burst(&[enter, d, enter]);
+        let (label, _) = rig.handoff(true).unwrap();
+        assert!(label.ends_with(" ChatGPT backup") && rig.message().starts_with("✓ "));
+    }
+    rig.burst(&[a, x, enter, enter]);
+    assert!(rig.open() && !rig.app.accounts.typing() && runner_is_idle(&mut rig));
+    rig.press(KeyCode::Esc);
+
+    rig.burst(&[enter, enter, enter]);
+    assert!(rig.open() && rig.selected() == b"work\n");
+    rig.burst(&[enter]);
+    assert!(rig.selected() == b"backup\n");
+    rig.focus("default");
+    rig.burst(&[d, enter, enter]);
+    assert!(rig.open() && rig.selected() == b"backup\n");
+    rig.press(KeyCode::Esc);
+
+    for _ in 0..12 {
+        rig.press(KeyCode::Up);
+    }
+    rig.press(KeyCode::Down);
+    rig.burst(&[d, enter, d, enter]);
+    assert!(rig.open() && !rig.app.accounts.action_busy());
+    rig.press(KeyCode::Esc);
+    rig.burst(&[enter, enter]);
+    assert!(rig.open());
+
+    rig.press(KeyCode::Esc);
+    rig.focus("work");
+    let interrupt = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    rig.burst(&[d, enter, interrupt, enter]);
+    assert!(rig.app.phase == crate::tui::MonitorPhase::ShuttingDown);
+    assert!(rig.handoff(true).is_none());
+}
+
+#[test]
+fn small_terminal_keeps_chatgpt_confirmation_unanswered() {
+    for (key, sizes) in [
+        (KeyCode::Enter, [(24, 44), (80, 6)]),
+        (KeyCode::Char('l'), [(7, 44), (80, 6)]),
+        (KeyCode::Char('d'), [(7, 44), (80, 6)]),
+    ] {
+        let mut rig = Rig::standard();
+        rig.focus("backup");
+        rig.press(key);
+        for (width, height) in sizes {
+            rig.sized_screen(width, height);
+            rig.press(KeyCode::Enter);
+            assert!(rig.open(), "{key:?} {width}");
+            assert!(rig.selected() == b"work\n" && runner_is_idle(&mut rig));
+        }
+        rig.confirm();
+        assert!(!rig.open(), "{key:?}");
+        assert!(rig.selected() == b"backup\n" || rig.handoff(true).is_some());
+    }
+}
+
+#[test]
+fn login_rejected_while_the_confirmation_is_open_stops_use() {
+    let mut rig = Rig::standard();
+    rig.focus("backup");
+    rig.press(KeyCode::Enter);
+    rig.mock.refuse("toy-backup");
+    later(&mut rig.app.accounts);
+    quiet(&mut rig.app.accounts);
+    assert!(rig.open());
+    rig.confirm();
+    let text = "! ChatGPT rejected the login of backup; press l on it";
+    assert!(rig.message() == text && rig.selected() == b"work\n");
+}
+
+#[test]
+fn remove_that_skipped_its_sign_out_says_so() {
+    let mut rig = Rig::standard();
+    rig.focus("backup");
+    rig.key('d');
+    rig.confirm();
+    let (status, text) = rig.app.accounts.handoff_mode().warning.unwrap();
+    assert!(status == crate::codex_accounts::SIGN_OUT_SKIPPED);
+    let finished = Finished {
+        ok: true,
+        warned: true,
+        summary: text.into(),
+    };
+    let run = |_: &str, _: &[String]| Ok(finished);
+    rig.app.accounts.run_handoff_with(run).unwrap();
+    let shown = "! Remove ChatGPT backup: removed, but its sign-out was skipped";
+    assert!(rig.message() == shown);
+    rig.key('l');
+    rig.confirm();
+    assert!(rig.app.accounts.handoff_mode().warning.is_none());
 }
 
 #[test]
@@ -199,6 +304,7 @@ fn chatgpt_actions_pass_recorded_identity() {
                 let status = std::process::Command::new(&duolane).args(args).status()?;
                 Ok(Finished {
                     ok: status.success(),
+                    warned: false,
                     summary: "finished".into(),
                 })
             })
@@ -350,6 +456,7 @@ fn claude_action_blocks_chatgpt_action() {
             let _ = gate.recv();
             Finished {
                 ok: true,
+                warned: false,
                 summary: "done".into(),
             }
         });

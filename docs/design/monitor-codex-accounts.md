@@ -236,8 +236,7 @@ has no button: it shows the refusal of `Enter`, `<name> is already selected`, or
   opens. Before the action runs, for `use` under `.selector.lock`, the monitor
   reads them again and refuses a changed binding or an unknown home identity.
 - `--expect` carries the recorded home identity, never one from the second read.
-- `default` has no home identity to expect. `use`, the only action it allows,
-  compares its account ID and user alone.
+- `use` on `default`, its only action, compares the account ID and user alone.
 
 ### Sign in, add, and remove
 
@@ -251,7 +250,9 @@ has no button: it shows the refusal of `Enter`, `<name> is already selected`, or
 - The message line shows the result as for a Claude handoff, labeled
   `Add ChatGPT <name>`, `Sign in to ChatGPT <name>`, or `Remove ChatGPT <name>`.
   The monitor returns at once after a successful `remove`. It waits for `Enter`
-  after a failure and every `login`, whose warnings only the terminal shows.
+  after a failure, after every `login`, whose warnings only the terminal shows,
+  and after a `remove` that [skipped its sign-out](codex-accounts.md#remove),
+  which reads `removed, but its sign-out was skipped`.
 
 ### Confirmations
 
@@ -260,38 +261,37 @@ and shows the name and the account under its title. `r` cancels it and reloads.
 
 | Action                 | Title                               | Other lines                                                                                                                                       |
 | ---------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Use                    | `Use this ChatGPT account?`         | Its usage; `Running requests finish on <selected>`                                                                                                |
+| Use                    | `Use this ChatGPT account?`         | Its usage; `Running requests finish on <selected>`, if a name is selected                                                                         |
 | Name                   | `New ChatGPT account name`          | The typed name and any refusal, with the Claude texts                                                                                             |
 | Add                    | `Add ChatGPT account and sign in?`  | `Opens the Codex sign-in in this terminal`                                                                                                        |
 | Login, `not signed in` | `Sign in to ChatGPT account?`       | `Opens the Codex sign-in in this terminal`, and the `Codex requests fail` line below                                                              |
 | Login                  | `Sign in to ChatGPT again?`         | `Signs this account out first, even if you cancel later`; when this home holds the login in use, `Codex requests fail until the sign-in finishes` |
 | Remove                 | `Sign out and delete this account?` | `~/.codex stays in place`; for the selected account without an override, `Codex requests then use default`                                        |
 
-Under an override, `Add`, `Login`, and `Remove` run and show its sentence. With
-[no usable name](#override-and-selection-failure), `Use` has no
-`Running requests` line.
+Under an override, `Add`, `Login`, and `Remove` run and show its sentence.
 
 ### Refusals
 
 A refusal changes nothing and shows its text on the message line.
 
-| Key                     | When                                      | Text                                                            |
-| ----------------------- | ----------------------------------------- | --------------------------------------------------------------- |
-| `Enter`                 | An override is set                        | `<variable> is set, so duolane ignores the selected account`    |
-| `Enter`                 | `not signed in`                           | `<name> is not signed in; press l on it`                        |
-| `Enter`                 | `expired`                                 | `<name> login expired; press l on it`                           |
-| `Enter`                 | `login rejected`                          | `ChatGPT rejected the login of <name>; press l on it`           |
-| `Enter`                 | Any of these three for `default`          | The same text, ending in `; run codex login`                    |
-| `Enter`                 | `file error`                              | `<name>: file error; run duolane codex accounts list`           |
-| Confirmed use           | `.selected` changed                       | `Selection not saved; reload and retry`                         |
-| Confirmed use           | A lock is busy, or a check fails          | The text of [`use`](codex-accounts.md#locks)                    |
-| `l`                     | `default`                                 | `the default login belongs to Codex CLI; run codex login`       |
-| `d`                     | `default`                                 | `default (~/.codex) belongs to Codex CLI and cannot be removed` |
-| Any confirmed action    | The [account check](#account-check) fails | `account changed or identity unknown; reload and retry`         |
-| Confirmed `a`           | The name is now listed                    | `<name> already exists; nothing ran`                            |
-| Confirmed `l`, `d`      | The name is no longer listed              | `<name> is no longer registered; nothing ran`                   |
-| Confirmed `a`, `l`, `d` | The accounts cannot be read               | `Could not read the accounts; nothing ran`                      |
-| Any action              | Another action runs                       | `Busy: <label>`                                                 |
+| Key                     | When                                      | Text                                                             |
+| ----------------------- | ----------------------------------------- | ---------------------------------------------------------------- |
+| `Enter`                 | An override is set                        | `<variable> is set, so duolane ignores the selected account`     |
+| `Enter`                 | `not signed in`                           | `<name> is not signed in; press l on it`                         |
+| `Enter`                 | `expired`                                 | `<name> login expired; press l on it`                            |
+| `Enter`                 | `login rejected`                          | `ChatGPT rejected the login of <name>; press l on it`            |
+| `Enter`                 | Any of these three for `default`          | The same text, ending in `; run codex login`                     |
+| `Enter`                 | `file error`                              | `<name>: file error; run duolane codex accounts list`            |
+| `Enter`, `l`, `d`       | The home identity is unknown              | `<name>: home identity unknown; run duolane codex accounts list` |
+| Confirmed use           | `.selected` changed                       | `Selection not saved; reload and retry`                          |
+| Confirmed use           | A lock is busy, or a check fails          | The text of [`use`](codex-accounts.md#locks)                     |
+| `l`                     | `default`                                 | `the default login belongs to Codex CLI; run codex login`        |
+| `d`                     | `default`                                 | `default (~/.codex) belongs to Codex CLI and cannot be removed`  |
+| Any confirmed action    | The [account check](#account-check) fails | `account changed or identity unknown; reload and retry`          |
+| Confirmed `a`           | The name is now listed                    | `<name> already exists; nothing ran`                             |
+| Confirmed `l`, `d`      | The name is no longer listed              | `<name> is no longer registered; nothing ran`                    |
+| Confirmed `a`, `l`, `d` | The accounts cannot be read               | `Could not read the accounts; nothing ran`                       |
+| Any action              | Another action runs                       | `Busy: <label>`                                                  |
 
 A button is dim when its key is refused, and `Enter` also on the selected row.
 

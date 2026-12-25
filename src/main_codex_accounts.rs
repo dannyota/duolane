@@ -51,7 +51,11 @@ pub(super) fn run(command: CodexAccountsCommand) -> anyhow::Result<()> {
             expect_absent,
         } => duolane::codex_accounts::login(&name, expect.as_deref(), expect_absent),
         CodexAccountsCommand::Remove { name, yes, expect } => {
-            duolane::codex_accounts::remove(&name, yes, expect.as_deref())
+            duolane::codex_accounts::remove(&name, yes, expect.as_deref()).map(|skipped| {
+                if skipped && expect.is_some() {
+                    std::process::exit(duolane::codex_accounts::SIGN_OUT_SKIPPED);
+                }
+            })
         }
     };
     if let Err(err) = result {
