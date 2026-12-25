@@ -27,6 +27,7 @@ pub(super) enum Answer {
 pub(super) struct Violation {
     pub(super) id: Option<String>,
     pub(super) kind: &'static str,
+    pub(super) at: tokio::time::Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,21 +65,39 @@ struct Call {
     first: First,
     status: Status,
     settled: Settled,
+    started_in_prompt: bool,
     asked: bool,
     decision: Option<Decision>,
     conflicted: bool,
+    identity_conflicted: bool,
     unclassifiable: bool,
 }
 
+fn valid_plan_steps(value: &Value) -> bool {
+    let Some(steps) = value.as_array() else {
+        return false;
+    };
+    steps.iter().all(|step| {
+        let Some(object) = step.as_object() else {
+            return false;
+        };
+        object.len() == 2
+            && object.get("status").is_some_and(Value::is_string)
+            && object.get("title").is_some_and(Value::is_string)
+    })
+}
+
 impl Call {
-    fn new() -> Self {
+    fn new(started_in_prompt: bool) -> Self {
         Self {
             first: First::default(),
             status: Status::Unseen,
             settled: Settled::No,
+            started_in_prompt,
             asked: false,
             decision: None,
             conflicted: false,
+            identity_conflicted: false,
             unclassifiable: false,
         }
     }
@@ -93,22 +112,58 @@ impl Call {
             && self.first.kind.as_ref().and_then(Value::as_str) == Some("read")
     }
 
+    fn is_unasked_failed_read(&self) -> bool {
+        !self.asked && self.decision.is_none() && !self.identity_conflicted && self.is_read()
+    }
+
+    fn is_plan_update(&self) -> bool {
+        if !self.started_in_prompt || self.conflicted || self.asked || self.decision.is_some() {
+            return false;
+        }
+        if self.first.name.as_ref().and_then(Value::as_str) != Some("update_steps")
+            || self.first.kind.as_ref().and_then(Value::as_str) != Some("other")
+        {
+            return false;
+        }
+        let Some(raw_input) = self.first.raw_input.as_ref() else {
+            return false;
+        };
+        let Some(object) = raw_input.as_object() else {
+            return false;
+        };
+        object.len() == 1
+            && object.get("steps").is_some_and(valid_plan_steps)
+            && self
+                .first
+                .args
+                .as_ref()
+                .is_none_or(|args| args == raw_input)
+            && self.first.locations.as_ref().is_none_or(Value::is_null)
+    }
+
     fn acp_kind(&self) -> &'static str {
         known_kind(self.first.kind.as_ref().and_then(Value::as_str))
     }
 
-    fn record(&mut self, frame: &Value) -> bool {
+    fn record(&mut self, frame: &Value, locked: bool) -> bool {
         let mut conflict = false;
-        for (slot, key) in [
-            (&mut self.first.name, "name"),
-            (&mut self.first.kind, "kind"),
-            (&mut self.first.raw_input, "rawInput"),
-            (&mut self.first.args, "args"),
-            (&mut self.first.locations, "locations"),
+        for (slot, key, identity) in [
+            (&mut self.first.name, "name", true),
+            (&mut self.first.kind, "kind", true),
+            (&mut self.first.raw_input, "rawInput", false),
+            (&mut self.first.args, "args", false),
+            (&mut self.first.locations, "locations", false),
         ] {
             if let Some(field) = frame.get(key) {
                 match slot {
-                    Some(existing) => conflict |= existing != field,
+                    Some(existing) if existing != field => {
+                        conflict = true;
+                        if identity {
+                            self.identity_conflicted = true;
+                        }
+                    }
+                    Some(_) => {}
+                    None if locked => conflict = true,
                     None => *slot = Some(field.clone()),
                 }
             }
@@ -120,12 +175,20 @@ impl Call {
         if self.settled == Settled::Refused {
             return Verdict::Violation;
         }
-        if self.record(frame) {
-            match self.decision {
-                None => self.conflicted = true,
-                Some(Decision::Granted) => return Verdict::Violation,
-                Some(Decision::Denied) => {}
+        let locked = self.decision == Some(Decision::Granted)
+            || (self.settled != Settled::No && self.decision.is_none());
+        if self.record(frame, locked) {
+            if locked {
+                return Verdict::Violation;
             }
+            if self.decision.is_none() {
+                self.conflicted = true;
+            }
+        }
+        if frame.get("name").and_then(Value::as_str) == Some("invoke_subagent")
+            || self.first.name.as_ref().and_then(Value::as_str) == Some("invoke_subagent")
+        {
+            return Verdict::Violation;
         }
         let Ok(status) = parse_status(frame) else {
             self.unclassifiable = true;
@@ -151,7 +214,7 @@ impl Call {
         match status {
             Status::Unseen | Status::Pending | Status::InProgress => Verdict::Fine,
             Status::Completed => {
-                if self.decision == Some(Decision::Granted) {
+                if self.decision == Some(Decision::Granted) || self.is_plan_update() {
                     self.settled = Settled::Done;
                     Verdict::Fine
                 } else {
@@ -167,7 +230,8 @@ impl Call {
                     && prompt.denied_command
                     && self.is_command()
                     && frame.get("rawOutput") == Some(&json!({"output": ""}));
-                if self.decision.is_some() || self.is_read() {
+                if self.decision.is_some() || self.is_unasked_failed_read() || self.is_plan_update()
+                {
                     self.settled = Settled::Done;
                     Verdict::Fine
                 } else if lone {
@@ -355,6 +419,7 @@ impl ReviewTracker {
             self.violation = Some(Violation {
                 id: id.map(str::to_owned),
                 kind,
+                at: tokio::time::Instant::now(),
             });
         }
     }
@@ -388,7 +453,7 @@ impl ReviewTracker {
         let verdict = self
             .calls
             .entry(id.clone())
-            .or_insert_with(Call::new)
+            .or_insert_with(|| Call::new(prompt.active))
             .apply(frame, shape, prompt);
         match verdict {
             Verdict::Fine => {}

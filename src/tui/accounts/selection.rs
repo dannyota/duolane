@@ -98,4 +98,63 @@ impl Accounts {
         }
         None
     }
+
+    pub(in crate::tui) fn confirm(&mut self) {
+        if self.controls.active() {
+            return self.confirm_action();
+        }
+        self.confirm_with(|name, expected| {
+            #[cfg(unix)]
+            {
+                crate::claude_accounts::save_selection(name, Some(expected)).map_err(|_| ())
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (name, expected);
+                Err(())
+            }
+        });
+    }
+
+    pub(super) fn confirm_with(&mut self, save: impl FnOnce(&str, &str) -> Result<(), ()>) {
+        if self.pending.is_some() && !self.confirmation_visible {
+            return;
+        }
+        if let Some((name, expected)) = self.pending.take() {
+            self.display_notice = None;
+            self.controls.clear_message();
+            self.keep_status = false;
+            self.confirmation_visible = false;
+            if let Some(in_place) = self.session_switch.in_place.take() {
+                self.send_in_place(&name, in_place);
+            } else if let Some(label) = self.busy_label() {
+                self.say(
+                    crate::claude_accounts::profile_state::Tone::Warn,
+                    format!("Busy: {label}"),
+                );
+            } else if save(&name, &expected).is_ok() {
+                let previous = std::mem::replace(&mut self.selected, name);
+                self.status = "Saved for next launch".into();
+                self.plain_selection_status = true;
+                self.on_selection_saved(&previous);
+            } else {
+                self.status = super::SELECTION_REFUSED.into();
+                self.plain_selection_status = false;
+            }
+        } else if let Some(label) = self.busy_label() {
+            self.say(
+                crate::claude_accounts::profile_state::Tone::Warn,
+                format!("Busy: {label}"),
+            );
+        } else if self.local
+            && !self.overridden
+            && let Some(name) = self
+                .names
+                .get(self.focus)
+                .filter(|name| **name != self.selected)
+        {
+            self.confirmation_visible = false;
+            self.pending = Some((name.clone(), self.selected.clone()));
+        }
+    }
 }

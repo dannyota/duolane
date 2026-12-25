@@ -141,10 +141,10 @@ an agent knows which project's Antigravity sessions it is using.
   prompt.
 - Effort is the ACP session's `thought_level` select option. Sessions report
   `effort` and `effort_options` beside the model. The offered levels depend on
-  the model: Antigravity 1.5.22 offered `low`, `medium`, `high`, and `xhigh` for
-  Gemini 4 Neon and Hydrogen, and only up to `high` for Gemini 4 Carbon and the
-  Claude models. `effort_options` describes the current model. Apply the model
-  first, then negotiate the requested effort against its returned options
+  the model: Antigravity 1.6.3 offered `low`, `medium`, `high`, and `xhigh` for
+  Gemini Neon, Helium, and Hydrogen, and only up to `high` for Gemini Carbon and
+  the Claude models. `effort_options` describes the current model. Apply the
+  model first, then negotiate the requested effort against its returned options
   (owner, 2026-12-05). Use an advertised exact value or the highest offered
   level no greater than the request in `low < medium < high < xhigh < max`. An
   unknown unoffered value or no eligible level fails as `effort not offered`.

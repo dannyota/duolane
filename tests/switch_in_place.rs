@@ -21,6 +21,24 @@ const SESSION: &str = "0b9c2f7e-1d3a-4c5b-8e6f-7a8b9c0d1e2f";
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in auth)
   printf 'auth-launch:%s\n' "${DUOLANE_LAUNCH-unset}" >> "$FAKE_LOG"
+  if [ "$2" = "status" ]; then
+    if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+      name=$(basename "$CLAUDE_CONFIG_DIR")
+    else
+      name=default
+    fi
+    if [ -n "$FAKE_AUTH_HOLD_PID_FILE" ]; then
+      sleep 30 &
+      sub=$!
+      tmp="${FAKE_AUTH_HOLD_PID_FILE}.${name}.tmp"
+      printf '%s %s\n' "$$" "$sub" > "$tmp"
+      mv "$tmp" "${FAKE_AUTH_HOLD_PID_FILE}.${name}"
+      wait
+      exit 0
+    fi
+    printf '{"loggedIn":true,"email":"%s@example.com","orgId":"org-%s"}\n' "$name" "$name"
+    exit 0
+  fi
   exit 1
 ;; esac
 if [ -n "$FAKE_CHECK_TTY_ON_RESUME" ]; then
@@ -1421,4 +1439,198 @@ async fn switch_in_place_refuses_bad_kept_profile_settings_before_stopping_child
     let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quota_hook_warns_a_session_near_its_limit_once_and_names_a_roomier_profile() {
+    let sandbox = sandbox().await;
+    let unsafe_profile = sandbox.config.join("claude-accounts/unsafe");
+    std::fs::create_dir_all(&unsafe_profile).unwrap();
+    std::fs::set_permissions(&unsafe_profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+    private_file(&unsafe_profile.join(".duolane-ready"), "ready\n");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    private_file(
+        &sandbox.state.join("claude-usage.json"),
+        &format!(
+            r#"{{"profiles":{{"default":{{"five_hour":{{"used":0.91,"resets_at":{reset}}},"observed_at":{now}}},"backup":{{"five_hour":{{"used":0.1,"resets_at":{reset}}},"seven_day":{{"used":0.2}},"observed_at":{now}}}}}}}"#,
+            reset = now + 3_600
+        ),
+    );
+    let mut claude = sandbox.command();
+    claude.arg("claude").stderr(Stdio::piped());
+    let (mut claude, _master) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let launch_dir = sandbox.state.join("launches").join(&launch);
+    let hook = |launch: Option<&str>, config_dir: Option<&str>| {
+        let mut command = sandbox.command();
+        if let Some(launch) = launch {
+            command.env("DUOLANE_LAUNCH", launch);
+        }
+        if let Some(config_dir) = config_dir {
+            command.env("CLAUDE_CONFIG_DIR", config_dir);
+        }
+        let mut child = command
+            .args(["accounts", "quota-hook"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"hook_event_name":"Stop"}"#)
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(hook(None, None), "");
+    assert_eq!(
+        hook(
+            Some(&launch),
+            Some(sandbox.path("other-config").to_str().unwrap())
+        ),
+        ""
+    );
+    let warned: serde_json::Value = serde_json::from_str(&hook(Some(&launch), None)).unwrap();
+    assert_eq!(
+        warned["systemMessage"],
+        "Profile default is near its limit (5H 91%). Switch with: ! duolane accounts switch --here backup   (5H 10%, 7D 20%)"
+    );
+    assert!(launch_dir.join("quota-notice").is_file());
+    assert_eq!(hook(Some(&launch), None), "");
+    unsafe {
+        libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
+    }
+    let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(!launch_dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quota_hook_signal_during_account_checks_kills_children_silently_without_saving_state() {
+    let sandbox = sandbox().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    private_file(
+        &sandbox.state.join("claude-usage.json"),
+        &format!(
+            r#"{{"profiles":{{"default":{{"five_hour":{{"used":0.91,"resets_at":{reset}}},"observed_at":{now}}},"backup":{{"five_hour":{{"used":0.1,"resets_at":{reset}}},"seven_day":{{"used":0.2}},"observed_at":{now}}}}}}}"#,
+            reset = now + 3_600
+        ),
+    );
+    let mut claude = sandbox.command();
+    claude.arg("claude").stderr(Stdio::piped());
+    let (mut claude, _master) = spawn_on_pty(claude);
+    let launch = sandbox
+        .wait_for(|line| line.starts_with("launch:"))
+        .trim_start_matches("launch:")
+        .to_owned();
+    let launch_dir = sandbox.state.join("launches").join(&launch);
+
+    let hold_prefix = sandbox.path("auth-hold");
+    let default_pids = PathBuf::from(format!("{}.default", hold_prefix.display()));
+    let backup_pids = PathBuf::from(format!("{}.backup", hold_prefix.display()));
+
+    let mut hook_cmd = sandbox.command();
+    hook_cmd
+        .env("DUOLANE_LAUNCH", &launch)
+        .env("FAKE_AUTH_HOLD_PID_FILE", &hold_prefix)
+        .args(["accounts", "quota-hook"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut hook_child = hook_cmd.spawn().unwrap();
+    hook_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"Stop"}"#)
+        .unwrap();
+
+    wait_until(
+        || default_pids.exists() && backup_pids.exists(),
+        "fake claude auth status children started",
+    );
+    let mut direct_pids = Vec::new();
+    let mut grandchild_pids = Vec::new();
+    for file in [&default_pids, &backup_pids] {
+        let mut tokens = std::fs::read_to_string(file)
+            .unwrap()
+            .split_whitespace()
+            .map(|token| token.parse::<i32>().unwrap())
+            .collect::<Vec<_>>()
+            .into_iter();
+        direct_pids.push(tokens.next().unwrap());
+        grandchild_pids.push(tokens.next().unwrap());
+    }
+    assert_eq!(direct_pids.len(), 2);
+    assert_eq!(grandchild_pids.len(), 2);
+
+    unsafe {
+        libc::kill(i32::try_from(hook_child.id()).unwrap(), libc::SIGTERM);
+    }
+    let output = tokio::task::spawn_blocking(move || hook_child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    assert!(!launch_dir.join("quota-notice").exists());
+    for pid in direct_pids {
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+    wait_until(
+        || {
+            grandchild_pids
+                .iter()
+                .all(|&pid| unsafe { libc::kill(pid, 0) } == -1)
+        },
+        "auth child process group killed",
+    );
+
+    let mut follow_up = sandbox.command();
+    follow_up
+        .env("DUOLANE_LAUNCH", &launch)
+        .args(["accounts", "quota-hook"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut follow_child = follow_up.spawn().unwrap();
+    follow_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"Stop"}"#)
+        .unwrap();
+    let follow_out = tokio::task::spawn_blocking(move || follow_child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(follow_out.status.success());
+    let warned: serde_json::Value = serde_json::from_slice(&follow_out.stdout).unwrap();
+    assert_eq!(
+        warned["systemMessage"],
+        "Profile default is near its limit (5H 91%). Switch with: ! duolane accounts switch --here backup   (5H 10%, 7D 20%)"
+    );
+
+    unsafe {
+        libc::kill(i32::try_from(claude.id()).unwrap(), libc::SIGTERM);
+    }
+    let _ = tokio::task::spawn_blocking(move || claude.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(!launch_dir.exists());
 }

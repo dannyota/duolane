@@ -3,13 +3,16 @@ mod controls;
 #[cfg(unix)]
 mod live_usage;
 mod live_view;
+mod notices;
 mod picker;
 mod quick;
 mod render;
 mod selection;
+mod session_reminder;
 mod session_switch;
 
 pub(super) use picker::PickerAction;
+pub(super) use session_switch::SwitchOrigin;
 
 const SELECTION_REFUSED: &str = "Selection not saved; reload and retry";
 
@@ -61,14 +64,19 @@ pub(super) struct Accounts {
     overridden: bool,
     pending: Option<(String, String)>,
     picker: Option<picker::Picker>,
+    session_reminder: session_reminder::SessionReminder,
     session_switch: session_switch::SessionSwitch,
     confirmation_visible: bool,
     status: String,
+    plain_selection_status: bool,
     keep_status: bool,
+    notices: notices::Notices,
     display: super::usage_limits::display::UsageDisplay,
     display_notice: Option<String>,
     #[cfg(test)]
     display_dir: Option<std::path::PathBuf>,
+    #[cfg(test)]
+    pub(super) test_now: Option<std::time::SystemTime>,
     #[cfg(test)]
     test_roster: quick::TestRoster,
     rows: ratatui::layout::Rect,
@@ -126,14 +134,19 @@ impl Accounts {
             overridden: false,
             pending: None,
             picker: None,
+            session_reminder: session_reminder::SessionReminder::new(local && cfg!(unix)),
             session_switch: Default::default(),
             confirmation_visible: false,
             status: String::new(),
+            plain_selection_status: false,
             keep_status: false,
+            notices: Default::default(),
             display: Default::default(),
             display_notice: None,
             #[cfg(test)]
             display_dir: None,
+            #[cfg(test)]
+            test_now: None,
             #[cfg(test)]
             test_roster: quick::TestRoster::Disk,
             rows: ratatui::layout::Rect::default(),
@@ -265,14 +278,23 @@ impl Accounts {
         }
         if self.local {
             self.request_open_view_details();
+            self.reprobe_session_reminder_now();
         }
     }
 
-    pub(super) fn refresh_if_due(&mut self) -> bool {
-        self.refresh_if_due_at(std::time::SystemTime::now())
+    pub(super) fn clock_now(&self) -> std::time::SystemTime {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
+        std::time::SystemTime::now()
     }
 
-    pub(super) fn refresh_if_due_at(&mut self, now: std::time::SystemTime) -> bool {
+    pub(super) fn refresh_if_due(&mut self) -> Option<SwitchOrigin> {
+        self.refresh_if_due_at(self.clock_now())
+    }
+
+    pub(super) fn refresh_if_due_at(&mut self, now: std::time::SystemTime) -> Option<SwitchOrigin> {
         self.details.poll();
         self.refresh_used();
         #[cfg(unix)]
@@ -297,6 +319,8 @@ impl Accounts {
         let _ = now;
         self.poll_action();
         let open_usage = self.poll_in_place();
+        self.poll_session_reminder_at(now);
+        self.sync_limit_notices_at(now);
         if self.local
             && self
                 .refreshed
@@ -320,6 +344,7 @@ impl Accounts {
 
     pub(super) fn shutdown(&mut self) {
         self.stop_session_switch();
+        self.shutdown_session_reminder();
         self.details.cancel();
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
@@ -372,6 +397,7 @@ impl Accounts {
                 self.request_overview_profile_details(name, true);
             }
         }
+        self.reprobe_session_reminder_now();
     }
 
     pub(super) fn stop_live_usage_for_profile(&mut self, name: &str) {
@@ -524,6 +550,7 @@ impl Accounts {
         self.entered = true;
         match load() {
             Ok((names, identities, selected, overridden)) => {
+                let previous_selected = self.selected.clone();
                 if let Some(live) = &mut self.live {
                     for (name, identity) in &self.identities {
                         if identities.get(name) != Some(identity) {
@@ -546,6 +573,7 @@ impl Accounts {
                 match policy {
                     quick::StatusPolicy::Clear => {
                         self.status.clear();
+                        self.plain_selection_status = false;
                         self.keep_status = false;
                     }
                     quick::StatusPolicy::ConsumeUnread => {
@@ -553,14 +581,18 @@ impl Accounts {
                             self.keep_status = false;
                         } else {
                             self.status.clear();
+                            self.plain_selection_status = false;
                         }
                     }
                     quick::StatusPolicy::PreserveUnread => {}
                 }
+                self.on_roster_selection_changed(&previous_selected);
                 self.reconcile_picker();
                 true
             }
             Err(_) => {
+                let previous_selected = self.selected.clone();
+                self.remember_selected(&previous_selected);
                 if let Some(live) = &mut self.live {
                     for name in self.identities.keys() {
                         live.discard(name);
@@ -574,7 +606,11 @@ impl Accounts {
                     self.focus = self.focus.min(self.max_focus());
                 }
                 self.picker = None;
+                if self.overridden {
+                    self.clear_session_reminder();
+                }
                 self.status = "Unable to load local profiles".into();
+                self.plain_selection_status = false;
                 self.keep_status = false;
                 false
             }
@@ -607,61 +643,6 @@ impl Accounts {
     }
     pub(super) fn up(&mut self) {
         self.focus = self.focus.saturating_sub(1);
-    }
-    pub(super) fn confirm(&mut self) {
-        if self.controls.active() {
-            return self.confirm_action();
-        }
-        self.confirm_with(|name, expected| {
-            #[cfg(unix)]
-            {
-                crate::claude_accounts::save_selection(name, Some(expected)).map_err(|_| ())
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = (name, expected);
-                Err(())
-            }
-        });
-    }
-
-    fn confirm_with(&mut self, save: impl FnOnce(&str, &str) -> Result<(), ()>) {
-        if self.pending.is_some() && !self.confirmation_visible {
-            return;
-        }
-        if let Some((name, expected)) = self.pending.take() {
-            self.display_notice = None;
-            self.controls.clear_message();
-            self.keep_status = false;
-            self.confirmation_visible = false;
-            if let Some(in_place) = self.session_switch.in_place.take() {
-                self.send_in_place(&name, in_place);
-            } else if let Some(label) = self.busy_label() {
-                self.say(
-                    crate::claude_accounts::profile_state::Tone::Warn,
-                    format!("Busy: {label}"),
-                );
-            } else if save(&name, &expected).is_ok() {
-                self.selected = name;
-                self.status = "Saved for next launch".into();
-            } else {
-                self.status = SELECTION_REFUSED.into();
-            }
-        } else if let Some(label) = self.busy_label() {
-            self.say(
-                crate::claude_accounts::profile_state::Tone::Warn,
-                format!("Busy: {label}"),
-            );
-        } else if self.local
-            && !self.overridden
-            && let Some(name) = self
-                .names
-                .get(self.focus)
-                .filter(|name| **name != self.selected)
-        {
-            self.confirmation_visible = false;
-            self.pending = Some((name.clone(), self.selected.clone()));
-        }
     }
 }
 

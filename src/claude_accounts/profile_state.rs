@@ -30,6 +30,8 @@ pub(crate) struct ProfileState {
     pub(crate) plan: Option<String>,
     pub(crate) status: String,
     pub(crate) status_tone: Tone,
+    pub(crate) limited_reset_at: Option<u64>,
+    pub(crate) limited_expiry: Option<u64>,
     pub(crate) seen: Option<String>,
     pub(crate) stale: bool,
     pub(crate) limits: Option<Limits>,
@@ -37,6 +39,18 @@ pub(crate) struct ProfileState {
     pub(crate) login: Option<(String, Tone)>,
     pub(crate) same_as: Option<String>,
     pub(crate) suggested: bool,
+}
+
+impl ProfileState {
+    #[cfg(unix)]
+    pub(crate) fn is_limited(&self) -> bool {
+        self.status == "limited" || self.status.starts_with("limited ")
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn state_for_limits(limits: Option<&Limits>, now: u64) -> ProfileState {
+    unix::state_for_limits(limits, now)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,7 +120,7 @@ mod unix {
         let window = pick(limits)?;
         let reset_in = window
             .resets_at
-            .filter(|reset| *reset > now)
+            .filter(|reset| !roster::reset_passed(*reset, now))
             .map(|reset| reset - now);
         Some(WindowView {
             percent: roster::percent(window, limits.observed_at, length, now),
@@ -190,7 +204,46 @@ mod unix {
         .max()
     }
 
+    pub(super) fn state_for_limits(limits: Option<&Limits>, now: u64) -> ProfileState {
+        let (status, limited_expiry) = roster::status_detail(limits, now);
+        let limited_reset_at = match status {
+            Status::Limited(reset) => reset,
+            _ => None,
+        };
+        let (status, status_tone) = status_view(status, limits, now);
+        ProfileState {
+            five_hour: window_view(limits, |l| l.five_hour.as_ref(), 18_000, now),
+            seven_day: window_view(limits, |l| l.seven_day.as_ref(), 604_800, now),
+            status,
+            status_tone,
+            limited_reset_at,
+            limited_expiry,
+            seen: limits.map(|limits| roster::seen_cell(limits, now)),
+            stale: limits
+                .is_some_and(|limits| now.saturating_sub(limits.observed_at) >= STALE_SECONDS),
+            limits: limits.copied(),
+            ..Default::default()
+        }
+    }
+
     impl Roster {
+        pub(crate) fn name(&self, index: usize) -> Option<&str> {
+            self.entries.get(index).map(|entry| entry.name.as_str())
+        }
+
+        pub(crate) fn same_account(&self, a: &str, b: &str) -> bool {
+            roster::same_account(&self.entries, a, b)
+        }
+
+        pub(crate) fn has_identity(&self, name: &str) -> bool {
+            self.entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .and_then(|entry| entry.account.as_ref())
+                .and_then(roster::identity)
+                .is_some()
+        }
+
         pub(crate) fn unknown(names: &[String]) -> Self {
             Self {
                 entries: names
@@ -378,7 +431,6 @@ mod unix {
                 .iter()
                 .map(|entry| {
                     let usage = roster::usage(&self.entries, entry, limits);
-                    let status = roster::status(usage, now);
                     let mut email = None;
                     let mut plan = None;
                     let (account, login) = match &entry.account {
@@ -419,24 +471,13 @@ mod unix {
                             )
                         }
                     };
-                    let (status, status_tone) = status_view(status, usage, now);
-                    ProfileState {
-                        five_hour: window_view(usage, |l| l.five_hour.as_ref(), 18_000, now),
-                        seven_day: window_view(usage, |l| l.seven_day.as_ref(), 604_800, now),
-                        email,
-                        plan,
-                        status,
-                        status_tone,
-                        seen: usage.map(|limits| roster::seen_cell(limits, now)),
-                        stale: usage.is_some_and(|limits| {
-                            now.saturating_sub(limits.observed_at) >= STALE_SECONDS
-                        }),
-                        limits: usage.copied(),
-                        account,
-                        login,
-                        same_as: entry.same_as.clone(),
-                        suggested: false,
-                    }
+                    let mut state = state_for_limits(usage, now);
+                    state.email = email;
+                    state.plan = plan;
+                    state.account = account;
+                    state.login = login;
+                    state.same_as = entry.same_as.clone();
+                    state
                 })
                 .collect();
             mark_suggested(&self.entries, &mut states, now);
@@ -464,6 +505,34 @@ mod unix {
                 .collect()
         }
 
+        pub(crate) fn collapsed_verified<'a>(
+            &self,
+            values: &'a BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+        ) -> (
+            Vec<(&'a super::super::live_usage::LiveAccount, usize, &'a Limits)>,
+            usize,
+        ) {
+            let mut distinct: Vec<(&super::super::live_usage::LiveAccount, usize, &Limits)> =
+                Vec::new();
+            let mut matched = 0usize;
+            for (index, entry) in self.entries.iter().enumerate() {
+                if let Some((account, limits)) = values.get(&entry.name) {
+                    matched += 1;
+                    if let Some((_, existing_index, existing)) =
+                        distinct.iter_mut().find(|(other, _, _)| *other == account)
+                    {
+                        if limits.observed_at > existing.observed_at {
+                            *existing_index = index;
+                            *existing = limits;
+                        }
+                    } else {
+                        distinct.push((account, index, limits));
+                    }
+                }
+            }
+            (distinct, matched)
+        }
+
         pub(crate) fn verified_states(
             &self,
             values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
@@ -474,10 +543,15 @@ mod unix {
                 let Some((_, limits)) = values.get(&entry.name) else {
                     continue;
                 };
-                let status = roster::status(Some(limits), now);
+                let (status, limited_expiry) = roster::status_detail(Some(limits), now);
                 state.five_hour = window_view(Some(limits), |l| l.five_hour.as_ref(), 18_000, now);
                 state.seven_day = window_view(Some(limits), |l| l.seven_day.as_ref(), 604_800, now);
                 (state.status, state.status_tone) = verified_status_view(status, limits, now);
+                state.limited_reset_at = match status {
+                    Status::Limited(reset) => reset,
+                    _ => None,
+                };
+                state.limited_expiry = limited_expiry;
                 state.seen = Some(roster::seen_cell(limits, now));
                 state.stale = now.saturating_sub(limits.observed_at) >= STALE_SECONDS;
                 state.limits = Some(*limits);
@@ -491,25 +565,10 @@ mod unix {
             values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
             now: u64,
         ) -> Totals {
-            let mut distinct: Vec<(&super::super::live_usage::LiveAccount, &Limits)> = Vec::new();
-            let mut matched = 0usize;
-            for entry in &self.entries {
-                if let Some((account, limits)) = values.get(&entry.name) {
-                    matched += 1;
-                    if let Some((_, existing)) =
-                        distinct.iter_mut().find(|(other, _)| *other == account)
-                    {
-                        if limits.observed_at > existing.observed_at {
-                            *existing = limits;
-                        }
-                    } else {
-                        distinct.push((account, limits));
-                    }
-                }
-            }
+            let (distinct, matched) = self.collapsed_verified(values);
             let with_windows: Vec<&Limits> = distinct
                 .iter()
-                .map(|(_, limits)| *limits)
+                .map(|(_, _, limits)| *limits)
                 .filter(|limits| !no_limits(limits))
                 .collect();
             let average = |pick: fn(&Limits) -> Option<&super::super::limits::Window>, length| {

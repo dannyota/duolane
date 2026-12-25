@@ -121,6 +121,12 @@ Messages requests locally. See the
 [service tier design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/codex-service-tiers.md)
 for the full rules.
 
+## Monitor
+
+| Environment variable                      | Config key                      | Default or effect                                                                                                                                                                                                 |
+| ----------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DUOLANE_MONITOR_SESSION_SWITCH_REMINDER` | `monitor.sessionSwitchReminder` | `true` by default: remind in the local Unix monitor when switchable sessions remain on the previous profile; `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, read once at start, never disables the limit notice |
+
 ## Logging and capture
 
 `duolane.log` in the state directory holds the log. `DUOLANE_LOG_VERBOSE`

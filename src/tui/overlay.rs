@@ -80,7 +80,7 @@ pub(super) fn render_shutdown_overlay(frame: &mut ratatui::Frame<'_>, area: Rect
 
 pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, attached: bool) {
     let width = 48.min(area.width.saturating_sub(4)).max(24);
-    let height = 18.min(area.height.saturating_sub(2)).max(8);
+    let height = 19.min(area.height.saturating_sub(2)).max(8);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -112,6 +112,7 @@ pub(super) fn render_help_overlay(frame: &mut ratatui::Frame<'_>, area: Rect, at
         ("l", "toggle Detail drawer / sign in"),
         ("n", "switch profile for the next launch"),
         ("s", "switch the selected session in place"),
+        ("o", "sessions left on previous profile"),
         ("r", "refresh usage / reload accounts"),
         ("%", "show % used or % left"),
         ("a l d s", "add / sign in / remove / switch"),

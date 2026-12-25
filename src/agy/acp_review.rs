@@ -1,6 +1,7 @@
 use super::*;
 
-const STREAM_TIMEOUT: Duration = Duration::from_secs(2);
+const SETTLED_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+const ABANDONED_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct ReplayGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
@@ -79,6 +80,50 @@ impl Client {
         }
     }
 
+    pub(super) fn record_cancelled(&mut self, message: &Value) {
+        let Some(params) = message.get("params") else {
+            return;
+        };
+        if self
+            .session
+            .as_deref()
+            .is_none_or(|id| params.get("sessionId").and_then(Value::as_str) == Some(id))
+        {
+            self.record_answer(params.get("toolCall"), Answer::Cancelled);
+        }
+    }
+
+    pub(super) fn fail_review_stream(&mut self) {
+        if self.session.is_some()
+            && let Some(tracker) = self.tracker.as_mut()
+        {
+            tracker.fail_stream();
+        }
+    }
+
+    pub(super) fn observe_unanswerable(&mut self, message: &Value) {
+        if self.replaying.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let known = self.session.clone();
+        let Some(tracker) = self.tracker.as_mut() else {
+            return;
+        };
+        let Some(params) = message.get("params") else {
+            if known.is_none() {
+                tracker.observe_unanswerable(&Value::Null);
+            }
+            return;
+        };
+        if known
+            .as_deref()
+            .is_none_or(|id| params.get("sessionId").and_then(Value::as_str) == Some(id))
+        {
+            let call = params.get("toolCall").unwrap_or(&Value::Null);
+            tracker.observe_unanswerable(call);
+        }
+    }
+
     pub(super) fn observe_frame(&mut self, message: &Value) {
         if self.replaying.load(std::sync::atomic::Ordering::SeqCst) {
             return;
@@ -89,9 +134,7 @@ impl Client {
         let Some(tracker) = self.tracker.as_mut() else {
             return;
         };
-        let Some(params) = message.get("params") else {
-            return;
-        };
+        let params = message.get("params").unwrap_or(&Value::Null);
         let related = |params: &Value| {
             known
                 .as_deref()
@@ -139,7 +182,10 @@ impl Client {
             }
             Some("session/request_permission") if message.get("id").is_some() => {
                 let call = params.get("toolCall").unwrap_or(&Value::Null);
-                if !related(params) {
+                if known.is_none() {
+                    tracker.observe_setup_call(call);
+                    self.request_allowed = false;
+                } else if !related(params) {
                     self.request_allowed = false;
                 } else if !stdin_open {
                     tracker.observe_unanswerable(call);
@@ -152,24 +198,46 @@ impl Client {
         }
     }
 
-    pub(in crate::agy) async fn stop_review(&mut self, require_settled: bool) -> Result<()> {
+    pub(in crate::agy) async fn stop_review<F: std::future::Future<Output = ()>>(
+        &mut self,
+        require_settled: bool,
+        interrupt: F,
+    ) -> Result<()> {
         self.stdin.take();
-        let deadline = tokio::time::Instant::now() + STREAM_TIMEOUT;
+        let limit = if require_settled {
+            SETTLED_EXIT_TIMEOUT
+        } else {
+            ABANDONED_EXIT_TIMEOUT
+        };
+        let deadline = tokio::time::Instant::now() + limit;
         let mut ended = false;
+        let mut interrupted = false;
+        tokio::pin!(interrupt);
         loop {
-            match tokio::time::timeout_at(deadline, self.stdout.next()).await {
-                Ok(Ok(Some(frame))) if validate_envelope(&frame).is_ok() => {
-                    self.observe_frame(&frame);
-                }
-                Ok(Ok(None)) => {
-                    ended = true;
+            tokio::select! {
+                biased;
+                _ = &mut interrupt => {
+                    interrupted = true;
                     break;
                 }
-                _ => break,
+                next = tokio::time::timeout_at(deadline, self.stdout.next()) => match next {
+                    Ok(Ok(Some(frame))) if validate_envelope(&frame).is_ok() => {
+                        self.observe_frame(&frame);
+                        if self.review_violated() {
+                            break;
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        ended = true;
+                        break;
+                    }
+                    _ => break,
+                },
             }
         }
         if let Some(tracker) = self.tracker.as_mut()
             && require_settled
+            && !interrupted
         {
             if ended {
                 tracker.finish();

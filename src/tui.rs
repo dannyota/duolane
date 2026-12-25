@@ -460,22 +460,27 @@ fn render_with_banner(
     state: &MonitorSnapshot,
     error: Option<&str>,
 ) -> MouseTargets {
-    let mut targets = render(frame, app, state);
+    render_with_banner_at(
+        frame,
+        app,
+        state,
+        error,
+        std::time::SystemTime::now(),
+        jiff::tz::TimeZone::system(),
+    )
+}
+
+fn render_with_banner_at(
+    frame: &mut ratatui::Frame<'_>,
+    app: &mut MonitorApp,
+    state: &MonitorSnapshot,
+    error: Option<&str>,
+    now: std::time::SystemTime,
+    zone: jiff::tz::TimeZone,
+) -> MouseTargets {
+    let mut targets = render_at(frame, app, state, now, zone);
     if let Some(error) = error {
-        let area = frame.area();
-        let banner = Rect::new(
-            area.x,
-            area.y + area.height.saturating_sub(1),
-            area.width,
-            1,
-        );
-        targets.keys.retain(|(rect, _)| rect.y != banner.y);
-        frame.render_widget(ratatui::widgets::Clear, banner);
-        frame.render_widget(
-            Paragraph::new(format!("Reconnecting; showing last snapshot: {error}"))
-                .style(Style::default().fg(YELLOW).bg(BG)),
-            banner,
-        );
+        chrome::render_connection_error(frame, app, &mut targets, error);
     }
     targets
 }
@@ -531,13 +536,15 @@ fn render_at(
         );
         let panes = usage_stats::layout(body, state, &app.accounts, now, zone.clone());
         app.accounts
-            .render_at(frame, panes[0], terminal_state, now, zone);
+            .render_at_with_raw(frame, panes[0], terminal_state, state, now, zone.clone());
         monitor_selection::register_usage(app, &mut targets);
         usage_stats::render(frame, panes[1], panes[2], terminal_state, &state.recent);
-        chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
+        chrome::render_chrome_footer(frame, root[5], app, state, &mut targets, now, &zone);
         app.accounts.render_confirmation(frame, area);
         app.accounts.render_action(frame, area);
         app.accounts.render_picker(frame, area);
+        app.accounts
+            .render_session_reminder(frame, area, state, now);
         if app.show_setup {
             render_setup_overlay(frame, area, &app.setup_text);
         }
@@ -619,8 +626,10 @@ fn render_at(
         &mut targets.filter_chips,
     );
     drawer::render(frame, root[4], app, state, terminal_state, &mut targets);
-    chrome::render_chrome_footer(frame, root[5], app, terminal_state, &mut targets);
+    chrome::render_chrome_footer(frame, root[5], app, state, &mut targets, now, &zone);
     app.accounts.render_picker(frame, area);
+    app.accounts
+        .render_session_reminder(frame, area, state, now);
     if app.show_setup {
         render_setup_overlay(frame, area, &app.setup_text);
     }

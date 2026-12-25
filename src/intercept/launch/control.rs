@@ -19,13 +19,17 @@ pub(super) const RESULT: &str = "result";
 pub(super) const LIVENESS_LOCK: &str = "liveness.lock";
 const MAILBOX_LOCK: &str = "mailbox.lock";
 const REGISTRATION_LOCK: &str = ".registration.lock";
-const CONTROL_FILES: [&str; 6] = [
+pub(crate) const QUOTA_NOTICE: &str = "quota-notice";
+pub(crate) const QUOTA_NOTICE_LOCK: &str = "quota-notice.lock";
+const CONTROL_FILES: [&str; 8] = [
     SESSION,
     PROFILE,
     REQUEST,
     RESULT,
     MAILBOX_LOCK,
     LIVENESS_LOCK,
+    QUOTA_NOTICE,
+    QUOTA_NOTICE_LOCK,
 ];
 
 const MAILBOX_WAIT: Duration = Duration::from_secs(1);
@@ -319,7 +323,7 @@ impl Registration {
         Self::create_in(&crate::paths::state_dir(), id, profile)
     }
 
-    pub(super) fn create_in(state_dir: &Path, id: &str, profile: &str) -> Result<Self> {
+    pub(crate) fn create_in(state_dir: &Path, id: &str, profile: &str) -> Result<Self> {
         ensure!(valid_id(id), "invalid launch id");
         ensure!(
             crate::claude_accounts::valid_profile_tag(profile),
@@ -357,7 +361,7 @@ impl Registration {
             }
         };
         let _ = store::open_private_lock(&dir, MAILBOX_LOCK)?;
-        for name in [SESSION, REQUEST, RESULT] {
+        for name in [SESSION, REQUEST, RESULT, QUOTA_NOTICE] {
             store::private_remove(&dir, name)?;
         }
         store::private_replace(&dir, PROFILE, profile.as_bytes())?;
@@ -381,7 +385,9 @@ impl Registration {
             crate::claude_accounts::valid_profile_tag(profile),
             "invalid profile name"
         );
-        store::private_replace(&self.dir, PROFILE, profile.as_bytes())
+        store::private_replace(&self.dir, PROFILE, profile.as_bytes())?;
+        let _ = store::private_remove(&self.dir, QUOTA_NOTICE);
+        Ok(())
     }
 
     pub(crate) fn poll_request(&mut self, stop: impl FnMut() -> bool) -> Option<SwitchRequest> {
@@ -691,12 +697,16 @@ mod tests {
 
         let live = Registration::create_in(&state, live_id, "default").unwrap();
         let launches = state.join("launches");
+        write_private(&launches.join(live_id).join(QUOTA_NOTICE), b"{}");
+        write_private(&launches.join(live_id).join(QUOTA_NOTICE_LOCK), b"");
 
         let dead_dir = launches.join(dead_id);
         std::fs::create_dir(&dead_dir).unwrap();
         set_private(&dead_dir, 0o700);
         write_private(&dead_dir.join(LIVENESS_LOCK), b"");
         write_private(&dead_dir.join(PROFILE), b"backup");
+        write_private(&dead_dir.join("quota-notice"), b"{}");
+        write_private(&dead_dir.join("quota-notice.lock"), b"");
         write_private(&dead_dir.join(".duolane-leftover"), b"tmp");
 
         let loose_dir = launches.join(loose_id);
@@ -1032,5 +1042,37 @@ mod tests {
         set_private(&dir, 0o700);
         assert!(reg.poll_request(|| false).is_none());
         assert!(!dir.join(REQUEST).exists());
+    }
+
+    #[test]
+    fn set_profile_removes_quota_notice_and_never_fails_because_of_it() {
+        let (root, state) = temp_state();
+        let id = "0123456789abcdef0123456789abcdef";
+        let reg = Registration::create_in(&state, id, "default").unwrap();
+        let dir = state.join("launches").join(id);
+
+        write_private(&dir.join(QUOTA_NOTICE), b"{}");
+        reg.set_profile("backup").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(PROFILE)).unwrap(),
+            "backup"
+        );
+        assert!(!dir.join(QUOTA_NOTICE).exists());
+
+        reg.set_profile("default").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(PROFILE)).unwrap(),
+            "default"
+        );
+
+        let decoy = root.path().join("decoy");
+        write_private(&decoy, b"keep");
+        symlink(&decoy, dir.join(QUOTA_NOTICE)).unwrap();
+        reg.set_profile("backup").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(PROFILE)).unwrap(),
+            "backup"
+        );
+        assert_eq!(std::fs::read(&decoy).unwrap(), b"keep");
     }
 }

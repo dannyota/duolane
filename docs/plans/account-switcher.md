@@ -8,7 +8,7 @@
 
 **Tech stack:** Rust, ratatui and its test backend, crossterm mouse capture.
 
-**Spec:** [Monitor accounts](../design/monitor-accounts.md), [Claude accounts](../design/claude-accounts.md), [live usage](../design/live-usage.md), [monitor](../design/monitor.md), and [Codex](../design/codex.md).
+**Spec:** [Monitor accounts](../design/monitor-accounts.md), [Monitor notices](../design/monitor-notices.md), [Claude accounts](../design/claude-accounts.md), [live usage](../design/live-usage.md), [monitor](../design/monitor.md), and [Codex](../design/codex.md).
 
 **Issues:** #152, #145, #146, #147, #148, #149, #150.
 
@@ -119,18 +119,21 @@ Landed in #181 under [ADR 0005](../adr/0005-switch-in-place.md) and the [switch 
 
 ### 4. Limit notice (#146)
 
-**Files:** `src/tui/accounts.rs`, `src/tui/usage_limits.rs`, `docs/design/monitor-accounts.md`.
+**Files:** `src/claude_accounts/roster.rs`, `src/claude_accounts/profile_state.rs`, `src/tui/accounts.rs`, `src/tui/accounts/selection.rs`, `src/tui/accounts/controls.rs`, `src/tui/accounts/picker.rs`, `src/tui/accounts/render.rs`, `src/tui/accounts/notices.rs`, `src/tui/chrome.rs`, `src/tui/key.rs`, `src/tui.rs`.
 
-- [ ] Define the notice: the profile, its reset, and the suggested target, raised once per limit episode on the message line. `n` opens the overlay focused on the suggestion.
-- [ ] Tests: a new limit raises one notice, a repeated value does not, a reset clears it, and there is no suggestion when no profile is available.
+- [x] Design in [Monitor notices](../design/monitor-notices.md).
+- [x] Move `confirm`/`confirm_with` from `src/tui/accounts.rs` into `src/tui/accounts/selection.rs` to stay under the 700-line gate, expose `limited_reset_at`/`limited_expiry` from `roster::status` on `ProfileState` plus a shared newest-per-`LiveAccount` helper reused by `verified_totals`, and implement bounded in-memory episode tracking (stop showing at `expiry`, remove at `expiry + 60s` or fresh non-limited reading, saved > card > roster priority) in `src/tui/accounts/notices.rs`.
+- [x] Wire rendering and dismissal across `src/tui/chrome.rs`, `src/tui/accounts/controls.rs` (ranking in-flight switches at Priority 1, clearing only successes on new episodes), `src/tui/accounts/render.rs` (passing `inner.width`, `now`, `zone`), `src/tui/accounts/picker.rs`, `src/tui/key.rs`, and `src/tui.rs` (recording the drawn Overview footer notice so `Esc` dismisses only what is visible after detail/overlay/selection, and selection changes from any origin dismiss other accounts' episodes while same-profile save dismisses its own).
+- [x] Add the 10 behavior-named tests in [Monitor notices](../design/monitor-notices.md#tests), including 120, 80, and 60 column buffer snapshots.
 
 ### 5. Sessions left on the previous profile (#147)
 
-**Files:** `src/monitor.rs`, `src/monitor/sessions.rs`, `src/monitor/snapshot.rs`, `src/tui/sessions.rs`, `docs/design/monitor.md`, `docs/design/monitor-accounts.md`.
+**Files:** `src/config.rs`, `src/config/monitor.rs`, `src/config/auto_review.rs`, `src/intercept/launch/client.rs`, `src/intercept/launch.rs`, `src/intercept.rs`, `src/tui/accounts.rs`, `src/tui/accounts/controls.rs`, `src/tui/accounts/picker.rs`, `src/tui/accounts/render.rs`, `src/tui/accounts/session_reminder.rs`, `src/tui/accounts/session_switch.rs`, `src/tui/accounts/session_switch_worker.rs`, `src/tui/chrome.rs`, `src/tui/key.rs`, `src/tui/mouse.rs`, `src/tui/overlay.rs`, `src/tui.rs`, `docs/wiki/Configuration.md`.
 
-- [ ] Carry the profile that the proxy user name already gives the Claude route into `RequestStarted` and the session summary. Decide in the design whether the attached monitor may show the profile name; it never shows the account.
-- [ ] After the selection changes, list the open sessions on the previous profile and offer `[S Switch and resume]` for the focused one, through the existing `accounts switch` action. A setting turns the reminder off.
-- [ ] Tests with mock sessions on two profiles, `default` and an explicit `CLAUDE_CONFIG_DIR` counted as `default`, the setting, and the attached and demo monitors.
+- [x] Design in [Monitor notices](../design/monitor-notices.md).
+- [x] Move `auto_review_model`/`auto_review_effort` into `src/config/auto_review.rs` to keep `src/config.rs` under 700 lines, add `monitor.sessionSwitchReminder` (default `true`) and `DUOLANE_MONITOR_SESSION_SWITCH_REMINDER` in `src/config/monitor.rs` (validated by `check_config_file()`, reported in `config_override_summary_lines()`, documented in `docs/wiki/Configuration.md`), and add a checked live-launch scan helper in `src/intercept/launch/client.rs` re-exported through `src/intercept/launch.rs` and `src/intercept.rs` (no changes to `src/monitor*`, the proxy, or `src/intercept/wrapper.rs`).
+- [x] Implement the background probe (grouping all live launches by canonical UUID first, canonicalizing `SessionSnapshot.session_id`), reminder lifecycle, Overview/Usage banner, `o` key, `?` help entry (`render_help_overlay` height 19), modal `Sessions on <prev>` overlay (`PROJECT`, `SESSION`, `AGE`; UUID focus clamped to previous index on removal; `S`, `D`, `Esc`/`q`; `MonitorLayer::Blocked`; copy-notice suppression), and `session_switch.rs` / `session_switch_worker.rs` / `key.rs` handoff carrying `expected_profile` (refusing and re-probing if moved), preferring `selected`, keeping `Switch session` open when invoked from Usage, and routing Usage-origin progress/refusals/disconnects to the Usage message line.
+- [x] Add the 9 behavior-named tests in [Monitor notices](../design/monitor-notices.md#tests), including 120, 80, and 60 column buffer snapshots.
 
 ### 6. Several ChatGPT accounts (#149)
 

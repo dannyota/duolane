@@ -116,6 +116,13 @@ impl Controls {
         self.message.clear();
     }
 
+    #[cfg(unix)]
+    pub(super) fn clear_success_message(&mut self) {
+        if self.tone == Tone::Good {
+            self.message.clear();
+        }
+    }
+
     fn say(&mut self, tone: Tone, message: String) {
         self.tone = tone;
         self.message = message;
@@ -184,10 +191,13 @@ impl Accounts {
             KeyCode::Enter => {
                 let name = input.clone();
                 if !valid_new_name(&name) {
-                    self.controls.message =
-                        "Use 1 to 32 of a-z, 0-9, - or _, starting with a letter or digit".into();
+                    self.controls.say(
+                        Tone::Warn,
+                        "Use 1 to 32 of a-z, 0-9, - or _, starting with a letter or digit".into(),
+                    );
                 } else if self.names.contains(&name) {
-                    self.controls.message = format!("{name} already exists; press l on it");
+                    self.controls
+                        .say(Tone::Warn, format!("{name} already exists; press l on it"));
                 } else {
                     self.controls.message.clear();
                     self.controls.input = None;
@@ -204,7 +214,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn action_key(&mut self, key: char) {
-        if !self.local || self.confirming() {
+        if !self.local || self.confirming() || self.reminder_open() {
             return;
         }
         if let Some(label) = self.busy_label() {
@@ -373,6 +383,7 @@ impl Accounts {
         }
         if self.keep_status {
             self.status.clear();
+            self.plain_selection_status = false;
             self.keep_status = false;
         }
         self.say(
@@ -389,6 +400,7 @@ impl Accounts {
         self.reload();
         if self.keep_status {
             self.status.clear();
+            self.plain_selection_status = false;
             self.keep_status = false;
         }
         self.say(
@@ -401,9 +413,27 @@ impl Accounts {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn note_line(
         &self,
         focused: Option<&crate::tui::profile_table::Row<'_>>,
+    ) -> ratatui::text::Line<'static> {
+        self.note_line_at(
+            focused,
+            usize::MAX,
+            self.clock_now(),
+            &jiff::tz::TimeZone::system(),
+            None,
+        )
+    }
+
+    pub(super) fn note_line_at(
+        &self,
+        focused: Option<&crate::tui::profile_table::Row<'_>>,
+        width: usize,
+        now: std::time::SystemTime,
+        zone: &jiff::tz::TimeZone,
+        snapshot: Option<&crate::monitor::snapshot::MonitorSnapshot>,
     ) -> ratatui::text::Line<'static> {
         use ratatui::style::Style;
         use ratatui::text::Line;
@@ -415,6 +445,9 @@ impl Accounts {
         if let Some(label) = self.controls.runner.running() {
             return Line::from(format!(" … Running: {label}"))
                 .style(Style::default().fg(crate::tui::TEAL));
+        }
+        if let Some(label) = self.session_switch_busy_label() {
+            return Line::from(format!(" … {label}…")).style(Style::default().fg(crate::tui::TEAL));
         }
         if let Some(notice) = &self.display_notice {
             return Line::from(format!(" ! {notice}"))
@@ -433,6 +466,17 @@ impl Accounts {
             return Line::from(format!(" {}", self.status))
                 .style(Style::default().fg(crate::tui::DIM_WHITE));
         }
+        if let Some((_, line)) = self.render_limit_notice(width, now, zone) {
+            return line;
+        }
+        #[cfg(unix)]
+        if let Some(snapshot) = snapshot
+            && let Some(line) = self.render_session_reminder_banner(snapshot, width, now)
+        {
+            return line;
+        }
+        #[cfg(not(unix))]
+        let _ = snapshot;
         if self.overridden {
             return Line::from(" ! CLAUDE_CONFIG_DIR overrides selection")
                 .style(Style::default().fg(crate::tui::YELLOW));

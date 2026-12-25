@@ -32,6 +32,11 @@ pub(crate) struct LiveLaunch {
     pub(crate) profile: Option<String>,
 }
 
+pub(crate) struct LiveProfile {
+    pub(crate) dir: std::fs::File,
+    pub(crate) name: String,
+}
+
 pub(crate) fn publish_request_in(
     state_dir: &Path,
     launch_id: &str,
@@ -153,6 +158,53 @@ fn read_live_profile_in(state_dir: &Path, launch_id: &str) -> Result<String> {
     read_profile(&dir)?.context("launch profile is unavailable")
 }
 
+fn config_dir_matches(
+    config_dir: &Path,
+    profile: &str,
+    claude_config_dir: Option<&std::ffi::OsStr>,
+) -> bool {
+    let actual = claude_config_dir.filter(|value| !value.is_empty());
+    if profile == "default" {
+        return actual.is_none();
+    }
+    let Some(actual) = actual else {
+        return false;
+    };
+    crate::claude_accounts::profile_path_in(config_dir, profile)
+        .is_some_and(|expected| actual == expected.as_os_str())
+}
+
+pub(crate) fn live_profile_in(
+    state_dir: &Path,
+    config_dir: &Path,
+    launch_id: &str,
+    claude_config_dir: Option<&std::ffi::OsStr>,
+) -> Option<LiveProfile> {
+    if !valid_id(launch_id) {
+        return None;
+    }
+    let dir = open_launch_dir_in(state_dir, launch_id, false).ok()??;
+    if probe_liveness(&dir) != Liveness::Live {
+        return None;
+    }
+    let name = read_profile(&dir).ok()??;
+    if !config_dir_matches(config_dir, &name, claude_config_dir) {
+        return None;
+    }
+    Some(LiveProfile { dir, name })
+}
+
+pub(crate) fn live_profile() -> Option<LiveProfile> {
+    let id = std::env::var(VARIABLE).ok()?;
+    let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
+    live_profile_in(
+        &crate::paths::state_dir(),
+        &crate::paths::config_dir(),
+        &id,
+        claude_config_dir.as_deref(),
+    )
+}
+
 pub(crate) fn live_launches_for_session_in(
     state_dir: &Path,
     session: &str,
@@ -184,6 +236,58 @@ pub(crate) fn live_launches_for_session_in(
         matches.push(LiveLaunch { id, profile });
     }
     Ok(matches)
+}
+
+pub(crate) fn unique_live_sessions_on_profile_in(
+    state_dir: &Path,
+    profile: &str,
+    mut stop: impl FnMut() -> bool,
+) -> Result<Option<Vec<String>>> {
+    if stop() {
+        return Ok(None);
+    }
+    if !crate::claude_accounts::valid_profile_tag(profile) {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(launches_dir) = open_launches_in(state_dir, false)? else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut by_session: std::collections::HashMap<String, (usize, Option<String>)> =
+        std::collections::HashMap::new();
+    for id in dir_entry_names(&launches_dir)? {
+        if stop() {
+            return Ok(None);
+        }
+        if !valid_id(&id) {
+            continue;
+        }
+        let Ok(Some(dir)) = store::checked_private_child(&launches_dir, &id, false) else {
+            continue;
+        };
+        if probe_liveness(&dir) != Liveness::Live {
+            continue;
+        }
+        let Ok(Some(session)) = read_session(&dir) else {
+            continue;
+        };
+        let recorded_profile = read_profile(&dir).ok().flatten();
+        let entry = by_session.entry(session).or_insert((0, None));
+        entry.0 += 1;
+        if entry.0 == 1 {
+            entry.1 = recorded_profile;
+        }
+    }
+    if stop() {
+        return Ok(None);
+    }
+    let mut sessions: Vec<String> = by_session
+        .into_iter()
+        .filter_map(|(session, (count, recorded_profile))| {
+            (count == 1 && recorded_profile.as_deref() == Some(profile)).then_some(session)
+        })
+        .collect();
+    sessions.sort();
+    Ok(Some(sessions))
 }
 
 pub(crate) fn request_here(name: Option<String>, next: bool) -> Result<()> {
@@ -307,5 +411,71 @@ mod tests {
             poll_result_once_in(&state, id, &req_id, None, || false).unwrap(),
             Some(WaitOutcome::Unavailable)
         );
+    }
+
+    #[test]
+    fn live_profile_requires_matching_claude_config_dir() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::symlink;
+
+        let (root, state) = temp_state();
+        let config = root.path().join("config");
+        let accounts = config.join("claude-accounts");
+        let backup = accounts.join("backup");
+        let work = accounts.join("work");
+        for dir in [&config, &accounts, &backup, &work] {
+            std::fs::create_dir(dir).unwrap();
+            set_private(dir, 0o700);
+        }
+        let backup_canonical = backup.canonicalize().unwrap();
+        let work_canonical = work.canonicalize().unwrap();
+        let alias = root.path().join("alias");
+        symlink(&backup_canonical, &alias).unwrap();
+
+        let default_id = "0123456789abcdef0123456789abcdef";
+        let default_reg = Registration::create_in(&state, default_id, "default").unwrap();
+        assert_eq!(
+            live_profile_in(&state, &config, default_id, None).map(|live| live.name),
+            Some("default".into())
+        );
+        assert_eq!(
+            live_profile_in(&state, &config, default_id, Some(OsStr::new("")))
+                .map(|live| live.name),
+            Some("default".into())
+        );
+        assert!(
+            live_profile_in(
+                &state,
+                &config,
+                default_id,
+                Some(backup_canonical.as_os_str())
+            )
+            .is_none()
+        );
+        assert!(live_profile_in(&state, &config, default_id, Some(OsStr::new("/tmp"))).is_none());
+        drop(default_reg);
+        assert!(live_profile_in(&state, &config, default_id, None).is_none());
+
+        let named_id = "1123456789abcdef0123456789abcdef";
+        let named_reg = Registration::create_in(&state, named_id, "backup").unwrap();
+        assert_eq!(
+            live_profile_in(
+                &state,
+                &config,
+                named_id,
+                Some(backup_canonical.as_os_str())
+            )
+            .map(|live| live.name),
+            Some("backup".into())
+        );
+        for hostile in [
+            None,
+            Some(OsStr::new("")),
+            Some(work_canonical.as_os_str()),
+            Some(alias.as_os_str()),
+        ] {
+            assert!(live_profile_in(&state, &config, named_id, hostile).is_none());
+        }
+        drop(named_reg);
     }
 }

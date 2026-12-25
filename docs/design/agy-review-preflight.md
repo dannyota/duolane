@@ -199,9 +199,9 @@ status, or directly for session creation or lookup.
 
 ## Release check
 
-[Release check 6](agy-compatibility.md#review-release-checks) runs these cases
-with the setup that section describes. Clear markers before each run. The review
-must fail before ACP starts and leave no marker in every refusal case.
+[Release check 6](agy-release-checks.md#checks) runs these cases with the setup
+that section describes. Clear markers before each run. The review must fail
+before ACP starts and leave no marker in every refusal case.
 
 Build one fixture: a throwaway Git repository `R` with the workspace `W` at
 `R/a/b`. At both `R` and `W`, add a marker-writing instance of every refused row
@@ -247,11 +247,10 @@ its row and level.
 6. Permissions: record where the Project and Shared permission scopes store
    rules. The check fails if a repository file can set a permission rule, unless
    the preflight refuses that file or
-   [release check 2](agy-compatibility.md#review-release-checks) proved that an
-   ask rule wins over an allow from that exact file. It also fails if a
-   repository file can set a preset such as `toolPermission`, unless the
-   preflight refuses that file or a check shows that the review profile's
-   `toolPermission` wins.
+   [release check 2](agy-release-checks.md#checks) proved that an ask rule wins
+   over an allow from that exact file. It also fails if a repository file can
+   set a preset such as `toolPermission`, unless the preflight refuses that file
+   or a check shows that the review profile's `toolPermission` wins.
 
 ## Tests
 

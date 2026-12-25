@@ -148,14 +148,14 @@ fn counting_live_app(now: SystemTime) -> (MonitorApp, Arc<Mutex<Vec<String>>>, A
 #[cfg(unix)]
 fn drain_live(app: &mut MonitorApp, now: SystemTime) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
+    loop {
         app.accounts.poll_live_at(now);
         if app.accounts.live_active_workers() == 0 {
-            break;
+            return;
         }
+        assert!(Instant::now() < deadline, "live workers did not finish");
         std::thread::sleep(Duration::from_millis(2));
     }
-    app.accounts.poll_live_at(now);
 }
 
 #[cfg(unix)]
@@ -507,11 +507,12 @@ fn blocking_layers_ignore_card_button_body_and_hint_clicks() {
         &banner_targets,
         (120, 36),
     );
-    assert!(!app.usage_open);
+    drain_live(&mut app, now);
+    assert!(!app.usage_open && claude_calls.lock().unwrap().is_empty());
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 0);
 
     click_sized(&mut app, &state, &banner_targets, (120, 36), body.x, body.y);
     assert!(app.usage_open);
-    assert_eq!(chat_calls.load(Ordering::SeqCst), 0);
 }
 
 #[cfg(unix)]

@@ -1,4 +1,9 @@
-use super::{acp, hub, permissions, review_roots, review_tracker::Answer};
+use super::{
+    acp, hub, permissions,
+    review_outcome::{ReviewEvent, ReviewFacts, ReviewRaw, expired_at, resolve_turn},
+    review_roots,
+    review_tracker::Answer,
+};
 #[path = "quota_notice.rs"]
 pub(super) mod quota_candidate;
 #[path = "tool_cache.rs"]
@@ -30,6 +35,8 @@ pub(super) struct Outcome {
     )>,
     pub(super) status: &'static str,
     pub(super) stop_reason: Option<String>,
+    pub(super) deadline: Option<Instant>,
+    pub(super) raw: ReviewRaw,
 }
 
 struct Pending {
@@ -118,29 +125,47 @@ async fn resolve(
     send(client, &response, grace).await
 }
 
-const REVIEW_NOTICE: &str = "This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.
-
-";
-const REVIEW_CONTINUE: &str = "The review policy rejected the previous request. This is a read-only review turn. Read named files with the native file read tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. The bridge rejects commands, searches, and every other request. Base your answer on the files you can read.";
+const REVIEW_RULES: &str = "This is a read-only review turn. Call only the native read_file tool, in the workspace and in verified linked worktrees. Use resolved absolute paths with no symbolic link components. Directory reads fail. Do not run commands, search the workspace or the web, edit files, ask questions, or use subagents, workflows, tasks, timers, or MCP tools: any other tool call is denied or ends the review without a result. Base your answer on the files you can read.";
 const MAX_REVIEW_FOLLOWUPS: usize = 2;
+
+fn review_prompt(message: &str) -> String {
+    format!("{REVIEW_RULES}\n\n{message}")
+}
+
+fn review_continue() -> String {
+    format!("The review policy rejected the previous request. {REVIEW_RULES}")
+}
 
 struct PromptState {
     review: bool,
     review_turn: bool,
     rejected_without_reply: bool,
     review_roots: Option<Vec<PathBuf>>,
+    tools: ToolCache,
 }
 
-fn violation_outcome() -> Outcome {
-    Outcome {
-        status: "failed",
-        stop_reason: Some("review_policy_violation".to_owned()),
-        quota_candidate: None,
+impl Outcome {
+    fn with_raw(
+        status: &'static str,
+        stop_reason: Option<String>,
+        raw: ReviewRaw,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            status,
+            stop_reason,
+            quota_candidate: None,
+            deadline,
+            raw,
+        }
     }
 }
 
-fn expired(deadline: Option<Instant>) -> bool {
-    deadline.is_some_and(|end| Instant::now() >= end)
+async fn sleep_until_opt(deadline: Option<Instant>) {
+    match deadline {
+        Some(end) => tokio::time::sleep_until(end).await,
+        None => std::future::pending().await,
+    }
 }
 
 pub(super) async fn run(
@@ -161,8 +186,8 @@ pub(super) async fn run(
                 .ok_or_else(|| anyhow!("turn timeout is too large"))
         })
         .transpose()?;
-    let initial = if review_turn {
-        format!("{REVIEW_NOTICE}{message}")
+    let mut prompt = if review_turn {
+        review_prompt(message)
     } else {
         message.to_owned()
     };
@@ -171,25 +196,62 @@ pub(super) async fn run(
         review_turn,
         rejected_without_reply: false,
         review_roots: None,
+        tools: ToolCache::default(),
     };
     let mut followups = 0;
-    let mut prompt = initial.as_str();
     loop {
-        let result = run_inner(client, task, session_id, prompt, deadline, &mut state).await;
+        let mut prompt_sent = false;
+        let result = run_inner(
+            client,
+            task,
+            session_id,
+            &prompt,
+            deadline,
+            &mut state,
+            &mut prompt_sent,
+        )
+        .await;
         client.end_prompt();
-        let outcome = match result {
-            Err(_) if cancel.borrow().is_some() || expired(deadline) => {
-                return Ok(Outcome {
-                    status: "cancellation_unconfirmed",
-                    stop_reason: None,
-                    quota_candidate: None,
-                });
-            }
-            Err(error) => return Err(error),
-            Ok(outcome) => outcome,
+        if !review_turn {
+            return match result {
+                Err(_) if cancel.borrow().is_some() || expired_at(deadline).is_some() => {
+                    Ok(Outcome::with_raw(
+                        "cancellation_unconfirmed",
+                        None,
+                        ReviewRaw::Unconfirmed,
+                        deadline,
+                    ))
+                }
+                other => other,
+            };
+        }
+        let facts = ReviewFacts {
+            violation: client.violation().map(|v| v.at),
+            cancelled: *cancel.borrow(),
+            turn_timed_out: expired_at(deadline),
+            setup_timed_out: None,
         };
-        if !review_turn
-            || outcome.status != "completed"
+        let (raw, mut quota_candidate) = match result {
+            Ok(outcome) => (outcome.raw, outcome.quota_candidate),
+            Err(_)
+                if prompt_sent && (cancel.borrow().is_some() || expired_at(deadline).is_some()) =>
+            {
+                (ReviewRaw::Unconfirmed, None)
+            }
+            Err(error) => (ReviewRaw::Error(hub::Task::safe_error(&error)), None),
+        };
+        let resolved = resolve_turn(facts, raw.clone(), "");
+        if !resolved.keep_quota {
+            quota_candidate = None;
+        }
+        let outcome = Outcome {
+            status: resolved.status,
+            stop_reason: resolved.stop_reason,
+            quota_candidate,
+            deadline,
+            raw,
+        };
+        if outcome.status != "completed"
             || outcome.stop_reason.as_deref() != Some("end_turn")
             || outcome.quota_candidate.is_some()
             || !state.rejected_without_reply
@@ -198,23 +260,9 @@ pub(super) async fn run(
         {
             return Ok(outcome);
         }
-        if cancel.borrow().is_some() {
-            return Ok(Outcome {
-                status: "cancelled",
-                stop_reason: None,
-                quota_candidate: None,
-            });
-        }
-        if expired(deadline) {
-            return Ok(Outcome {
-                status: "timed_out",
-                stop_reason: None,
-                quota_candidate: None,
-            });
-        }
         followups += 1;
         task.append_event_at("review_continue", json!({}), Instant::now().into_std());
-        prompt = REVIEW_CONTINUE;
+        prompt = review_continue();
     }
 }
 
@@ -225,36 +273,54 @@ async fn run_inner(
     message: &str,
     deadline: Option<Instant>,
     state: &mut PromptState,
+    prompt_sent: &mut bool,
 ) -> Result<Outcome> {
     let mut cancel = task.cancel_receiver();
     if cancel.borrow().is_some() {
-        return Ok(Outcome {
-            status: "cancelled",
-            stop_reason: None,
-            quota_candidate: None,
-        });
+        return Ok(Outcome::with_raw(
+            "cancelled",
+            None,
+            ReviewRaw::Completed(None),
+            deadline,
+        ));
     }
-    if expired(deadline) {
-        return Ok(Outcome {
-            status: "timed_out",
-            stop_reason: None,
-            quota_candidate: None,
-        });
+    if expired_at(deadline).is_some() {
+        return Ok(Outcome::with_raw(
+            "timed_out",
+            None,
+            ReviewRaw::Completed(None),
+            deadline,
+        ));
     }
     if state.review_turn {
         tokio::select! {
+            biased;
+            _ = cancel.wait_for(Option::is_some) => {
+                return Ok(Outcome::with_raw("cancelled", None, ReviewRaw::Completed(None), deadline));
+            }
+            _ = sleep_until_opt(deadline) => {
+                return Ok(Outcome::with_raw("timed_out", None, ReviewRaw::Completed(None), deadline));
+            }
             verified = client.verify_review() => verified?,
-            _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancelled", stop_reason: None, quota_candidate: None }),
+        }
+        if cancel.borrow().is_some() || expired_at(deadline).is_some() {
+            return Ok(Outcome::with_raw(
+                "timed_out",
+                None,
+                ReviewRaw::Completed(None),
+                deadline,
+            ));
         }
     }
     let prompt_id = client.next_id();
     if state.review_turn {
         client.begin_prompt();
     }
+    *prompt_sent = true;
     let frame = json!({"jsonrpc":"2.0","id":prompt_id,"method":"session/prompt","params":{"sessionId":session_id,"prompt":[{"type":"text","text":message}]}});
     tokio::select! {
         result = async { match deadline { Some(end) => tokio::time::timeout_at(end, client.send(&frame)).await.map_err(|_| anyhow!("prompt write timed out"))?, None => client.send(&frame).await } } => result?,
-        _ = cancel.wait_for(Option::is_some) => return Ok(Outcome { status: "cancellation_unconfirmed", stop_reason: None, quota_candidate: None }),
+        _ = cancel.wait_for(Option::is_some) => return Ok(Outcome::with_raw("cancellation_unconfirmed", None, ReviewRaw::Unconfirmed, deadline)),
     }
     {
         let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -267,7 +333,6 @@ async fn run_inner(
     let mut timed_out = false;
     let mut pending: Option<Pending> = None;
     let mut received_permission: Option<Instant> = None;
-    let mut tools = ToolCache::default();
     let mut quota_tail = quota_candidate::Tail::default();
     let result: Result<Outcome> = async {
     loop {
@@ -297,10 +362,12 @@ async fn run_inner(
         }
         if let Some(end) = grace {
             if Instant::now() >= end {
-                return Ok(Outcome {
-                    status: "cancellation_unconfirmed",
-                    stop_reason: None, quota_candidate: None,
-                });
+                return Ok(Outcome::with_raw(
+                    "cancellation_unconfirmed",
+                    None,
+                    ReviewRaw::Unconfirmed,
+                    deadline,
+                ));
             }
             if Instant::now() >= retry {
                 tokio::time::timeout_at(end, client.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session_id}}))).await.map_err(|_| anyhow!("cancellation write timed out"))??;
@@ -332,15 +399,29 @@ async fn run_inner(
                 let received = frame_received();
                 let received_wall = time::OffsetDateTime::now_utc();
                 let frame = frame?;
-                if state.review_turn && client.violation().is_some() && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) {
-                    return Ok(violation_outcome());
+                if state.review_turn
+                    && (ReviewFacts {
+                        violation: client.violation().map(|v| v.at),
+                        cancelled: *cancel.borrow(),
+                        turn_timed_out: expired_at(deadline),
+                        setup_timed_out: None,
+                    })
+                    .earliest()
+                        == Some(ReviewEvent::Violation)
+                {
+                    return Ok(Outcome::with_raw(
+                        "failed",
+                        Some("review_policy_violation".to_owned()),
+                        ReviewRaw::Completed(None),
+                        deadline,
+                    ));
                 }
                 if let Some(method) = frame.get("method").and_then(Value::as_str) {
                     if method == "session/request_permission" && frame.get("id").is_some() && frame.get("params").and_then(|p| p.get("sessionId")).and_then(Value::as_str) == Some(session_id) {
                         received_permission = Some(received);
                     }
                     let requested = *cancel.borrow();
-                    if grace.is_none() && (requested.is_some() || expired(deadline)) {
+                    if grace.is_none() && (requested.is_some() || expired_at(deadline).is_some()) {
                         let started = requested.map_or_else(|| deadline.expect("turn deadline"), |at| deadline.map_or(at, |end| at.min(end)));
                         timed_out = deadline.is_some_and(|end| requested.is_none_or(|at| at > end));
                         grace = Some(started + Duration::from_secs(5));
@@ -357,29 +438,29 @@ async fn run_inner(
                                 send(client, &cancelled(id), grace).await?;
                                 continue;
                             }
-                            if grace.is_some() || cancel.borrow().is_some() || expired(deadline) {
-                                received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (cancel.borrow().is_none() && expired(deadline)) { Reason::Expired } else { Reason::Cancelled }, received);
+                            if grace.is_some() || cancel.borrow().is_some() || expired_at(deadline).is_some() {
+                                received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (cancel.borrow().is_none() && expired_at(deadline).is_some()) { Reason::Expired } else { Reason::Cancelled }, received);
                                 send(client, &cancelled(id), grace).await?;
                                 client.record_answer(request.get("toolCall"), Answer::Cancelled);
                                 continue;
                             }
                             if state.review_turn {
                                 let verdict = client.request_allowed();
-                                let allow = tools.review_read_candidate(&mut request).filter(|_| verdict);
+                                let allow = state.tools.review_read_candidate(&mut request).filter(|_| verdict);
                                 let decision = if allow.is_some() {
                                     review_roots::evaluate_review_read(&request["toolCall"], &task.workspace, &mut state.review_roots, deadline, &mut cancel).await
                                 } else {
                                     review_roots::ReadDecision::Reject
                                 };
                                 let requested = *cancel.borrow();
-                                if matches!(decision, review_roots::ReadDecision::Interrupted) || grace.is_some() || requested.is_some() || expired(deadline) {
+                                if matches!(decision, review_roots::ReadDecision::Interrupted) || grace.is_some() || requested.is_some() || expired_at(deadline).is_some() {
                                     if grace.is_none() {
                                         let started = requested.map_or_else(|| deadline.expect("turn deadline"), |at| deadline.map_or(at, |end| at.min(end)));
                                         timed_out = deadline.is_some_and(|end| requested.is_none_or(|at| at > end));
                                         grace = Some(started + Duration::from_secs(5));
                                         retry = Instant::now();
                                     }
-                                    received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (requested.is_none() && expired(deadline)) { Reason::Expired } else { Reason::Cancelled }, received);
+                                    received_permission = None; resolved(task, PermissionOutcome::Cancelled, if timed_out || (requested.is_none() && expired_at(deadline).is_some()) { Reason::Expired } else { Reason::Cancelled }, received);
                                     send(client, &cancelled(id), grace).await?;
                                     client.record_answer(request.get("toolCall"), Answer::Cancelled);
                                     continue;
@@ -399,20 +480,20 @@ async fn run_inner(
                                 client.record_answer(request.get("toolCall"), answer);
                                 continue;
                             }
-                            if let Some(call) = request.get("toolCall") { tools.observe(call); }
-                            let complete = tools.complete(&request);
-                            let unsafe_call = tools.unsafe_call(&request);
-                            let lost = tools.lost_call(&request);
+                            if let Some(call) = request.get("toolCall") { state.tools.observe(call); }
+                            let complete = state.tools.complete(&request);
+                            let unsafe_call = state.tools.unsafe_call(&request);
+                            let lost = state.tools.lost_call(&request);
                             let oversized = lost == Some(true);
-                            if pending.as_ref().is_some_and(|p| tools.unclassifiable || p.action.get("toolCallId").and_then(Value::as_str).is_some_and(|id| tools.flagged.contains(id)))
+                            if pending.as_ref().is_some_and(|p| state.tools.unclassifiable || p.action.get("toolCallId").and_then(Value::as_str).is_some_and(|id| state.tools.flagged.contains(id)))
                                 && let Some(p) = pending.take() { resolve(client, task, p, Some(false), grace, Some(received), Reason::ActionChanged).await?; }
-                            tools.merge(&mut request);
+                            state.tools.merge(&mut request);
                             let call = request.get("toolCall");
                             let valid_id = call.and_then(|c| c.get("toolCallId")).and_then(Value::as_str).is_some_and(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control));
                             let reason = if !valid_id { Some(Reason::UnknownTool) }
                                 else if permissions::options(&request).is_err() { Some(Reason::InvalidOptions) }
                                 else if permissions::allow_once(&request).is_none() { Some(Reason::NoAllowOption) }
-                                else if tools.loss_overflow || lost == Some(false) || (!complete && (!oversized || !tools.consistent(&request))) { Some(Reason::MissingDetails) }
+                                else if state.tools.loss_overflow || lost == Some(false) || (!complete && (!oversized || !state.tools.consistent(&request))) { Some(Reason::MissingDetails) }
                                 else if unsafe_call { Some(Reason::SandboxBypass) }
                                 else if oversized || permissions::display_action(&request["toolCall"]).is_none_or(|(details, _)| details.len() > permissions::MAX_ACTION_BYTES) { Some(Reason::TooLarge) }
                                 else { None };
@@ -478,8 +559,8 @@ async fn run_inner(
                                 if pending.as_ref().is_some_and(|p| action_changed(&p.action, update))
                                     && let Some(p) = pending.take() { reply = resolve(client, task, p, Some(false), grace, Some(received), Reason::ActionChanged).await; }
                                 if reply.is_ok() {
-                                    tools.update(update);
-                                    if pending.as_ref().is_some_and(|p| tools.loss_overflow || tools.lost_call(&json!({"toolCall":p.action})).is_some() || tools.unclassifiable || p.action.get("toolCallId").and_then(Value::as_str).is_some_and(|id| tools.flagged.contains(id)))
+                                    state.tools.update(update);
+                                    if pending.as_ref().is_some_and(|p| state.tools.loss_overflow || state.tools.lost_call(&json!({"toolCall":p.action})).is_some() || state.tools.unclassifiable || p.action.get("toolCallId").and_then(Value::as_str).is_some_and(|id| state.tools.flagged.contains(id)))
                                         && let Some(p) = pending.take() { reply = resolve(client, task, p, Some(false), grace, Some(received), Reason::ActionChanged).await; }
                                 }
                                 if let Some(id) = bounded(update.get("toolCallId"), 256) {
@@ -502,21 +583,19 @@ async fn run_inner(
                     return Err(acp::AcpError { id: prompt_id, code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) }.into());
                 }
                 let reason = bounded(frame.get("result").and_then(|r| r.get("stopReason")), 128).ok_or_else(|| anyhow!("invalid ACP prompt result"))?;
-                if state.review_turn && client.violation().is_some() && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) {
-                    return Ok(violation_outcome());
-                }
                 let status = if reason == "cancelled" { if timed_out { "timed_out" } else { "cancelled" } } else { "completed" };
-                let quota_candidate = if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && !expired(deadline) { quota_tail.candidate().map(|candidate| (candidate, (received_wall, received), deadline)) } else { None };
-                return Ok(Outcome { status, stop_reason:Some(reason), quota_candidate });
+                let raw = if reason == "cancelled" { ReviewRaw::PromptCancelled } else { ReviewRaw::Completed(Some(reason.clone())) };
+                let quota_candidate = if reason == "end_turn" && grace.is_none() && cancel.borrow().is_none() && expired_at(deadline).is_none() { quota_tail.candidate().map(|candidate| (candidate, (received_wall, received), deadline)) } else { None };
+                return Ok(Outcome { status, stop_reason:Some(reason), quota_candidate, deadline, raw });
             }
             decision = async { match pending.as_mut() { Some(p) => (&mut p.receiver).await.ok(), None => std::future::pending().await } }, if pending.is_some() => {
                 if let Some(p) = pending.take() {
                     let requested = *cancel.borrow();
-                    let (answer, reason) = if requested.is_some_and(|at| deadline.is_none_or(|end| at <= end)) { (None, Reason::Cancelled) } else if expired(deadline) { (None, Reason::Expired) } else if requested.is_some() { (None, Reason::Cancelled) } else if Instant::now() >= p.deadline { (Some(false), Reason::Expired) } else if !tools.classifiable(&json!({"toolCall":p.action})) { (Some(false), Reason::ActionChanged) } else if let Some(decision) = decision { (Some(decision), Reason::User) } else { (None, Reason::Cancelled) };
+                    let (answer, reason) = if requested.is_some_and(|at| deadline.is_none_or(|end| at <= end)) { (None, Reason::Cancelled) } else if expired_at(deadline).is_some() { (None, Reason::Expired) } else if requested.is_some() { (None, Reason::Cancelled) } else if Instant::now() >= p.deadline { (Some(false), Reason::Expired) } else if !state.tools.classifiable(&json!({"toolCall":p.action})) { (Some(false), Reason::ActionChanged) } else if let Some(decision) = decision { (Some(decision), Reason::User) } else { (None, Reason::Cancelled) };
                     resolve(client, task, p, answer, grace, None, reason).await?;
                 }
             }
-            _ = async { match wake { Some(end) => tokio::time::sleep_until(end).await, None => std::future::pending().await } } => {}
+            _ = sleep_until_opt(wake) => {}
         }
     }
     Err(anyhow!("cancellation channel closed"))

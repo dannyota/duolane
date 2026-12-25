@@ -38,24 +38,22 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn active_workers(&self) -> usize {
-        let claude = self
-            .active_checks
+        let unpolled = self.check_queue.len()
+            + self.active_checks.len()
+            + self.active_reads.len()
+            + self.active_verifies.len()
+            + usize::from(self.chat_running.is_some());
+        let finishing = self
+            .finishing
             .iter()
-            .chain(self.active_reads.iter())
-            .chain(self.active_verifies.iter())
-            .chain(self.finishing.iter())
             .filter(|task| !task.handle.is_finished())
-            .count();
-        let chat = usize::from(
-            self.chat_running
-                .as_ref()
-                .is_some_and(|task| !task.handle.is_finished()),
-        ) + self
-            .finishing_chats
-            .iter()
-            .filter(|handle| !handle.is_finished())
-            .count();
-        claude + chat
+            .count()
+            + self
+                .finishing_chats
+                .iter()
+                .filter(|handle| !handle.is_finished())
+                .count();
+        unpolled + finishing
     }
 
     pub(super) fn start_chat(&mut self) {
@@ -387,14 +385,7 @@ impl LiveUsage {
             Some(ResultState::Failed(error)) => Row::Failed(*error),
             Some(ResultState::Value(value, account, observed)) => {
                 let age = elapsed(now, *observed);
-                let reset = [value.five_hour, value.seven_day]
-                    .into_iter()
-                    .flatten()
-                    .any(|w| {
-                        w.resets_at
-                            .is_some_and(|reset| timestamp_time(reset).is_none_or(|t| t <= now))
-                    });
-                if age < FRESH && !reset {
+                if claude_is_fresh(value, *observed, now) {
                     Row::Fresh(value.clone(), account.clone(), *observed)
                 } else {
                     Row::Stale { age }
@@ -420,15 +411,7 @@ impl LiveUsage {
             Some(ResultState::Failed(error)) => Row::Failed(*error),
             Some(ResultState::Value(value, tag, observed)) => {
                 let age = elapsed(now, *observed);
-                let reset = [&value.primary, &value.secondary]
-                    .into_iter()
-                    .flatten()
-                    .any(|window| {
-                        SystemTime::UNIX_EPOCH
-                            .checked_add(Duration::from_secs(window.reset_at))
-                            .is_none_or(|time| time <= now)
-                    });
-                if age < FRESH && !reset {
+                if chatgpt_is_fresh(value, *observed, now) {
                     Row::Fresh(value.clone(), tag.clone(), *observed)
                 } else {
                     Row::Stale { age }
@@ -518,26 +501,31 @@ impl LiveUsage {
 
 fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTime) -> bool {
     let age = elapsed(now, observed);
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let reset = [value.five_hour, value.seven_day]
         .into_iter()
         .flatten()
         .any(|w| {
-            w.resets_at
-                .is_some_and(|reset| timestamp_time(reset).is_none_or(|t| t <= now))
+            w.resets_at.is_some_and(|reset| {
+                crate::claude_accounts::roster::timestamp_reset_passed(reset, now_secs)
+            })
         });
     age < FRESH && !reset
 }
 
 fn chatgpt_is_fresh(value: &LiveChatGptUsage, observed: SystemTime, now: SystemTime) -> bool {
     let age = elapsed(now, observed);
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let reset = [&value.primary, &value.secondary]
         .into_iter()
         .flatten()
-        .any(|window| {
-            SystemTime::UNIX_EPOCH
-                .checked_add(Duration::from_secs(window.reset_at))
-                .is_none_or(|time| time <= now)
-        });
+        .any(|window| crate::claude_accounts::roster::reset_passed(window.reset_at, now_secs));
     age < FRESH && !reset
 }
 
