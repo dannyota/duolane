@@ -35,6 +35,8 @@ pub(super) const EMPTY_CODEX_COMPLETION_DETAIL: &str = "empty_codex_completion";
 mod live_echo;
 mod live_response;
 pub mod live_usage;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod login_change_tests;
 pub mod native;
 #[cfg(test)]
 mod provider_test_support;
@@ -284,9 +286,7 @@ impl CodexProvider {
                         );
                     }
                 }
-                Err(CompactionError::Upstream(error))
-                    if error.detail.as_deref() == Some(client::CODEX_ACCOUNT_CHANGED_DETAIL) =>
-                {
+                Err(CompactionError::Upstream(error)) if error.is_account_change() => {
                     abort_compaction_attempt(Some(session_id), Some(attempt));
                     return map_codex_error_to_response(&error);
                 }

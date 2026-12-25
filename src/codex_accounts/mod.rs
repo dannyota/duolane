@@ -19,6 +19,8 @@ mod remove;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(crate) mod test_support;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 
 pub(crate) use binding::{Binding, bind};

@@ -10,8 +10,16 @@ where
     fn clear(&self) -> Result<()>;
     fn path(&self) -> String;
 
-    fn reload(&self) -> Result<Option<T>> {
-        self.load()
+    fn load_with_id_token(&self) -> Result<Option<(T, Option<String>)>> {
+        Ok(self.load()?.map(|value| (value, None)))
+    }
+
+    fn reload_with_id_token(&self) -> Result<Option<(T, Option<String>)>> {
+        self.load_with_id_token()
+    }
+
+    fn save_with_id_token(&self, value: T, _id_token: Option<String>) -> Result<()> {
+        self.save(value)
     }
 
     fn missing_login(&self) -> Option<String> {

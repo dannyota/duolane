@@ -29,7 +29,7 @@ impl CodexHttpClient {
                 refresh_attempted = true;
                 ctx.recovery_budget.start();
                 drop(response);
-                auth = self.renewed_auth(&auth, &ctx.recovery_budget).await?;
+                auth = self.refreshed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx
                     .recovery_budget
                     .try_retry(std::time::Duration::ZERO, false)
@@ -129,7 +129,7 @@ impl CodexHttpClient {
                 refresh_attempted = true;
                 ctx.recovery_budget.start();
                 drop(response);
-                auth = self.renewed_auth(&auth, &ctx.recovery_budget).await?;
+                auth = self.refreshed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }
@@ -207,14 +207,7 @@ impl CodexHttpClient {
                 refresh_attempted = true;
                 ctx.recovery_budget.start();
                 drop(response);
-                auth = self
-                    .refreshed_auth(&auth, &ctx.recovery_budget)
-                    .await
-                    .inspect_err(|error| {
-                        if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                            ctx.recovery_budget.cancel_unspent_start();
-                        }
-                    })?;
+                auth = self.refreshed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }
@@ -339,7 +332,7 @@ impl CodexHttpClient {
             if response.status == 401 && !auth_refresh_attempted {
                 auth_refresh_attempted = true;
                 ctx.recovery_budget.start();
-                auth = self.renewed_auth(&auth, &ctx.recovery_budget).await?;
+                auth = self.refreshed_auth(&auth, &ctx.recovery_budget).await?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }
@@ -635,7 +628,7 @@ mod tests {
                     server_client.auth_manager().set_test_auth(StoredAuth {
                         access: "rotated".into(),
                         refresh: "rotated-refresh".into(),
-                        account_id: Some("acct-rotated".into()),
+                        account_id: Some("acct".into()),
                         expires: u64::MAX,
                     });
                     stream
@@ -646,7 +639,7 @@ mod tests {
                         .unwrap();
                 } else {
                     assert!(request.contains("authorization: Bearer rotated"));
-                    assert!(request.contains("chatgpt-account-id: acct-rotated"));
+                    assert!(request.contains("chatgpt-account-id: acct"));
                     stream
                         .write_all(
                             b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",

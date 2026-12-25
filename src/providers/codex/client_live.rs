@@ -76,7 +76,7 @@ impl CodexHttpClient {
                     .auth_for(&body.reasoning_account, &ctx.recovery_budget)
                     .await
                     .inspect_err(|error| {
-                        if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+                        if error.is_account_change() {
                             invalidate_live_continuation_pool(continuation);
                         }
                     })?;
@@ -204,9 +204,6 @@ impl CodexHttpClient {
                                 auth
                             },
                             Err(refresh_err) => {
-                                if refresh_err.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                                    ctx.recovery_budget.cancel_unspent_start();
-                                }
                                 if tx.send(Err(refresh_err)).await.is_err() {
                                     abort_abandoned_live_continuation(
                                         continuation.as_ref(),
@@ -341,13 +338,7 @@ impl CodexHttpClient {
                             auth
                         }
                         Err(refresh_err) => {
-                            if refresh_err.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                                ctx.recovery_budget.cancel_unspent_start();
-                            }
-                            if !sent_before_attempt
-                                && refresh_err.detail.as_deref()
-                                    == Some(CODEX_ACCOUNT_CHANGED_DETAIL)
-                            {
+                            if !sent_before_attempt && refresh_err.is_account_change() {
                                 websocket_sent.store(false, std::sync::atomic::Ordering::Release);
                             }
                             if tx.send(Err(refresh_err)).await.is_err() {

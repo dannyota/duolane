@@ -106,7 +106,7 @@ impl CodexImagesBackend {
     }
 
     #[cfg(test)]
-    fn new_for_test(
+    pub(super) fn new_for_test(
         client: std::sync::Arc<super::client::CodexHttpClient>,
         base_url: String,
     ) -> Self {
@@ -148,15 +148,8 @@ impl CodexImagesBackend {
             monitor.model_resolved(&ctx.req_id, &prepared.model);
             monitor.upstream_started(&ctx.req_id);
         }
-        let client = match self.client.bind().await {
-            Ok(client) => client,
-            Err(failure) => {
-                return image_transport_error_response(super::client::CodexError::selection(
-                    &failure,
-                ));
-            }
-        };
-        let upstream = match client
+        let upstream = match self
+            .client
             .post_image_json(&self.base_url, operation, &prepared.body, &ctx)
             .await
         {
@@ -188,12 +181,13 @@ impl CodexImagesBackend {
             copy_safe_image_headers(&headers, response.headers_mut());
             return response;
         }
-        let body = match collect_image_response_body(upstream, client.body_idle_timeout_ms(), &ctx)
-            .await
-        {
-            Ok(body) => body,
-            Err(error) => return image_error_response(error),
-        };
+        let body =
+            match collect_image_response_body(upstream, self.client.body_idle_timeout_ms(), &ctx)
+                .await
+            {
+                Ok(body) => body,
+                Err(error) => return image_error_response(error),
+            };
         let usage = match validate_success_response(&body) {
             Ok(usage) => usage,
             Err(error) => return image_error_response(error),
@@ -279,7 +273,10 @@ fn copy_safe_image_headers(source: &http::HeaderMap, target: &mut http::HeaderMa
 }
 
 fn image_transport_error_response(error: super::client::CodexError) -> axum::response::Response {
-    if error.is_selection_failure() || error.named_login_error().is_some() {
+    if error.is_selection_failure()
+        || error.is_account_change()
+        || error.named_login_error().is_some()
+    {
         return super::native::local_codex_error(error);
     }
     let exhausted = error.is_recovery_exhausted();

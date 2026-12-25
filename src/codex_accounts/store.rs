@@ -1,7 +1,7 @@
 use crate::account_store::{access_hint, store, valid_name};
 use crate::paths;
-use crate::providers::codex::auth::jwt::extract_email;
-use crate::providers::codex::auth::token_store::{StoredAuth, auth_from_document};
+use crate::providers::codex::auth::identity::TokenSet;
+use crate::providers::codex::auth::token_store::{StoredAuth, tokens_from_document};
 use rustix::fs::{Mode, OFlags};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -27,6 +27,7 @@ pub(super) fn not_signed_in(name: &str) -> String {
 
 pub(super) struct Auth {
     pub(super) stored: StoredAuth,
+    pub(super) id_token: Option<String>,
     pub(super) email: Option<String>,
 }
 
@@ -65,16 +66,16 @@ pub(super) fn explain_file(error: anyhow::Error, path: &Path) -> String {
 }
 
 pub(super) fn parse_auth(bytes: &[u8]) -> Result<Option<Auth>, serde_json::Error> {
-    let doc: serde_json::Value = serde_json::from_slice(bytes)?;
-    Ok(auth_from_document(&doc).map(|stored| {
-        let email = doc
-            .get("tokens")
-            .and_then(|tokens| tokens.get("id_token"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(extract_email)
-            .or_else(|| extract_email(&stored.access));
-        Auth { stored, email }
+    Ok(parse_tokens(bytes)?.map(|tokens| Auth {
+        email: tokens.email(),
+        stored: tokens.auth,
+        id_token: tokens.id_token,
     }))
+}
+
+pub(super) fn parse_tokens(bytes: &[u8]) -> Result<Option<TokenSet>, serde_json::Error> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes)?;
+    Ok(tokens_from_document(&doc))
 }
 
 pub(super) fn read_auth(home: &File) -> anyhow::Result<Option<Auth>> {

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::identity::TokenSet;
 use super::jwt::{TokenResponse, extract_account_id, token_exp_ms};
 use crate::auth::AuthStorage;
 
@@ -41,8 +42,16 @@ impl<S: AuthStorage<StoredAuth>> CodexTokenStore<S> {
         self.store.load()
     }
 
-    pub fn reload_auth(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
-        self.store.reload()
+    pub(crate) fn load_tokens(&self) -> Result<Option<TokenSet>, anyhow::Error> {
+        Ok(self.store.load_with_id_token()?.map(token_set))
+    }
+
+    pub(crate) fn reload_tokens(&self) -> Result<Option<TokenSet>, anyhow::Error> {
+        Ok(self.store.reload_with_id_token()?.map(token_set))
+    }
+
+    pub(crate) fn save_tokens(&self, value: TokenSet) -> Result<(), anyhow::Error> {
+        self.store.save_with_id_token(value.auth, value.id_token)
     }
 
     pub fn missing_login(&self) -> Option<String> {
@@ -68,6 +77,10 @@ impl<S: AuthStorage<StoredAuth>> CodexTokenStore<S> {
     pub fn lock_for_refresh(&self) -> Result<Option<File>, anyhow::Error> {
         self.store.lock_for_refresh()
     }
+}
+
+fn token_set((auth, id_token): (StoredAuth, Option<String>)) -> TokenSet {
+    TokenSet { auth, id_token }
 }
 
 pub(crate) trait LockClock: Send + Sync {
@@ -139,12 +152,18 @@ impl CodexCliAuthStore {
         !matches!(self.location, Location::Unbound)
     }
 
-    fn wait_for_lock(&self, file: File, lock_path: &Path) -> Result<File, anyhow::Error> {
+    fn wait_for_lock(
+        &self,
+        file: File,
+        lock_path: &Path,
+        while_busy: impl Fn() -> Result<(), anyhow::Error>,
+    ) -> Result<File, anyhow::Error> {
         let deadline = self.lock_clock.now() + self.lock_timeout;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
                 Err(TryLockError::WouldBlock) if self.lock_clock.now() < deadline => {
+                    while_busy()?;
                     self.lock_clock.sleep(REFRESH_LOCK_POLL);
                 }
                 Err(TryLockError::WouldBlock) => {
@@ -164,32 +183,53 @@ impl CodexCliAuthStore {
 
 impl AuthStorage<StoredAuth> for CodexCliAuthStore {
     fn load(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
-        match &self.location {
-            Location::Unbound => Err(unbound()),
-            Location::Path(path) => Ok(read_document(path)?.as_ref().and_then(auth_from_document)),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            Location::Bound(binding) => binding.load(),
-        }
+        Ok(self.load_with_id_token()?.map(|(auth, _)| auth))
     }
 
-    fn reload(&self) -> Result<Option<StoredAuth>, anyhow::Error> {
+    fn load_with_id_token(&self) -> Result<Option<(StoredAuth, Option<String>)>, anyhow::Error> {
+        let tokens = match &self.location {
+            Location::Unbound => Err(unbound()),
+            Location::Path(path) => {
+                Ok(read_document(path)?.and_then(|doc| tokens_from_document(&doc)))
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Location::Bound(binding) => binding.load(),
+        };
+        Ok(tokens?.map(|tokens| (tokens.auth, tokens.id_token)))
+    }
+
+    fn reload_with_id_token(&self) -> Result<Option<(StoredAuth, Option<String>)>, anyhow::Error> {
         match &self.location {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            Location::Bound(binding) => binding.reload(),
-            _ => self.load(),
+            Location::Bound(binding) => Ok(binding
+                .reload()?
+                .map(|tokens| (tokens.auth, tokens.id_token))),
+            _ => self.load_with_id_token(),
         }
     }
 
     fn save(&self, value: StoredAuth) -> Result<(), anyhow::Error> {
+        self.save_with_id_token(value, None)
+    }
+
+    fn save_with_id_token(
+        &self,
+        auth: StoredAuth,
+        id_token: Option<String>,
+    ) -> Result<(), anyhow::Error> {
+        let value = TokenSet { auth, id_token };
         match &self.location {
             Location::Unbound => Err(unbound()),
             Location::Path(path) => {
                 let path = target_path(path);
-                let bytes = with_tokens(read_document(&path)?, value)?;
+                let bytes = with_tokens(read_document(&path)?, &value)?;
                 write_atomic(&path, &bytes)
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            Location::Bound(binding) => binding.replace(&with_tokens(binding.document()?, value)?),
+            Location::Bound(binding) => {
+                let bytes = with_tokens(binding.document()?, &value)?;
+                binding.replace(&bytes, value)
+            }
         }
     }
 
@@ -230,7 +270,7 @@ impl AuthStorage<StoredAuth> for CodexCliAuthStore {
                 let Some((file, lock_path)) = create_lock_file(&path)? else {
                     return Ok(None);
                 };
-                let file = self.wait_for_lock(file, &lock_path)?;
+                let file = self.wait_for_lock(file, &lock_path, || Ok(()))?;
                 remove_stale_temp_files(&path);
                 Ok(Some(file))
             }
@@ -239,7 +279,7 @@ impl AuthStorage<StoredAuth> for CodexCliAuthStore {
                 let Some((file, lock_path)) = binding.open_refresh_lock()? else {
                     return Ok(None);
                 };
-                let file = self.wait_for_lock(file, &lock_path)?;
+                let file = self.wait_for_lock(file, &lock_path, || binding.registered())?;
                 binding.remove_stale_temp_files();
                 Ok(Some(file))
             }
@@ -267,7 +307,7 @@ fn read_document(path: &Path) -> Result<Option<serde_json::Value>, anyhow::Error
 
 fn with_tokens(
     document: Option<serde_json::Value>,
-    value: StoredAuth,
+    value: &TokenSet,
 ) -> Result<Vec<u8>, anyhow::Error> {
     let mut doc = document
         .filter(serde_json::Value::is_object)
@@ -278,16 +318,14 @@ fn with_tokens(
         *tokens = serde_json::json!({});
     }
     let tokens = tokens.as_object_mut().expect("tokens is a json object");
-    tokens.insert(
-        "access_token".into(),
-        serde_json::Value::String(value.access),
-    );
-    tokens.insert(
-        "refresh_token".into(),
-        serde_json::Value::String(value.refresh),
-    );
-    if let Some(account_id) = value.account_id {
-        tokens.insert("account_id".into(), serde_json::Value::String(account_id));
+    let TokenSet { auth, id_token } = value;
+    tokens.insert("access_token".into(), auth.access.as_str().into());
+    tokens.insert("refresh_token".into(), auth.refresh.as_str().into());
+    if let Some(account_id) = auth.account_id.as_deref() {
+        tokens.insert("account_id".into(), account_id.into());
+    }
+    if let Some(id_token) = id_token.as_deref() {
+        tokens.insert("id_token".into(), id_token.into());
     }
     obj.insert(
         "last_refresh".into(),
@@ -317,7 +355,7 @@ fn create_lock_file(path: &Path) -> Result<Option<(File, PathBuf)>, anyhow::Erro
     }
 }
 
-pub(crate) fn auth_from_document(doc: &serde_json::Value) -> Option<StoredAuth> {
+pub(crate) fn tokens_from_document(doc: &serde_json::Value) -> Option<TokenSet> {
     let tokens = doc.get("tokens")?;
     let access = tokens
         .get("access_token")
@@ -332,16 +370,18 @@ pub(crate) fn auth_from_document(doc: &serde_json::Value) -> Option<StoredAuth> 
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
+    let id_token = tokens
+        .get("id_token")
+        .and_then(|v| v.as_str())
+        .filter(|token| !token.trim().is_empty())
+        .map(str::to_string);
     let account_id = tokens
         .get("account_id")
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .or_else(|| {
             let probe = TokenResponse {
-                id_token: tokens
-                    .get("id_token")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
+                id_token: id_token.clone(),
                 access_token: access.clone(),
                 refresh_token: refresh.clone(),
                 expires_in: None,
@@ -349,11 +389,14 @@ pub(crate) fn auth_from_document(doc: &serde_json::Value) -> Option<StoredAuth> 
             extract_account_id(&probe)
         });
     let expires = token_exp_ms(&access).unwrap_or_else(|| now_ms() + 3_600_000);
-    Some(StoredAuth {
-        access,
-        refresh,
-        expires,
-        account_id,
+    Some(TokenSet {
+        auth: StoredAuth {
+            access,
+            refresh,
+            expires,
+            account_id,
+        },
+        id_token,
     })
 }
 

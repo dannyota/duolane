@@ -69,6 +69,15 @@ pub(crate) fn extract_email(token: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
+pub(crate) fn extract_subject(token: &str) -> Option<String> {
+    let claims: serde_json::Value = serde_json::from_slice(&decode_jwt_payload(token)?).ok()?;
+    claims
+        .get("sub")
+        .and_then(serde_json::Value::as_str)
+        .filter(|subject| !subject.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn token_exp_ms(token: &str) -> Option<u64> {
     #[derive(Deserialize)]
     struct ExpClaim {

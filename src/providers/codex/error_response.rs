@@ -102,9 +102,11 @@ pub(super) fn map_codex_error_to_response(err: &client::CodexError) -> Response 
     if let Some(message) = err.named_login_error() {
         return unavailable_login(message);
     }
-    if err.detail.as_deref() == Some(client::CODEX_ACCOUNT_CHANGED_DETAIL) {
+    if err.is_account_change() {
         let mut response = json_error(StatusCode::CONFLICT, "api_error", &err.message);
-        response.extensions_mut().insert(CodexAccountChanged);
+        if err.detail.as_deref() == Some(client::CODEX_ACCOUNT_CHANGED_DETAIL) {
+            response.extensions_mut().insert(CodexAccountChanged);
+        }
         return response;
     }
     if err.is_gzip_input_limit() {

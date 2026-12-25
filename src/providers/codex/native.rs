@@ -19,7 +19,7 @@ use crate::traffic::{
     MAX_STREAM_CAPTURE_FRAME_BYTES,
 };
 
-use super::client::{CODEX_ACCOUNT_CHANGED_DETAIL, CodexError, CodexHttpClient};
+use super::client::{CodexError, CodexHttpClient};
 use super::translate::model_allowlist::{
     PendingPinFallback, ResolvedModel, alias_target, allowed_models_display,
     apply_full_lane_web_search_model, family_alias_with_tier, resolve_tier_model_alias,
@@ -63,11 +63,8 @@ impl CodexNativeBackend {
             monitor.upstream_started(&ctx.req_id);
         }
 
-        let client = match self.client.bind().await {
-            Ok(client) => client,
-            Err(failure) => return local_codex_error(CodexError::selection(&failure)),
-        };
-        let upstream = match client
+        let upstream = match self
+            .client
             .post_native_responses(&body, &ctx, prepared.use_responses_lite, prepared.stream)
             .await
         {
@@ -75,7 +72,7 @@ impl CodexNativeBackend {
             Err(error) => return local_codex_error(error),
         };
 
-        passthrough_response(upstream, ctx, client.body_idle_timeout_ms())
+        passthrough_response(upstream, ctx, self.client.body_idle_timeout_ms())
     }
 }
 
@@ -226,7 +223,7 @@ pub(super) fn local_codex_error(error: CodexError) -> Response {
             .insert("x-should-retry", http::HeaderValue::from_static("false"));
         return response;
     }
-    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+    if error.is_account_change() {
         return openai_error(StatusCode::CONFLICT, "api_error", error.message, None, None);
     }
     if error.is_gzip_input_limit() {

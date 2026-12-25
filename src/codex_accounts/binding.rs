@@ -6,7 +6,8 @@ use super::{login_path, override_login, unselected_login};
 use crate::account_store::store as private;
 use crate::logging::create_logger;
 use crate::paths;
-use crate::providers::codex::auth::token_store::{StoredAuth, auth_from_document};
+use crate::providers::codex::auth::identity::{RefreshState, TokenSet};
+use crate::providers::codex::auth::token_store::tokens_from_document;
 use anyhow::anyhow;
 use serde_json::{Map, Value, json};
 use std::ffi::{OsStr, OsString};
@@ -29,7 +30,7 @@ struct HomeIdentity {
 pub(crate) struct Home {
     identity: HomeIdentity,
     dir: File,
-    refresh: Arc<tokio::sync::Mutex<()>>,
+    refresh: Arc<RefreshState>,
 }
 
 impl Home {
@@ -43,7 +44,10 @@ impl Home {
             birth: stat.created().ok(),
         };
         let mut homes = held(&HOMES);
-        homes.retain(|home| home.identity == identity || Arc::strong_count(home) > 1);
+        homes.retain(|home| {
+            let linked = home.dir.metadata().is_ok_and(|stat| stat.nlink() > 0);
+            linked && (home.identity == identity || Arc::strong_count(home) > 1)
+        });
         if let Some(home) = homes.iter().find(|home| home.identity == identity) {
             return Ok(home.clone());
         }
@@ -73,10 +77,10 @@ enum Login {
         name: String,
         store: File,
         home: Arc<Home>,
-        token: Mutex<Option<StoredAuth>>,
+        token: Mutex<Option<TokenSet>>,
     },
     File {
-        home: Option<Arc<Home>>,
+        home: Arc<Home>,
         dir: Option<File>,
         target: PathBuf,
         name: OsString,
@@ -118,7 +122,7 @@ impl Binding {
         })
     }
 
-    fn named(config: &Path, mut selected: impl FnMut()) -> Checked<Option<Self>> {
+    pub(super) fn named(config: &Path, mut selected: impl FnMut()) -> Checked<Option<Self>> {
         let mut restarted = false;
         loop {
             let Some(accounts) = Store::open_in(config)? else {
@@ -140,7 +144,10 @@ impl Binding {
                             name,
                             store: accounts.dir,
                             home: shared,
-                            token: Mutex::new(home.auth.map(|auth| auth.stored)),
+                            token: Mutex::new(home.auth.map(|auth| TokenSet {
+                                auth: auth.stored,
+                                id_token: auth.id_token,
+                            })),
                         },
                     }));
                 }
@@ -176,10 +183,11 @@ impl Binding {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        let home = Home::open(directory).ok();
-        let dir = match &home {
-            Some(home) if home.identity.path == parent => None,
-            _ => Some(login_file::open_dir(parent)?),
+        let home = Home::open(directory)?;
+        let dir = if home.identity.path == parent {
+            None
+        } else {
+            Some(login_file::open_dir(parent)?)
         };
         Ok(Login::File {
             home,
@@ -211,48 +219,48 @@ impl Binding {
         &self.path
     }
 
-    pub(crate) fn refresh_lock(&self) -> Option<Arc<tokio::sync::Mutex<()>>> {
+    pub(crate) fn refresh_state(&self) -> Option<Arc<RefreshState>> {
         match &self.login {
-            Login::Named { home, .. } => Some(home.refresh.clone()),
-            Login::File { home, .. } => home.as_ref().map(|home| home.refresh.clone()),
+            Login::Named { home, .. } | Login::File { home, .. } => Some(home.refresh.clone()),
             Login::Missing | Login::Unreadable(_) => None,
         }
     }
 
-    pub(crate) fn load(&self) -> anyhow::Result<Option<StoredAuth>> {
-        self.read(true)
+    pub(crate) fn load(&self) -> anyhow::Result<Option<TokenSet>> {
+        let Login::Named {
+            name,
+            store,
+            home,
+            token,
+        } = &self.login
+        else {
+            return self.read_file();
+        };
+        let stored = read_twice(store, name, &self.path, || self.stored(home))?;
+        Ok(match stored {
+            Some(tokens) => Some(remember(token, tokens)),
+            None => held(token).clone(),
+        })
     }
 
-    pub(crate) fn reload(&self) -> anyhow::Result<Option<StoredAuth>> {
-        self.read(false)
+    pub(crate) fn reload(&self) -> anyhow::Result<Option<TokenSet>> {
+        let Login::Named { home, token, .. } = &self.login else {
+            return self.read_file();
+        };
+        self.registered()?;
+        required(self.stored(home), &self.path).map(|tokens| Some(remember(token, tokens)))
     }
 
-    fn read(&self, keep_token: bool) -> anyhow::Result<Option<StoredAuth>> {
+    fn read_file(&self) -> anyhow::Result<Option<TokenSet>> {
         match &self.login {
-            Login::Named {
-                name,
-                store,
-                home,
-                token,
-            } => {
-                let known = held(token).clone();
-                let read = self.stored(home);
-                if matches!(read, Ok(None)) && (keep_token || known.is_none()) {
-                    return Ok(known);
-                }
-                let gone = format!("{:?} holds no login", self.path);
-                let stored = checked(read, name, store, &gone, || self.stored(home))?;
-                *held(token) = Some(stored.clone());
-                Ok(Some(stored))
-            }
-            Login::File { .. } => {
+            Login::Named { .. } | Login::File { .. } => {
                 let (dir, name) = self.target()?;
                 match login_file::read(dir, name) {
                     Ok(None) => Ok(None),
                     Ok(Some(bytes)) => {
                         let document = serde_json::from_slice(&bytes)
                             .map_err(|error| self.not_json(&error))?;
-                        Ok(auth_from_document(&document))
+                        Ok(tokens_from_document(&document))
                     }
                     Err(ReadError::Unusable(cause)) => {
                         self.warn("codex_login_unusable", cause);
@@ -266,15 +274,23 @@ impl Binding {
         }
     }
 
-    fn stored(&self, home: &Home) -> Checked<Option<StoredAuth>> {
+    fn stored(&self, home: &Home) -> Checked<Option<TokenSet>> {
         let bytes = private::private_read(&home.dir, store::AUTH, store::AUTH_LIMIT)
             .map_err(|error| store::explain_file(error, &self.path))?;
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        store::parse_auth(&bytes)
-            .map(|auth| auth.map(|auth| auth.stored))
-            .map_err(|_| format!("{:?} is not valid JSON", self.path))
+        store::parse_tokens(&bytes).map_err(|_| format!("{:?} is not valid JSON", self.path))
+    }
+
+    pub(crate) fn registered(&self) -> anyhow::Result<()> {
+        let Login::Named { home, .. } = &self.login else {
+            return Ok(());
+        };
+        let path = self.path.with_file_name(store::READY);
+        let marker = private::private_read(&home.dir, store::READY, 64)
+            .map_err(|error| store::explain_file(error, &path));
+        required(marker, &path).map(drop)
     }
 
     pub(crate) fn document(&self) -> anyhow::Result<Option<Value>> {
@@ -293,28 +309,26 @@ impl Binding {
             .transpose()
     }
 
-    pub(crate) fn replace(&self, bytes: &[u8]) -> anyhow::Result<()> {
+    pub(crate) fn replace(&self, bytes: &[u8], tokens: TokenSet) -> anyhow::Result<()> {
         let (dir, name) = self.target()?;
         login_file::replace(dir, name, bytes)
             .map_err(|error| anyhow!("failed to persist {}: {error}", self.path.display()))?;
         if let Err(error) = dir.sync_all() {
             self.warn("directory_sync_failed", &error.to_string());
         }
+        if let Login::Named { token, .. } = &self.login {
+            remember(token, tokens);
+        }
         Ok(())
     }
 
     pub(crate) fn open_refresh_lock(&self) -> anyhow::Result<Option<(File, PathBuf)>> {
         match &self.login {
-            Login::Named {
-                name, store, home, ..
-            } => {
+            Login::Named { home, .. } => {
                 let path = self.path.with_file_name(store::FILE_LOCK);
-                let open = || {
-                    private::open_existing_private_readonly(&home.dir, store::FILE_LOCK)
-                        .map_err(|error| store::explain_file(error, &path))
-                };
-                let file = checked(open(), name, store, &format!("{path:?} is missing"), open)?;
-                Ok(Some((file, path)))
+                let file = private::open_existing_private_readonly(&home.dir, store::FILE_LOCK)
+                    .map_err(|error| store::explain_file(error, &path));
+                Ok(Some((required(file, &path)?, path)))
             }
             Login::File { target, .. } => {
                 let (dir, name) = self.target()?;
@@ -339,11 +353,7 @@ impl Binding {
             Login::Named { home, .. } => Ok((&home.dir, OsStr::new(store::AUTH))),
             Login::File {
                 home, dir, name, ..
-            } => dir
-                .as_ref()
-                .or(home.as_ref().map(|home| &home.dir))
-                .map(|dir| (dir, name.as_os_str()))
-                .ok_or_else(|| anyhow!("{} has no open directory", self.path.display())),
+            } => Ok((dir.as_ref().unwrap_or(&home.dir), name.as_os_str())),
             Login::Missing => Err(anyhow!("{} does not exist", self.path.display())),
             Login::Unreadable(cause) => Err(anyhow!(cause.clone())),
         }
@@ -368,35 +378,41 @@ impl Binding {
     }
 }
 
-fn checked<T>(
-    first: Checked<Option<T>>,
-    name: &str,
+fn read_twice<T>(
     store: &File,
-    gone: &str,
-    read: impl Fn() -> Checked<Option<T>>,
-) -> anyhow::Result<T> {
-    let cause = match first {
-        Ok(Some(value)) => return Ok(value),
-        Ok(None) => gone.to_owned(),
+    name: &str,
+    path: &Path,
+    mut read: impl FnMut() -> Checked<Option<T>>,
+) -> anyhow::Result<Option<T>> {
+    let cause = match read() {
+        Ok(value) => return Ok(value),
         Err(cause) => cause,
     };
     let _account = match private::try_lock_shared(store, &account_lock(name)) {
         Ok(Some(lock)) => lock,
         Ok(None) => return Err(LoginBusy { cause }.into()),
-        Err(error) => return Err(SelectionFailure::new(&format!("{error:#}")).into()),
+        Err(error) => {
+            let cause = format!("{cause}; cannot open the account lock: {error:#}");
+            return Err(SelectionFailure::new(&cause).into());
+        }
     };
-    match read() {
-        Ok(Some(value)) => Ok(value),
-        Ok(None) => Err(SelectionFailure::new(gone).into()),
-        Err(cause) => Err(SelectionFailure::new(&cause).into()),
-    }
+    required(read(), path).map(Some)
+}
+
+fn required<T>(read: Checked<Option<T>>, path: &Path) -> anyhow::Result<T> {
+    read.and_then(|value| value.ok_or_else(|| format!("{path:?} is missing or empty")))
+        .map_err(|cause| SelectionFailure::new(&cause).into())
+}
+
+fn remember(token: &Mutex<Option<TokenSet>>, tokens: TokenSet) -> TokenSet {
+    held(token).insert(tokens).clone()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::AuthStorage;
-    use crate::providers::codex::auth::token_store::CodexCliAuthStore;
+    use crate::providers::codex::auth::token_store::{CodexCliAuthStore, StoredAuth};
     use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -439,14 +455,13 @@ mod tests {
 
     fn home(binding: &Binding) -> &Arc<Home> {
         match &binding.login {
-            Login::Named { home, .. } => home,
-            Login::File { home, .. } => home.as_ref().unwrap(),
+            Login::Named { home, .. } | Login::File { home, .. } => home,
             Login::Missing | Login::Unreadable(_) => panic!("the login has no home"),
         }
     }
 
-    fn has_token(read: anyhow::Result<Option<StoredAuth>>, label: &str) -> bool {
-        read.is_ok_and(|auth| auth.is_some_and(|auth| auth.access == label))
+    fn has_token(read: anyhow::Result<Option<TokenSet>>, label: &str) -> bool {
+        read.is_ok_and(|login| login.is_some_and(|login| login.auth.access == label))
     }
 
     #[test]
@@ -485,8 +500,8 @@ mod tests {
         let path_binding = Binding::file(path.join("auth.json"));
         assert!(Arc::ptr_eq(home(&first), home(&path_binding)));
         assert!(Arc::ptr_eq(
-            &first.refresh_lock().unwrap(),
-            &second.refresh_lock().unwrap()
+            &first.refresh_state().unwrap(),
+            &second.refresh_state().unwrap()
         ));
 
         std::fs::remove_dir_all(&path).unwrap();
@@ -501,12 +516,38 @@ mod tests {
                 .is_err_and(|error| error.is::<SelectionFailure>())
         );
         assert!(has_token(recreated.reload(), "recreated"));
+    }
 
-        let dropped = Arc::downgrade(home(&first));
-        drop((first, second, path_binding));
-        assert!(dropped.upgrade().is_some());
-        let _other = named(root.path());
+    #[test]
+    fn a_home_is_shared_while_in_use_and_then_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let resolve = |name| {
+            select(root.path(), name);
+            named(root.path())
+        };
+        for name in ["work", "other"] {
+            account(root.path(), name);
+        }
+        let held = resolve("work");
+        let _other = resolve("other");
+        assert!(Arc::ptr_eq(home(&held), home(&resolve("work"))));
+        let dropped = Arc::downgrade(home(&held));
+        drop(held);
+        resolve("other");
         assert!(dropped.upgrade().is_none());
+    }
+
+    #[test]
+    fn an_unlinked_home_never_matches_a_reused_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("home");
+        let dir = File::create(&path).unwrap();
+        let shared = || Home::shared(dir.try_clone().unwrap(), path.clone()).unwrap();
+        let first = shared();
+        assert!(Arc::ptr_eq(&first, &shared()));
+        std::fs::remove_file(&path).unwrap();
+        let second = shared();
+        assert!(first.identity == second.identity && !Arc::ptr_eq(&first, &second));
     }
 
     #[test]
@@ -538,6 +579,31 @@ mod tests {
             write(&path, &login("renewed"));
             assert!(has_token(binding.load(), "renewed"), "{broken}");
         }
+        write(&path, b"{");
+        std::fs::set_permissions(&lock, Permissions::from_mode(0o644)).unwrap();
+        assert!(final_failure(&binding));
+        let log = std::fs::read_to_string(paths::log_file()).unwrap();
+        let logged = log.lines().last().unwrap();
+        assert!(logged.contains("not valid JSON") && logged.contains("account lock"));
+    }
+
+    #[test]
+    fn a_failed_read_is_repeated_under_the_free_account_lock() {
+        let root = tempfile::tempdir().unwrap();
+        account(root.path(), "work");
+        let path = root.path().join("codex-accounts");
+        let store = File::open(&path).unwrap();
+        let mut reads = 0;
+        let read = read_twice(&store, "work", &path, || {
+            reads += 1;
+            if reads == 1 {
+                return Err("changing".to_owned());
+            }
+            let lock = File::open(path.join(".account-work.lock")).unwrap();
+            assert!(lock.try_lock().is_err());
+            Ok(Some(reads))
+        });
+        assert!(read.is_ok_and(|read| read == Some(2)));
     }
 
     #[test]
@@ -572,7 +638,12 @@ mod tests {
                 account_id: None,
             })
             .unwrap();
-        assert!(has_token(store.load(), "new"));
+        assert!(
+            store
+                .load()
+                .unwrap()
+                .is_some_and(|auth| auth.access == "new")
+        );
         let saved = target.join("login.json");
         assert!(saved.metadata().unwrap().permissions().mode() & 0o7777 == 0o600);
         let document: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();

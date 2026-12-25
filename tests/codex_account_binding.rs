@@ -2,6 +2,8 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic;
+#[path = "support/watchdog.rs"]
+mod wall_time;
 
 use axum::{
     Json, Router,
@@ -10,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::Engine;
 use duolane::{
     config::AliasProvider,
     monitor::MonitorHandle,
@@ -18,6 +21,7 @@ use duolane::{
     server::{AppFeatures, app_with_features},
 };
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs::Permissions;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -27,6 +31,7 @@ use std::sync::{
 };
 use tokio::sync::Notify;
 use tower::ServiceExt;
+use wall_time::watchdog;
 
 const FAILURE: &str =
     "The selected ChatGPT account is not usable. Run duolane codex accounts list.";
@@ -35,6 +40,7 @@ const SUCCESS: &str = "data: {\"type\":\"response.output_item.added\",\"output_i
 struct Upstream {
     tokens: Mutex<Vec<String>>,
     held: Mutex<Option<String>>,
+    replacements: Mutex<VecDeque<(PathBuf, Vec<u8>)>>,
     arrived: Notify,
     resume: Notify,
     api_calls: AtomicUsize,
@@ -86,6 +92,23 @@ fn login(label: &str) -> Vec<u8> {
     .unwrap()
 }
 
+fn login_of(label: &str, account: Option<&str>, email: &str) -> Vec<u8> {
+    let claims = json!({"email": email}).to_string();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+    serde_json::to_vec(&json!({"tokens": {
+        "access_token": format!("toy-{label}"),
+        "refresh_token": format!("toy-refresh-{label}"),
+        "account_id": account,
+        "id_token": format!("e30.{claims}.toy"),
+    }}))
+    .unwrap()
+}
+
+fn expired() -> Response {
+    let body = Json(json!({"error": {"message": "expired"}}));
+    (StatusCode::UNAUTHORIZED, body).into_response()
+}
+
 async fn chat(
     axum::extract::State(upstream): axum::extract::State<Arc<Upstream>>,
     headers: HeaderMap,
@@ -106,11 +129,11 @@ async fn chat(
     if held {
         upstream.arrived.notify_one();
         upstream.resume.notified().await;
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": {"message": "expired"}})),
-        )
-            .into_response();
+        return expired();
+    }
+    if let Some((path, login)) = upstream.replacements.lock().unwrap().pop_front() {
+        private_file(&path, &login);
+        return expired();
     }
     ([("content-type", "text/event-stream")], SUCCESS).into_response()
 }
@@ -144,6 +167,7 @@ impl Fixture {
         let upstream = Arc::new(Upstream {
             tokens: Mutex::default(),
             held: Mutex::default(),
+            replacements: Mutex::default(),
             arrived: Notify::new(),
             resume: Notify::new(),
             api_calls: AtomicUsize::new(0),
@@ -221,15 +245,19 @@ impl Fixture {
     }
 
     async fn router(&self, order: &str) -> Router {
-        let registry = Registry::for_serve_with_input(
+        self.router_with_key(order, Some("toy-key")).await
+    }
+
+    async fn router_with_key(&self, order: &str, key: Option<&str>) -> Router {
+        let registry = watchdog(Registry::for_serve_with_input(
             AliasProvider::Anthropic,
             StartupInput {
                 config_dir: self.root.join("config"),
                 order: Some(order.into()),
-                key: Some("toy-key".into()),
+                key: key.map(Into::into),
                 base_url: Some(self.api_base.clone().into()),
             },
-        )
+        ))
         .await
         .unwrap();
         app_with_features(
@@ -250,10 +278,14 @@ impl Fixture {
     ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
         let router = router.clone();
         let mut running = tokio::spawn(async move { send(&router, case).await });
-        tokio::select! {
-            () = self.upstream.arrived.notified() => running,
-            _ = &mut running => panic!("the request ended without using the held login"),
-        }
+        watchdog(async {
+            tokio::select! {
+                () = self.upstream.arrived.notified() => {}
+                _ = &mut running => panic!("the request ended without using the held login"),
+            }
+        })
+        .await;
+        running
     }
 
     fn api_calls(&self) -> usize {
@@ -284,6 +316,11 @@ const COMPACTION: (&str, &str, &str) = (
     "application/json",
     r#"{"model":"gpt-5.4","max_tokens":32,"system":"You are a helpful AI assistant tasked with summarizing conversations","messages":[{"role":"user","content":"hello"}]}"#,
 );
+const SEARCH: (&str, &str, &str) = (
+    "/v1/messages",
+    "application/json",
+    r#"{"model":"gpt-5.4","max_tokens":32,"tools":[{"type":"web_search_20250305","name":"web_search"}],"tool_choice":{"type":"tool","name":"web_search"},"messages":[{"role":"user","content":"Perform a web search for the query: toy"}]}"#,
+);
 const COUNT: (&str, &str, &str) = (
     "/v1/messages/count_tokens",
     "application/json",
@@ -311,22 +348,20 @@ const TRANSCRIPTION: (&str, &str, &str) = (
 );
 
 async fn send(router: &Router, case: (&str, &str, &str)) -> (StatusCode, Value) {
-    let response = router
-        .clone()
-        .oneshot(
-            Request::post(case.0)
-                .header("content-type", case.1)
-                .header("x-claude-code-session-id", "session")
-                .body(Body::from(case.2.to_owned()))
-                .unwrap(),
-        )
-        .await
+    let request = Request::post(case.0)
+        .header("content-type", case.1)
+        .header("x-claude-code-session-id", "session")
+        .body(Body::from(case.2.to_owned()))
         .unwrap();
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    watchdog(async {
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    })
+    .await
 }
 
 fn is_selection_failure(answer: &(StatusCode, Value)) -> bool {
@@ -364,7 +399,7 @@ async fn a_switch_applies_to_the_next_request_only() {
     fixture.select("two\n");
     private_file(&one.join("auth.json"), &login("one-renewed"));
     fixture.upstream.resume.notify_one();
-    assert_eq!(running.await.unwrap().0, StatusCode::OK);
+    assert_eq!(watchdog(running).await.unwrap().0, StatusCode::OK);
     assert_eq!(send(&router, MESSAGES).await.0, StatusCode::OK);
     assert!(fixture.upstream.sent() == ["one", "one-renewed", "two"]);
 }
@@ -465,6 +500,9 @@ async fn login_errors_name_the_account_command_except_in_the_monitor() {
     assert!(status == StatusCode::BAD_REQUEST && names_command(&body));
     let (status, body) = send(&router, CHAT).await;
     assert!(status == StatusCode::UNAUTHORIZED && names_command(&body));
+    let router = fixture.router_with_key("api-key,chatgpt", None).await;
+    let (status, body) = send(&router, MESSAGES).await;
+    assert!(status == StatusCode::UNAUTHORIZED && names_command(&body));
     let snapshot: duolane::monitor::snapshot::MonitorSnapshot = fixture.monitor.snapshot().into();
     let shown = serde_json::to_string(&snapshot).unwrap();
     assert!(!shown.contains("accounts login") && !shown.contains("work"));
@@ -514,7 +552,7 @@ async fn a_running_request_never_uses_a_recreated_home() {
         std::fs::remove_dir_all(fixture.store().join("work")).unwrap();
         fixture.account("work", Some(&login("recreated")));
         fixture.upstream.resume.notify_one();
-        let answer = running.await.unwrap();
+        let answer = watchdog(running).await.unwrap();
         assert!(is_selection_failure(&answer), "{} {}", case.0, answer.0);
         assert!(fixture.upstream.take_sent() == ["work"], "{}", case.0);
     }
@@ -539,6 +577,18 @@ async fn an_oversized_default_login_is_a_missing_login() {
 }
 
 #[tokio::test]
+async fn without_a_home_the_default_account_has_no_login() {
+    let fixture = Fixture::new().await;
+    fixture.default_login(&login("default"));
+    std::env::set_current_dir(fixture.root.join("home")).unwrap();
+    let router = fixture.router("chatgpt,api-key").await;
+    assert_eq!(send(&router, MESSAGES).await.0, StatusCode::OK);
+    unsafe { std::env::set_var("HOME", "") };
+    assert_eq!(send(&router, MESSAGES).await.0, StatusCode::OK);
+    assert!(fixture.upstream.sent() == ["default"] && fixture.api_calls() == 1);
+}
+
+#[tokio::test]
 async fn a_linked_default_login_works_without_a_store() {
     let fixture = Fixture::new().await;
     let real = fixture.root.join("dotfiles");
@@ -553,4 +603,90 @@ async fn a_linked_default_login_works_without_a_store() {
     }
     assert!(fixture.upstream.sent() == ["default", "default"]);
     assert!(!fixture.store().exists());
+}
+
+#[tokio::test]
+async fn a_login_of_another_user_gets_one_new_translation_and_then_a_409() {
+    let fixture = Fixture::new().await;
+    let account = Some("toy-account");
+    let users = ["a", "b", "c"].map(|user| login_of(user, account, user));
+    let path = fixture.account("work", None).join("auth.json");
+    fixture.select("work\n");
+    let router = fixture.router("chatgpt,api-key").await;
+    for case in [MESSAGES, STREAMED, SEARCH, RESPONSES, CHAT] {
+        let translated = case.0 == "/v1/messages";
+        private_file(&path, &users[0]);
+        *fixture.upstream.replacements.lock().unwrap() = users[1..]
+            .iter()
+            .map(|login| (path.clone(), login.clone()))
+            .take(if translated { 2 } else { 1 })
+            .collect();
+        assert_eq!(
+            send(&router, case).await.0,
+            StatusCode::CONFLICT,
+            "{case:?}"
+        );
+        let sent = fixture.upstream.take_sent();
+        assert!(
+            sent == ["a", "b"][..1 + usize::from(translated)],
+            "{case:?}"
+        );
+    }
+    private_file(&path, &users[0]);
+    let once = (path.clone(), users[1].clone());
+    fixture
+        .upstream
+        .replacements
+        .lock()
+        .unwrap()
+        .push_back(once);
+    assert_eq!(send(&router, MESSAGES).await.0, StatusCode::OK);
+    assert!(fixture.upstream.sent() == ["a", "b"] && fixture.api_calls() == 0);
+}
+
+#[tokio::test]
+async fn a_changed_login_without_an_account_id_is_a_409_at_once() {
+    let fixture = Fixture::new().await;
+    let router = fixture.router("chatgpt,api-key").await;
+    let path = fixture.root.join("home/.codex/auth.json");
+    let account = Some("toy-account");
+    for case in [MESSAGES, STREAMED, SEARCH, RESPONSES, CHAT] {
+        for (before, after) in [(account, None), (None, account), (None, None)] {
+            fixture.default_login(&login_of("a", before, "user"));
+            let changed = (path.clone(), login_of("b", after, "user"));
+            fixture
+                .upstream
+                .replacements
+                .lock()
+                .unwrap()
+                .push_back(changed);
+            assert_eq!(
+                send(&router, case).await.0,
+                StatusCode::CONFLICT,
+                "{case:?}"
+            );
+            assert!(fixture.upstream.take_sent() == ["a"], "{case:?}");
+        }
+    }
+    assert!(fixture.api_calls() == 0);
+}
+
+#[tokio::test]
+async fn a_changed_login_of_the_same_user_continues() {
+    let fixture = Fixture::new().await;
+    let router = fixture.router("chatgpt").await;
+    let path = fixture.root.join("home/.codex/auth.json");
+    let account = Some("toy-account");
+    for case in [MESSAGES, STREAMED, RESPONSES, CHAT] {
+        fixture.default_login(&login_of("a", account, "User"));
+        let changed = (path.clone(), login_of("b", account, "user"));
+        fixture
+            .upstream
+            .replacements
+            .lock()
+            .unwrap()
+            .push_back(changed);
+        assert_eq!(send(&router, case).await.0, StatusCode::OK, "{case:?}");
+        assert!(fixture.upstream.take_sent() == ["a", "b"], "{case:?}");
+    }
 }

@@ -167,7 +167,7 @@ impl CodexHttpClient {
                 .auth_for(&body.reasoning_account, &ctx.recovery_budget)
                 .await
                 .inspect_err(|error| {
-                    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+                    if error.is_account_change() {
                         super::client_live::invalidate_live_continuation_pool(continuation);
                     }
                 })?;

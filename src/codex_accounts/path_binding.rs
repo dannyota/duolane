@@ -1,4 +1,5 @@
 use super::failure::SelectionFailure;
+use crate::providers::codex::auth::identity::RefreshState;
 use crate::providers::codex::auth::token_store::codex_auth_file;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +31,7 @@ impl Binding {
         &self.path
     }
 
-    pub(crate) fn refresh_lock(&self) -> Option<Arc<tokio::sync::Mutex<()>>> {
+    pub(crate) fn refresh_state(&self) -> Option<Arc<RefreshState>> {
         None
     }
 }

@@ -225,12 +225,7 @@ impl CodexHttpClient {
                 }
                 *auth_refresh_attempted = true;
                 ctx.recovery_budget.start();
-                let refreshed = self.refreshed_auth(auth, &ctx.recovery_budget).await;
-                *auth = refreshed.inspect_err(|error| {
-                    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                        ctx.recovery_budget.cancel_unspent_start();
-                    }
-                })?;
+                *auth = self.refreshed_auth(auth, &ctx.recovery_budget).await?;
                 if !ctx.recovery_budget.try_retry(Duration::ZERO, false) {
                     return Err(CodexError::recovery_exhausted());
                 }

@@ -1,9 +1,10 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use super::auth::identity::{LoginChange, TokenSet};
 use super::auth::manager::{AuthFailure, ObservedCredential, classify_auth_failure};
 use super::auth::token_store::StoredAuth;
-use super::client::{CODEX_ACCOUNT_CHANGED_DETAIL, CodexError, CodexErrorOrigin, CodexHttpClient};
+use super::client::{CodexError, CodexErrorOrigin, CodexHttpClient};
 use super::recovery::RecoveryBudget;
 use super::sources::{CredentialId, FailureKind};
 use super::translate::reasoning_signature::ReasoningAccount;
@@ -63,20 +64,6 @@ fn stamp_final(budget: &RecoveryBudget) {
     budget.mark_final_only();
 }
 
-fn bind_account(account: &ReasoningAccount, auth: StoredAuth) -> Result<StoredAuth, CodexError> {
-    if *account == ReasoningAccount::new(auth.account_id.as_deref()) {
-        return Ok(auth);
-    }
-    Err(CodexError {
-        detail: Some(CODEX_ACCOUNT_CHANGED_DETAIL.to_string()),
-        origin: CodexErrorOrigin::Auth,
-        ..CodexError::new(
-            409,
-            "The Codex login changed during this request; retry it".to_string(),
-        )
-    })
-}
-
 impl CodexHttpClient {
     pub(crate) async fn bind(self: &Arc<Self>) -> Result<Arc<Self>, SelectionFailure> {
         if self.auth_manager.is_bound() {
@@ -106,17 +93,8 @@ impl CodexHttpClient {
         &self,
         budget: &RecoveryBudget,
     ) -> Result<StoredAuth, CodexError> {
-        let read = || self.auth_manager.get_auth();
+        let read = || self.auth_manager.get_tokens();
         self.login(None, budget, "Auth error", read).await
-    }
-
-    pub(super) async fn renewed_auth(
-        &self,
-        rejected: &StoredAuth,
-        budget: &RecoveryBudget,
-    ) -> Result<StoredAuth, CodexError> {
-        let renew = || self.auth_manager.force_refresh(&rejected.access);
-        self.login(None, budget, "Unauthorized", renew).await
     }
 
     pub(super) async fn auth_for(
@@ -124,7 +102,7 @@ impl CodexHttpClient {
         account: &ReasoningAccount,
         budget: &RecoveryBudget,
     ) -> Result<StoredAuth, CodexError> {
-        let read = || self.auth_manager.get_auth();
+        let read = || self.auth_manager.get_tokens();
         self.login(Some(account), budget, "Auth error", read).await
     }
 
@@ -134,9 +112,14 @@ impl CodexHttpClient {
         budget: &RecoveryBudget,
     ) -> Result<StoredAuth, CodexError> {
         let account = ReasoningAccount::new(current.account_id.as_deref());
-        let renew = || self.auth_manager.force_refresh(&current.access);
+        let renew = || self.auth_manager.replace_rejected(&current.access);
         self.login(Some(&account), budget, "Unauthorized", renew)
             .await
+            .inspect_err(|error| {
+                if error.is_account_change() {
+                    budget.cancel_unspent_start();
+                }
+            })
     }
 
     async fn login<F, Fut>(
@@ -148,17 +131,21 @@ impl CodexHttpClient {
     ) -> Result<StoredAuth, CodexError>
     where
         F: FnMut() -> Fut,
-        Fut: Future<Output = anyhow::Result<StoredAuth>>,
+        Fut: Future<Output = anyhow::Result<TokenSet>>,
     {
-        let auth = retry_auth(budget, operation)
+        let login = retry_auth(budget, operation)
             .await
             .map_err(|error| self.login_error(message, &error))?;
-        let auth = match account {
-            Some(account) => bind_account(account, auth)?,
-            None => auth,
-        };
-        budget.set_credential(CredentialId::for_chatgpt_auth(&auth));
-        Ok(auth)
+        match account {
+            Some(account) => match self.auth_manager.login_change(account, &login) {
+                LoginChange::Same => {}
+                LoginChange::Other => return Err(CodexError::account_change(true)),
+                LoginChange::UnknownAccount => return Err(CodexError::account_change(false)),
+            },
+            None => self.auth_manager.bind_login(Some(&login)),
+        }
+        budget.set_credential(CredentialId::for_chatgpt_auth(&login.auth));
+        Ok(login.auth)
     }
 
     fn login_error(&self, message: &str, error: &anyhow::Error) -> CodexError {

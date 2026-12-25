@@ -1,5 +1,6 @@
 pub mod api_key;
 pub mod constants;
+pub(crate) mod identity;
 pub mod jwt;
 pub mod manager;
 pub mod token_store;

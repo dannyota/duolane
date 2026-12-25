@@ -21,6 +21,7 @@ pub struct CodexError {
 }
 
 pub(crate) const CODEX_ACCOUNT_CHANGED_DETAIL: &str = "codex_account_changed";
+const CODEX_ACCOUNT_UNKNOWN_DETAIL: &str = "codex_account_unknown";
 pub(super) const TRANSPORT_UNEXPECTED_EOF_DETAIL: &str = "transport_unexpected_eof";
 const HOSTED_TOOL_EXECUTED_DETAIL: &str = "hosted_tool_executed";
 const CODEX_GZIP_INPUT_LIMIT_DETAIL: &str = "codex_gzip_input_limit";
@@ -57,6 +58,29 @@ impl CodexError {
         }
     }
 
+    pub(super) fn account_change(retry: bool) -> Self {
+        let detail = if retry {
+            CODEX_ACCOUNT_CHANGED_DETAIL
+        } else {
+            CODEX_ACCOUNT_UNKNOWN_DETAIL
+        };
+        Self {
+            detail: Some(detail.to_string()),
+            origin: CodexErrorOrigin::Auth,
+            ..Self::new(
+                409,
+                "The Codex login changed during this request; retry it".to_string(),
+            )
+        }
+    }
+
+    pub(super) fn is_account_change(&self) -> bool {
+        matches!(
+            self.detail.as_deref(),
+            Some(CODEX_ACCOUNT_CHANGED_DETAIL | CODEX_ACCOUNT_UNKNOWN_DETAIL)
+        )
+    }
+
     pub(super) fn is_selection_failure(&self) -> bool {
         self.origin == CodexErrorOrigin::Selection
     }
@@ -64,7 +88,7 @@ impl CodexError {
     pub(super) fn named_login_error(&self) -> Option<&str> {
         self.detail
             .as_deref()
-            .filter(|_| self.message == LOGIN_UNAVAILABLE)
+            .filter(|_| self.origin == CodexErrorOrigin::Auth && self.message == LOGIN_UNAVAILABLE)
     }
 
     pub(super) fn is_websocket_overload(&self) -> bool {
@@ -809,5 +833,19 @@ mod tests {
         assert!(!should_retry_without_continuation(&idle, Some(&append)));
         assert!(!should_retry_without_continuation(&timeout, Some(&initial)));
         assert!(!should_retry_without_continuation(&timeout, None));
+    }
+
+    #[test]
+    fn only_a_login_error_can_be_a_named_login_error() {
+        let named = |origin| {
+            let error = CodexError {
+                detail: Some("toy".into()),
+                origin,
+                ..CodexError::new(401, LOGIN_UNAVAILABLE.into())
+            };
+            error.named_login_error().is_some()
+        };
+        assert!(named(CodexErrorOrigin::Auth));
+        assert!(!named(CodexErrorOrigin::Http));
     }
 }

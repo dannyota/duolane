@@ -299,9 +299,9 @@ after binding, duolane tries the shared account lock without waiting. If a
 command holds it exclusively, the request retries within its recovery budget. If
 the lock is free or the budget ends, the error is a selection failure and final.
 
-Login errors sent to the client name the account's login command. The monitor
-records `ChatGPT login unavailable`, because HTTP `/monitor` must not show
-account names.
+Login errors sent to the client name the account's login command. For a named
+account the monitor records only `ChatGPT login unavailable`, because HTTP
+`/monitor` must not show account names.
 
 ### Account changes
 

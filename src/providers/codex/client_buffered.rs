@@ -35,7 +35,7 @@ impl CodexHttpClient {
             .auth_for(&body.reasoning_account, &ctx.recovery_budget)
             .await
             .inspect_err(|error| {
-                if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+                if error.is_account_change() {
                     invalidate_live_continuation_pool(continuation);
                 }
             })?;
@@ -284,8 +284,7 @@ impl CodexHttpClient {
                 ctx.recovery_budget.start();
                 let refreshed = self.refreshed_auth(&auth, &ctx.recovery_budget).await;
                 auth = refreshed.inspect_err(|error| {
-                    if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
-                        ctx.recovery_budget.cancel_unspent_start();
+                    if error.is_account_change() {
                         invalidate_live_continuation_pool(active_continuation.as_ref());
                     }
                     if !sent_before_attempt
@@ -300,7 +299,7 @@ impl CodexHttpClient {
                                             == super::events::CodexStreamEventKind::Semantic
                                     })
                         })
-                        && error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL)
+                        && error.is_account_change()
                     {
                         http_body
                             .websocket_sent

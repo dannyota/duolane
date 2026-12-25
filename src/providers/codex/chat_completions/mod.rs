@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::provider::{MAX_BUFFERED_RESPONSE_BYTES, RequestContext};
 
-use super::client::{CODEX_ACCOUNT_CHANGED_DETAIL, CodexError, CodexHttpClient};
+use super::client::{CodexError, CodexHttpClient};
 use request::TranslatedRequest;
 
 pub struct ChatCompletionsBackend {
@@ -296,7 +296,7 @@ impl ChatError {
     }
 
     fn from_codex(error: CodexError) -> Self {
-        if error.detail.as_deref() == Some(CODEX_ACCOUNT_CHANGED_DETAIL) {
+        if error.is_account_change() {
             return Self::new(StatusCode::CONFLICT, "api_error", error.message, None, None);
         }
         if error.is_gzip_input_limit() {
