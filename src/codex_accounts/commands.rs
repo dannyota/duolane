@@ -1,9 +1,12 @@
-use super::store::{Auth, READY, Store, default_auth, explain_file, not_signed_in, present};
+use super::store::{
+    Auth, FILE_LOCK, READY, Store, default_auth, explain_file, not_signed_in, present,
+};
 use super::{default_login, override_login};
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
 use anyhow::{Context, Result, anyhow, bail};
+use std::cell::Cell;
 use std::fs::File;
 use std::io::IsTerminal;
 use std::ops::Deref;
@@ -12,22 +15,43 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SELECTOR_LOCK: &str = ".selector.lock";
-const SELECTOR_WAIT: Duration = Duration::from_secs(10);
-const ACCOUNT_WAIT: Duration = Duration::from_secs(10);
+#[derive(Clone, Copy)]
+pub(super) struct Waits {
+    pub(super) account: Duration,
+    pub(super) file: Duration,
+    pub(super) selector: Duration,
+}
 
-pub(super) struct Held(File);
+pub(super) const WAITS: Waits = Waits {
+    account: Duration::from_secs(10),
+    file: Duration::from_secs(40),
+    selector: Duration::from_secs(10),
+};
+
+pub(super) struct Held {
+    file: File,
+    kept: Cell<bool>,
+}
+
+impl Held {
+    pub(super) fn keep_locked(&self) {
+        self.kept.set(true);
+    }
+}
 
 impl Deref for Held {
     type Target = File;
 
     fn deref(&self) -> &File {
-        &self.0
+        &self.file
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+        if !self.kept.get() {
+            let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+        }
     }
 }
 
@@ -36,6 +60,7 @@ pub(super) struct Host<'a> {
     pub(super) limit: Duration,
     pub(super) cancelled: &'a AtomicBool,
     pub(super) on_wait: &'a mut dyn FnMut(),
+    pub(super) waits: Waits,
 }
 
 impl Host<'_> {
@@ -45,25 +70,26 @@ impl Host<'_> {
             (self.on_wait)();
             std::thread::sleep(Duration::from_millis(10));
         })?;
-        Ok(lock.map(Held))
+        Ok(lock.map(|file| Held {
+            file,
+            kept: Cell::new(false),
+        }))
     }
 
-    pub(super) fn lock(
-        &mut self,
-        dir: &File,
-        file: &str,
-        wait: Duration,
-        name: &str,
-    ) -> Result<Held> {
+    fn lock(&mut self, dir: &File, file: &str, wait: Duration, name: &str) -> Result<Held> {
         self.exclusive(dir, file, wait)?.with_context(|| busy(name))
     }
 
     pub(super) fn lock_account(&mut self, store_dir: &File, name: &str) -> Result<Held> {
-        self.lock(store_dir, &account_lock(name), ACCOUNT_WAIT, name)
+        self.lock(store_dir, &account_lock(name), self.waits.account, name)
+    }
+
+    pub(super) fn lock_file(&mut self, home: &File, name: &str) -> Result<Held> {
+        self.lock(home, FILE_LOCK, self.waits.file, name)
     }
 
     pub(super) fn lock_selector(&mut self, store_dir: &File) -> Result<Held> {
-        self.exclusive(store_dir, SELECTOR_LOCK, SELECTOR_WAIT)?
+        self.exclusive(store_dir, SELECTOR_LOCK, self.waits.selector)?
             .context(SELECTOR_BUSY)
     }
 }
@@ -344,7 +370,7 @@ pub fn select(name: &str) -> Result<()> {
     warn_override();
     let signals = Signals::install()?;
     let cancelled = signals.cancel_flag();
-    select_in(&paths::config_dir(), name, SELECTOR_WAIT, cancelled, || {})?;
+    select_in(&paths::config_dir(), name, WAITS.selector, cancelled, || {})?;
     println!("Codex requests now use {name}.");
     Ok(())
 }

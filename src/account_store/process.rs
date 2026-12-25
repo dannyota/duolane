@@ -8,9 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const STOP_GRACE: Duration = Duration::from_secs(5);
-
 pub(crate) fn inherit_login_lock(command: &mut Command, lock: &File) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let fd = rustix::io::fcntl_dupfd_cloexec(lock, 3)?;
@@ -48,6 +45,7 @@ pub(crate) fn run_bounded(
 pub(crate) fn run_in_terminal(
     command: &mut Command,
     cancelled: &AtomicBool,
+    grace: Duration,
 ) -> Result<Option<ExitStatus>> {
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
@@ -58,7 +56,7 @@ pub(crate) fn run_in_terminal(
         if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
         }
-        let deadline = Instant::now() + STOP_GRACE;
+        let deadline = Instant::now() + grace;
         if !matches!(poll(&mut child, || Instant::now() >= deadline), Ok(Some(_))) {
             child.kill()?;
             child.wait()?;
@@ -148,5 +146,45 @@ mod tests {
         drop(command);
         assert!(status.is_none());
         assert_group_gone(ready.recv_timeout(WATCHDOG).unwrap());
+    }
+
+    fn stopped_in_terminal(script: &str, grace: Duration) -> String {
+        let (mut command, reader) = shell(script);
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let (send, said) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            flag.store(true, Ordering::Relaxed);
+            let mut rest = String::new();
+            reader.read_to_string(&mut rest).unwrap();
+            send.send(rest)
+        });
+        let (send, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            let status = run_in_terminal(&mut command, &cancelled, grace).unwrap();
+            drop(command);
+            send.send(status.is_none())
+        });
+        assert!(
+            done.recv_timeout(WATCHDOG)
+                .expect("the child was not stopped")
+        );
+        said.recv_timeout(WATCHDOG).unwrap()
+    }
+
+    #[test]
+    fn a_stopped_terminal_run_sends_sigterm_first() {
+        let script =
+            "trap 'echo term; kill $!; exit 0' TERM; sleep 60 >/dev/null & echo ready; wait";
+        assert!(stopped_in_terminal(script, WATCHDOG * 2) == "term\n");
+    }
+
+    #[test]
+    fn a_stopped_terminal_run_kills_a_child_that_ignores_sigterm() {
+        let script = "trap '' TERM; echo ready; exec sleep 60";
+        assert!(stopped_in_terminal(script, Duration::from_millis(100)).is_empty());
     }
 }

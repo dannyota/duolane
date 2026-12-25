@@ -1,5 +1,5 @@
 use super::support::{Gate, busy, gone, identity, pty, wait_free};
-use super::{FUTURE, Fixture, Run, SECRET, login, private_dir, private_file};
+use super::{FUTURE, Fixture, Run, SECRET, chmod, login, private_dir, private_file};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -369,4 +369,56 @@ fn login_and_remove_need_a_terminal_on_both_ends() {
     assert!(fixture.calls().is_empty() && home.join("auth.json").exists());
     assert!(ready(&fixture, "work") && !fixture.store().join("new").exists());
     assert!(!fixture.store().join(".account-work.lock").exists());
+}
+
+#[test]
+fn a_descendant_of_a_stopped_codex_keeps_the_locks() {
+    let fixture = fixture("a@x.test", "one");
+    let started = Gate::new(fixture.fake().join("ready"));
+    let go = Gate::new(fixture.fake().join("go"));
+    fixture.on(
+        "login",
+        "(trap '' TERM; read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & : > \"$dir/ready\"; exec /bin/sleep 600",
+    );
+    let tty = fixture.tty(&["login", "work"], &[]);
+    started.wait();
+    tty.signal(libc::SIGTERM);
+    let run = tty.finish();
+    assert!(run.code == Some(1) && run.err.ends_with("interrupted\n"));
+    let locks = [
+        fixture.store().join(".account-work.lock"),
+        fixture.store().join("work/auth.json.duolane.lock"),
+    ];
+    assert!(locks.iter().all(|lock| busy(lock)));
+    go.open();
+    for lock in &locks {
+        wait_free(lock);
+    }
+}
+
+#[test]
+fn a_codex_that_cannot_start_fails_login_and_remove_with_their_texts() {
+    let fixture = fixture("a@x.test", "one");
+    super::private_file(&fixture.fake().join("codex"), b"#!/nonexistent\n");
+    chmod(&fixture.fake().join("codex"), 0o700);
+    fixture.account("work", Some(&login("a@x.test", "one", FUTURE, SECRET)));
+    let run = fixture.run_tty(&["remove", "work", "--yes"]);
+    assert!(run.code == Some(1));
+    assert!(
+        run.err
+            .starts_with("Codex logout failed; account kept: No such file")
+    );
+    let run = fixture.run_tty(&["login", "work"]);
+    assert!(run.code == Some(1));
+    assert!(run.err.starts_with("Codex login failed: No such file"));
+}
+
+#[test]
+fn the_entry_check_runs_again_before_each_codex_run() {
+    let fixture = fixture("a@x.test", "one");
+    let home = fixture.account("work", Some(&login("a@x.test", "one", FUTURE, SECRET)));
+    fixture.on("logout", "ln -s \"$dir\" stray");
+    let run = fixture.run_tty(&["login", "work"]);
+    assert!(run.code == Some(1) && run.err.contains(&format!("{:?}", home.join("stray"))));
+    assert!(fixture.calls() == ["logout"]);
 }

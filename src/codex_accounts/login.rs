@@ -1,16 +1,15 @@
 use super::codex_cli::{self, Codex};
-use super::commands::{self, Host, interrupted};
-use super::store::{AUTH, FILE_LOCK, READY, Store, unlink};
-use crate::account_store::process::{run_bounded, run_in_terminal};
+use super::commands::{self, Host, WAITS, interrupted};
+use super::store::{AUTH, READY, Store, unlink};
+use crate::account_store::process::run_bounded;
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, identity::identity, store};
 use crate::paths;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::Duration;
 
-const FILE_WAIT: Duration = Duration::from_secs(40);
+const FAILED: &str = "Codex login failed";
 const CATALOG: &str = "models_cache.json";
 const CATALOG_LIMIT: u64 = 8 * 1024 * 1024;
 const STALE: [&str; 4] = [CATALOG, AUTH, "auth.json.lock", "auth.lock"];
@@ -29,6 +28,7 @@ pub fn login(name: &str, expected: Option<&str>, absent: bool) -> Result<()> {
         limit: codex_cli::RUN_LIMIT,
         cancelled: signals.cancel_flag(),
         on_wait: &mut || {},
+        waits: WAITS,
     };
     login_in(&mut host, &codex, name, expected, absent)
 }
@@ -62,8 +62,8 @@ pub(super) fn login_in(
             .map_err(|failure| anyhow!(failure))?
             .context("cannot create the account home")?,
     };
-    let file = host.lock(&home, FILE_LOCK, FILE_WAIT, name)?;
-    let locks = [&*account, &*file];
+    let file = host.lock_file(&home, name)?;
+    let locks = [&account, &file];
     let codex = Codex {
         program: codex,
         home: &home,
@@ -86,10 +86,14 @@ pub(super) fn login_in(
         unlink(&home, stale)?;
     }
 
-    let status = run_in_terminal(&mut codex.command(&["login"])?, host.cancelled);
+    let login = codex.command(&["login"])?;
+    let status = codex.run_in_terminal(login, host.cancelled);
     interrupted(host.cancelled)?;
-    if !status?.is_some_and(|status| status.success()) {
-        bail!("Codex login failed");
+    if !status
+        .context(FAILED)?
+        .is_some_and(|status| status.success())
+    {
+        bail!(FAILED);
     }
     let saved = saved_login(&accounts, name, &home).map_err(|_| {
         anyhow!("Codex CLI did not save a private ChatGPT login in {path:?}; the account was not registered")
