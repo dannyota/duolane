@@ -1,7 +1,7 @@
 use super::{Fixture, Run, SECRET, WATCHDOG, chmod, private_dir};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -115,7 +115,11 @@ impl Gate {
     pub fn wait(&self) {
         let path = self.0.clone();
         let (send, done) = channel();
-        std::thread::spawn(move || send.send(std::fs::read(path).is_ok()));
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let read = File::open(path).and_then(|file| BufReader::new(file).read_line(&mut line));
+            send.send(read.is_ok() && line.ends_with('\n'))
+        });
         assert!(done.recv_timeout(WATCHDOG).expect("fake codex never ran"));
     }
 

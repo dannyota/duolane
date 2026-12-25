@@ -203,10 +203,24 @@ fn remove_refuses_an_allowing_acl_before_logout() {
 }
 
 #[test]
+fn a_gate_opens_on_a_line_while_the_writer_stays_open() {
+    let fixture = Fixture::new();
+    let gate = Gate::new(fixture.root.join("ready"));
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", "exec 3> \"$0\"; echo >&3; exec /bin/sleep 90"])
+        .arg(fixture.root.join("ready"))
+        .spawn()
+        .unwrap();
+    gate.wait();
+    writer.kill().unwrap();
+    writer.wait().unwrap();
+}
+
+#[test]
 fn a_signal_during_logout_keeps_the_account_until_the_next_run() {
     let (fixture, home) = account("work");
     let gate = Gate::new(fixture.fake().join("ready"));
-    fixture.on("logout", ": > \"$dir/ready\"; exec /bin/sleep 600");
+    fixture.on("logout", "echo > \"$dir/ready\"; exec /bin/sleep 600");
     let tty = fixture.tty(&["remove", "work", "--yes"], &[]);
     gate.wait();
     tty.signal(libc::SIGINT);
@@ -254,7 +268,7 @@ fn a_killed_remove_leaves_both_locks_with_codex_logout() {
     ];
     let started = Gate::new(fixture.fake().join("ready"));
     let go = Gate::new(fixture.fake().join("go"));
-    fixture.on("logout", ": > \"$dir/ready\"; read line < \"$dir/go\"");
+    fixture.on("logout", "echo > \"$dir/ready\"; read line < \"$dir/go\"");
     let tty = fixture.tty(&["remove", "work", "--yes"], &[]);
     started.wait();
     tty.kill();
