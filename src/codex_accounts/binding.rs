@@ -19,8 +19,8 @@ use std::time::SystemTime;
 
 static HOMES: Mutex<Vec<Arc<Home>>> = Mutex::new(Vec::new());
 
-#[derive(PartialEq, Eq)]
-struct HomeIdentity {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HomeIdentity {
     path: PathBuf,
     device: u64,
     inode: u64,
@@ -226,6 +226,13 @@ impl Binding {
         }
     }
 
+    pub(crate) fn home_identity(&self) -> Option<HomeIdentity> {
+        match &self.login {
+            Login::Named { home, .. } | Login::File { home, .. } => Some(home.identity.clone()),
+            Login::Missing | Login::Unreadable(_) => None,
+        }
+    }
+
     pub(crate) fn load(&self) -> anyhow::Result<Option<TokenSet>> {
         let Login::Named {
             name,
@@ -236,7 +243,7 @@ impl Binding {
         else {
             return self.read_file();
         };
-        let stored = read_twice(store, name, &self.path, || self.stored(home))?;
+        let stored = read_twice(store, name, || self.stored(home))?;
         Ok(match stored {
             Some(tokens) => Some(remember(token, tokens)),
             None => held(token).clone(),
@@ -253,24 +260,23 @@ impl Binding {
 
     fn read_file(&self) -> anyhow::Result<Option<TokenSet>> {
         match &self.login {
-            Login::Named { .. } | Login::File { .. } => {
-                let (dir, name) = self.target()?;
-                match login_file::read(dir, name) {
-                    Ok(None) => Ok(None),
-                    Ok(Some(bytes)) => {
-                        let document = serde_json::from_slice(&bytes)
-                            .map_err(|error| self.not_json(&error))?;
-                        Ok(tokens_from_document(&document))
-                    }
-                    Err(ReadError::Unusable(cause)) => {
-                        self.warn("codex_login_unusable", cause);
-                        Ok(None)
-                    }
-                    Err(ReadError::Io(error)) => Err(self.unreadable(&error)),
-                }
+            Login::File { .. } => {}
+            Login::Unreadable(cause) => return Err(anyhow!(cause.clone())),
+            Login::Named { .. } | Login::Missing => return Ok(None),
+        }
+        let (dir, name) = self.target()?;
+        match login_file::read(dir, name) {
+            Ok(None) => Ok(None),
+            Ok(Some(bytes)) => {
+                let document =
+                    serde_json::from_slice(&bytes).map_err(|error| self.not_json(&error))?;
+                Ok(tokens_from_document(&document))
             }
-            Login::Missing => Ok(None),
-            Login::Unreadable(cause) => Err(anyhow!(cause.clone())),
+            Err(ReadError::Unusable(cause)) => {
+                self.warn("codex_login_unusable", cause);
+                Ok(None)
+            }
+            Err(ReadError::Io(error)) => Err(self.unreadable(&error)),
         }
     }
 
@@ -381,7 +387,6 @@ impl Binding {
 fn read_twice<T>(
     store: &File,
     name: &str,
-    path: &Path,
     mut read: impl FnMut() -> Checked<Option<T>>,
 ) -> anyhow::Result<Option<T>> {
     let cause = match read() {
@@ -396,7 +401,7 @@ fn read_twice<T>(
             return Err(SelectionFailure::new(&cause).into());
         }
     };
-    required(read(), path).map(Some)
+    read().map_err(|cause| SelectionFailure::new(&cause).into())
 }
 
 fn required<T>(read: Checked<Option<T>>, path: &Path) -> anyhow::Result<T> {
@@ -593,17 +598,19 @@ mod tests {
         account(root.path(), "work");
         let path = root.path().join("codex-accounts");
         let store = File::open(&path).unwrap();
-        let mut reads = 0;
-        let read = read_twice(&store, "work", &path, || {
-            reads += 1;
-            if reads == 1 {
-                return Err("changing".to_owned());
-            }
-            let lock = File::open(path.join(".account-work.lock")).unwrap();
-            assert!(lock.try_lock().is_err());
-            Ok(Some(reads))
-        });
-        assert!(read.is_ok_and(|read| read == Some(2)));
+        for repeated in [Some(2), None] {
+            let mut reads = 0;
+            let read = read_twice(&store, "work", || {
+                reads += 1;
+                if reads == 1 {
+                    return Err("changing".to_owned());
+                }
+                let lock = File::open(path.join(".account-work.lock")).unwrap();
+                assert!(lock.try_lock().is_err());
+                Ok(repeated)
+            });
+            assert!(read.is_ok_and(|read| read == repeated) && reads == 2);
+        }
     }
 
     #[test]
@@ -662,6 +669,16 @@ mod tests {
             assert!(matches!(store.lock_for_refresh(), Ok(None)), "{path}");
         }
         assert!(std::fs::read_dir(root.path()).unwrap().count() == 1);
+    }
+
+    #[test]
+    fn a_login_in_a_home_that_cannot_be_opened_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        symlink("home", &home).unwrap();
+        let binding = Binding::file(home.join("auth.json"));
+        assert!(matches!(binding.login, Login::Unreadable(_)));
+        assert!(binding.load().is_err() && binding.reload().is_err());
     }
 
     #[test]

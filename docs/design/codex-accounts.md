@@ -6,9 +6,9 @@ and saves which one the Codex route uses.
 This design owns the store, the locks, the commands, and how a request binds to
 an account.
 
-Slice 6a has landed: the store, selection, commands, and `auth status`. Until 6b
-lands the proxy ignores the saved selection, so 6a and 6b ship in one release.
-Sections name their slice: 6b request binding, 6c model catalog, 6d monitor.
+Slices 6a and 6b are implemented: the store, the commands, and request binding
+with refresh, sockets, and continuation per home. Slices 6c, the model catalog,
+and 6d, the monitor, are not. Sections name their slice.
 
 ## Store
 
@@ -52,8 +52,7 @@ access token, as today. The user is the email and the `sub` claim, each from the
 ID token, then the access token. The email is `email`, then `email` in
 `https://api.openai.com/profile`. Users are equal when their emails match
 without case, or, if either login has no email, when their `sub` values match
-exactly. Comparisons use the unfiltered values. A refresh saves a non-empty new
-ID token, which duolane drops today.
+exactly. Comparisons use the unfiltered values.
 
 ## Locks
 
@@ -324,10 +323,9 @@ another login the [credential rules](security.md#credentials) apply on the
 pinned home: one new translation where the route supports it, then HTTP 409. If
 either login has no account ID, the request ends with HTTP 409 at once.
 
-[Codex continuation](continuation.md) owns which account may reuse continuation
-and compaction state. `PoolKey` and `ContinuationState` also hold the home
-identity, for `default` and overrides too. The skip marks of `CodexSources` stay
-one per source.
+[Codex continuation](continuation.md) owns which account and home may reuse
+continuation and compaction state. `PoolKey` and `ContinuationState` hold the
+identity of every home. `CodexSources` keeps one skip mark per source.
 
 ## Refresh
 
@@ -337,8 +335,10 @@ Slice 6b. [Credential rules](security.md#credentials) stay. For a named home:
    `.duolane-ready` while the lock is busy, and stop waiting once it is gone.
 2. Through `home_fd`, check `.duolane-ready` and read `auth.json`. If the token
    was already replaced, use the one in the file.
-3. Exchange the refresh token and save the new tokens if the file still holds
-   the spent one. A failed save is handled as today.
+3. Exchange the refresh token and save the new tokens, with a non-empty new ID
+   token, if the file still holds the spent one. A failed save is handled as
+   today. Tokens for another known account ID are not saved, and the request
+   fails with a message to sign in again.
 4. Release both.
 
 If step 1 cannot take a lock in time, or the marker, `auth.json`, or the file

@@ -624,12 +624,14 @@ async fn a_login_of_another_user_gets_one_new_translation_and_then_a_409() {
         assert_eq!(
             send(&router, case).await.0,
             StatusCode::CONFLICT,
-            "{case:?}"
+            "{}",
+            case.0
         );
         let sent = fixture.upstream.take_sent();
         assert!(
             sent == ["a", "b"][..1 + usize::from(translated)],
-            "{case:?}"
+            "{}",
+            case.0
         );
     }
     private_file(&path, &users[0]);
@@ -663,9 +665,10 @@ async fn a_changed_login_without_an_account_id_is_a_409_at_once() {
             assert_eq!(
                 send(&router, case).await.0,
                 StatusCode::CONFLICT,
-                "{case:?}"
+                "{}",
+                case.0
             );
-            assert!(fixture.upstream.take_sent() == ["a"], "{case:?}");
+            assert!(fixture.upstream.take_sent() == ["a"], "{}", case.0);
         }
     }
     assert!(fixture.api_calls() == 0);
@@ -677,6 +680,7 @@ async fn a_changed_login_of_the_same_user_continues() {
     let router = fixture.router("chatgpt").await;
     let path = fixture.root.join("home/.codex/auth.json");
     let account = Some("toy-account");
+    let mut translations = 0;
     for case in [MESSAGES, STREAMED, RESPONSES, CHAT] {
         fixture.default_login(&login_of("a", account, "User"));
         let changed = (path.clone(), login_of("b", account, "user"));
@@ -686,7 +690,11 @@ async fn a_changed_login_of_the_same_user_continues() {
             .lock()
             .unwrap()
             .push_back(changed);
-        assert_eq!(send(&router, case).await.0, StatusCode::OK, "{case:?}");
-        assert!(fixture.upstream.take_sent() == ["a", "b"], "{case:?}");
+        assert_eq!(send(&router, case).await.0, StatusCode::OK, "{}", case.0);
+        assert!(fixture.upstream.take_sent() == ["a", "b"], "{}", case.0);
+        let log = fixture.log();
+        translations += usize::from(case.0 == "/v1/messages");
+        let started = log.matches("codex_upstream_request_started").count();
+        assert_eq!(started, translations, "{} was translated again", case.0);
     }
 }

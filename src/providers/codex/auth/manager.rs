@@ -310,6 +310,9 @@ impl<S: AuthStorage<StoredAuth> + 'static> CodexAuthManager<S> {
                 Exchange::Replaced(latest) => return Ok(latest),
                 Exchange::Done(next) => next,
             };
+            if next.is_known_other_account(&current) {
+                return Err(returned_another_account(&current.auth));
+            }
             state.record_exchange(&current.auth, &next.auth);
             next.id_token = next.id_token.or(current.id_token);
             with_store(&store, move |store| {
@@ -470,6 +473,20 @@ async fn exchange_refresh_token<S: AuthStorage<StoredAuth> + 'static>(
         },
         id_token: tokens.id_token.filter(|token| !token.trim().is_empty()),
     }))
+}
+
+fn returned_another_account(spent: &StoredAuth) -> anyhow::Error {
+    const MESSAGE: &str =
+        "a ChatGPT token refresh returned another account and was not saved; sign in again";
+    crate::logging::create_logger("codex").warn(
+        "codex_refresh_refused",
+        Some(serde_json::Map::from_iter([(
+            "error".to_owned(),
+            MESSAGE.into(),
+        )])),
+    );
+    let id = CredentialId::for_chatgpt_auth(spent);
+    classified(anyhow::anyhow!(MESSAGE), AuthFailure::Rejected(id))
 }
 
 fn persist_refreshed<S: AuthStorage<StoredAuth>>(

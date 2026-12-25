@@ -18,6 +18,7 @@ type Change = Box<dyn FnOnce(&TestHome) + Send>;
 struct Upstream {
     home: TestHome,
     change: Mutex<Option<Change>>,
+    during_exchange: Mutex<Option<(StatusCode, Change)>>,
     sent: Mutex<Vec<String>>,
     exchanges: Mutex<u32>,
 }
@@ -34,15 +35,22 @@ async fn answer(State(upstream): State<Arc<Upstream>>, headers: HeaderMap) -> Re
     Json(json!({"output": "toy", "text": "toy", "created": 1, "data": [image]})).into_response()
 }
 
-async fn exchange(State(upstream): State<Arc<Upstream>>) -> Json<Value> {
+async fn exchange(State(upstream): State<Arc<Upstream>>) -> (StatusCode, Json<Value>) {
     *upstream.exchanges.lock().unwrap() += 1;
-    Json(json!({"access_token": "toy-new", "refresh_token": "toy-refresh-new"}))
+    let mut status = StatusCode::OK;
+    if let Some((answered, change)) = upstream.during_exchange.lock().unwrap().take() {
+        change(&upstream.home);
+        status = answered;
+    }
+    let tokens = json!({"access_token": "toy-new", "refresh_token": "toy-refresh-new"});
+    (status, Json(tokens))
 }
 
 async fn upstream(first: &Value, change: Option<Change>) -> (Arc<Upstream>, String) {
     let upstream = Arc::new(Upstream {
         home: TestHome::new(first),
         change: Mutex::new(change),
+        during_exchange: Mutex::default(),
         sent: Mutex::default(),
         exchanges: Mutex::default(),
     });
@@ -156,6 +164,30 @@ async fn the_one_shot_routes_refuse_a_login_changed_to_another_user() {
                 let refused = status == StatusCode::CONFLICT && body.contains("login changed");
                 assert!(refused && sent == ["one"], "{route}: {case}");
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_login_saved_by_another_process_during_an_exchange_is_checked() {
+    let account = Some("toy-account");
+    let first = login("one", account, Some("one@example.com"));
+    for answered in [StatusCode::OK, StatusCode::BAD_REQUEST] {
+        for (user, expected) in [("one", StatusCode::OK), ("two", StatusCode::CONFLICT)] {
+            let (upstream, base) = upstream(&first, Some(Box::new(|_| {}))).await;
+            let saved = login("two", account, Some(&format!("{user}@example.com")));
+            let change: Change = Box::new(move |home| home.save(&saved));
+            *upstream.during_exchange.lock().unwrap() = Some((answered, change));
+            let client = client(&upstream, &base);
+            let (status, _) = watchdog(send(client, base, "search")).await;
+            assert_eq!(status, expected, "exchange {answered}, user {user}");
+            let sent = upstream.sent.lock().unwrap().clone();
+            let tokens = if user == "one" { 2 } else { 1 };
+            assert!(
+                sent == ["one", "two"][..tokens],
+                "exchange {answered}, user {user}"
+            );
+            assert_eq!(*upstream.exchanges.lock().unwrap(), 1);
         }
     }
 }

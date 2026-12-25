@@ -180,11 +180,11 @@ native server compaction retain their configured transport.
 
 - A WebSocket whose response completed returns to an idle pool, with or without
   [continuation](#continuation). The pool keeps one socket per conversation,
-  account, and continuation setting, so a request with continuation off neither
-  takes nor overwrites the slot of a socket that a stored response needs. The
-  conversation's next request takes the socket out of the pool, so a socket
-  carries one response at a time. Without continuation the reused socket carries
-  the full context and no `previous_response_id`, which OpenAI's
+  account, Codex home, and continuation setting, so a request with continuation
+  off neither takes nor overwrites the slot of a socket that a stored response
+  needs. The next request with the same key takes the socket out, so it carries
+  one response at a time. Without continuation the reused socket carries the
+  full context and no `previous_response_id`, which OpenAI's
   [WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode)
   defines as the start of a new chain.
 - A socket is bound to the credential that authenticated its handshake and to

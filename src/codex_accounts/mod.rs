@@ -23,7 +23,7 @@ pub(crate) mod test_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 
-pub(crate) use binding::{Binding, bind};
+pub(crate) use binding::{Binding, HomeIdentity, bind};
 pub(crate) use failure::{LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

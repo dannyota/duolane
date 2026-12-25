@@ -27,6 +27,16 @@ impl TokenSet {
         self.claim(extract_email)
     }
 
+    pub(crate) fn is_known_other_account(&self, other: &Self) -> bool {
+        let accounts = self.account_id().zip(other.account_id());
+        accounts.is_some_and(|(account, other)| account != other)
+    }
+
+    fn account_id(&self) -> Option<&str> {
+        let account = self.auth.account_id.as_deref();
+        account.filter(|id| !id.is_empty())
+    }
+
     fn claim(&self, extract: fn(&str) -> Option<String>) -> Option<String> {
         self.id_token
             .as_deref()
@@ -53,7 +63,7 @@ impl LoginIdentity {
     pub(crate) fn of(login: &TokenSet) -> Self {
         Self {
             credential: CredentialId::for_chatgpt_auth(&login.auth),
-            account: login.auth.account_id.clone().filter(|id| !id.is_empty()),
+            account: login.account_id().map(str::to_owned),
             email: login.email(),
             subject: login.claim(extract_subject),
         }
