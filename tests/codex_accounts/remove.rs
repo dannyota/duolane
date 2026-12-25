@@ -37,7 +37,10 @@ fn remove_asks_first_and_signs_out_before_deleting() {
 fn remove_refuses_default_and_an_unknown_account() {
     let (fixture, _) = account("work");
     let run = fixture.run_tty(&["remove", "default", "--yes"]);
-    assert!(run.code == Some(1) && run.err == "the default login cannot be removed\n");
+    assert!(
+        run.code == Some(1)
+            && run.err == "default (~/.codex) belongs to Codex CLI and cannot be removed\n"
+    );
     let run = fixture.run_tty(&["remove", "gone", "--yes"]);
     assert!(run.code == Some(1) && run.err == "unknown Codex account gone\n");
     let run = Fixture::new().run_tty(&["remove", "gone", "--yes"]);
@@ -119,7 +122,11 @@ fn remove_refuses_an_unsafe_selection_file_before_logout() {
     fixture.selected(b"work\n");
     chmod(&fixture.store().join(".selected"), 0o644);
     let run = fixture.run_tty(&["remove", "work", "--yes"]);
-    assert!(run.code == Some(1) && run.err.contains("chmod -- 600 <file>"));
+    let hint = format!(
+        "chmod -- 600 '{}'",
+        fixture.store().join(".selected").display()
+    );
+    assert!(run.code == Some(1) && run.err.contains(&hint));
     assert!(fixture.calls().is_empty() && home.join("auth.json").exists());
 }
 
@@ -287,5 +294,25 @@ fn a_killed_remove_leaves_both_locks_with_codex_logout() {
     go.open();
     for lock in &locks {
         wait_free(lock);
+    }
+}
+
+#[test]
+fn the_remove_prompt_names_the_email_when_it_is_known() {
+    let fixture = Fixture::new();
+    let long = "a".repeat(80);
+    let hostile = format!("\u{1b}\u{202e}{long}");
+    fixture.account("work", Some(&login(&hostile, "one", FUTURE, SECRET)));
+    fixture.account("none", None);
+    let cut = "a".repeat(64);
+    for (name, shown) in [("work", format!(" ({cut})")), ("none", String::new())] {
+        let prompt = format!(
+            "Sign out of ChatGPT account {name}{shown} and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm: "
+        );
+        let mut tty = fixture.tty(&["remove", name], &[]);
+        tty.wait_for("Type yes to confirm: ");
+        tty.answer("no\n");
+        let run = tty.finish();
+        assert!(run.code == Some(0) && run.err.starts_with(&prompt));
     }
 }

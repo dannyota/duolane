@@ -26,15 +26,7 @@ impl LiveUsage {
                 i += 1;
             }
         }
-        let mut i = 0;
-        while i < self.finishing_chats.len() {
-            if self.finishing_chats[i].is_finished() {
-                let handle = self.finishing_chats.swap_remove(i);
-                let _ = handle.join();
-            } else {
-                i += 1;
-            }
-        }
+        self.chats.reap();
     }
 
     pub(in crate::tui::accounts) fn active_workers(&self) -> usize {
@@ -42,62 +34,14 @@ impl LiveUsage {
             + self.active_checks.len()
             + self.active_reads.len()
             + self.active_verifies.len()
-            + usize::from(self.chat_running.is_some());
+            + self.chats.busy();
         let finishing = self
             .finishing
             .iter()
             .filter(|task| !task.handle.is_finished())
             .count()
-            + self
-                .finishing_chats
-                .iter()
-                .filter(|handle| !handle.is_finished())
-                .count();
+            + self.chats.finishing();
         unpolled + finishing
-    }
-
-    pub(super) fn start_chat(&mut self) {
-        if !self.chat_enabled
-            || self.paused
-            || !self.is_active()
-            || self.chat_running.is_some()
-            || self.chat_attempt.is_some_and(|at| at.elapsed() < COOLDOWN)
-        {
-            return;
-        }
-        if matches!(self.chat_login, Some(None)) {
-            self.chat_due = Some(Instant::now() + PERIOD);
-            return;
-        }
-        self.reap_finishing();
-        let id = self.next_id();
-        let (sender, receiver) = watch::channel(false);
-        let cancel = receiver.clone();
-        self.previous_bound = self.chat_bound.take();
-        self.chat_bound = self.chat_login.clone().flatten();
-        self.chat_previous = match self.chat_state.take() {
-            Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
-            _ => None,
-        };
-        self.chat_tag = None;
-        self.chat_state = Some(ResultState::Refreshing);
-        let (chat, tx) = (self.chat.clone(), self.tx.clone());
-        let started_at = Instant::now();
-        let handle = std::thread::spawn(move || {
-            let reply = chat(receiver);
-            let cancelled = *cancel.borrow() || cancel.has_changed().is_err();
-            let _ = tx.send(Event::Chat {
-                id,
-                started_at,
-                cancelled,
-                reply,
-            });
-        });
-        self.chat_running = Some(RunningChat {
-            id,
-            cancel: sender,
-            handle,
-        });
     }
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
@@ -111,7 +55,7 @@ impl LiveUsage {
             return;
         }
         self.poll(now);
-        self.start_chat();
+        self.ask_chat(true);
     }
 
     pub(in crate::tui::accounts) fn stop_profile(&mut self, name: &str) {
@@ -218,23 +162,13 @@ impl LiveUsage {
             to_join.push(task);
         }
         self.groups.clear();
-        let mut chat_handles = Vec::new();
-        if let Some(chat) = self.chat_running.take() {
-            let _ = chat.cancel.send(true);
-            drop(chat.cancel);
-            chat_handles.push(chat.handle);
-        }
-        chat_handles.append(&mut self.finishing_chats);
+        let chat_handles = self.chats.stop();
         for profile in self.profiles.values_mut() {
             if matches!(profile.state, Some(ResultState::Refreshing)) {
                 profile.version = profile.version.wrapping_add(1);
                 profile.state = None;
                 profile.previous = None;
             }
-        }
-        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
-            self.chat_state = None;
-            self.chat_previous = None;
         }
         for task in to_join {
             let _ = task.handle.join();
@@ -258,9 +192,7 @@ impl LiveUsage {
     ) {
         if let Some(paused_at) = self.paused_at.take() {
             let paused_for = paused_at.elapsed();
-            if let Some(due) = &mut self.chat_due {
-                *due += paused_for;
-            }
+            self.chats.resume(paused_for);
             for attempt in &mut self.attempts {
                 attempt.due += paused_for;
             }
@@ -297,12 +229,7 @@ impl LiveUsage {
             task.cancel.store(true, Ordering::Release);
             handles.push(task.handle);
         }
-        if let Some(chat) = self.chat_running.take() {
-            let _ = chat.cancel.send(true);
-            drop(chat.cancel);
-            handles.push(chat.handle);
-        }
-        handles.append(&mut self.finishing_chats);
+        handles.extend(self.chats.stop());
         self.active_read_ids.clear();
         for profile in self.profiles.values_mut() {
             if matches!(profile.state, Some(ResultState::Refreshing)) {
@@ -311,10 +238,6 @@ impl LiveUsage {
             }
             profile.previous = None;
         }
-        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
-            self.chat_state = None;
-        }
-        self.chat_previous = None;
         let deadline = Instant::now() + Duration::from_secs(3);
         for worker in handles {
             while !worker.is_finished() && Instant::now() < deadline {
@@ -337,9 +260,7 @@ impl LiveUsage {
                 *at -= COOLDOWN;
             }
         }
-        if let Some(at) = &mut self.chat_attempt {
-            *at -= COOLDOWN;
-        }
+        self.expire_chat_floors();
     }
 }
 
@@ -401,34 +322,6 @@ impl LiveUsage {
         }
     }
 
-    pub(in crate::tui::accounts) fn chatgpt_fresh(
-        &self,
-        current_tag: Option<&str>,
-        now: SystemTime,
-    ) -> Row<LiveChatGptUsage, String, LiveChatGptFailure> {
-        if !matches!(self.chat_state, Some(ResultState::Refreshing))
-            && current_tag.is_some()
-            && current_tag != self.chat_tag.as_deref()
-        {
-            return Row::Unknown;
-        }
-        if !self.chat_bound_holds(self.chat_bound.as_ref(), self.chat_tag.as_deref()) {
-            return Row::Unknown;
-        }
-        match self.chat_state.as_ref() {
-            Some(ResultState::Refreshing) => Row::Refreshing,
-            Some(ResultState::Failed(error)) => Row::Failed(*error),
-            Some(ResultState::Value(value, tag, observed)) => {
-                let age = elapsed(now, *observed);
-                if chatgpt_is_fresh(value, *observed, now) {
-                    Row::Fresh(value.clone(), tag.clone(), *observed)
-                } else {
-                    Row::Stale { age }
-                }
-            }
-            None => Row::Unknown,
-        }
-    }
     pub(in crate::tui::accounts) fn card_claude(
         &self,
         name: &str,
@@ -471,45 +364,6 @@ impl LiveUsage {
             Row::Unknown => CardRow::Unknown,
         }
     }
-
-    pub(in crate::tui::accounts) fn card_chatgpt(
-        &self,
-        current_tag: Option<&str>,
-        now: SystemTime,
-    ) -> CardRow<LiveChatGptUsage, String, LiveChatGptFailure> {
-        if matches!(self.chat_state, Some(ResultState::Refreshing)) {
-            if !self.chat_bound_holds(self.chat_bound.as_ref(), None) {
-                return CardRow::Unknown;
-            }
-            if let Some((value, tag, observed)) = &self.chat_previous
-                && (current_tag.is_none() || current_tag == Some(tag.as_str()))
-                && self.chat_bound_holds(self.previous_bound.as_ref(), Some(tag))
-                && chatgpt_is_fresh(value, *observed, now)
-            {
-                return CardRow::Fresh {
-                    value: value.clone(),
-                    account: tag.clone(),
-                    observed: *observed,
-                    identity: None,
-                    refreshing: true,
-                };
-            }
-            return CardRow::Refreshing;
-        }
-        match self.chatgpt_fresh(current_tag, now) {
-            Row::Fresh(value, tag, observed) => CardRow::Fresh {
-                value,
-                account: tag,
-                observed,
-                identity: None,
-                refreshing: false,
-            },
-            Row::Refreshing => CardRow::Refreshing,
-            Row::Stale { age } => CardRow::Stale { age },
-            Row::Failed(error) => CardRow::Failed(error),
-            Row::Unknown => CardRow::Unknown,
-        }
-    }
 }
 
 fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTime) -> bool {
@@ -526,19 +380,6 @@ fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTim
                 crate::claude_accounts::roster::timestamp_reset_passed(reset, now_secs)
             })
         });
-    age < FRESH && !reset
-}
-
-fn chatgpt_is_fresh(value: &LiveChatGptUsage, observed: SystemTime, now: SystemTime) -> bool {
-    let age = elapsed(now, observed);
-    let now_secs = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let reset = [&value.primary, &value.secondary]
-        .into_iter()
-        .flatten()
-        .any(|window| crate::claude_accounts::roster::reset_passed(window.reset_at, now_secs));
     age < FRESH && !reset
 }
 
@@ -625,9 +466,7 @@ impl LiveUsage {
 
     #[cfg(test)]
     pub(in crate::tui::accounts) fn shift_next(&mut self, by: Duration) {
-        if let Some(due) = &mut self.chat_due {
-            *due -= by;
-        }
+        self.shift_chat_due(by);
         for attempt in &mut self.attempts {
             attempt.due -= by;
         }

@@ -2,8 +2,9 @@
 #![allow(dead_code)]
 
 use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
-use crate::codex_accounts::view::LoginBinding;
-use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptFailure, LiveChatGptUsage};
+#[cfg(test)]
+use crate::providers::codex::live_usage::LiveChatGptFailure;
+use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptUsage};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
 mod chat;
-pub(super) use chat::ChatReply;
+pub(super) use chat::{ChatAsk, ChatReply, ChatTarget};
 
 const COOLDOWN: Duration = Duration::from_secs(30);
 const PERIOD: Duration = Duration::from_secs(300);
@@ -26,7 +27,6 @@ type ReadClaude = dyn Fn(
     ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
     + Send
     + Sync;
-type ReadChat = dyn Fn(watch::Receiver<bool>) -> ChatReply + Send + Sync;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ResultState<T, A, E> {
@@ -124,12 +124,6 @@ struct RunningTask {
     is_read: bool,
 }
 
-struct RunningChat {
-    id: u64,
-    cancel: watch::Sender<bool>,
-    handle: std::thread::JoinHandle<()>,
-}
-
 enum Event {
     Checked {
         id: u64,
@@ -165,7 +159,6 @@ enum Event {
     },
     Chat {
         id: u64,
-        started_at: Instant,
         cancelled: bool,
         reply: ChatReply,
     },
@@ -174,7 +167,7 @@ enum Event {
 pub(super) struct LiveUsage {
     check: Arc<Check>,
     read: Arc<ReadClaude>,
-    chat: Arc<ReadChat>,
+    chats: chat::Chats,
     profiles: HashMap<String, Profile>,
     selected: Vec<String>,
     identities: BTreeMap<String, String>,
@@ -195,17 +188,6 @@ pub(super) struct LiveUsage {
     paused: bool,
     paused_at: Option<Instant>,
     open_epoch: u64,
-    chat_enabled: bool,
-    chat_login: Option<Option<LoginBinding>>,
-    chat_bound: Option<LoginBinding>,
-    previous_bound: Option<LoginBinding>,
-    chat_running: Option<RunningChat>,
-    finishing_chats: Vec<std::thread::JoinHandle<()>>,
-    chat_attempt: Option<Instant>,
-    chat_due: Option<Instant>,
-    chat_tag: Option<String>,
-    chat_state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
-    chat_previous: Option<(LiveChatGptUsage, String, SystemTime)>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -288,10 +270,10 @@ impl LiveUsage {
         Self {
             check: Arc::new(check),
             read: Arc::new(read),
-            chat: Arc::new(move |cancel| ChatReply {
+            chats: chat::Chats::new(Arc::new(move |_, cancel| ChatReply {
                 result: chat(cancel),
-                sent: None,
-            }),
+                login: None,
+            })),
             profiles: HashMap::new(),
             selected: Vec::new(),
             identities: BTreeMap::new(),
@@ -312,24 +294,13 @@ impl LiveUsage {
             paused: false,
             paused_at: None,
             open_epoch: 0,
-            chat_enabled: true,
-            chat_login: None,
-            chat_bound: None,
-            previous_bound: None,
-            chat_running: None,
-            finishing_chats: Vec::new(),
-            chat_attempt: None,
-            chat_due: None,
-            chat_tag: None,
-            chat_state: None,
-            chat_previous: None,
             tx,
             rx,
         }
     }
 
     pub(in crate::tui::accounts) fn with_chat_enabled(mut self, enabled: bool) -> Self {
-        self.chat_enabled = enabled;
+        self.chats.enabled = enabled;
         self
     }
 
@@ -551,14 +522,12 @@ impl LiveUsage {
             let identities = self.identities.clone();
             self.refresh_profiles(&due, &identities, false);
         }
-        if self.is_chat_due(now_mono) {
-            self.start_chat();
-        }
     }
 
     pub(super) fn close(&mut self) {
         self.usage_open = false;
         self.poll(SystemTime::now());
+        self.close_chats();
         let keep_name = self.overview_profile.clone();
         let keep_account = keep_name
             .as_deref()

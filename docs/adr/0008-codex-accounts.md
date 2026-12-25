@@ -226,3 +226,5 @@ stripped env variables, `--expect` identity checks, preflight depth limits,
 - 2026-12-25: the layout, keys, and glyphs of the monitor's ChatGPT views live
   in [Monitor Codex accounts](../design/monitor-codex-accounts.md), because
   `monitor-accounts.md` has no room for them.
+- 2026-12-25: two login states have clearer words. `refreshes on use` reads
+  `signed in (idle)`, and `unsafe` reads `file error`.

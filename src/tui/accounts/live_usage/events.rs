@@ -147,41 +147,14 @@ impl LiveUsage {
                 }
                 Event::Chat {
                     id,
-                    started_at,
                     cancelled,
                     reply,
-                } => {
-                    let active = self.take_active_chat(id);
-                    if active && !cancelled && !self.paused {
-                        self.chat_attempt = Some(
-                            self.chat_attempt
-                                .map_or(started_at, |prev| prev.max(started_at)),
-                        );
-                        self.chat_due = Some(started_at + PERIOD);
-                        self.chat_previous = None;
-                        if reply.sent.is_some() {
-                            self.chat_bound = reply.sent;
-                        }
-                        match reply.result {
-                            Ok(usage) => {
-                                self.chat_tag = Some(usage.account_tag.clone());
-                                self.chat_state = Some(ResultState::Value(
-                                    usage.clone(),
-                                    usage.account_tag,
-                                    usage.observed_at,
-                                ));
-                            }
-                            Err(error) => {
-                                self.chat_tag = error.account_tag;
-                                self.chat_state = Some(ResultState::Failed(error.failure));
-                            }
-                        }
-                    }
-                }
+                } => self.chat_replied(id, cancelled, reply),
             }
         }
         self.start_queued_checks();
         self.start_queued_reads();
+        self.pump_chats();
         self.reap_finishing();
     }
 
@@ -525,12 +498,6 @@ impl LiveUsage {
         self.profile_due(name).is_some_and(|at| now >= at)
     }
 
-    pub(super) fn is_chat_due(&self, now: Instant) -> bool {
-        self.chat_enabled
-            && self.chat_running.is_none()
-            && self.chat_due.is_some_and(|due| now >= due)
-    }
-
     fn has_inflight_profile(&self, name: &str) -> bool {
         self.check_queue.iter().any(|q| q.name == name)
             || self.active_checks.iter().any(|t| t.name == name)
@@ -562,17 +529,6 @@ impl LiveUsage {
         if let Some(pos) = self.active_verifies.iter().position(|t| t.id == id) {
             let task = self.active_verifies.swap_remove(pos);
             self.finishing.push(task);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn take_active_chat(&mut self, id: u64) -> bool {
-        if self.chat_running.as_ref().is_some_and(|chat| chat.id == id) {
-            if let Some(chat) = self.chat_running.take() {
-                self.finishing_chats.push(chat.handle);
-            }
             true
         } else {
             false

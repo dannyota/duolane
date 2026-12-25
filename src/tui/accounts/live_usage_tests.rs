@@ -311,27 +311,44 @@ fn chat_failure_keeps_account_reason_and_cooldown() {
     let now = SystemTime::now();
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
+    let tag = |account| {
+        crate::providers::codex::translate::reasoning_signature::ReasoningAccount::new(Some(
+            account,
+        ))
+        .tag()
+        .unwrap()
+        .to_owned()
+    };
     let mut state = LiveUsage::new(
         |_, _| Err(LiveFailure::SignedOut),
         |_, _, _| Err(LiveFailure::NotAvailable),
-        move |_| {
-            seen.fetch_add(1, Ordering::SeqCst);
-            Err(LiveChatGptError {
-                failure: LiveChatGptFailure::TimedOut,
-                account_tag: Some("one".into()),
-            })
-        },
-    );
+        |_| unreachable!(),
+    )
+    .with_chat_reader(move |_, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        let login = crate::codex_accounts::view::LoginBinding {
+            account: Some("one".into()),
+            ..Default::default()
+        };
+        super::chat::ChatReply {
+            result: Err(LiveChatGptFailure::TimedOut.into()),
+            login: Some(crate::providers::codex::live_usage::LoginRecord::new(
+                None,
+                Some(login),
+                None,
+            )),
+        }
+    });
     state.open(&[], &test_identities(&[]), now);
     pump(&mut state, now, |s| {
         matches!(s.chatgpt_fresh(None, now), Row::Failed(_))
     });
     assert!(matches!(
-        state.chatgpt_fresh(Some("one"), now),
+        state.chatgpt_fresh(Some(&tag("one")), now),
         Row::Failed(LiveChatGptFailure::TimedOut)
     ));
     assert!(matches!(
-        state.chatgpt_fresh(Some("two"), now),
+        state.chatgpt_fresh(Some(&tag("two")), now),
         Row::Unknown
     ));
     state.refresh(&[], &test_identities(&[]), now + Duration::from_secs(29));

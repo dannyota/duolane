@@ -1,4 +1,6 @@
 use crate::codex_accounts::HomeIdentity;
+#[cfg(unix)]
+use crate::providers::codex::auth::token_store::StoredAuth;
 use crate::providers::codex::sources::CredentialId;
 
 pub(crate) const OVERRIDE_ROW: &str = "(override)";
@@ -22,10 +24,10 @@ impl State {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Busy => "busy",
-            Self::Unsafe => "unsafe",
+            Self::Unsafe => "file error",
             Self::NotSignedIn => "not signed in",
             Self::SignedIn => "signed in",
-            Self::RefreshesOnUse => "refreshes on use",
+            Self::RefreshesOnUse => "signed in (idle)",
             Self::Expired => "expired",
         }
     }
@@ -53,6 +55,19 @@ impl PartialEq for LoginBinding {
 }
 
 impl Eq for LoginBinding {}
+
+impl std::hash::Hash for LoginBinding {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.home.hash(state);
+        self.account.hash(state);
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct SavedLogin {
+    pub(crate) binding: LoginBinding,
+    pub(crate) auth: StoredAuth,
+}
 
 #[derive(Clone)]
 pub(crate) struct Row {
@@ -110,6 +125,7 @@ pub(crate) struct View {
     pub(crate) overridden: Option<&'static str>,
     pub(crate) failure: Option<String>,
     pub(crate) login: Option<usize>,
+    pub(crate) partial: bool,
 }
 
 impl View {

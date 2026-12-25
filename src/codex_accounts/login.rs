@@ -27,7 +27,7 @@ pub fn login(name: &str, expected: Option<&str>, absent: bool) -> Result<()> {
         config: &paths::config_dir(),
         limit: codex_cli::RUN_LIMIT,
         cancelled: signals.cancel_flag(),
-        on_wait: &mut || {},
+        on_wait: &mut commands::waiting_notice(),
         waits: WAITS,
     };
     login_in(&mut host, &codex, name, expected, absent)
@@ -110,7 +110,9 @@ pub(super) fn login_in(
         _ => println!("Signed in to {name}."),
     }
     if let Some(twin) = commands::twin(&homes, name, &saved) {
-        eprintln!("warning: {name} is the same account as {twin}");
+        eprintln!(
+            "warning: {name} is the same ChatGPT account as {twin}. To add another account, run duolane codex accounts login {name} again and open its sign-in link in a private browser window."
+        );
     } else if !matches!(homes.saved(), Ok(Some(saved)) if saved == name) {
         println!("Run `duolane codex accounts use {name}` to select it.");
     }

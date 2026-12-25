@@ -14,7 +14,8 @@ These documents describe the intended product. Where the code differs, the
 | [Security](security.md)                               | Trust boundaries, inbound rules, credentials, limits            |
 | [Intercept mode](intercept.md)                        | TLS interception for the Claude Code API host                   |
 | [Claude accounts](claude-accounts.md)                 | Named Claude Code login selection and profile lifecycle         |
-| [Codex accounts](codex-accounts.md)                   | Named Codex homes, account selection, locks, request binding    |
+| [Codex accounts](codex-accounts.md)                   | Named Codex homes, account selection, locks, commands           |
+| [Codex account requests](codex-accounts-requests.md)  | Request binding, refresh, and model catalog of an account       |
 | [Shared configuration](shared-claude-config.md)       | Shared Claude Code user configuration and MCP servers           |
 | [Shared session data](shared-session-data.md)         | Automatic Claude Code session-data links and migration          |
 | [Switch in place](switch-in-place.md)                 | Supervised session restart under another Claude profile         |

@@ -1,9 +1,10 @@
 use super::hold::{hold, read_line};
 use super::support::{Gate, busy, gone, identity, pty, wait_free};
-use super::{FUTURE, Fixture, Run, SECRET, chmod, login, private_dir, private_file};
+use super::{FUTURE, Fixture, Run, SECRET, WATCHDOG, chmod, login, private_dir, private_file};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Instant;
 
 const CONFIG: &str = "cli_auth_credentials_store = \"file\"\n";
 
@@ -217,7 +218,7 @@ fn login_reports_the_email_the_twin_and_the_model_list() {
     let run = fixture.run_tty(&["login", "work"]);
     assert!(
         run.err
-            .contains("warning: work is the same account as first\n")
+            .contains("warning: work is the same ChatGPT account as first. To add another account, run duolane codex accounts login work again and open its sign-in link in a private browser window.\n")
     );
     assert!(!run.out.contains("to select it"));
     fixture.next_login(&login("b@x.test", "two", FUTURE, SECRET));
@@ -267,7 +268,8 @@ fn login_holds_both_locks_and_a_killed_duolane_leaves_them_with_codex() {
     let tty = fixture.tty(&["login", "work"], &[]);
     started.wait();
 
-    let busy_text = "account work is in use by another duolane process; retry when it finishes\n";
+    let busy_text =
+        "another sign-in, removal, or token refresh is running for work; retry when it finishes\n";
     let used = fixture.accounts(&["use", "work"]);
     assert!(used.code == Some(1) && used.err == busy_text);
     let listed = fixture.accounts(&["list"]);
@@ -432,4 +434,29 @@ fn the_entry_check_runs_again_before_each_codex_run() {
     let run = fixture.run_tty(&["login", "work"]);
     assert!(run.code == Some(1) && run.err.contains(&format!("{:?}", home.join("stray"))));
     assert!(fixture.calls() == ["logout"]);
+}
+
+#[test]
+fn a_lock_wait_is_announced_once() {
+    let fixture = fixture("a@x.test", "one");
+    let home = fixture.account("work", None);
+    let notice = "waiting for another sign-in, removal, or token refresh of work\n";
+    for args in [&["login", "work"][..], &["remove", "work", "--yes"]] {
+        let [first, second] = [
+            fixture.store().join(".account-work.lock"),
+            home.join("auth.json.duolane.lock"),
+        ]
+        .map(|path| super::exclusive(&path));
+        let mut tty = fixture.tty(args, &[]);
+        tty.wait_for("token refresh of work");
+        drop(first);
+        let taken = super::row(" ", "work", "unknown", "busy");
+        let deadline = Instant::now() + WATCHDOG;
+        while !super::squeeze(&fixture.accounts(&["list"]).out).contains(&taken) {
+            assert!(Instant::now() < deadline);
+        }
+        drop(second);
+        let run = tty.finish();
+        assert!(run.code == Some(0) && run.err.matches(notice).count() == 1);
+    }
 }

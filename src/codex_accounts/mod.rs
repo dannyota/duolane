@@ -38,7 +38,11 @@ pub(crate) use request_catalog::{
     CatalogUse, bind, catalog, inherit, load, load_for, request_failure, scoped, without_catalog,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use roster::Reader;
+pub(crate) use roster::{Reader, saved_login};
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+pub(crate) fn saved_login(_: &str) -> Option<view::SavedLogin> {
+    None
+}
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use commands::{list, select};
@@ -148,6 +152,20 @@ pub(crate) fn selected() -> Selected {
         }
     };
     Selected { header, login }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn named_selection() -> Option<String> {
+    if override_login().is_some() {
+        return None;
+    }
+    let name = store::Store::open().ok()??.saved().ok()??;
+    (name != "default").then_some(name)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn named_selection() -> Option<String> {
+    None
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

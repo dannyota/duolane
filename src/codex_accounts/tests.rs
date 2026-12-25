@@ -150,7 +150,7 @@ fn login_and_remove_wait_for_their_locks_before_changing_anything() {
         let mut held = Some(fixture.held(&lock));
         let mut waited = false;
         let cancelled = AtomicBool::new(false);
-        let mut on_wait = || {
+        let mut on_wait = |_: Option<&str>| {
             if held.take().is_some() {
                 waited = true;
                 assert!(fixture.log() == logged);
@@ -195,7 +195,7 @@ fn a_hanging_model_list_does_not_stop_login_or_keep_its_locks() {
         config: fixture.temp.path(),
         limit: Duration::from_secs(2),
         cancelled: &cancelled,
-        on_wait: &mut || {},
+        on_wait: &mut |_| {},
         waits: WAITS,
     };
     login_in(&mut host, &codex, "work", None, false).unwrap();
@@ -230,7 +230,7 @@ fn a_logout_timeout_keeps_the_account() {
         config: fixture.temp.path(),
         limit: Duration::ZERO,
         cancelled: &cancelled,
-        on_wait: &mut || {},
+        on_wait: &mut |_| {},
         waits: WAITS,
     };
     let target = open_target(fixture.temp.path(), "work", None).unwrap();
@@ -255,7 +255,7 @@ fn remove_is_busy_while_login_runs() {
             config: &config,
             limit: LONG,
             cancelled: &cancelled,
-            on_wait: &mut || {},
+            on_wait: &mut |_| {},
             waits: WAITS,
         };
         login_in(&mut host, &program, "work", None, false).is_err()
@@ -273,7 +273,7 @@ fn remove_is_busy_while_login_runs() {
         config: fixture.temp.path(),
         limit: LONG,
         cancelled: &cancelled,
-        on_wait: &mut || {},
+        on_wait: &mut |_| {},
         waits: Waits {
             account: Duration::ZERO,
             file: Duration::ZERO,
@@ -284,7 +284,7 @@ fn remove_is_busy_while_login_runs() {
     let busy = remove_in(&mut host, || Ok(codex.clone()), &target).unwrap_err();
     assert!(
         busy.to_string()
-            == "account work is in use by another duolane process; retry when it finishes"
+            == "another sign-in, removal, or token refresh is running for work; retry when it finishes"
     );
     std::fs::write(go, b"go\n").unwrap();
     assert!(login.join().unwrap());
@@ -307,7 +307,7 @@ fn each_walk_refuses_a_directory_it_cannot_read() {
         config: fixture.temp.path(),
         limit: LONG,
         cancelled: &cancelled,
-        on_wait: &mut || {},
+        on_wait: &mut |_| {},
         waits: WAITS,
     };
     let second = remove_in(&mut host, || Ok(codex), &target);

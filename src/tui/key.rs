@@ -296,7 +296,7 @@ impl MonitorApp {
                 self.accounts.open_picker();
             }
             KeyCode::Char('r' | 'R') if self.usage_open && !self.show_help && !self.show_setup => {
-                self.accounts.reload();
+                self.accounts.refresh_by_key();
             }
             KeyCode::Char('r' | 'R')
                 if !self.usage_open
@@ -304,7 +304,7 @@ impl MonitorApp {
                     && !self.show_setup
                     && !self.accounts.confirming() =>
             {
-                self.accounts.reload_overview();
+                self.accounts.refresh_by_key();
             }
             KeyCode::Char('f' | 'F')
                 if !self.usage_open
