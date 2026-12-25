@@ -69,11 +69,14 @@ information. `u`, its footer hint, or a click on the body of the Claude or Codex
 card opens Usage, and `Esc` returns to Overview, as [bands](tui-layout.md#bands)
 defines.
 
-The footer shows the hints that apply to the open view:
+The footer shows the hints that apply to the open view, and drops whole hints
+until the line fits:
 
 - Overview: `q`, `?`, `b`, `Tab`, `Enter`, `u`, `f`, and `l`.
 - Usage: `q`, `?`, `b`, `Enter`, `r`, and `Esc`.
 - Both views add `n` in the in-process monitor.
+- Overview drops `b`, the move hint, `l`, `f`, `Tab`, then `s`; Usage drops `b`,
+  the move hint, `r`, then `Enter`. Dropped keys still work and stay in `?`.
 
 The hints for `q`, `?`, `b`, `Tab`, `u`, `f`, `l`, `r`, `n`, and `Esc` are click
 targets that act as their keys. `Enter` and navigation hints are not targets,

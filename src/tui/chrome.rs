@@ -200,6 +200,39 @@ pub(super) fn render_connection_error(
     );
 }
 
+enum FooterItem {
+    Key(&'static str, &'static str, KeyCode),
+    Text(&'static str),
+}
+
+impl FooterItem {
+    fn width(&self) -> usize {
+        match self {
+            Self::Key(label, description, _) => label.len() + description.len(),
+            Self::Text(text) => text.chars().count(),
+        }
+    }
+}
+
+fn fit_footer(mut items: Vec<(Option<u8>, FooterItem)>, width: u16) -> (Vec<FooterItem>, u16) {
+    let needed = |items: &[(Option<u8>, FooterItem)], gap: usize| {
+        let content: usize = items.iter().map(|(_, item)| item.width()).sum();
+        1 + content + items.len().saturating_sub(1) * gap
+    };
+    for dropped in 0..=5 {
+        if needed(&items, 1) <= usize::from(width) {
+            break;
+        }
+        items.retain(|(rank, _)| *rank != Some(dropped));
+    }
+    let gap = if needed(&items, 2) <= usize::from(width) {
+        2
+    } else {
+        1
+    };
+    (items.into_iter().map(|(_, item)| item).collect(), gap)
+}
+
 pub(super) fn render_chrome_footer(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -268,62 +301,57 @@ pub(super) fn render_chrome_footer(
     }
     #[cfg(not(unix))]
     let _ = (now, zone);
-    enum FooterItem<'a> {
-        Key(&'a str, &'a str, KeyCode),
-        Text(&'a str),
-    }
-
     let usage = app.usage_open;
     let switch_hint = app.can_switch_session(state) && !app.accounts.overridden();
-    let items: Vec<FooterItem<'_>> = [
-        Some(FooterItem::Key(
-            "q",
-            if app.is_attached() {
-                " detach"
+    let items = [
+        Some((
+            None,
+            FooterItem::Key(
+                "q",
+                if app.is_attached() {
+                    " detach"
+                } else {
+                    " quit"
+                },
+                KeyCode::Char('q'),
+            ),
+        )),
+        Some((None, FooterItem::Key("?", " help", KeyCode::Char('?')))),
+        Some((Some(0), FooterItem::Key("b", " setup", KeyCode::Char('b')))),
+        Some((
+            Some(1),
+            FooterItem::Text(if usage {
+                "↑↓ move"
             } else {
-                " quit"
-            },
-            KeyCode::Char('q'),
+                "↑↓/j/k move"
+            }),
         )),
-        Some(FooterItem::Key("?", " help", KeyCode::Char('?'))),
-        Some(FooterItem::Key("b", " setup", KeyCode::Char('b'))),
-        Some(FooterItem::Text(if usage {
-            "↑↓ move"
-        } else {
-            "↑↓/j/k move"
-        })),
-        (!usage).then_some(FooterItem::Key("Tab", " pane", KeyCode::Tab)),
-        Some(FooterItem::Key(
-            "Enter",
-            if usage { " use" } else { " open" },
-            KeyCode::Enter,
+        (!usage).then_some((Some(4), FooterItem::Key("Tab", " pane", KeyCode::Tab))),
+        Some((
+            usage.then_some(3),
+            FooterItem::Key(
+                "Enter",
+                if usage { " use" } else { " open" },
+                KeyCode::Enter,
+            ),
         )),
-        (!usage).then_some(FooterItem::Key("u", " usage", KeyCode::Char('u'))),
-        (!usage).then_some(FooterItem::Key("f", " filter", KeyCode::Char('f'))),
-        (!usage).then_some(FooterItem::Key("l", " detail", KeyCode::Char('l'))),
-        usage.then_some(FooterItem::Key("r", " refresh", KeyCode::Char('r'))),
-        usage.then_some(FooterItem::Key("Esc", " back", KeyCode::Esc)),
+        (!usage).then_some((None, FooterItem::Key("u", " usage", KeyCode::Char('u')))),
+        (!usage).then_some((Some(3), FooterItem::Key("f", " filter", KeyCode::Char('f')))),
+        (!usage).then_some((Some(2), FooterItem::Key("l", " detail", KeyCode::Char('l')))),
+        usage.then_some((
+            Some(2),
+            FooterItem::Key("r", " refresh", KeyCode::Char('r')),
+        )),
+        usage.then_some((None, FooterItem::Key("Esc", " back", KeyCode::Esc))),
         app.accounts
             .local
-            .then_some(FooterItem::Key("n", " switch", KeyCode::Char('n'))),
-        switch_hint.then_some(FooterItem::Key("s", " session", KeyCode::Char('s'))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let content_width: usize = items
-        .iter()
-        .map(|item| match item {
-            FooterItem::Key(label, desc, _) => label.len() + desc.len(),
-            FooterItem::Text(text) => text.chars().count(),
-        })
-        .sum();
-    let gaps = items.len().saturating_sub(1);
-    let gap: u16 = if 1 + content_width + gaps * 2 <= usize::from(area.width) {
-        2
-    } else {
-        1
-    };
+            .then_some((None, FooterItem::Key("n", " switch", KeyCode::Char('n')))),
+        switch_hint.then_some((
+            Some(5),
+            FooterItem::Key("s", " session", KeyCode::Char('s')),
+        )),
+    ];
+    let (items, gap) = fit_footer(items.into_iter().flatten().collect(), area.width);
     let mut x = area.x.saturating_add(1);
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {

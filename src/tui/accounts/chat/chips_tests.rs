@@ -12,14 +12,14 @@ fn header(rig: &mut Rig, width: u16) -> String {
 fn snapshot(width: u16, expected: &str) {
     let mut rig = on_overview();
     let shown = header(&mut rig, width);
-    assert!(shown == expected, "{shown}");
+    assert!(shown == expected, "{width}");
 }
 
 #[test]
 fn header_chips_snapshot_120() {
     snapshot(
         120,
-        " duolane   ● Claude default  ● ChatGPT work  week █████░  91%                         uptime 1h02m  sessions 8  active 7",
+        " duolane   ● Claude default  ● ChatGPT work  week ███░░░  58%                         uptime 1h02m  sessions 8  active 7",
     );
 }
 
@@ -27,13 +27,13 @@ fn header_chips_snapshot_120() {
 fn header_chips_snapshot_80() {
     snapshot(
         80,
-        " duolane   ● Claude default  ● ChatGPT work  week █████░  91%       uptime 1h02m",
+        " duolane   ● Claude default  ● ChatGPT work  week ███░░░  58%       uptime 1h02m",
     );
 }
 
 #[test]
 fn header_chips_snapshot_60() {
-    snapshot(60, " duolane   ● Claude default  ● ChatGPT work  week 91%");
+    snapshot(60, " duolane   ● Claude default  ● ChatGPT work  week 58%");
 }
 
 fn chatgpt_dot(rig: &mut Rig) -> Option<ratatui::style::Color> {
@@ -44,8 +44,12 @@ fn chatgpt_dot(rig: &mut Rig) -> Option<ratatui::style::Color> {
 
 #[test]
 fn chip_dot_is_red_for_a_red_status() {
+    let near = Fixture::new();
+    near.standard();
+    let mut near = rig_with(near, |mock| mock.week("acct-work", 91.0));
+    near.app.usage_open = false;
+    assert!(chatgpt_dot(&mut near) == Some(crate::tui::YELLOW));
     let mut healthy = on_overview();
-    assert!(chatgpt_dot(&mut healthy) == Some(crate::tui::YELLOW));
     healthy.fixture.select("backup");
     healthy.poll();
     quiet(&mut healthy.app.accounts);
@@ -53,7 +57,7 @@ fn chip_dot_is_red_for_a_red_status() {
     healthy.fixture.select("Nobody!");
     healthy.poll();
     let shown = header(&mut healthy, 120);
-    assert!(shown.contains("● ChatGPT not usable"), "{shown}");
+    assert!(shown.contains("● ChatGPT not usable"), "{}", shown.len());
     assert!(chatgpt_dot(&mut healthy) == Some(crate::tui::RED));
     let setups: [fn(&super::usage_mock::Mock); 2] = [
         |mock| {
@@ -68,11 +72,7 @@ fn chip_dot_is_red_for_a_red_status() {
         let mut broken = rig_with(fixture, setup);
         broken.app.usage_open = false;
         broken.poll();
-        let shown = header(&mut broken, 120);
-        assert!(
-            chatgpt_dot(&mut broken) == Some(crate::tui::RED),
-            "{case} {shown}"
-        );
+        assert!(chatgpt_dot(&mut broken) == Some(crate::tui::RED), "{case}");
     }
 }
 
@@ -81,11 +81,30 @@ fn chip_click_opens_its_section() {
     let mut rig = on_overview();
     click(&mut rig, 120, "ChatGPT work");
     let now = focused(&mut rig);
-    assert!(now == "ChatGPT: backup", "{now}");
+    assert!(now == "ChatGPT: backup", "{}", now.len());
     rig.press(KeyCode::Esc);
     rig.app.usage_open = true;
     rig.focus("team");
     click(&mut rig, 120, "Claude default");
     let now = focused(&mut rig);
-    assert!(now == "Claude: backup", "{now}");
+    assert!(now == "Claude: backup", "{}", now.len());
+}
+
+#[test]
+fn a_claude_window_drops_the_chatgpt_window_and_then_its_chip() {
+    let mut rig = on_overview();
+    limit_claude(&mut rig);
+    let claude = "● Claude default  5h 100%";
+    for (case, (width, chips)) in [
+        (62, format!("{claude}  ● ChatGPT work  week 58%")),
+        (61, format!("{claude}  ● ChatGPT work")),
+        (52, format!("{claude}  ● ChatGPT work")),
+        (51, claude.to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shown = header(&mut rig, width);
+        assert!(shown == format!(" duolane   {chips}"), "{case}");
+    }
 }

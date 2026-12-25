@@ -13,10 +13,10 @@ actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
 ```text
 ╭ Switch account ───────────────────────────────────────────────╮
 │   NAME     ACCOUNT           5H           WEEK                │
-│ Claude: next duolane claude                                   │
+│ Claude: next duolane claude you start                         │
 │ ✓ default  dev@example.com   ███░░░  58%  ██░░░░  33%         │
 │ ★ work     ops@example.com   █░░░░░  12%  ██░░░░  25%         │
-│ ChatGPT: next request to ChatGPT                              │
+│ ChatGPT: open sessions, next request                          │
 │   default  dev@example.com   ███░░░  42%  ████░░  61%         │
 │ ★ backup   lab@example.com   ░░░░░░   8%  █░░░░░  12%         │
 │   team     dev@team.example  signed in (idle)                 │
@@ -26,47 +26,57 @@ actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
 ╰───────────────────────────────────────────────────────────────╯
 ```
 
-- Both sections share the columns, and the account column drops for both.
-  Section lines scroll with the rows. A row without fresh numbers shows its
-  `STATUS` or label for both windows. `not signed in` ChatGPT accounts come last
-  in their section.
-- Section lines say what a choice changes: the next `duolane claude` (open
-  sessions and plain `claude` ignore it), and the next request that goes to
-  ChatGPT (running requests keep their account, `api-key` ones use none).
+- Both sections share the columns, and the account column drops for both. A row
+  without fresh numbers shows its `STATUS` or label for both windows.
+  `not signed in` ChatGPT accounts come last in their section.
+- Section lines scroll with the rows, and the focused section's line stays on
+  top once it would scroll away. A line too wide ends with `…`.
+- Section lines say what a choice changes: the next `duolane claude` you start
+  (open sessions and plain `claude` ignore it), and for open sessions the next
+  request that goes to ChatGPT (running requests keep their account, `api-key`
+  ones use none).
 - A ChatGPT **target** is not the selected account or the same account, and is
   `signed in` or `signed in (idle)`; the suggested one is first, else the next
   after the selected one. A section opens on its first target, else its selected
   row.
-- `n` opens the ChatGPT section when its table has the focus in Usage, or when
-  the ChatGPT login in use has a red `STATUS`, `limited` included, or the
-  selection fails, and the saved Claude profile has no red `STATUS`. Otherwise
-  the Claude section opens, so `n` then `Enter` changes the provider in view. A
-  chip opens its section, as does `n` on `Use this ChatGPT account?` for
-  ChatGPT. A section without focus gives way to the other.
+- In Usage, `n` opens the section of the focused table. On Overview it opens the
+  ChatGPT section when its chip dot is worse than Claude's, red before yellow
+  before the rest, and it has a target, else the Claude section, and the other
+  one when only that has a target.
+- A chip opens its section, as does `n` on `Use this ChatGPT account?` for
+  ChatGPT. A section that takes no focus gives way to the other.
 - `Enter` or a row click uses the account without a confirmation, as it signs
   nothing out and deletes nothing, with the checks of
   [use](monitor-codex-accounts.md#use), the
   [account check](monitor-codex-accounts.md#account-check) against the row and
   `.selected` as last drawn, and the
-  [refusals](monitor-codex-accounts.md#refusals). The ChatGPT line shows the
-  result; a refusal from Overview also shows in its footer.
-- Keys after the first draw are dropped as on a
-  [confirmation](monitor-accounts.md#account-actions), and a marked paste
-  presses nothing. Unending input closes it with
-  `Switcher closed: keys kept arriving; nothing ran`.
+  [refusals](monitor-codex-accounts.md#refusals). A Claude profile that is
+  `not signed in` is refused with `<name> is not signed in; press l on it`.
+- A refusal in Usage moves the focus to the refused row. On Overview it ends in
+  `press n, select it, press L` instead of `press l on it`.
+- The ChatGPT line shows a ChatGPT result. The Overview footer shows a refusal
+  until the switcher opens again or the view changes, and a ChatGPT success
+  until the next key.
+- Keys act as soon as the switcher opens, without the quiet period of a
+  [confirmation](monitor-accounts.md#account-actions), so `n` then `Enter` typed
+  quickly works. A marked paste presses nothing. Keys that arrive for 1 second
+  without a 150 ms gap close it with
+  `Switcher closed: keys kept arriving; nothing ran`, and no key acts until the
+  input was quiet once.
 - When the focused row's binding (Claude: identity) changes, the switcher closes
-  and that table shows `<name> changed; check it and try again`, or
-  `<name> no longer exists`.
-- `L` and `M` from the ChatGPT section open Usage focused on that row, `A` on
-  the ChatGPT table.
+  with `<name> changed; check it and try again`; a row that is gone, also for
+  `L`, gives `<name> no longer exists`. A switcher that closes by itself shows
+  why on the table's message line and in the Overview footer.
+- `L` and `M` open Usage focused on the switcher's row, `A` on the table of the
+  focused section.
 - Under an override of one provider its section holds only
   `! CLAUDE_CONFIG_DIR overrides selection` or
   `! unset <variable> and restart duolane serve`, and takes no focus. Under
   both, the switcher does not open. With a ChatGPT section there is no
   single-profile notice.
-- As the terminal narrows, the footer drops `M manage` below 65 columns, `A add`
-  below 55, `L sign in` below 48, and `Tab provider` below 37, which two
-  sections never reach: the switcher closes below 39. `Enter use` and
+- As the terminal narrows, the switcher footer drops `M manage` below 65
+  columns, `A add` below 55, `L sign in` below 48, and `Tab provider` below 37,
+  which two sections never reach: the switcher closes below 40. `Enter use` and
   `Esc close` stay, and dropped keys still work.
 
 ## Header chips

@@ -1,5 +1,5 @@
 use super::super::Accounts;
-use super::super::picker::{Cells, Drawn, Provider, Section, SwitchRow};
+use super::super::picker::{Cells, Outcome, Provider, Section, SwitchRow, from_overview};
 use super::super::quick::{Chip, fullest};
 use super::actions::{ChatKind, Overlay};
 use super::table::account;
@@ -165,20 +165,35 @@ impl Accounts {
             .unwrap_or_default()
     }
 
-    pub(in crate::tui::accounts) fn chat_login_broken(&self, now: SystemTime) -> bool {
-        let Some(chat) = &self.chat else {
-            return false;
+    pub(in crate::tui::accounts) fn overview_provider(&self) -> Provider {
+        let rank = |tone| match tone {
+            Tone::Bad => 2,
+            Tone::Warn => 1,
+            _ => 0,
         };
-        if chat.view.overridden.is_some() {
-            return false;
+        let claude = self.chip().map_or(0, |chip| rank(chip.tone));
+        let chat = self.chat_chip().map_or(0, |chip| match chip {
+            ChatChip::NotUsable => 2,
+            ChatChip::Account(chip) => rank(chip.tone),
+        });
+        let states = self.current_states();
+        let claude_target = !self.overridden
+            && super::super::quick::target(&self.names, &states, &self.selected, None).is_some();
+        let chat_target = self
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.view.overridden.is_none())
+            && self.chat_target(None).is_some();
+        match (chat > claude && chat_target, claude_target, chat_target) {
+            (true, ..) | (false, false, true) => Provider::ChatGpt,
+            _ => Provider::Claude,
         }
-        let (_, states) = self.chat_states(now);
-        chat.view.failure.is_some()
-            || chat
-                .view
-                .login
-                .and_then(|index| states.get(index))
-                .is_some_and(|state| state.status_tone == Tone::Bad)
+    }
+
+    pub(in crate::tui::accounts) fn has_account(&self, name: &str) -> bool {
+        self.chat
+            .as_ref()
+            .is_some_and(|chat| chat.view.row(name).is_some())
     }
 
     pub(in crate::tui) fn chat_chip(&self) -> Option<ChatChip> {
@@ -214,13 +229,18 @@ impl Accounts {
             .unwrap_or_default()
     }
 
-    fn refuse_chat(&mut self, text: String) -> Option<String> {
+    fn refuse_chat(&mut self, text: String) -> Outcome {
         self.say_chat(Tone::Warn, &text);
-        Some(terminal_text(&text))
+        Outcome::refused(terminal_text(&text))
+    }
+
+    fn close_switcher_saying(&mut self, text: String) {
+        let shown = self.refuse_chat(text).text;
+        self.show_overview_message(&shown);
     }
 
     pub(in crate::tui::accounts) fn report_missing_account(&mut self, name: &str) {
-        self.refuse_chat(format!("{name} no longer exists"));
+        self.close_switcher_saying(format!("{name} no longer exists"));
     }
 
     pub(in crate::tui::accounts) fn reconcile_chat_picker(&mut self) {
@@ -240,19 +260,20 @@ impl Accounts {
             Some(_) => return,
         };
         self.picker = None;
-        self.refuse_chat(text);
+        self.close_switcher_saying(text);
     }
 
     pub(in crate::tui::accounts) fn use_chat(
         &mut self,
         name: &str,
-        drawn: Option<Drawn>,
-    ) -> Option<String> {
+        usage: bool,
+    ) -> Option<Outcome> {
+        let drawn = self.picker.take().and_then(|picker| picker.drawn);
         self.clear_chat_result();
         self.reload_chat();
         let chat = self.chat.as_ref()?;
         let Some(row) = chat.view.row(name) else {
-            return self.refuse_chat(format!("{name} no longer exists"));
+            return Some(self.refuse_chat(format!("{name} no longer exists")));
         };
         let binding = drawn
             .as_ref()
@@ -266,20 +287,30 @@ impl Accounts {
             self.chat_refusal(ChatKind::Use, row)
                 .or_else(|| self.busy_label().map(|label| format!("Busy: {label}")))
         };
-        if let Some(refusal) = refusal {
-            return self.refuse_chat(refusal);
-        }
-        let expected = crate::codex_accounts::view::Expected {
-            selection: &selection,
-            binding: &binding,
-        };
-        match crate::codex_accounts::select_expected(name, expected) {
-            Ok(done) => {
+        let done = refusal.map_or_else(
+            || {
+                let expected = crate::codex_accounts::view::Expected {
+                    selection: &selection,
+                    binding: &binding,
+                };
+                crate::codex_accounts::select_expected(name, expected)
+            },
+            Err,
+        );
+        match done {
+            Ok(text) => {
                 self.reload_chat();
-                self.say_chat(Tone::Good, &done);
-                None
+                self.say_chat(Tone::Good, &text);
+                Some(Outcome {
+                    text: terminal_text(&text),
+                    done: true,
+                })
             }
-            Err(refusal) => self.refuse_chat(refusal),
+            Err(refusal) if usage => {
+                self.focus_chat_row(name);
+                Some(self.refuse_chat(refusal))
+            }
+            Err(refusal) => Some(self.refuse_chat(from_overview(refusal))),
         }
     }
 

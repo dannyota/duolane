@@ -4,6 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::Accounts;
+use super::picker::{Outcome, Provider};
 
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
@@ -167,8 +168,25 @@ impl Accounts {
         }
     }
 
-    pub(in crate::tui) fn show_overview_refusal(&mut self, refusal: &str) {
-        self.session_switch.overview_banner = Some(refusal.to_owned());
+    pub(super) fn show_overview_message(&mut self, text: &str) {
+        self.session_switch.overview_banner = Some(text.to_owned());
+    }
+
+    pub(in crate::tui) fn show_outcome(&mut self, outcome: Option<Outcome>, provider: Provider) {
+        let Some(outcome) = outcome else { return };
+        if outcome.done && provider != Provider::ChatGpt {
+            return;
+        }
+        self.show_overview_message(&outcome.text);
+        self.controls.passing = outcome.done.then_some(outcome.text);
+    }
+
+    pub(in crate::tui) fn expire_overview_message(&mut self) {
+        if let Some(passing) = self.controls.passing.take()
+            && self.session_switch.overview_banner.as_ref() == Some(&passing)
+        {
+            self.session_switch.overview_banner = None;
+        }
     }
 
     pub(in crate::tui) fn switch_session(&mut self, session: Option<&str>, project: Option<&str>) {

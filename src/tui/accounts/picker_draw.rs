@@ -28,8 +28,8 @@ const MIN_HEIGHT: u16 = 6;
 
 fn heading(provider: Provider) -> &'static str {
     match provider {
-        Provider::Claude => " Claude: next duolane claude",
-        Provider::ChatGpt => " ChatGPT: next request to ChatGPT",
+        Provider::Claude => " Claude: next duolane claude you start",
+        Provider::ChatGpt => " ChatGPT: open sessions, next request",
     }
 }
 
@@ -176,8 +176,29 @@ impl Widths {
 }
 
 enum Entry {
-    Note(Line<'static>),
+    Heading(Provider, Style),
+    Note(String, Style),
     Row(Provider, String, Line<'static>),
+}
+
+impl Entry {
+    fn width(&self) -> usize {
+        match self {
+            Self::Heading(provider, _) => heading(*provider).len() + 1,
+            Self::Note(text, _) => cells::display_width(text) + 1,
+            Self::Row(..) => 0,
+        }
+    }
+
+    fn line(&self, width: usize) -> Line<'static> {
+        match self {
+            Self::Heading(provider, style) => {
+                Line::styled(cells::ellipsize(heading(*provider), width), *style)
+            }
+            Self::Note(text, style) => Line::styled(cells::ellipsize(text, width), *style),
+            Self::Row(_, _, line) => line.clone(),
+        }
+    }
 }
 
 impl Accounts {
@@ -194,20 +215,19 @@ impl Accounts {
         for section in sections {
             if headings {
                 let style = Style::default().fg(DIM_WHITE).add_modifier(Modifier::BOLD);
-                entries.push(Entry::Note(Line::styled(heading(section.provider), style)));
+                entries.push(Entry::Heading(section.provider, style));
             }
             if let Some(blocked) = &section.blocked
                 && headings
             {
-                let text = format!("   {blocked}");
                 let style = Style::default().fg(YELLOW);
-                entries.push(Entry::Note(Line::styled(text, style)));
+                entries.push(Entry::Note(format!(" {blocked}"), style));
                 continue;
             }
             let mut signed_out = false;
             for row in section.ordered() {
                 if row.out && !signed_out && section.provider == Provider::Claude {
-                    entries.push(Entry::Note(Line::styled(" Signed out", dim)));
+                    entries.push(Entry::Note(" Signed out".into(), dim));
                 }
                 signed_out |= row.out;
                 let focused = section.provider == picker.provider && row.name == picker.focus;
@@ -279,11 +299,10 @@ impl Accounts {
         let content = if alone {
             ALONE_TEXT.len() + 1
         } else if providers {
-            let notes = entries.iter().filter_map(|entry| match entry {
-                Entry::Note(line) => Some(line.width() + 1),
-                Entry::Row(..) => None,
-            });
-            notes.fold(widths.content(), usize::max)
+            entries
+                .iter()
+                .map(Entry::width)
+                .fold(widths.content(), usize::max)
         } else {
             widths.content()
         };
@@ -318,35 +337,40 @@ impl Accounts {
             let at = entries.iter().position(|entry| {
                 matches!(entry, Entry::Row(of, name, _) if *of == provider && *name == focus)
             });
+            let heads = entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Heading(of, _) if *of == provider));
             if visible == 0 {
                 first = 0;
             } else {
                 first = first.min(entries.len().saturating_sub(visible));
                 if let Some(at) = at {
-                    let noted = visible > 1
-                        && at > 0
-                        && matches!(entries.get(at - 1), Some(Entry::Note(_)));
-                    let top = at - usize::from(noted);
-                    if top < first {
-                        first = top;
+                    if at < first {
+                        first = at;
                     } else if at >= first + visible {
                         first = at + 1 - visible;
                     }
-                }
-            }
-            for entry in entries.into_iter().skip(first).take(visible) {
-                let y = inner.y + lines.len() as u16;
-                let area = Rect::new(inner.x, y, inner.width, 1);
-                match entry {
-                    Entry::Note(line) => lines.push(line),
-                    Entry::Row(of, name, line) => {
-                        match of {
-                            Provider::Claude => rows.push((area, name)),
-                            Provider::ChatGpt => chat_rows.push((area, name)),
-                        }
-                        lines.push(line);
+                    if visible > 1 && at == first && heads.is_some_and(|heads| heads < at) {
+                        first -= 1;
                     }
                 }
+            }
+            let pinned = heads.filter(|heads| visible > 1 && *heads < first);
+            let shown = pinned.into_iter().chain(
+                (first + usize::from(pinned.is_some())..entries.len())
+                    .take(visible - usize::from(pinned.is_some())),
+            );
+            for index in shown {
+                let entry = &entries[index];
+                let y = inner.y + lines.len() as u16;
+                let area = Rect::new(inner.x, y, inner.width, 1);
+                if let Entry::Row(of, name, _) = entry {
+                    match of {
+                        Provider::Claude => rows.push((area, name.clone())),
+                        Provider::ChatGpt => chat_rows.push((area, name.clone())),
+                    }
+                }
+                lines.push(entry.line(usize::from(inner.width)));
             }
         }
         frame.render_widget(Paragraph::new(lines), body);

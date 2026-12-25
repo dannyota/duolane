@@ -94,9 +94,9 @@ reports the applied level. Recognized quota notices fail the task.
 | `duolane --help`                          | Discover commands and options                                 |
 
 To use a second ChatGPT account, run `duolane codex accounts login <name>`. In
-the monitor of `duolane serve`, `u` shows the room left on each account, and `n`
-switches the Claude or ChatGPT account. From the shell, switch with
-`duolane codex accounts use <name>`. See [ChatGPT Accounts][chatgpt].
+the monitor of `duolane serve`, `u` shows how much of each account's limits is
+used, and `n` switches the Claude or ChatGPT account. From the shell, switch
+with `duolane codex accounts use <name>`. See [ChatGPT Accounts][chatgpt].
 
 Overview starts with Claude, Codex, and Connections cards that collapse to one
 line on smaller terminals, followed by Sessions, Active requests, Recent

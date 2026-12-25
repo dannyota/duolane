@@ -26,7 +26,7 @@ struct State {
 
 #[derive(Clone)]
 pub(super) struct Mock {
-    endpoint: String,
+    pub(super) endpoint: String,
     state: Arc<(Mutex<State>, Condvar)>,
 }
 

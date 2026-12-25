@@ -13,19 +13,25 @@ duolane codex accounts login work
 ```
 
 From the monitor of `duolane serve`: press `u` for Usage, move down to the
-`ChatGPT accounts` table, press `a`, type a name, and confirm.
+`ChatGPT accounts` table, press `a`, type a name, and press `Enter` twice. The
+sign-in takes over the terminal; then press `Enter` to return to the monitor.
 
-A name is 1 to 32 characters of `a-z`, `0-9`, `-`, or `_`. The Codex CLI must be
-installed. Its sign-in opens your browser: if the browser is already signed in
-to your first account, open the sign-in link in a private window, or duolane
-warns that both names are the same account.
+A name is 1 to 32 characters of `a-z`, `0-9`, `-`, or `_`, starting with a
+letter or digit. The Codex CLI must be installed.
+
+If the browser is already signed in to your first account, open the sign-in link
+in a private window. Otherwise both names hold the same account, and duolane
+warns you.
+
+Adding an account does not switch to it; see [Switch](#switch).
 
 ## See which account has room
 
-Open Usage with `u`. Each row of `ChatGPT accounts` shows its five hour (`5H`)
-and weekly (`WEEK`) limits, `●` marks the account in use, and `★` the suggested
-one. A white `┃` in a bar marks how much of the window has passed, `!` means 80%
-or more is used, and `▲` that a weekly window is used faster than it passes.
+Open Usage with `u`. Each row shows how much of its five hour (`5H`) and weekly
+(`WEEK`) limits is used; press `%` to show what is left. `●` marks the account
+in use, and `★` the suggested one. A white `┃` in a bar marks how much of the
+window has passed, `!` means 80% or more is used, and `▲` that a weekly window
+is used faster than it passes.
 
 The shell command `duolane codex accounts list` shows accounts and login states,
 not limits.
@@ -45,19 +51,18 @@ Requests already running finish on the old account; the next request to ChatGPT
 uses the new one. `duolane codex accounts remove work` signs `work` out and
 deletes it.
 
-## When a row is not available
+If `CODEX_HOME` or `DUOLANE_CODEX_AUTH_FILE` is set for `duolane serve`,
+switching has no effect: unset it and restart.
+
+## What `STATUS` means
 
 The `STATUS` column, or `5H` for an account never read, tells the next step:
 
-| State                              | Next step                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------------------- |
-| `available`                        | None                                                                                |
-| `near limit`, `limited`            | Run `duolane codex accounts use <name>` for an account with room, or wait for reset |
-| `signed in (idle)`                 | None; its login refreshes when a request uses it, so `use` it to see its usage      |
-| `not signed in`, `expired`         | Run `duolane codex accounts login <name>`; for `default`, run `codex login`         |
-| `login rejected`                   | The same as `not signed in`                                                         |
-| `file error`                       | Run `duolane codex accounts list` for the path and the fix                          |
-| `unknown`, `not checked`, or stale | Press `r`                                                                           |
-
-A white `┃` in a bar marks how much of the window has passed. `!` means 80% or
-more is used, and `▲` that a weekly window is used faster than it passes.
+| State                              | Next step                                                      |
+| ---------------------------------- | -------------------------------------------------------------- |
+| `near limit`, `limited`            | Press `n` and pick an account with room, or wait for the reset |
+| `signed in (idle)`                 | None; its login refreshes when a request uses it               |
+| `not signed in`, `expired`         | Press `l` on the row; for `default`, run `codex login`         |
+| `login rejected`                   | The same as `not signed in`                                    |
+| `file error`                       | Run `duolane codex accounts list` for the path and the fix     |
+| `unknown`, `not checked`, or stale | Press `r`                                                      |

@@ -617,7 +617,7 @@ impl Accounts {
                 if clamp_panes {
                     self.focus = self.focus.min(self.max_focus());
                 }
-                self.picker = None;
+                self.drop_switcher();
                 if self.overridden {
                     self.clear_session_reminder();
                 }

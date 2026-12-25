@@ -16,6 +16,14 @@ pub(super) use chrome::{FooterButton, pad, render_overlay_footer, render_overlay
 mod draw;
 
 const BAR: usize = 6;
+pub(super) const PRESS_L: &str = "press l on it";
+
+pub(super) fn from_overview(text: String) -> String {
+    match text.strip_suffix(PRESS_L) {
+        Some(start) => format!("{start}press n, select it, press L"),
+        None => text,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::tui) enum Provider {
@@ -101,7 +109,21 @@ pub(in crate::tui) enum PickerAction {
     Manage(Provider, String),
     Add(Provider),
     Login(Provider, String),
-    Refused(String),
+    Use(Provider, String),
+}
+
+pub(in crate::tui) struct Outcome {
+    pub(in crate::tui) text: String,
+    pub(in crate::tui) done: bool,
+}
+
+impl Outcome {
+    pub(super) fn refused(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            done: false,
+        }
+    }
 }
 
 fn signed_out(state: Option<&ProfileState>) -> bool {
@@ -201,6 +223,14 @@ impl Accounts {
         self.status = format!("{} no longer exists", crate::text::terminal_text(name));
         self.plain_selection_status = false;
         self.keep_status = true;
+        let text = self.status.clone();
+        self.show_overview_message(&text);
+    }
+
+    pub(super) fn drop_switcher(&mut self) {
+        if self.picker.take().is_some() {
+            self.show_overview_message("Unable to load local profiles");
+        }
     }
 
     pub(super) fn reconcile_picker(&mut self) {
@@ -227,7 +257,9 @@ impl Accounts {
         } else if replaced {
             self.picker = None;
             let text = format!("{focus} changed; check it and try again");
-            self.say(Tone::Warn, crate::text::terminal_text(&text));
+            let text = crate::text::terminal_text(&text);
+            self.show_overview_message(&text);
+            self.say(Tone::Warn, text);
         }
     }
 
@@ -242,7 +274,11 @@ impl Accounts {
 
     pub(in crate::tui) fn focus_row(&mut self, provider: Provider, name: &str) {
         match provider {
-            Provider::Claude => self.focus_claude(),
+            Provider::Claude => {
+                if let Some(index) = self.names.iter().position(|candidate| candidate == name) {
+                    self.focus = index;
+                }
+            }
             Provider::ChatGpt => self.focus_chat_row(name),
         }
     }
@@ -255,13 +291,46 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn login_row(&mut self, provider: Provider, name: &str) {
+        self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
         match provider {
             Provider::Claude => self.login_named(name),
-            Provider::ChatGpt => {
+            Provider::ChatGpt if self.has_account(name) => {
                 self.focus_chat_row(name);
                 self.action_key('l');
             }
+            Provider::ChatGpt => self.report_missing_account(name),
         }
+    }
+
+    pub(in crate::tui) fn use_row(
+        &mut self,
+        provider: Provider,
+        name: &str,
+        usage: bool,
+    ) -> Option<Outcome> {
+        match provider {
+            Provider::Claude => self.use_claude(name, usage),
+            Provider::ChatGpt => self.use_chat(name, usage),
+        }
+    }
+
+    fn use_claude(&mut self, name: &str, usage: bool) -> Option<Outcome> {
+        let index = self.names.iter().position(|candidate| candidate == name);
+        if index.is_some_and(|index| signed_out(self.current_states().get(index))) {
+            self.picker = None;
+            let mut text = format!("{name} is not signed in; {PRESS_L}");
+            if usage {
+                self.focus_row(Provider::Claude, name);
+            } else {
+                text = from_overview(text);
+            }
+            let text = crate::text::terminal_text(&text);
+            self.say(Tone::Warn, text.clone());
+            return Some(Outcome::refused(text));
+        }
+        self.use_focused(name);
+        (self.status == super::SELECTION_REFUSED)
+            .then(|| Outcome::refused(super::SELECTION_REFUSED))
     }
 
     fn claude_section(&self, now: std::time::SystemTime) -> Section {
@@ -307,16 +376,6 @@ impl Accounts {
             .collect()
     }
 
-    fn claude_broken(&self) -> bool {
-        let saved = self.names.iter().position(|name| *name == self.selected);
-        !self.overridden
-            && saved.is_some_and(|index| {
-                self.current_states()
-                    .get(index)
-                    .is_some_and(|state| state.status_tone == Tone::Bad)
-            })
-    }
-
     fn first_focus(&self, provider: Provider) -> String {
         match provider {
             Provider::Claude => {
@@ -350,13 +409,7 @@ impl Accounts {
         let ok = self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
         let mut provider = Provider::Claude;
         if self.chat.is_some() {
-            let wanted = wanted.unwrap_or_else(|| {
-                if self.chat_login_broken(self.clock_now()) && !self.claude_broken() {
-                    Provider::ChatGpt
-                } else {
-                    Provider::Claude
-                }
-            });
+            let wanted = wanted.unwrap_or_else(|| self.overview_provider());
             let sections = self.sections(self.clock_now());
             let focusable = |section: &&Section| section.takes_focus();
             let Some(section) = sections
@@ -371,6 +424,7 @@ impl Accounts {
         } else if !ok || self.overridden {
             return;
         }
+        self.clear_overview_banner();
         self.picker = Some(Picker {
             provider,
             focus: self.first_focus(provider),
@@ -435,15 +489,7 @@ impl Accounts {
                     self.set_focus(provider, name);
                 }
             }
-            KeyCode::Enter => match provider {
-                Provider::Claude => self.use_focused(&focus),
-                Provider::ChatGpt => {
-                    let drawn = self.picker.take().and_then(|picker| picker.drawn);
-                    if let Some(refusal) = self.use_chat(&focus, drawn) {
-                        return PickerAction::Refused(refusal);
-                    }
-                }
-            },
+            KeyCode::Enter => return PickerAction::Use(provider, focus),
             KeyCode::Esc | KeyCode::Char('q') => self.picker = None,
             KeyCode::Char('m' | 'M') => {
                 self.picker = None;

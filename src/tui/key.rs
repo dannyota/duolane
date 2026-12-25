@@ -134,6 +134,8 @@ impl MonitorApp {
         }
         if confirmed || self.usage_open && self.accounts.chat_focused() {
             self.accounts.open_picker_in(accounts::Provider::ChatGpt);
+        } else if self.usage_open {
+            self.accounts.open_picker_in(accounts::Provider::Claude);
         } else {
             self.accounts.open_picker();
         }
@@ -211,6 +213,7 @@ impl MonitorApp {
         if had_selection && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
             return None;
         }
+        self.accounts.expire_overview_message();
         match key.code {
             KeyCode::Char('q') if self.is_attached() => return Some(MonitorExit::Detached),
             KeyCode::Char('c')
@@ -249,9 +252,10 @@ impl MonitorApp {
                         self.usage_from_switcher();
                         self.accounts.login_row(provider, &name);
                     }
-                    accounts::PickerAction::Refused(refusal) => {
+                    accounts::PickerAction::Use(provider, name) => {
+                        let outcome = self.accounts.use_row(provider, &name, self.usage_open);
                         if !self.usage_open {
-                            self.accounts.show_overview_refusal(&refusal);
+                            self.accounts.show_outcome(outcome, provider);
                         }
                     }
                 }

@@ -560,6 +560,8 @@ mod privacy_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod readability_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod switcher_review_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod switcher_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod switcher_tests;

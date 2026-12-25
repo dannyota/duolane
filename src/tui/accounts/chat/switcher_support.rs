@@ -13,7 +13,7 @@ pub(super) fn rig_from(fixture: Fixture) -> Rig {
 pub(super) fn rig_with(fixture: Fixture, setup: impl FnOnce(&Mock)) -> Rig {
     let mock = Mock::serve();
     mock.week("acct-default", 42.0);
-    mock.week("acct-work", 91.0);
+    mock.week("acct-work", 58.0);
     mock.week("acct-backup", 8.0);
     setup(&mock);
     let mut accounts = mock.production(&fixture);
@@ -132,4 +132,81 @@ pub(super) fn footer(rig: &mut Rig, width: u16) -> String {
 pub(super) fn chat_message(rig: &mut Rig) -> String {
     rig.app.usage_open = true;
     rig.message()
+}
+
+pub(super) fn claude_details(rig: &mut Rig, profiles: &'static [(&'static str, &'static str)]) {
+    let accounts = &mut rig.app.accounts;
+    accounts.identity_checked =
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    accounts.identities = [("default", "default"), ("backup", "test")]
+        .map(|(name, identity)| (name.to_owned(), identity.to_owned()))
+        .into();
+    accounts.test_roster = crate::tui::accounts::quick::TestRoster::InMemory;
+    accounts.details.request_with(true, move |_| {
+        Some(crate::claude_accounts::profile_state::Roster::from_status(
+            profiles,
+        ))
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while accounts.details.checking() && std::time::Instant::now() < deadline {
+        accounts.details.poll();
+        std::thread::yield_now();
+    }
+}
+
+pub(super) fn limit_claude(rig: &mut Rig) {
+    use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveWindow};
+    claude_details(
+        rig,
+        &[(
+            "default",
+            r#"{"loggedIn":true,"email":"dev","orgId":"org"}"#,
+        )],
+    );
+    let context = crate::tui::accounts::ChatContext {
+        runtime: rig.fixture.runtime.handle().clone(),
+        provider: std::sync::Arc::new(
+            crate::providers::codex::CodexProvider::live_resolving_test_provider(
+                &rig.mock.endpoint,
+            ),
+        ),
+        sources: vec![crate::config::codex_auth::AuthSource::ChatGpt],
+        monitor: Default::default(),
+        endpoint: Some(rig.mock.endpoint.clone()),
+    };
+    let mut live = crate::tui::accounts::live_usage::LiveUsage::new(
+        |_, _| {
+            Ok(LiveAccount {
+                email: "dev".into(),
+                organization: "org".into(),
+            })
+        },
+        |_, _, _| {
+            Ok(LiveClaudeUsage {
+                observed: jiff::Timestamp::now(),
+                five_hour: Some(LiveWindow {
+                    used_percent: 100,
+                    resets_at: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(2)),
+                }),
+                seven_day: None,
+            })
+        },
+        |_| Err(crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured.into()),
+    )
+    .with_chat_reader(super::reader(context))
+    .with_chat_enabled(true);
+    let accounts = &mut rig.app.accounts;
+    live.open(&accounts.names, &accounts.identities, SystemTime::now());
+    accounts.live = Some(live);
+    accounts.reload_chat();
+    quiet(accounts);
+}
+
+pub(super) fn switcher_sized(rig: &mut Rig, width: u16, height: u16) -> Vec<String> {
+    boxed(&draw(rig, width, height).0)
+}
+
+pub(super) fn overview_footer(rig: &mut Rig, width: u16) -> String {
+    let buffer = draw(rig, width, 30).0;
+    super::test_support::line(&buffer, 29).trim().to_owned()
 }
