@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.27.0
+
+### Added
+
+- The monitor shows one notice when a Claude account reaches its plan limit,
+  with the reset time and a suggested profile. `n` opens the switcher and `Esc`
+  dismisses the notice on Overview.
+- After the saved Claude profile changes, the monitor lists the live sessions
+  that still run on the previous one. `o` opens the list and `S` switches the
+  focused session after a confirmation. Set `monitor.sessionSwitchReminder` to
+  `false` to turn the reminder off.
+- `duolane accounts quota-hook`, a Claude Code `Stop` or `UserPromptSubmit`
+  hook, warns a `duolane claude` session near its plan limit and names a profile
+  to switch to. It runs only when you add it to your Claude Code settings.
+  Contributed by @nnatuan03.
+- `agy_get_quota` shows Antigravity quota groups and reset times.
+  `agy_get_status` accepts a task ID prefix of 8 or more characters and can omit
+  events or include the sent prompt. `agy_get_session` answers while a turn
+  runs.
+- `agy_create_review_session` and `agy_get_review_session` open sessions for
+  read-only reviews.
+
+### Changed
+
+- Antigravity review turns are read-only even when your Antigravity settings
+  allow every tool. They run in a private profile that the bridge creates and
+  removes. A review that runs anything other than an allowed file read fails
+  with `review_policy_violation`.
+- A review refuses to start while the workspace or a folder above it has enabled
+  hooks, MCP servers, plugins, custom agents, or workflows for Antigravity. The
+  error names the entry.
+- Reviews need a bridge and an adapter of this version. Restart
+  `duolane agy serve`, run `/plugin update duolane@duolane`, and start a new
+  session.
+
+### Fixed
+
+- An Antigravity turn that ends on a quota notice is reported as `failed` with
+  `quota_exhausted` and the reset time, not as `completed`.
+- Reviews complete with Antigravity 1.6 models, such as Gemini Helium, which
+  update a plan unprompted, read images with media options, and exit slowly when
+  several sessions run.
+
 ## 0.26.0
 
 ### Added
