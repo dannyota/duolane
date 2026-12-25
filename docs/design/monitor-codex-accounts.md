@@ -4,9 +4,9 @@ How the in-process monitor shows the [ChatGPT accounts](codex-accounts.md),
 reads their live usage, and selects, signs in to, and removes them.
 [ADR 0008](../adr/0008-codex-accounts.md) fixes the contract.
 
-Slice 6d adds everything on this page. Until it lands the monitor shows one
-ChatGPT pane. Where this page states no difference, the rules of the Claude
-views hold: [profile table](monitor-accounts.md#profile-table),
+Slice 6d adds everything on this page; until then the monitor shows one ChatGPT
+pane. Where this page states no difference, the rules of the Claude views hold:
+[profile table](monitor-accounts.md#profile-table),
 [quick switch](monitor-accounts.md#quick-switch),
 [account actions](monitor-accounts.md#account-actions), and
 [live usage](live-usage.md#when-it-runs).
@@ -15,7 +15,7 @@ views hold: [profile table](monitor-accounts.md#profile-table),
 
 - The views appear in the in-process monitor on macOS and Linux while the
   `chatgpt` source is enabled. Otherwise the ChatGPT pane, the Codex card, the
-  header, and the switcher stay as they are.
+  header, and the switcher stay as they are, apart from the stacked layout.
 - The **login in use** is the login a new Codex request takes: the override's
   under an [override](codex-accounts.md#selection), otherwise the selected
   account's. A [selection failure](codex-accounts.md#selection) leaves none.
@@ -37,8 +37,8 @@ monitor, so both show the same rows, order, states, and same accounts.
   action. At most once per second it also checks `.selected`, the account names,
   and the metadata of each marker and `auth.json`. It parses an `auth.json`
   again only when its device, inode, size, or change time differs. A `use` in
-  another terminal therefore shows without a key. These reads run with the
-  Claude roster reads and never close or rewrite a confirmation or a name entry.
+  another terminal therefore shows without a key. This check runs with the
+  Claude roster reads and never closes or rewrites a confirmation or name entry.
 - The **binding** of a login is its home identity, account ID, and
   [user](codex-accounts.md#account-and-user). It is unchanged when all three are
   equal. An account ID or user that is unknown on both sides counts as equal,
@@ -51,8 +51,8 @@ monitor, so both show the same rows, order, states, and same accounts.
 ## Accounts table
 
 The table replaces the ChatGPT pane in Usage. Below it is drawn at 120 and 60
-columns. At 80 columns it looks as at 60 and keeps the reset times, such as
-`42% 1h54m`.
+columns. At 80 columns it looks as at 60 but keeps the reset times and
+`[R Refresh]`, such as `42% 1h54m`.
 
 ```text
 ╭ ChatGPT accounts ───────────────────────────────────────────────────────────────────── ● Selected: work  ★ Suggested ╮
@@ -101,7 +101,7 @@ columns. At 80 columns it looks as at 60 and keeps the reset times, such as
 | `limited`, `near limit`, `available`, `unknown` | The [profile state](monitor-accounts.md#profile-state) rules, over every window | As there |
 
 `5H` shows `not checked` only for a `signed in` account that was never read. For
-any other account without a value, and for every account under a custom Codex
+an account the monitor does not ask, and for every account under a custom Codex
 base URL, which has no live usage, both windows and `SEEN` show `-`. The
 `refreshing`, `stale`, and `unknown · <reason>` labels follow the profile table.
 
@@ -120,7 +120,8 @@ stays on the Claude message line.
 3. The success of the last ChatGPT action or selection.
 4. The override sentence of [`list`](codex-accounts.md#commands), in yellow.
 5. The focused row in full: the name, the account, a check error for an `unsafe`
-   account, `same account as <name>`, and `★ suggested: most room`.
+   account, a window of another length, `same account as <name>`, and
+   `★ suggested: most room`.
 
 ### Override and selection failure
 
@@ -322,12 +323,14 @@ also on the selected row, where the key does nothing.
   profile without one, or in the ChatGPT section when `CLAUDE_CONFIG_DIR`
   overrides the Claude one. A click on a chip opens it in that chip's section.
 - `Enter` or a click on a row uses that account without a confirmation, with the
-  checks and texts of [use](#use) and [refusals](#refusals). The recorded state
-  is the one last drawn. The result shows on the ChatGPT message line.
+  checks of [use](#use), the [account check](#account-check) against the row as
+  last drawn, and the [refusals](#refusals). The result shows on the ChatGPT
+  message line.
 - When the binding of the focused ChatGPT row changes, the switcher closes and
   the message line shows `<name> changed; check it and try again`.
 - `L` and `M` from the ChatGPT section open Usage with the focus on the row the
-  switcher had, and `A` with the focus on the selected row.
+  switcher had, and `A` with the focus by the rule of
+  [layout](#layout-and-focus).
 - Under an override of one provider, its section holds only the override text of
   its table and takes no focus. Under both, the switcher does not open.
 - The single-profile notice never shows next to a ChatGPT section, also under a
@@ -380,20 +383,18 @@ nothing, and `Ctrl-C` keeps its meaning everywhere.
 
 HTTP `/monitor`, `duolane monitor`, and `duolane demo` show nothing about
 accounts, selection, override, login state, or live usage. The snapshot gains no
-field, and the protocol version stays. Their Codex card and ChatGPT pane keep
-the [reported limits](monitor.md#reported-limits).
+field and the protocol version stays. Their Codex card and ChatGPT pane keep the
+[reported limits](monitor.md#reported-limits).
 
 ## Testing
 
-The tests use a temporary config directory and `HOME`, toy tokens, a mock usage
-endpoint, and a fake `duolane` for handoffs. The table, the switcher, and the
-header are rendered at 120, 80, and 60 columns, and the override table and the
-confirmations at 80. A hostile email, with control and bidirectional characters,
-goes through the table, a confirmation, and the switcher. An assertion message
-never holds a token or a response body.
-
-`monitor_snapshot_json_names_no_chatgpt_account` proves the anonymity rule. It
-selects a named toy account, sends one mocked Codex request, reads its live
-usage, sends a request whose login the mock rejects, then breaks the selection
-and sends another. The body of `/monitor` must hold no name, email, account ID,
+Tests use a temporary config directory and `HOME`, toy tokens, a mock usage
+endpoint, and a fake `duolane` for handoffs. The table, switcher, and header
+render at 120, 80, and 60 columns; the override table and confirmations at 80. A
+hostile email with control and bidirectional characters goes through the table,
+a confirmation, and the switcher. No assertion message holds a token or a
+response body. `monitor_snapshot_json_names_no_chatgpt_account` proves the
+anonymity rule. It selects a named toy account, sends a mocked Codex request,
+reads its usage, sends a request whose login the mock rejects, then breaks the
+selection and sends another. `/monitor` must hold no name, email, account ID,
 account tag, home path, or home identity, and its keys must equal a fixed list.
