@@ -189,11 +189,13 @@ fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
         .unwrap();
         first.abort();
         let _ = first.await;
+        let started = std::time::Instant::now();
         let probe = tokio::time::timeout(
             crate::test_watchdog::TEST_WATCHDOG,
             tokio::task::spawn_blocking(|| ()),
         )
         .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(bridge.screen(None).processes_in_use, 1);
         std::fs::write(dir.path().join("release"), "").unwrap();
         assert!(

@@ -411,6 +411,7 @@ async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
     tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
         .await
         .unwrap();
+    let started = std::time::Instant::now();
     hub.begin_shutdown();
     assert_eq!(
         request.await.unwrap().unwrap_err().to_string(),
@@ -419,6 +420,7 @@ async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
     tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, hub.closed())
         .await
         .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(30));
     release_tx.send(()).unwrap();
 }
 
@@ -452,6 +454,7 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
         .await
         .unwrap();
     let id = sent["task_id"].as_str().unwrap().to_owned();
+    let started = std::time::Instant::now();
     hub.request(Request::Cancel {
         task_id: id.clone(),
     })
@@ -471,6 +474,7 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
         hub.find_task(&id).unwrap().state.lock().unwrap().status,
         "cancelled"
     );
+    assert!(started.elapsed() < Duration::from_secs(30));
     release_tx.send(()).unwrap();
 }
 

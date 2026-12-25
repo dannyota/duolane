@@ -31,7 +31,7 @@ case "$1" in auth)
       name=default
     fi
     if [ -n "$FAKE_AUTH_HOLD_PID_FILE" ]; then
-      sleep 30 &
+      sleep 90 &
       sub=$!
       tmp="${FAKE_AUTH_HOLD_PID_FILE}.${name}.tmp"
       printf '%s %s\n' "$$" "$sub" > "$tmp"
@@ -110,7 +110,7 @@ if [ -n "$FAKE_HOLD_ON_TERM_FILE" ]; then
   while :; do sleep 0.05; done
 fi
 case " $* " in *" --resume "*) exit 7;; esac
-exec sleep 30
+exec sleep 90
 "#;
 
 fn private_dir(path: &Path) {

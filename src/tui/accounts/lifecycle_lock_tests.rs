@@ -313,7 +313,7 @@ fn fake_claude_live_usage_child_is_killed_and_unlocked_before_remove() {
     let pid_tmp = root.path().join("child.pid.tmp");
     let pid_file = root.path().join("child.pid");
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  case \"$CLAUDE_CONFIG_DIR\" in\n    */backup)\n      printf '%s' '{{\"loggedIn\":true,\"email\":\"backup@example.test\",\"orgId\":\"org\"}}'\n      ;;\n    *)\n      printf '%s' '{{\"loggedIn\":false}}'\n      ;;\n  esac\nelse\n  ( /bin/sleep 20 ) >/dev/null 2>&1 &\n  echo $! > '{}' && /bin/mv '{}' '{}'\n  /bin/sleep 30\nfi\n",
+        "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  case \"$CLAUDE_CONFIG_DIR\" in\n    */backup)\n      printf '%s' '{{\"loggedIn\":true,\"email\":\"backup@example.test\",\"orgId\":\"org\"}}'\n      ;;\n    *)\n      printf '%s' '{{\"loggedIn\":false}}'\n      ;;\n  esac\nelse\n  ( /bin/sleep 90 ) >/dev/null 2>&1 &\n  echo $! > '{}' && /bin/mv '{}' '{}'\n  /bin/sleep 90\nfi\n",
         pid_tmp.display(),
         pid_tmp.display(),
         pid_file.display(),

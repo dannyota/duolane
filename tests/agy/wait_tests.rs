@@ -35,6 +35,7 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
         let frame = json!({"jsonrpc":"2.0","id":100+n,"method":"tools/call","params":{"name":"agy_get_status","arguments":{"task_id":id,"cursor":cursor,"wait_secs":20}}});
         writeln!(mcp.input, "{frame}").unwrap();
     }
+    let started = Instant::now();
     let cancel = json!({"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"agy_cancel","arguments":{"task_id":id}}});
     writeln!(mcp.input, "{cancel}").unwrap();
     mcp.input.flush().unwrap();
@@ -47,6 +48,7 @@ fn mcp_long_polls_leave_capacity_for_cancel() {
         let reply: Value = serde_json::from_str(&line).unwrap();
         if reply["id"] == 200 {
             assert_ne!(reply["result"]["isError"], true);
+            assert!(started.elapsed() < Duration::from_secs(20));
             break;
         }
     }

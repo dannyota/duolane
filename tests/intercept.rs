@@ -605,6 +605,7 @@ async fn launch_tagged_connection_records_its_session_only_for_a_live_launch() {
 
 #[tokio::test]
 async fn connect_refusal_closes_the_connection() {
+    let started = std::time::Instant::now();
     let (proxy, _) = start().await;
     let (status, head, mut stream) = connect(&proxy, &format!("{HOST}:443"), None).await;
     assert_eq!(status, 407);
@@ -614,6 +615,7 @@ async fn connect_refusal_closes_the_connection() {
         .await
         .expect("the proxy must close a refused connection")
         .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[tokio::test]

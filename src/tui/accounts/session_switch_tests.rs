@@ -498,7 +498,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
 
     let started = Instant::now();
     app.begin_shutdown();
-    assert!(started.elapsed() < WATCHDOG);
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert!(!app.accounts.action_busy());
     assert!(dir.join("request").exists());
 }

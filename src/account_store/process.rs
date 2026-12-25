@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn bounded_run_stops_at_the_deadline() {
-        let (mut command, reader) = shell("sleep 30 & wait");
+        let (mut command, reader) = shell("sleep 90 & wait");
         let cancelled = AtomicBool::new(false);
         let status = run_bounded(&mut command, Duration::from_millis(100), &cancelled).unwrap();
         drop(command);
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn bounded_run_kills_the_process_group_on_a_signal() {
-        let (mut command, reader) = shell("sleep 30 & echo ready; wait");
+        let (mut command, reader) = shell("sleep 90 & echo ready; wait");
         let cancelled = std::sync::Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let (send, ready) = mpsc::channel();
@@ -182,13 +182,13 @@ mod tests {
     #[test]
     fn a_stopped_terminal_run_sends_sigterm_first() {
         let script =
-            "trap 'echo term; kill $!; exit 0' TERM; sleep 60 >/dev/null & echo ready; wait";
+            "trap 'echo term; kill $!; exit 0' TERM; sleep 90 >/dev/null & echo ready; wait";
         assert!(stopped_in_terminal(script, WATCHDOG * 2) == "term\n");
     }
 
     #[test]
     fn a_stopped_terminal_run_kills_a_child_that_ignores_sigterm() {
-        let script = "trap '' TERM; echo ready; exec sleep 60";
+        let script = "trap '' TERM; echo ready; exec sleep 90";
         assert!(stopped_in_terminal(script, Duration::from_millis(100)).is_empty());
     }
 }

@@ -250,9 +250,9 @@ fn shutdown_cancels_production_runner_and_grandchild() {
 if [ "$1" = auth ]; then
   printf '%s' '{"loggedIn":true,"email":"first@example.com","orgId":"org"}'
 else
-  ( /bin/sleep 20; /usr/bin/touch "$TEST_FAKE_CLAUDE_DIR/alive" ) >/dev/null 2>&1 &
+  ( /bin/sleep 90; /usr/bin/touch "$TEST_FAKE_CLAUDE_DIR/alive" ) >/dev/null 2>&1 &
   echo $! > "$TEST_FAKE_CLAUDE_DIR/pid.tmp" && /bin/mv "$TEST_FAKE_CLAUDE_DIR/pid.tmp" "$TEST_FAKE_CLAUDE_DIR/pid"
-  /bin/sleep 30
+  /bin/sleep 90
 fi
 "##,
     )

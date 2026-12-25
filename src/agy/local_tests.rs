@@ -216,6 +216,7 @@ async fn shutdown_does_not_wait_for_partial_request() {
     let bridge = Bridge::new(PathBuf::from("/unused"), true, false);
     let (mut client, server) = UnixStream::pair().unwrap();
     let mut requests = JoinSet::new();
+    let started = std::time::Instant::now();
     requests.spawn(handle(server, bridge.clone(), false));
     client.write_all(b"{").await.unwrap();
     tokio::task::yield_now().await;
@@ -225,6 +226,7 @@ async fn shutdown_does_not_wait_for_partial_request() {
     )
     .await
     .unwrap();
+    assert!(started.elapsed() < super::IO_TIMEOUT);
 }
 
 #[tokio::test]

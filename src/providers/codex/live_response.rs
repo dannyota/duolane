@@ -2139,12 +2139,14 @@ mod tests {
             .expect("first downstream chunk timed out")
             .expect("live response body ended before the first chunk")
             .expect("first downstream chunk failed");
+        let started = std::time::Instant::now();
         drop(body);
 
         tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, socket_closed_rx)
             .await
             .expect("dropping the downstream body did not close the upstream socket")
             .expect("socket-close acknowledgement sender dropped");
+        assert!(started.elapsed() < super::LIVE_STREAM_HEARTBEAT_INTERVAL);
         assert!(!continuation::is_current_turn_for_owner(&continuation));
         assert!(!store_compaction(
             session_id,

@@ -216,6 +216,7 @@ for line in sys.stdin:
         let _ = release_rx.lock().unwrap().recv();
     }));
     hub.remember("target");
+    let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         crate::test_watchdog::TEST_WATCHDOG,
         hub.restore_checked(
@@ -227,6 +228,7 @@ for line in sys.stdin:
         ),
     )
     .await;
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert!(
         started_rx.try_recv().is_ok(),
         "workspace check hook did not run before deadline"

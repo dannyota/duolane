@@ -312,9 +312,11 @@ done
     }
 
     fn wait_exit(process: &mut Process) -> std::process::ExitStatus {
-        let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
+        let started = Instant::now();
+        let deadline = started + crate::wall_time::TEST_WATCHDOG;
         loop {
             if let Some(status) = process.0.try_wait().unwrap() {
+                assert!(started.elapsed() < Duration::from_secs(30));
                 return status;
             }
             assert!(Instant::now() < deadline, "process exit timed out");
