@@ -59,7 +59,7 @@ impl Chat {
 
     fn answer(&mut self) {
         self.release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while self.live.chat_running.is_some() {
             assert!(Instant::now() < deadline, "no reply");
             self.live.poll(SystemTime::now());

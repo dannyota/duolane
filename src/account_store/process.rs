@@ -84,7 +84,7 @@ mod tests {
     use std::io::{BufRead, BufReader, PipeReader, Read};
     use std::sync::mpsc;
 
-    const WATCHDOG: Duration = Duration::from_secs(20);
+    const WATCHDOG: Duration = crate::test_watchdog::TEST_WATCHDOG;
 
     fn shell(script: &str) -> (Command, PipeReader) {
         let (reader, writer) = std::io::pipe().unwrap();

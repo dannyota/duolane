@@ -43,7 +43,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_
         }
     };
     let (result, ()) = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::test_watchdog::TEST_WATCHDOG,
         FRAME_CLOCK.scope(received, async {
             tokio::join!(
                 run(

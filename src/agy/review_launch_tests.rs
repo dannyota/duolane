@@ -249,7 +249,7 @@ impl Rig {
     }
 
     async fn finished(&self, id: &str) -> Value {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while self.status(id, 5, false).await["status"] == "running" {}
         })
         .await
@@ -319,7 +319,7 @@ async fn profile_is_removed_after_cancellation() {
     let rig = Rig::new(false);
     rig.mark("hang");
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("prompting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -341,7 +341,7 @@ async fn profile_is_removed_when_the_bridge_shuts_down_during_a_review() {
     let rig = Rig::new(false);
     rig.mark("hang");
     rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("prompting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -350,7 +350,7 @@ async fn profile_is_removed_when_the_bridge_shuts_down_during_a_review() {
     .unwrap();
     assert_eq!(rig.profiles().len(), 1);
     rig.bridge.begin_shutdown();
-    tokio::time::timeout(Duration::from_secs(30), rig.bridge.closed())
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, rig.bridge.closed())
         .await
         .unwrap();
     assert!(rig.profiles().is_empty());
@@ -598,7 +598,7 @@ async fn busy_resume_review_returns_the_snapshot_without_a_process() {
     let rig = Rig::new(false);
     rig.mark("hang");
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("prompting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

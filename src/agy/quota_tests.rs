@@ -15,7 +15,7 @@ printf '%s' '{{"status":"SUCCESS","num_turns":0,"command":{{"data":{{"groups":[{
 }
 
 fn wait_for(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !path.exists() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -180,7 +180,7 @@ fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
                 .request(&path, dev, ino, super::super::hub::Request::Quota {})
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while !dir.path().join("calls").exists() {
                 tokio::task::yield_now().await;
             }
@@ -189,8 +189,11 @@ fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
         .unwrap();
         first.abort();
         let _ = first.await;
-        let probe =
-            tokio::time::timeout(Duration::from_secs(1), tokio::task::spawn_blocking(|| ())).await;
+        let probe = tokio::time::timeout(
+            crate::test_watchdog::TEST_WATCHDOG,
+            tokio::task::spawn_blocking(|| ()),
+        )
+        .await;
         assert_eq!(bridge.screen(None).processes_in_use, 1);
         std::fs::write(dir.path().join("release"), "").unwrap();
         assert!(
@@ -253,7 +256,7 @@ async fn confirmation_discards_flight_started_before_receipt() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while first.flight.async_ready.receiver_count() == 0 {
             tokio::task::yield_now().await;
         }
@@ -261,7 +264,7 @@ async fn confirmation_discards_flight_started_before_receipt() {
     .await
     .unwrap();
     std::fs::write(dir.path().join("release"), "").unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(20), confirming)
+    let outcome = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, confirming)
         .await
         .unwrap()
         .unwrap();

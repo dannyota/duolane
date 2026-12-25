@@ -16,7 +16,7 @@ use crate::tui::mouse_tests::app;
 use crate::tui::tests::{buffer_text, draw};
 use crate::tui::{FocusPane, MonitorApp, render, render_with_banner};
 
-const WATCHDOG: Duration = Duration::from_secs(30);
+const WATCHDOG: Duration = crate::test_watchdog::TEST_WATCHDOG;
 const LAUNCH_A: &str = "0123456789abcdef0123456789abcdef";
 const LAUNCH_B: &str = "1123456789abcdef0123456789abcdef";
 const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";

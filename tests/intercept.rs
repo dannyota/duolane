@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
@@ -31,7 +34,7 @@ use tokio::sync::{Notify, oneshot};
 const HOST: &str = "api.anthropic.com";
 const LOGIN: &str = "Bearer toy-claude-login";
 const TOY_KEY: &str = "toy-inbound-key";
-const WAIT: Duration = Duration::from_secs(15);
+const WAIT: Duration = wall_time::TEST_WATCHDOG;
 
 type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], StatusCode);
 

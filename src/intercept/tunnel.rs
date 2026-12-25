@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(&reply, b"pong");
         assert_eq!(&echo.await.unwrap(), b"ping");
         drop(client);
-        tokio::time::timeout(std::time::Duration::from_secs(5), tunnel)
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, tunnel)
             .await
             .unwrap()
             .unwrap();

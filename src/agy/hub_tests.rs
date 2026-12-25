@@ -251,7 +251,7 @@ for line in sys.stdin:
             "empty",
             false,
             true,
-            tokio::time::Instant::now() + Duration::from_secs(5),
+            tokio::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG,
         )
         .await
         .unwrap_err();
@@ -345,7 +345,7 @@ for line in sys.stdin:
     .await
     .unwrap();
     let pid_path = dir.path().join("child-pid");
-    let pid = tokio::time::timeout(Duration::from_secs(30), async {
+    let pid = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         loop {
             if let Some(pid) = std::fs::read_to_string(&pid_path)
                 .ok()
@@ -364,7 +364,7 @@ for line in sys.stdin:
             .await
             .is_err()
     );
-    tokio::time::timeout(Duration::from_secs(30), hub.closed())
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, hub.closed())
         .await
         .unwrap();
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
@@ -416,7 +416,7 @@ async fn shutdown_abandons_stalled_workspace_check_and_releases_reservation() {
         request.await.unwrap().unwrap_err().to_string(),
         "project directory is not responding"
     );
-    tokio::time::timeout(Duration::from_secs(10), hub.closed())
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, hub.closed())
         .await
         .unwrap();
     release_tx.send(()).unwrap();
@@ -457,7 +457,7 @@ async fn cancel_during_first_workspace_check_marks_task_cancelled() {
     })
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         loop {
             if hub.find_task(&id).unwrap().state.lock().unwrap().status != "running" {
                 break;
@@ -517,7 +517,7 @@ async fn delayed_spawn_keeps_process_permit_after_timeout() {
     assert!(hub.busy());
     assert_eq!(project_count.load(Ordering::Acquire), 1);
     release_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while hub.inner.processes.load(Ordering::Acquire) != 0
             || project_count.load(Ordering::Acquire) != 0
         {

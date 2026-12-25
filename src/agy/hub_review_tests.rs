@@ -46,7 +46,7 @@ async fn abandoned_review_launch_removes_its_profile() {
     assert!(worker.await.unwrap());
     assert_eq!(profiles(), 1);
     release_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while profiles() != 0 || hub.inner.processes.load(Ordering::Acquire) != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -817,7 +817,7 @@ mod tests {
             body.next().await.unwrap().unwrap(),
             Bytes::from_static(b"hello")
         );
-        let idle = tokio::time::timeout(Duration::from_secs(10), body.next())
+        let idle = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, body.next())
             .await
             .expect("idle body must end before the test deadline");
         assert!(matches!(idle, Some(Err(_))), "{idle:?}");

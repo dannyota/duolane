@@ -166,7 +166,7 @@ async fn status_without_events_waits_for_terminal_state_and_omits_unset_fields()
     assert!(serialized.get("include_prompt").is_none());
     let other = hub.clone();
     let waiter = tokio::spawn(async move { other.request(request).await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while task.changed.receiver_count() == 0 {
             tokio::task::yield_now().await;
         }
@@ -175,7 +175,7 @@ async fn status_without_events_waits_for_terminal_state_and_omits_unset_fields()
     .unwrap();
     assert!(!waiter.is_finished());
     task.finish("completed", None, None);
-    let result = tokio::time::timeout(Duration::from_secs(5), waiter)
+    let result = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, waiter)
         .await
         .unwrap()
         .unwrap();

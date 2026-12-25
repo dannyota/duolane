@@ -5,6 +5,8 @@ mod hermetic;
 
 #[path = "support/fifos.rs"]
 mod fifos;
+#[path = "support/hold.rs"]
+mod hold;
 #[path = "codex_accounts/login.rs"]
 mod login;
 #[path = "codex_accounts/remove.rs"]

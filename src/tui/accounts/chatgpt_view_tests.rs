@@ -136,7 +136,7 @@ fn live_chatgpt_states_and_account_control_the_pane() {
     let pending = render(&mut accounts, now);
     assert!(pending.contains("refreshing") && !pending.contains("42.0%"));
     gate.store(true, Ordering::SeqCst);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         accounts.live.as_mut().unwrap().tick(now);
         if render(&mut accounts, now).contains("42.0%") {
@@ -175,7 +175,7 @@ fn live_chatgpt_states_and_account_control_the_pane() {
             .as_mut()
             .unwrap()
             .open(&[], &Default::default(), now);
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while std::time::Instant::now() < deadline {
             accounts.live.as_mut().unwrap().tick(now);
             if matches!(
@@ -212,7 +212,7 @@ fn shutdown_production_runner_probe() {
     let mut accounts = Accounts::new(true);
     accounts.open();
     let pid = std::path::Path::new(&dir).join("pid");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !pid.exists() && std::time::Instant::now() < deadline {
         accounts.poll_live();
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -226,7 +226,7 @@ fn shutdown_production_runner_probe() {
     let start = std::time::Instant::now();
     accounts.shutdown();
     assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let reap_deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while unsafe { libc::kill(grandchild, 0) } == 0 && std::time::Instant::now() < reap_deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -330,7 +330,7 @@ fn scheduler_chatgpt_preserves_proxy_quota_and_observer() {
         .as_mut()
         .unwrap()
         .open(&[], &Default::default(), SystemTime::now());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     loop {
         accounts.poll_live();
         if matches!(

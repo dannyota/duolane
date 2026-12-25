@@ -71,7 +71,7 @@ fn input_held_open_on_a_real_pipe_does_not_hang_the_runtime() {
         let _ = done.send((code, stderr));
     });
     let (code, stderr) = finished
-        .recv_timeout(Duration::from_secs(30))
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
         .expect("notify hung on an open input");
     assert_eq!(code, 2);
     assert_eq!(

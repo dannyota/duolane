@@ -3,6 +3,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -16,7 +19,7 @@ use duolane::intercept::{InterceptListener, intercept_dir};
 use rustix::termios::{self, LocalModes};
 use tempfile::TempDir;
 
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = wall_time::TEST_WATCHDOG;
 const SESSION: &str = "0b9c2f7e-1d3a-4c5b-8e6f-7a8b9c0d1e2f";
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in auth)

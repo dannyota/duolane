@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::{
     net::{IpAddr, SocketAddr},
     process::{Child, Command, Output, Stdio},
@@ -287,7 +290,7 @@ async fn inbound_token_guards_every_route_and_never_reaches_upstream() {
     let base = format!("http://127.0.0.1:{port}");
     let client = duolane::tls::client_builder()
         .no_proxy()
-        .timeout(Duration::from_secs(5))
+        .timeout(wall_time::TEST_WATCHDOG)
         .build()
         .unwrap();
     wait_until(async || {
@@ -428,7 +431,7 @@ fn duolane(args: &[&str], env: &[(&str, &str)]) -> Command {
 
 fn exited(mut command: Command) -> Output {
     let mut child = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + wall_time::TEST_WATCHDOG;
     while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -447,7 +450,7 @@ async fn serve(router: Router) -> SocketAddr {
 }
 
 async fn wait_until(mut ready: impl AsyncFnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(wall_time::TEST_WATCHDOG, async {
         while !ready().await {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

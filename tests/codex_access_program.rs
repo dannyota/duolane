@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use axum::{
     Json, Router,
     body::Body,
@@ -53,13 +56,10 @@ async fn router(dir: &std::path::Path) -> Router {
 
 async fn messages(router: &Router, model: &str, stream: bool) {
     let request = Request::post("/v1/messages").header("content-type", "application/json").body(Body::from(json!({"model":model,"max_tokens":32,"stream":stream,"messages":[{"role":"user","content":"hello"}]}).to_string())).unwrap();
-    let response = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        router.clone().oneshot(request),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let response = tokio::time::timeout(wall_time::TEST_WATCHDOG, router.clone().oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let _ = axum::body::to_bytes(response.into_body(), 65536)
         .await
@@ -91,11 +91,10 @@ async fn moved_sol_must_be_eligible() {
         .header("content-type", "application/json")
         .body(Body::from(json!({"model":"luna","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}).to_string()))
         .unwrap();
-    let response =
-        tokio::time::timeout(std::time::Duration::from_secs(10), router.oneshot(request))
-            .await
-            .unwrap()
-            .unwrap();
+    let response = tokio::time::timeout(wall_time::TEST_WATCHDOG, router.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         listener.into_std().unwrap().accept().unwrap_err().kind(),
@@ -128,11 +127,10 @@ async fn denied_luna_is_not_rescued_by_search_move() {
         .header("content-type", "application/json")
         .body(Body::from(json!({"model":"luna","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}).to_string()))
         .unwrap();
-    let response =
-        tokio::time::timeout(std::time::Duration::from_secs(10), router.oneshot(request))
-            .await
-            .unwrap()
-            .unwrap();
+    let response = tokio::time::timeout(wall_time::TEST_WATCHDOG, router.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         listener.into_std().unwrap().accept().unwrap_err().kind(),
@@ -209,7 +207,7 @@ async fn access_program_websocket_wire() {
     }
     let router = router(dir.path()).await;
     messages(&router, "gpt-99-full", false).await;
-    let body = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+    let body = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx)
         .await
         .unwrap()
         .unwrap();
@@ -267,13 +265,11 @@ async fn access_program_native_and_excluded_routes() {
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            router.clone().oneshot(request),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let response =
+            tokio::time::timeout(wall_time::TEST_WATCHDOG, router.clone().oneshot(request))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
     let seen = captured.lock().unwrap();
@@ -310,14 +306,14 @@ async fn access_program_claude_passthrough_preserves_bytes_and_header() {
         .body(Body::from(body))
         .unwrap();
     let response = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        wall_time::TEST_WATCHDOG,
         app(Arc::new(Registry::with_default_alias())).oneshot(request),
     )
     .await
     .unwrap()
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let (headers, actual) = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+    let (headers, actual) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx)
         .await
         .unwrap()
         .unwrap();
@@ -404,13 +400,11 @@ async fn access_program_api_key_omits_field_and_excluded_routes_skip_blue_gate()
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            router.clone().oneshot(request),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let response =
+            tokio::time::timeout(wall_time::TEST_WATCHDOG, router.clone().oneshot(request))
+                .await
+                .unwrap()
+                .unwrap();
         let _ = axum::body::to_bytes(response.into_body(), 65536)
             .await
             .unwrap();

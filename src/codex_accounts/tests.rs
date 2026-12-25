@@ -13,6 +13,8 @@ const LONG: Duration = Duration::from_secs(60);
 
 #[path = "../../tests/support/fifos.rs"]
 mod fifos;
+#[path = "../../tests/support/hold.rs"]
+mod hold;
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -183,9 +185,11 @@ fn login_and_remove_wait_for_their_locks_before_changing_anything() {
 fn a_hanging_model_list_does_not_stop_login_or_keep_its_locks() {
     let fixture = Fixture::new();
     let go = fixture.fifo("go");
-    let codex = fixture.codex(
-        "case \"$1\" in login) echo '{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"b\"}}' > auth.json; (read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & ;; debug) exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null ;; esac",
-    );
+    let codex = fixture.codex(&format!(
+        "case \"$1\" in login) echo '{{\"tokens\":{{\"access_token\":\"a\",\"refresh_token\":\"b\"}}}}' > auth.json; ({}) >/dev/null 2>&1 </dev/null & ;; debug) exec {} >/dev/null ;; esac",
+        hold::read_line("$dir/go"),
+        hold::hold("$dir/hold"),
+    ));
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
         config: fixture.temp.path(),
@@ -220,7 +224,7 @@ fn remove_unregisters_the_home_before_deleting_it() {
 #[test]
 fn a_logout_timeout_keeps_the_account() {
     let fixture = Fixture::new();
-    let codex = fixture.codex("exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null");
+    let codex = fixture.codex(&format!("exec {} >/dev/null", hold::hold("$dir/hold")));
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
         config: fixture.temp.path(),
@@ -239,9 +243,10 @@ fn a_logout_timeout_keeps_the_account() {
 fn remove_is_busy_while_login_runs() {
     let fixture = Fixture::new();
     let [ready, go] = ["ready", "go"].map(|name| fixture.fifo(name));
-    let codex = fixture.codex(
-        "[ \"$1\" != login ] || { echo > \"$dir/ready\"; read line < \"$dir/go\"; exit 1; }",
-    );
+    let codex = fixture.codex(&format!(
+        "[ \"$1\" != login ] || {{ echo > \"$dir/ready\"; {}; exit 1; }}",
+        hold::read_line("$dir/go")
+    ));
     let config = fixture.temp.path().to_path_buf();
     let program = codex.clone();
     let login = std::thread::spawn(move || {

@@ -173,7 +173,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'end_
         let id = task.permissions.lock().unwrap().front().unwrap().id;
         assert!(task.decide_permission(id, true));
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -233,7 +233,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':'canc
         }
         task.cancel();
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -328,7 +328,7 @@ while not os.path.exists('ready'): time.sleep(0.005)
         }
         std::fs::write(dir.path().join("ready"), b"").unwrap();
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -390,7 +390,7 @@ time.sleep(2)
         }
         std::fs::write(dir.path().join("ready"), b"").unwrap();
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -452,7 +452,7 @@ time.sleep(2)
             changes.changed().await.unwrap();
         }
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -510,7 +510,7 @@ time.sleep(2)
         }
         std::fs::write(dir.path().join("ready"), b"").unwrap();
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,

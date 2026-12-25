@@ -253,7 +253,7 @@ print(json.dumps({'jsonrpc':'2.0','id':prompt['id'],'result':{'stopReason':answe
         let clean = task.permissions.lock().unwrap().front().unwrap().id;
         assert!(task.decide_permission(clean, true));
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::join!(
             run(
                 &mut client,
@@ -315,7 +315,7 @@ for line in sys.stdin:
     );
     task.cancel();
     tokio::time::resume();
-    let result = tokio::time::timeout(Duration::from_secs(3), turn)
+    let result = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, turn)
         .await
         .unwrap()
         .unwrap();

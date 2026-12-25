@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use std::env;
@@ -142,7 +145,7 @@ fn wait_for_service(
     child: &mut ChildGuard,
     port: u16,
 ) -> Result<TcpStream, Box<dyn std::error::Error>> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + wall_time::TEST_WATCHDOG;
     loop {
         match TcpStream::connect(("127.0.0.1", port)) {
             Ok(stream) => return Ok(stream),
@@ -225,10 +228,10 @@ fn plain_service_exits_on_second_signal(signal: &str) -> Result<(), Box<dyn std:
         body.len()
     )?;
     downstream.write_all(body)?;
-    accepted_rx.recv_timeout(Duration::from_secs(20))?;
+    accepted_rx.recv_timeout(wall_time::TEST_WATCHDOG)?;
 
     send_signal(&child, signal)?;
-    let shutdown_deadline = Instant::now() + Duration::from_secs(30);
+    let shutdown_deadline = Instant::now() + wall_time::TEST_WATCHDOG;
     while TcpStream::connect(("127.0.0.1", port)).is_ok() {
         assert!(
             Instant::now() < shutdown_deadline,
@@ -238,7 +241,7 @@ fn plain_service_exits_on_second_signal(signal: &str) -> Result<(), Box<dyn std:
     }
     assert!(child.0.try_wait()?.is_none());
     send_signal(&child, signal)?;
-    let status = wait_for_exit(&mut child, Duration::from_secs(10));
+    let status = wait_for_exit(&mut child, wall_time::TEST_WATCHDOG);
     let _ = release_tx.send(());
     fixture.join().unwrap();
 
@@ -931,7 +934,7 @@ fn serve_fetches_models_only_once_when_api_key_is_selected()
                 .spawn()?;
             let mut child = ChildGuard(child);
             let mut stream = wait_for_service(&mut child, port)?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_read_timeout(Some(wall_time::TEST_WATCHDOG))?;
             stream.write_all(
                 b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
             )?;

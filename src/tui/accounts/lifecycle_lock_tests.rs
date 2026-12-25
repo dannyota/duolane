@@ -225,7 +225,11 @@ fn account_action_and_session_switch_join_running_usage_before_locking() {
     app.accounts.send_in_place("backup", in_place);
     assert!(backup_reaped.load(Ordering::SeqCst));
     assert!(store::lock_profile_for_test(&selector, "backup", false).is_ok());
-    assert!(pub_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    assert!(
+        pub_rx
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+            .is_ok()
+    );
     app.accounts.shutdown();
 }
 
@@ -290,7 +294,7 @@ fn fake_claude_lock_probe() {
         !accounts.controls.busy()
     });
     assert!(locked.load(Ordering::SeqCst));
-    let reap_deadline = Instant::now() + Duration::from_secs(5);
+    let reap_deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while unsafe { libc::kill(grandchild, 0) } == 0 && Instant::now() < reap_deadline {
         std::thread::sleep(Duration::from_millis(10));
     }

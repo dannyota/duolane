@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-const WATCHDOG: Duration = Duration::from_secs(30);
+const WATCHDOG: Duration = crate::test_watchdog::TEST_WATCHDOG;
 
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + WATCHDOG;

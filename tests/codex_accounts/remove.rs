@@ -1,3 +1,4 @@
+use super::hold::{hold, read_line};
 use super::support::{Gate, busy, identity, wait_free};
 use super::{FUTURE, Fixture, SECRET, chmod, login, private_dir, private_file};
 use std::os::unix::fs::symlink;
@@ -223,7 +224,10 @@ fn a_signal_during_logout_keeps_the_account_until_the_next_run() {
     let gate = Gate::new(fixture.fake().join("ready"));
     fixture.on(
         "logout",
-        "echo > \"$dir/ready\"; exec /usr/bin/head -n 1 \"$dir/hold\" >/dev/null",
+        &format!(
+            "echo > \"$dir/ready\"; exec {} >/dev/null",
+            hold("$dir/hold")
+        ),
     );
     let tty = fixture.tty(&["remove", "work", "--yes"], &[]);
     gate.wait();
@@ -272,7 +276,10 @@ fn a_killed_remove_leaves_both_locks_with_codex_logout() {
     ];
     let started = Gate::new(fixture.fake().join("ready"));
     let go = Gate::new(fixture.fake().join("go"));
-    fixture.on("logout", "echo > \"$dir/ready\"; read line < \"$dir/go\"");
+    fixture.on(
+        "logout",
+        &format!("echo > \"$dir/ready\"; {}", read_line("$dir/go")),
+    );
     let tty = fixture.tty(&["remove", "work", "--yes"], &[]);
     started.wait();
     tty.kill();

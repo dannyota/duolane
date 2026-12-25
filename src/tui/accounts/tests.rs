@@ -44,7 +44,7 @@ fn use_live_limits(accounts: &mut Accounts, now: SystemTime) {
                 &refs,
             ))
         });
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while std::time::Instant::now() < deadline {
             accounts.details.poll();
             if !accounts.details.checking() {
@@ -94,7 +94,7 @@ fn use_live_limits(accounts: &mut Accounts, now: SystemTime) {
     ));
     let live = accounts.live.as_mut().unwrap();
     live.open(&accounts.names, &accounts.identities, now);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         live.tick(now);
         if accounts
@@ -297,7 +297,7 @@ fn full_rows_show_status_age_staleness_account_details_and_total() {
             ],
         ))
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while std::time::Instant::now() < deadline {
         accounts.details.poll();
         if !accounts.details.checking() {

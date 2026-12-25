@@ -23,7 +23,7 @@ fn live_check_selection_contention_probe() {
     let checker = std::thread::spawn(move || {
         super::super::super::live_usage::check_profile("backup", &worker_cancel)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !ready.exists() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -41,7 +41,7 @@ fn live_check_selection_contention_probe() {
     let refresher = std::thread::spawn(move || {
         super::super::super::live_usage::refresh_profile_for("backup", &account, &refresh_cancel)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !usage_ready.exists() {
         assert!(
             std::time::Instant::now() < deadline,

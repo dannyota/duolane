@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use axum::{Json, Router, http::HeaderMap, routing::post};
 use serde_json::{Value, json};
 use std::{
@@ -121,7 +124,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
     );
     let client = duolane::tls::client_builder()
         .no_proxy()
-        .timeout(Duration::from_secs(5))
+        .timeout(wall_time::TEST_WATCHDOG)
         .build()
         .unwrap();
     let url = format!("http://127.0.0.1:{port}");
@@ -154,7 +157,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
             .await
             .unwrap();
         assert!(response.status().is_success());
-        let (headers, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (headers, _) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -249,7 +252,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         let status = response.status();
         let text = response.text().await.unwrap();
         assert!(status.is_success(), "{requested}: {status} {text}");
-        let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -269,7 +272,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -292,7 +295,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         let text = response.text().await.unwrap();
         assert!(status.is_success(), "{route}: {status} {text}");
         assert!(text.contains("synthetic ok"), "{route}: {text}");
-        let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -308,7 +311,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
             .await
             .unwrap();
         assert!(response.status().is_success());
-        let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -322,7 +325,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
             .await
             .unwrap();
         assert!(response.status().is_success());
-        let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -352,7 +355,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
                     response.status().is_success(),
                     "{model} {route} fullLane={full_lane}"
                 );
-                let (headers, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                let (headers, _) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
                     .await
                     .unwrap()
                     .unwrap();
@@ -404,7 +407,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -417,7 +420,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -441,7 +444,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -474,7 +477,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
             .await
             .unwrap();
         assert!(response.status().is_success());
-        let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -490,7 +493,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -519,7 +522,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (_, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -535,7 +538,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
             .await
             .unwrap();
         assert!(response.status().is_success());
-        let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -559,7 +562,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
             .unwrap();
         assert_eq!(response.status().as_u16(), expected_status, "{model}");
     }
-    let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -580,7 +583,7 @@ async fn catalog_drives_discovery_routing_tiers_and_lanes_in_actual_process() {
         .await
         .unwrap();
     assert!(response.status().is_success());
-    let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let (headers, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();

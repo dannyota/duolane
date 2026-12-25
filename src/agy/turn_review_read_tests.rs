@@ -129,7 +129,7 @@ pub(super) async fn run_fixture(
         workspace.to_path_buf(),
     );
     let outcome = tokio::time::timeout(
-        Duration::from_secs(30),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,
