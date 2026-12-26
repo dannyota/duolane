@@ -395,3 +395,30 @@ fn an_unreadable_roster_closes_the_switcher_and_says_so() {
     rig.poll();
     assert!(rig.app.accounts.status.is_empty());
 }
+
+#[test]
+fn an_unreadable_roster_is_not_reported_as_a_missing_profile() {
+    let store = |rig: &Rig| rig.fixture.root.join("config/claude-accounts");
+    for key in [KeyCode::Enter, KeyCode::Char('l'), KeyCode::Char('t')] {
+        let (mut rig, _) = on_disk();
+        if key == KeyCode::Char('t') {
+            rig.app.usage_open = true;
+            rig.app.accounts.focus = 1;
+            rig.press(KeyCode::Enter);
+        } else {
+            rig.key('n');
+        }
+        rig.screen(80);
+        chmod(&store(&rig), 0o777);
+        rig.press(if key == KeyCode::Char('t') {
+            KeyCode::Enter
+        } else {
+            key
+        });
+        chmod(&store(&rig), 0o700);
+        assert!(
+            rig.app.accounts.status == "Unable to load local profiles",
+            "{key}"
+        );
+    }
+}

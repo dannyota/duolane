@@ -149,6 +149,59 @@ pub(super) fn target(
     })
 }
 
+pub(super) fn in_place_target(
+    names: &[String],
+    states: &[ProfileState],
+    launch: &str,
+    after: Option<&str>,
+) -> Option<usize> {
+    if target(names, states, launch, None).is_some() {
+        return target(names, states, launch, after);
+    }
+    let start = names.iter().position(|name| name == launch).unwrap_or(0);
+    let mut rest: Vec<usize> = (1..=names.len())
+        .map(|step| (start + step) % names.len())
+        .filter(|&index| is_candidate(names, states, launch, &names[index]))
+        .filter(|&index| {
+            states
+                .get(index)
+                .is_none_or(|state| state.status_tone != Tone::Bad)
+        })
+        .collect();
+    rest.sort_by_key(|&index| states.get(index).and_then(fullest).map(|(_, full)| full));
+    let at = rest
+        .iter()
+        .position(|&index| Some(names[index].as_str()) == after);
+    rest.get(at.map_or(0, |at| (at + 1) % rest.len())).copied()
+}
+
+#[cfg(unix)]
+pub(super) fn no_in_place_target(
+    names: &[String],
+    states: &[ProfileState],
+    launch: &str,
+    usage: bool,
+) -> &'static str {
+    let limited = names.iter().enumerate().any(|(index, name)| {
+        is_candidate(names, states, launch, name)
+            && states
+                .get(index)
+                .is_some_and(|state| state.status_tone == Tone::Bad)
+    });
+    let out = names
+        .iter()
+        .zip(states)
+        .any(|(name, state)| name != launch && signed_out(state));
+    match (limited, out, usage) {
+        (true, _, false) => "Other profiles are at their limit; press u for Usage",
+        (true, _, true) => "Other profiles are at their limit; press r to refresh",
+        (false, true, false) => "Other profiles need sign-in; press u, then l",
+        (false, true, true) => "Other profiles need sign-in; press l on one",
+        (false, false, false) => "No other account configured; press u, then a to add one",
+        (false, false, true) => "No other account configured; press a to add one",
+    }
+}
+
 fn next(
     names: &[String],
     states: &[ProfileState],
@@ -256,6 +309,21 @@ impl Accounts {
                 }
             }),
         })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn refuse_without_target(
+        &mut self,
+        origin: super::SwitchOrigin,
+        states: &[ProfileState],
+        launch: &str,
+    ) {
+        let usage = matches!(origin, super::SwitchOrigin::Usage);
+        let text = no_in_place_target(&self.names, states, launch, usage);
+        if usage {
+            self.focus_claude();
+        }
+        self.report_switch_refusal(origin, Tone::Warn, text);
     }
 
     #[cfg(test)]

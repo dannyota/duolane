@@ -93,14 +93,19 @@ impl Accounts {
         }
     }
 
+    fn unloaded(&mut self) -> Option<String> {
+        let loaded = self.load_roster(false, super::super::quick::StatusPolicy::PreserveUnread);
+        (!loaded).then(|| super::super::UNLOADED.to_owned())
+    }
+
     pub(in crate::tui::accounts) fn replaced_since_asked(
         &mut self,
         name: &str,
         identity: Option<String>,
     ) -> Option<String> {
-        self.load_roster(false, super::super::quick::StatusPolicy::PreserveUnread);
         let asked = identity.map(|identity| Stamp::Claude(Some(identity)));
-        self.stale_row(Provider::Claude, name, asked.as_ref())
+        self.unloaded()
+            .or_else(|| self.stale_row(Provider::Claude, name, asked.as_ref()))
     }
 
     pub(in crate::tui::accounts) fn stale_row(
@@ -195,8 +200,11 @@ impl Accounts {
         name: &str,
         drawn: Option<Stamp>,
     ) {
-        self.load_roster(false, super::super::quick::StatusPolicy::PreserveUnread);
-        if let Some(text) = self.stale_row(provider, name, drawn.as_ref()) {
+        let unloaded = self.unloaded();
+        if let Some(text) = unloaded
+            .filter(|_| provider == Provider::Claude)
+            .or_else(|| self.stale_row(provider, name, drawn.as_ref()))
+        {
             self.say_stale(provider, &text);
             return;
         }
@@ -223,7 +231,9 @@ impl Accounts {
 
     fn use_claude(&mut self, name: &str, usage: bool) -> Option<Outcome> {
         let drawn = self.picker.take().and_then(|picker| picker.drawn);
-        self.load_roster(false, super::super::quick::StatusPolicy::PreserveUnread);
+        if let Some(text) = self.unloaded() {
+            return Some(self.say_stale(Provider::Claude, &text));
+        }
         let stamp = drawn
             .as_ref()
             .and_then(|drawn| drawn.stamp(Provider::Claude, name));

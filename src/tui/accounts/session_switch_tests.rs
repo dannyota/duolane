@@ -233,14 +233,14 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
         app.accounts
             .overview_banner()
             .unwrap()
-            .contains("No other profile")
+            .contains("No other account")
     );
 
     let mut targets = MouseTargets::default();
     let screen = draw(120, 24, |frame| {
         targets = render_with_banner(frame, &mut app, &missing, None);
     });
-    assert!(buffer_text(&screen).contains("No other profile"));
+    assert!(buffer_text(&screen).contains("No other account"));
     assert!(!targets.keys.iter().any(|(rect, _)| rect.y == 23));
 
     let err_screen = draw(120, 24, |frame| {
@@ -248,7 +248,7 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
     });
     let err_text = buffer_text(&err_screen);
     assert!(err_text.contains("Reconnecting; showing last snapshot: proxy offline"));
-    assert!(!err_text.contains("No other profile"));
+    assert!(!err_text.contains("No other account"));
 
     app.handle_key(key(KeyCode::Char('u')), &missing);
     assert!(app.usage_open && app.accounts.overview_banner().is_none());

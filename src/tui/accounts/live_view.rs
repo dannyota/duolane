@@ -1,7 +1,6 @@
 use super::Accounts;
-
 #[cfg(unix)]
-const UNLOADED: &str = "Unable to load local profiles";
+use super::UNLOADED;
 use crate::claude_accounts::limits::Limits;
 #[cfg(unix)]
 use crate::claude_accounts::limits::Window;

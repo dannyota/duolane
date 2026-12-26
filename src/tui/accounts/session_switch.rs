@@ -151,7 +151,7 @@ impl Accounts {
     }
 
     #[cfg(unix)]
-    fn report_switch_refusal(
+    pub(super) fn report_switch_refusal(
         &mut self,
         origin: SwitchOrigin,
         tone: crate::claude_accounts::profile_state::Tone,
@@ -330,12 +330,14 @@ impl Accounts {
         };
         let after = self.pending.as_ref().map(|(name, ..)| name.clone());
         let states = self.states_from(&launch_profile);
-        let index = super::quick::target(&self.names, &states, &launch_profile, after.as_deref())
-            .or_else(|| {
-                after
-                    .as_ref()
-                    .and_then(|name| self.names.iter().position(|item| item == name))
-            });
+        let after_name = after.as_deref();
+        let index =
+            super::quick::in_place_target(&self.names, &states, &launch_profile, after_name)
+                .or_else(|| {
+                    after
+                        .as_ref()
+                        .and_then(|name| self.names.iter().position(|item| item == name))
+                });
         if let Some(index) = index {
             let target_name = self.names[index].clone();
             let target_identity = self.identities.get(&target_name).cloned();
@@ -347,8 +349,11 @@ impl Accounts {
             self.status.clear();
             self.plain_selection_status = false;
         } else {
-            self.status = "No other profile to switch to".into();
-            self.plain_selection_status = false;
+            #[cfg(unix)]
+            {
+                self.cancel();
+                self.refuse_without_target(SwitchOrigin::Usage, &states, &launch_profile);
+            }
         }
     }
 
@@ -595,13 +600,9 @@ impl Accounts {
                         })
                         .flatten();
                     let Some(index) = preferred.or_else(|| {
-                        super::quick::target(&self.names, &states, &launch_profile, None)
+                        super::quick::in_place_target(&self.names, &states, &launch_profile, None)
                     }) else {
-                        self.report_switch_refusal(
-                            origin,
-                            Tone::Warn,
-                            "No other profile to switch to",
-                        );
+                        self.refuse_without_target(origin, &states, &launch_profile);
                         return None;
                     };
                     let target_name = self.names[index].clone();

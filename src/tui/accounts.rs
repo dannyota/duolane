@@ -17,6 +17,7 @@ pub(super) use picker::{PickerAction, Provider};
 pub(super) use session_switch::SwitchOrigin;
 
 const SELECTION_REFUSED: &str = "Selection not saved; reload and retry";
+const UNLOADED: &str = "Unable to load local profiles";
 
 pub(super) fn picker_bar(
     percent: u64,

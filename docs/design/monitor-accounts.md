@@ -172,17 +172,25 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
   the [control channel](switch-in-place.md#control-channel) checks to every
   file.
 - Candidates are the [targets](monitor-switcher.md#switcher) with the launch's
-  profile as the one in use. Use the suggested profile only if it is one;
-  otherwise start after the launch's profile in table order and wrap. When
-  opened from the
+  profile as the one in use: the suggested one if it is one, otherwise the next
+  after the launch's profile in table order. `s` has no list to pick from, so
+  without a target the candidates are the other signed-in profiles of another
+  account that are not `limited`, the one with the most room first. From the
   [previous-profile session reminder](monitor-notices.md#reminder-lifecycle-overlay-and-keys),
   verify the launch still uses that previous profile (refusing and re-probing if
   it moved), and prefer the newly saved selection, which the user chose by hand,
-  even at its limit. `n` advances through the candidates from the current
-  target, updating both the displayed target and its recorded name and identity
-  for the Enter check, which accepts any registered, signed-in profile of
-  another account. The saved next-launch selection never determines which
-  profile is skipped. With no candidate, refuse before opening a confirmation.
+  even at its limit.
+- `n` advances through the candidates, updating the shown target and its
+  recorded name and identity for the Enter check, which accepts any registered,
+  signed-in profile of another account. The saved next-launch selection never
+  determines which profile is skipped.
+- With no candidate, refuse before opening a confirmation, or close it, with the
+  first that applies, from Overview and from Usage:
+  - `Other profiles are at their limit; press u for Usage`, or
+    `press r to refresh`;
+  - `Other profiles need sign-in; press u, then l`, or `press l on one`;
+  - `No other account configured; press u, then a to add one`, or
+    `press a to add one`.
 - During lookup, or on a refusal before confirmation, use a one-line banner at
   the bottom of Overview in place of the footer. A refusal opens no view or
   overlay. It stays until another session action or view change; a connection

@@ -78,12 +78,76 @@ fn the_session_switch_never_focuses_a_profile_without_room() {
     shown.app.usage_open = true;
     shown.press(KeyCode::Char('n'));
     assert!(target(&shown) == Some("spare"));
+}
 
-    let mut none = rig("default", &used[..3]);
-    let _launch = launched_on_default(&mut none);
-    none.app.accounts.switch_session(Some(SESSION), None);
-    finish(&mut none);
-    assert!(target(&none).is_none());
+#[test]
+fn the_session_switch_offers_near_limit_profiles_when_no_target_has_room() {
+    let used = [
+        ("default", 75),
+        ("backup", 100),
+        ("work", 95),
+        ("spare", 90),
+    ];
+    let mut rig = rig("default", &used);
+    let _launch = launched_on_default(&mut rig);
+    rig.app.accounts.switch_session(Some(SESSION), None);
+    finish(&mut rig);
+    assert!(target(&rig) == Some("spare"));
+    rig.app.usage_open = true;
+    for name in ["work", "spare"] {
+        rig.press(KeyCode::Char('n'));
+        assert!(target(&rig) == Some(name), "{name}");
+    }
+}
+
+#[test]
+fn a_session_switch_with_nothing_left_says_why_and_what_to_press() {
+    let limited: &[(&str, u8)] = &[("default", 50), ("backup", 100)];
+    let out: &[(&str, u8)] = &[("default", 50), ("backup", 10)];
+    let alone: &[(&str, u8)] = &[("default", 50)];
+    let cases = [
+        (
+            limited,
+            "Other profiles are at their limit; press u for Usage",
+            "Other profiles are at their limit; press r to refresh",
+        ),
+        (
+            out,
+            "Other profiles need sign-in; press u, then l",
+            "Other profiles need sign-in; press l on one",
+        ),
+        (
+            alone,
+            "No other account configured; press u, then a to add one",
+            "No other account configured; press a to add one",
+        ),
+    ];
+    for (case, (used, overview, usage)) in cases.into_iter().enumerate() {
+        for from_usage in [false, true] {
+            let mut shown = rig("default", used);
+            if case == 1 {
+                shown.set_details(&[
+                    (
+                        "default",
+                        r#"{"loggedIn":true,"email":"default","orgId":"org"}"#,
+                    ),
+                    ("backup", r#"{"loggedIn":false}"#),
+                ]);
+            }
+            let _launch = launched_on_default(&mut shown);
+            shown.app.usage_open = from_usage;
+            shown
+                .app
+                .accounts
+                .switch_session_from_reminder(SESSION, None, "default", from_usage);
+            finish(&mut shown);
+            assert!(target(&shown).is_none(), "{case}");
+            let buffer = shown.draw_frame(60, 30, T0_SECS, tz(0), None).0;
+            let text = crate::tui::tests::buffer_text(&buffer);
+            let expected = if from_usage { usage } else { overview };
+            assert!(text.contains(expected), "{case} {from_usage}");
+        }
+    }
 }
 
 #[test]
