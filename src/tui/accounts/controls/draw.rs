@@ -40,9 +40,7 @@ impl Controls {
                 Span::styled(format!("{label}]"), edge),
                 Span::raw("  "),
             ]);
-            if *enabled {
-                self.buttons.push((Rect::new(x, area.y, width, 1), *code));
-            }
+            self.buttons.push((Rect::new(x, area.y, width, 1), *code));
             x = x.saturating_add(width + 2);
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);

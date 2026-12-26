@@ -1,4 +1,4 @@
-use super::support::{Gate, busy, gone, identity, pty, wait_free};
+use super::support::{Gate, busy, gone, pty, wait_free};
 use super::{FUTURE, Fixture, Run, SECRET, WATCHDOG, chmod, login, private_dir, private_file};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -295,21 +295,23 @@ fn login_releases_locks_that_a_descendant_still_holds() {
 fn login_honors_the_expected_identity_and_absence() {
     let fixture = fixture("a@x.test", "one");
     let refused = "account changed or identity unknown; reload and retry\n";
-    let run = fixture.run_tty(&["login", "work", "--expect", "1:2:3:4"]);
+    let other = [
+        "login",
+        "work",
+        "--expect",
+        "1:2:3:4",
+        "--expect-login",
+        "absent",
+    ];
+    let run = fixture.run_tty(&other);
     assert!(run.code == Some(1) && run.err == refused);
     assert!(!fixture.store().join("work").exists());
     assert!(fixture.run_tty(&["login", "work", "--expect-absent"]).code == Some(0));
-    for args in [
-        &["login", "work", "--expect-absent"][..],
-        &["login", "work", "--expect", "1:2:3:4"],
-    ] {
+    for args in [&["login", "work", "--expect-absent"][..], &other] {
         let run = fixture.run_tty(args);
         assert!(run.code == Some(1) && run.err == refused);
         assert!(ready(&fixture, "work"));
     }
-    let identity = identity(&fixture.store().join("work"));
-    let run = fixture.run_tty(&["login", "work", "--expect", &identity]);
-    assert!(run.code == Some(0));
 }
 
 #[test]

@@ -62,7 +62,7 @@ revalidates their profile identity on release.
 - Below the rows, a button line shows every action for the focused profile:
   `[Enter Use]`, `[L Sign in]`, `[D Remove]`, `[S Switch]`, `[A Add]`, and
   `[R Refresh]`. A button that does not apply to the focused profile is dim. A
-  left click on a button acts as its key, and the keys work in either case.
+  left click on a button, dim or not, acts as its key and shows its refusal.
 - The last line is the message line. It shows, first of those that apply: the
   running action, the notice that the `%` choice was not saved, the result of
   the last action in green or red, the result of a selection, any active
@@ -300,10 +300,10 @@ passes the profile name rule.
   rule of the profile confirmation and `Esc` cancels. `a` first asks for the new
   name and refuses a name that is already registered.
 - A key answers only a confirmation that was on screen when it was pressed.
-  After the frame that first shows a confirmation, the monitor drops keys and
-  pastes until none has come for 150 ms, so a burst in parts cannot confirm.
-  `Esc` and `Ctrl-C` act at once. Input that does not stop within 1 second
-  closes the confirmation with
+  After the frame that first shows a confirmation, or shows it again once help
+  or setup no longer covers it, the monitor drops keys and pastes until none has
+  come for 150 ms, so a burst in parts cannot confirm. `Esc` and `Ctrl-C` act at
+  once. Input that does not stop within 1 second closes the confirmation with
   `Confirmation closed: keys kept arriving; nothing ran` on the message line of
   its table, and no key acts until the input was quiet once. This holds for the
   quit prompt and for every profile, account, and session confirmation, also
@@ -314,10 +314,12 @@ passes the profile name rule.
   the characters a key could type there, and never submits it.
 - On confirmation the monitor reads the roster again. It runs the action only
   when the profile is still registered, or still absent for `a`. The overlay
-  records the profile's [identity](claude-accounts.md#profile-identity) when it
-  opens and passes it to the command, which refuses under its profile lock if a
-  profile of that name was removed and created again meanwhile. Account details
-  are cached by name and identity, so a recreated profile never shows the old
+  records the profile's [identity](claude-accounts.md#profile-identity) and, for
+  `l` and `d`, the digest of the login its details show when it opens, and
+  passes them to the command, which refuses under its profile lock if the
+  profile was created again or holds another login meanwhile. Without details
+  read for that directory, the command refuses `l` and `d`. Account details are
+  cached by name and identity, so a recreated profile never shows the old
   account.
 - `d` is refused for `default`, which Claude Code manages. `l` on `default` runs
   `accounts login default` with its recorded identity (`absent` when `~/.claude`

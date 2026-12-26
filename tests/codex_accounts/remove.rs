@@ -1,3 +1,4 @@
+use super::recorded_login::recorded;
 use super::support::{Gate, busy, identity, wait_free};
 use super::{FUTURE, Fixture, SECRET, chmod, login, private_dir, private_file};
 use std::os::unix::fs::symlink;
@@ -5,6 +6,22 @@ use std::path::PathBuf;
 
 fn auth() -> Vec<u8> {
     login("a@x.test", "one", FUTURE, SECRET)
+}
+
+fn alone() -> String {
+    recorded(&[Some("one"), Some("a@x.test"), None])
+}
+
+fn confirmed<'a>(identity: &'a str, login: &'a str) -> [&'a str; 7] {
+    [
+        "remove",
+        "work",
+        "--yes",
+        "--expect",
+        identity,
+        "--expect-login",
+        login,
+    ]
 }
 
 fn account(name: &str) -> (Fixture, PathBuf) {
@@ -148,12 +165,12 @@ fn remove_resets_only_its_own_selection() {
 #[test]
 fn remove_checks_the_expected_identity() {
     let (fixture, home) = account("work");
-    let run = fixture.run_tty(&["remove", "work", "--yes", "--expect", "1:2:3:4"]);
+    let run = fixture.run_tty(&confirmed("1:2:3:4", &alone()));
     assert!(run.code == Some(1));
     assert!(run.err == "account changed or identity unknown; reload and retry\n");
     assert!(home.join("auth.json").exists() && fixture.calls().is_empty());
     let current = identity(&home);
-    let run = fixture.run_tty(&["remove", "work", "--yes", "--expect", &current]);
+    let run = fixture.run_tty(&confirmed(&current, &alone()));
     assert!(run.code == Some(0) && !home.exists());
 }
 
@@ -247,11 +264,16 @@ fn a_skipped_logout_has_its_own_exit_status_only_with_an_expected_identity() {
                 _ => {}
             }
             let current = identity(&home);
-            let mut args = vec!["remove", "work", "--yes"];
-            if expected {
-                args.extend(["--expect", &current]);
-            }
-            let run = fixture.run_tty(&args);
+            let recorded = if entry == "auth.json" {
+                "unreadable".to_owned()
+            } else {
+                alone()
+            };
+            let run = if expected {
+                fixture.run_tty(&confirmed(&current, &recorded))
+            } else {
+                fixture.run_tty(&["remove", "work", "--yes"])
+            };
             let status = if skipped && expected { 3 } else { 0 };
             assert!(run.code == Some(status), "{entry} {expected}");
             assert!(!home.exists() && run.out == "Removed work.\n");

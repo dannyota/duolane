@@ -1,4 +1,4 @@
-use super::roster::{Locks, Parsed, Reader, mark_twins};
+use super::roster::{Locks, Parsed, Reader, mark_twins, saved_login};
 use super::test_support::{chmod, jwt, login, private_file};
 use super::view::{LoginBinding, Row, State};
 use serde_json::{Value, json};
@@ -315,4 +315,17 @@ fn reader_forgets_removed_accounts() {
     reader.read();
 
     assert!(!reader.cache.contains_key("gone") && reader.cache.contains_key("work"));
+}
+
+#[test]
+fn a_saved_login_needs_a_safe_file_lock() {
+    let store = Store::new();
+    let lock = store
+        .home("work", &login("work", Some("one"), Some("a@x.test")))
+        .join("auth.json.duolane.lock");
+    assert!(saved_login("work").is_some());
+    chmod(&lock, 0o644);
+    assert!(saved_login("work").is_none());
+    std::fs::remove_file(&lock).unwrap();
+    assert!(saved_login("work").is_none());
 }

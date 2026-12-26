@@ -106,7 +106,8 @@ impl MonitorApp {
         timeout: Duration,
     ) -> io::Result<Option<Event>> {
         let quitting = self.phase == MonitorPhase::ConfirmingShutdown;
-        let first = self.accounts.question_first_drawn(quitting);
+        let covered = self.show_help || self.show_setup;
+        let first = self.accounts.question_first_drawn(quitting, covered);
         if first || self.accounts.input_flooded() {
             match settle(input, |event| is_interrupt(event) || is_escape(event))? {
                 Settled::Quiet => self.accounts.set_input_flooded(false),

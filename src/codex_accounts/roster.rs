@@ -363,6 +363,7 @@ pub(crate) fn saved_login(name: &str) -> Option<SavedLogin> {
         let home = HomeIdentity::new(homes.home_path(name), &dir.metadata().ok()?);
         let found = homes.checked_login(&dir, name).ok()??;
         homes.marker(&dir, name).ok().filter(|ready| *ready)?;
+        homes.check_file_lock(&dir, name).ok()?;
         (Some(home), found)
     };
     let auth = found.stored.clone();

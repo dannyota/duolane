@@ -3,6 +3,11 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/recorded_login.rs"]
+mod recorded_login;
+
+#[path = "codex_accounts/confirmed.rs"]
+mod confirmed;
 #[path = "codex_accounts/login.rs"]
 mod login;
 #[path = "codex_accounts/remove.rs"]

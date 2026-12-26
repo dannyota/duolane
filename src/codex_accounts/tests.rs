@@ -166,6 +166,49 @@ fn use_checks_selection_and_login_after_it_gets_the_selector_lock() {
 }
 
 #[test]
+fn use_checks_a_confirmed_default_login_after_it_gets_the_selector_lock() {
+    let fixture = Fixture::new();
+    let path = fixture.temp.path().join(".codex/auth.json");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    unsafe { std::env::set_var("HOME", fixture.temp.path()) };
+    std::fs::write(&path, r#"{"tokens":{"access_token":"toy"}}"#).unwrap();
+    let lock = fixture.store().join(".selector.lock");
+    std::fs::write(&lock, b"").unwrap();
+    chmod(&lock, 0o600);
+    let (selection, binding) = Default::default();
+    let expected = Expected {
+        selection: &selection,
+        binding: &binding,
+    };
+    let cancelled = AtomicBool::new(false);
+    let select = |expected| {
+        select_in(
+            fixture.temp.path(),
+            "default",
+            LONG,
+            &cancelled,
+            expected,
+            || {},
+        )
+    };
+    let held = fixture.held(&lock);
+    let before = LOCK_POLLS.load(Ordering::SeqCst);
+    let refused = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| select(Some(expected)));
+        while LOCK_POLLS.load(Ordering::SeqCst) == before && !waiting.is_finished() {
+            std::thread::yield_now();
+        }
+        std::fs::remove_file(&path).unwrap();
+        drop(held);
+        waiting.join().unwrap()
+    });
+    let text = refused.map_err(|error| error.to_string());
+    assert!(text == Err("default is not signed in; run codex login".into()));
+    assert!(!fixture.store().join(".selected").exists());
+    assert!(select(None).is_ok());
+}
+
+#[test]
 fn use_reports_a_busy_selector_lock() {
     let fixture = Fixture::new();
     let path = fixture.store().join(".selector.lock");

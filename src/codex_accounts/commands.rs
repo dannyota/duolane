@@ -1,7 +1,11 @@
 use super::roster::{Locks, Parsed, Reader, mark_twins, state};
 use super::store::{Auth, FILE_LOCK, Store, explain_file, not_signed_in};
-use super::view::{ACCOUNT_CHANGED, Expected, Row, SavedSelection, State, override_sentence};
+use super::view::{
+    ACCOUNT_CHANGED, Expected, Row, SavedSelection, State, override_sentence, use_refusal,
+};
 use super::{override_login, set};
+use crate::account_store::identity::identity;
+use crate::account_store::recorded_login::Confirmed;
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, store};
 use crate::paths;
@@ -297,6 +301,26 @@ fn check_expected(expected: Expected<'_>, homes: Option<&Store>, name: &str) -> 
     };
     ensure!(
         expected.binding.unchanged(name, &row.binding),
+        ACCOUNT_CHANGED
+    );
+    match use_refusal(name, row.state) {
+        Some(refusal) => bail!(refusal),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn check_confirmed(
+    homes: &Store,
+    name: &str,
+    home: &File,
+    confirmed: &Confirmed,
+) -> Result<()> {
+    let row = Reader::default().named_row(homes, name, Locks::None);
+    let expected = Some(confirmed.identity.as_str());
+    ensure!(
+        identity(home)?.as_deref() == expected
+            && row.binding.command_identity().as_deref() == expected
+            && row.recorded_login() == confirmed.login,
         ACCOUNT_CHANGED
     );
     Ok(())

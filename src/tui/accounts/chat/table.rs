@@ -5,7 +5,7 @@ use crate::account_store::clean;
 use crate::claude_accounts::profile_state::{
     NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, suggestion_key,
 };
-use crate::codex_accounts::view::{Row, State};
+use crate::codex_accounts::view::{LIST_STEP, Row, State};
 use crate::text::terminal_text;
 use crate::tui::cells;
 use crate::tui::profile_table::{Columns, Row as TableRow, RowLabel};
@@ -127,7 +127,11 @@ fn suggestion(
                 && rows[..*index]
                     .iter()
                     .zip(rejected)
-                    .any(|(earlier, rejected)| !rejected && earlier.identity() == row.identity());
+                    .any(|(earlier, rejected)| {
+                        earlier.state == State::SignedIn
+                            && !rejected
+                            && earlier.identity() == row.identity()
+                    });
             !covered && row.state == State::SignedIn
         })
         .filter_map(|(index, ((_, usage), state))| {
@@ -406,9 +410,14 @@ impl Accounts {
             return cut(result_line(*tone, text), shown.width);
         }
         if let Some(failure) = &chat.view.failure {
-            let line = Line::from(format!(" {}", terminal_text(failure)))
-                .style(Style::default().fg(crate::tui::RED));
-            return cut(line, shown.width);
+            let failure = terminal_text(failure);
+            let whole = Line::from(format!(" {failure}"));
+            let line = if whole.width() <= shown.width {
+                whole
+            } else {
+                short_failure(&failure, shown.width)
+            };
+            return line.style(Style::default().fg(crate::tui::RED));
         }
         let Some(row) = chat.view.rows.get(target) else {
             return Line::default();
@@ -417,12 +426,11 @@ impl Accounts {
         if let Some(variable) = chat.view.overridden {
             return fitted(who, vec![override_warning(variable)], shown.width);
         }
-        let mut parts = Vec::new();
-        if row.state == State::Unsafe
-            && let Some(failure) = &row.failure
-        {
-            parts.push(terminal_text(failure));
+        if row.state == State::Unsafe {
+            let failure = row.failure.as_deref().map(terminal_text);
+            return failed(&who, &failure.unwrap_or_default(), shown.width);
         }
+        let mut parts = Vec::new();
         if let Some(usage) = usages.get(target) {
             parts.extend(usage.others(self.display));
             parts.extend(hidden_times(usage, shown));
@@ -531,28 +539,53 @@ fn override_warning(variable: &str) -> Span<'static> {
     )
 }
 
+fn joined(who: &[String], rest: &[Span<'static>]) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    let parts = who
+        .iter()
+        .cloned()
+        .map(Span::raw)
+        .chain(rest.iter().cloned());
+    for (index, part) in parts.enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" · "));
+        }
+        spans.push(part);
+    }
+    Line::from(spans).style(Style::default().fg(crate::tui::DIM_WHITE))
+}
+
+fn failed(who: &[String], failure: &str, width: usize) -> Line<'static> {
+    let rest = [Span::raw(failure.to_owned()), Span::raw(LIST_STEP)];
+    (0..=who.len())
+        .map(|dropped| joined(&who[dropped..], &rest))
+        .find(|line| line.width() <= width)
+        .unwrap_or_else(|| short_failure(failure, width))
+}
+
+fn short_failure(failure: &str, width: usize) -> Line<'static> {
+    let named = failure.split_once('"').and_then(|(_, rest)| {
+        let (path, reason) = rest.split_once("\": ").or_else(|| rest.split_once("\" "))?;
+        Some((path, reason))
+    });
+    let (path, reason) = named.map_or((None, failure), |(path, reason)| (Some(path), reason));
+    let reason = reason.split("; ").next().unwrap_or(reason);
+    let text = path.map_or_else(|| reason.to_owned(), |path| format!("{reason}: {path}"));
+    let room = width.saturating_sub(cells::display_width(LIST_STEP) + 4);
+    let text = cells::ellipsize(&text, room);
+    cut(joined(&[text], &[Span::raw(LIST_STEP)]), width)
+}
+
 fn fitted(mut who: Vec<String>, mut rest: Vec<Span<'static>>, width: usize) -> Line<'static> {
     loop {
-        let mut spans = vec![Span::raw(" ")];
-        let parts = who
-            .iter()
-            .cloned()
-            .map(Span::raw)
-            .chain(rest.iter().cloned());
-        for (index, part) in parts.enumerate() {
-            if index > 0 {
-                spans.push(Span::raw(" · "));
-            }
-            spans.push(part);
-        }
-        let line = Line::from(spans).style(Style::default().fg(crate::tui::DIM_WHITE));
+        let line = joined(&who, &rest);
         if line.width() <= width {
             return line;
         }
         let age = rest
             .iter()
             .position(|part| part.content.starts_with("seen "));
-        if !rest.is_empty() && who.len() > 1 {
+        if who.len() > 1 {
             who.remove(0);
         } else if let Some(age) = age {
             rest.remove(age);

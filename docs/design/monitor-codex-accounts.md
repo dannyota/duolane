@@ -1,11 +1,10 @@
 # Monitor Codex accounts
 
-How the in-process monitor shows the [ChatGPT accounts](codex-accounts.md),
-reads their live usage, and selects, signs in to, and removes them.
-[ADR 0008](../adr/0008-codex-accounts.md) fixes the contract. Slice 6d adds this
-page; the switcher section and header chips are missing. Where it states no
-difference, the Claude rules hold:
-[profile table](monitor-accounts.md#profile-table),
+How the in-process monitor shows, selects, signs in to, and removes the
+[ChatGPT accounts](codex-accounts.md) of
+[ADR 0008](../adr/0008-codex-accounts.md). Slice 6d adds this page; the switcher
+section and header chips are missing. Where it states no difference, the Claude
+rules hold: [profile table](monitor-accounts.md#profile-table),
 [quick switch](monitor-accounts.md#quick-switch),
 [account actions](monitor-accounts.md#account-actions),
 [live usage](live-usage.md#when-it-runs).
@@ -35,9 +34,9 @@ monitor, so both show the same rows, order, states, and same accounts.
 - It reads at start, when Usage or the switcher opens, on `r`, and after an
   action. At most once per second it also checks `.selected`, the account names,
   and the metadata of each marker and `auth.json`. It parses an `auth.json`
-  again only when its device, inode, size, or change time differs. A `use` in
-  another terminal therefore shows without a key. This check runs with the
-  Claude roster reads and never closes or rewrites a confirmation or name entry.
+  again only when its device, inode, size, or change time differs. This check
+  runs with the Claude roster reads and never closes or rewrites a confirmation
+  or name entry.
 - The **binding** of a login is its home identity, account ID, and
   [user](codex-accounts.md#account-and-user). It is unchanged when all three are
   equal, counting unknown on both sides as equal and on one side as not.
@@ -68,7 +67,7 @@ The table replaces the ChatGPT pane in Usage. It is drawn at 120 and 60 columns;
 │ ★ backup     8%        12%       available               │
 │   team     -          -          signed in (idle)        │
 │ [Enter Use]  [L Sign in]  [D Remove]  [A Add]            │
-│ team · dev@team.example · select it to refresh the login │
+│ select it to refresh the login and see its limits        │
 ╰──────────────────────────────────────────────────────────╯
 ```
 
@@ -104,8 +103,9 @@ base URL, which has no live usage, both windows and `SEEN` show `-`. The
 `refreshing`, `stale`, and `unknown · <reason>` labels follow the profile table.
 
 `★` follows the [profile state](monitor-accounts.md#profile-state) suggestion
-rules without `no limits reported`: `signed in`, fresh, no override. The top
-border shows `★ Suggested` only with such a row.
+rules without `no limits reported`: `signed in`, fresh, no override. Only such a
+login, not rejected, covers a later row of its account. The top border shows
+`★ Suggested` only with such a row.
 
 ### Message line
 
@@ -113,14 +113,18 @@ The last line shows the first that applies: the last ChatGPT refusal or failure;
 a selection failure's text, in red; the last success; under an override, name,
 account, and in yellow `! unset <variable> and restart duolane serve`; otherwise
 the focused row (the `%` notice stays on Claude's), which reads: name, account,
-the check error of a `file error`, other windows, the reset times the columns
-lack (`5H resets in <time>, WEEK <time>`, or `WEEK resets in <time>` alone),
+other windows, the reset times the columns lack
+(`5H resets in <time>, WEEK <time>`, or `WEEK resets in <time>` alone),
 `seen <age>` without that column, `same account as <name>`,
 `★ suggested: most room`, and the next step: `press l to sign in` when
 `not signed in`, `press l to sign in again` when `expired` or `login rejected`,
 for `default` in these `run codex login in a terminal`, and
 `select it to refresh the login and see its limits` when idle and not in use. A
-line too long drops the name, `seen <age>`, the account, then ends with `…`.
+line too long drops the name, `seen <age>`, the account, then ends with `…`. A
+`file error` row reads name, account, the error, and always ends with
+`run duolane codex accounts list`. When it does not fit without name and
+account, or a selection failure does not fit, the line is the reason, the path,
+cut with `…`, and that whole command.
 
 ### Override and selection failure
 
@@ -175,15 +179,13 @@ owns which login a call uses and which row shows the result.
   more, as a request does, within the same 10 seconds. A login that changed
   meanwhile ends the attempt without a result.
 - **Read-only accounts:** the attempt uses the access token only before its
-  expiry and drops it when the call ends. It never calls the auth manager, which
-  refreshes a token close to its expiry, and never retries. Which row of the
-  table applies is settled when the attempt starts.
+  expiry, drops it when the call ends, and never retries or calls the auth
+  manager. Which row of the table applies is settled when the attempt starts.
 - **Value:** a value has the binding of the login that was sent, the account tag
   standing for the account ID, and is filed under that login. A row shows it
   only while its binding is unchanged, and `unknown · not available` without an
-  account ID. After a reply for another login, the asked row waits 30 seconds or
-  for the roster. An attempt that could not read a login files nothing and waits
-  as long.
+  account ID. An attempt that read no login files nothing. After it, or a reply
+  for another login, the asked row waits 30 seconds or for the roster.
 - **Rejected login:** for the login in use a second 401, a rejected refresh, or
   a 401 without a refresh token, and for another account any 401, marks that
   credential rejected, in memory only. The mark belongs to the credential, not a
@@ -206,13 +208,13 @@ owns which login a call uses and which row shows the result.
 
 ## Actions
 
-| Key     | Action        | Runs                                                         | Mode       |
-| ------- | ------------- | ------------------------------------------------------------ | ---------- |
-| `Enter` | Use           | The steps of [`use`](codex-accounts.md#use)                  | In process |
-| `a`     | Add           | `codex accounts login <name> --expect-absent`                | Handoff    |
-| `l`     | Sign in again | `codex accounts login <name> --expect <identity>`            | Handoff    |
-| `d`     | Remove        | `codex accounts remove <name> --yes --expect <identity>`     | Handoff    |
-| `r`     | Refresh       | Reads both rosters and asks every source, for both providers | In process |
+| Key     | Action        | Runs                                                                    | Mode       |
+| ------- | ------------- | ----------------------------------------------------------------------- | ---------- |
+| `Enter` | Use           | The steps of [`use`](codex-accounts.md#use)                             | In process |
+| `a`     | Add           | `codex accounts login <name> --expect-absent`                           | Handoff    |
+| `l`     | Sign in again | `codex accounts login <name>` with the [recorded login](#account-check) | Handoff    |
+| `d`     | Remove        | `codex accounts remove <name> --yes` with the recorded login            | Handoff    |
+| `r`     | Refresh       | Reads both rosters and asks every source, for both providers            | In process |
 
 The keys act on the focused table only. Both providers share one running action.
 `s` runs nothing and has no button: it shows the refusal of `Enter`,
@@ -225,17 +227,20 @@ The keys act on the focused table only. Both providers share one running action.
    the content of `.selected`, or its absence. On the selected account it only
    shows a [refusal](#refusals), if one applies.
 2. `Enter` in the confirmation runs the steps of `use` without waiting for a
-   lock. Under `.selector.lock`, `.selected` must equal the recorded content.
+   lock. Under `.selector.lock`, `.selected` must equal the recorded content,
+   and `Enter` must not refuse the login state, also for `default`.
 3. On success the message line shows `Codex requests now use <name>.` Running
    requests finish on the previous account.
 
 ### Account check
 
-- Every overlay for a listed account records the binding of its row when it
-  opens. Before the action runs, for `use` under `.selector.lock`, the monitor
-  reads them again and refuses a changed binding or an unknown home identity.
-  `--expect` carries the recorded home identity, never one from the second read.
-  `use` on `default`, its only action, compares the account ID and user alone.
+- Every overlay for a listed account records the binding and the
+  [login digest](codex-accounts.md#login-digest) of its row when it opens.
+  Before the action runs, for `use` under `.selector.lock`, the monitor reads
+  them again and refuses a change or an unknown home identity. `use` on
+  `default`, its only action, compares the account ID and user alone.
+- `--expect` and `--expect-login` carry the recorded values, never those of the
+  second read, and the command compares them again once it holds its locks.
 
 ### Sign in, add, and remove
 
@@ -244,19 +249,19 @@ The keys act on the focused table only. Both providers share one running action.
 - `l` and `d` also run on a `file error` account whose home identity is known.
   The command names the path and the fix in the terminal.
 - `codex accounts login` and `remove` need a terminal as standard input and
-  standard error. When the monitor's own standard error is not a terminal, the
-  handoff passes them its terminal for both.
+  standard error. The handoff passes its own when the monitor's is not one.
 - The message line shows the result as for a Claude handoff, labeled
   `Add ChatGPT <name>`, `Sign in to ChatGPT <name>`, or `Remove ChatGPT <name>`.
-  The monitor returns at once after a successful `remove`. It waits for `Enter`
-  after a failure, after every `login`, whose warnings only the terminal shows,
-  and after a `remove` that [skipped its sign-out](codex-accounts.md#remove),
-  which reads `removed, but its sign-out was skipped`.
+  The monitor waits for `Enter` after a failure, every `login`, whose warnings
+  only the terminal shows, and a `remove` that
+  [skipped its sign-out](codex-accounts.md#remove), which reads
+  `removed, but its sign-out was skipped`. Any other `remove` returns at once.
 
 ### Confirmations
 
 Each uses the overlay of the matching Claude confirmation, with its size rule,
 and shows the name and the account under its title. `r` cancels it and reloads.
+Under an override, `Add`, `Login`, and `Remove` run and show its sentence.
 
 | Action                 | Title                               | Other lines                                                                                                                                       |
 | ---------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -267,11 +272,10 @@ and shows the name and the account under its title. `r` cancels it and reloads.
 | Login                  | `Sign in to ChatGPT again?`         | `Signs this account out first, even if you cancel later`; when this home holds the login in use, `Codex requests fail until the sign-in finishes` |
 | Remove                 | `Sign out and delete this account?` | `~/.codex stays in place`; for the selected account without an override, `Codex requests then use default`                                        |
 
-Under an override, `Add`, `Login`, and `Remove` run and show its sentence.
-
 ### Refusals
 
-A refusal changes nothing and shows its text on the message line.
+A refusal changes nothing and shows its text on the message line. A button is
+dim when its key is refused, and `Enter` also on the selected row.
 
 | Key                     | When                                      | Text                                                             |
 | ----------------------- | ----------------------------------------- | ---------------------------------------------------------------- |
@@ -291,8 +295,6 @@ A refusal changes nothing and shows its text on the message line.
 | Confirmed `l`, `d`      | The name is no longer listed              | `<name> is no longer registered; nothing ran`                    |
 | Confirmed `a`, `l`, `d` | The accounts cannot be read               | `Could not read the accounts; nothing ran`                       |
 | Any action              | Another action runs                       | `Busy: <label>`                                                  |
-
-A button is dim when its key is refused, and `Enter` also on the selected row.
 
 ## Switcher
 
@@ -391,10 +393,8 @@ field and the protocol version stays. Their Codex card and ChatGPT pane keep the
 
 ## Testing
 
-Tests use a temporary config directory and `HOME`, toy tokens, mocks, and a fake
-`duolane`. Table, switcher, and header render at 120, 80, and 60 columns, the
-override table and confirmations at 80. A hostile email goes through table,
-confirmation, and switcher; no assertion message holds a token or body.
-`monitor_snapshot_json_names_no_chatgpt_account` proves anonymity after a mocked
-request, a rejected login, and a broken selection: no name, email, account ID,
-account tag, home path, or home identity, and fixed keys.
+Table, switcher, and header render at 120, 80, and 60 columns, the override
+table and confirmations at 80. A hostile email goes through table, confirmation,
+and switcher. `monitor_snapshot_json_names_no_chatgpt_account` proves anonymity
+after a mocked request, a rejected login, and a broken selection: no name,
+email, account ID, account tag, home path, or home identity, and fixed keys.

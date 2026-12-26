@@ -1,6 +1,7 @@
 use super::test_support::*;
 use super::usage_mock::*;
-use crate::codex_accounts::test_support::login;
+use crate::codex_accounts::test_support::{chmod, login};
+use crate::config::codex_auth::AuthSource;
 use crate::tui::usage_limits::display::UsageDisplay;
 use std::time::{Duration, SystemTime};
 
@@ -195,4 +196,112 @@ fn next_step_stays_whole_on_a_narrow_message_line() {
         "{}",
         message(&mut accounts, 60).len()
     );
+}
+
+#[test]
+fn an_unusable_earlier_twin_leaves_the_mark_to_the_usable_one() {
+    let twin = ("acct-work", "ops@example.com");
+    let expired = lapsed(twin.0, twin.1, false);
+    for default in [lapsed(twin.0, twin.1, true), expired] {
+        let fixture = Fixture::new();
+        fixture.standard();
+        fixture.default(&default);
+        fixture.select("backup");
+        let mock = Mock::serve();
+        mock.week("acct-backup", 88.0);
+        let mut accounts = mock.production(&fixture);
+        accounts.open_live();
+        quiet(&mut accounts);
+        let twin = accounts.chat.as_ref().unwrap().view.row("work").cloned();
+        assert!(twin.is_some_and(|row| row.same_as.as_deref() == Some("default")));
+        assert!(pane_row(&mut accounts, "work").starts_with("│ ★"));
+    }
+}
+
+const LIST: &str = "run duolane codex accounts list";
+
+#[test]
+fn file_error_row_keeps_its_reason_and_its_next_step() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let path = fixture.home("backup", &login("backup", Some("acct-backup"), None));
+    chmod(&path.join("auth.json"), 0o644);
+    let usage = usage();
+    let mut accounts = settled(&fixture, &usage, &["default", "work"]);
+    for _ in 0..3 {
+        accounts.down();
+    }
+    for (width, reason) in [
+        (60, "unsafe file permi…"),
+        (80, "unsafe file permissions (mode 0644): …"),
+        (120, "unsafe file permissions (mode 0644): /"),
+    ] {
+        let shown = message(&mut accounts, width);
+        assert!(shown.ends_with(&format!("… · {LIST}")), "{width}");
+        assert!(shown.starts_with(reason.trim_end_matches('…')), "{width}");
+    }
+    let whole = message(&mut accounts, 900);
+    assert!(whole.starts_with("backup · unknown · cannot read \"") && whole.ends_with(LIST));
+    assert!(whole.contains("; use `chmod -- 600 "));
+}
+
+#[test]
+fn selection_failure_that_does_not_fit_ends_with_the_next_step() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let usage = usage();
+    let mut accounts = settled(&fixture, &usage, &["default", "backup", "work"]);
+    fixture.select("ghost");
+    poll(&mut accounts);
+    let shown = message(&mut accounts, 60);
+    assert!(shown == format!("Codex account ghost is… · {LIST}"));
+    let shown = message(&mut accounts, 80);
+    assert!(
+        shown == "Codex account ghost is not signed in; run duolane codex accounts login ghost"
+    );
+
+    fixture.select("work");
+    let path = fixture.root.join("config/codex-accounts/work/auth.json");
+    chmod(&path, 0o644);
+    poll(&mut accounts);
+    for width in [60, 80, 120] {
+        let shown = message(&mut accounts, width);
+        assert!(shown.starts_with("unsafe file permi") && shown.ends_with(LIST));
+    }
+}
+
+#[test]
+fn a_line_too_long_for_the_account_drops_the_name() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let email = format!("{}@example.com", "a".repeat(52));
+    fixture.home("work", &login("work", Some("acct-work"), Some(&email)));
+    let usage = usage();
+    let mut accounts = settled(&fixture, &usage, &["default", "backup", "work"]);
+    for _ in 0..5 {
+        accounts.down();
+    }
+    assert!(message(&mut accounts, 80) == format!("work · {email}"));
+    assert!(message(&mut accounts, 72) == email);
+}
+
+#[test]
+fn accounts_views_need_the_chatgpt_source() {
+    for (source, shown) in [(AuthSource::ApiKey, false), (AuthSource::ChatGpt, true)] {
+        let fixture = Fixture::new();
+        fixture.standard();
+        let usage = usage();
+        let provider = fixture.provider(&usage);
+        let mut accounts = fixture.with_sources(provider, Some(usage.endpoint.clone()), source);
+        open(&mut accounts);
+        assert!(accounts.chat_configured == shown && accounts.chat.is_some() == shown);
+        let screen = lines(&render(&mut accounts, 120, 30));
+        let has = |text: &str| screen.iter().any(|line| line.contains(text));
+        assert!(has("ChatGPT accounts") == shown && has("ChatGPT"));
+        let state = crate::monitor::mock_state().into();
+        let card = accounts.codex_card(&state, SystemTime::now());
+        assert!(card.title.contains("work") == shown);
+        quiet(&mut accounts);
+        assert!((usage.calls.load(std::sync::atomic::Ordering::SeqCst) > 0) == shown);
+    }
 }

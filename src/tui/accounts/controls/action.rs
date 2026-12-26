@@ -41,6 +41,7 @@ pub(in crate::tui) struct Action {
     pub(in crate::tui) name: String,
     pub(super) account: Option<String>,
     pub(super) identity: Option<String>,
+    pub(super) recorded: String,
 }
 
 impl Action {
@@ -63,6 +64,9 @@ impl Action {
         } else {
             args.push("--expect".into());
             args.push(self.identity.clone().unwrap_or_else(|| "unknown".into()));
+        }
+        if matches!(self.kind, Kind::Login | Kind::Remove) {
+            args.extend(["--expect-login".into(), self.recorded.clone()]);
         }
         args
     }

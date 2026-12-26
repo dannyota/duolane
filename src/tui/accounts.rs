@@ -183,7 +183,8 @@ impl Accounts {
             self.chat_configured = {
                 #[cfg(test)]
                 {
-                    chat.endpoint.is_some() || chat.provider.live_usage_configured(&chat.sources)
+                    (views && chat.endpoint.is_some())
+                        || chat.provider.live_usage_configured(&chat.sources)
                 }
                 #[cfg(not(test))]
                 {

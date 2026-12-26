@@ -1,4 +1,5 @@
 use clap::Subcommand;
+use duolane::codex_accounts::Confirmed;
 use duolane::text::terminal_text;
 
 #[derive(Debug, Subcommand)]
@@ -18,9 +19,12 @@ pub(super) enum CodexAccountsCommand {
             long,
             hide = true,
             value_name = "IDENTITY",
+            requires = "expect_login",
             conflicts_with = "expect_absent"
         )]
         expect: Option<String>,
+        #[arg(long, hide = true, value_name = "DIGEST", requires = "expect")]
+        expect_login: Option<String>,
         #[arg(long, hide = true)]
         expect_absent: bool,
     },
@@ -30,8 +34,10 @@ pub(super) enum CodexAccountsCommand {
         name: String,
         #[arg(long, help = "Skip the confirmation")]
         yes: bool,
-        #[arg(long, hide = true, value_name = "IDENTITY")]
+        #[arg(long, hide = true, value_name = "IDENTITY", requires = "expect_login")]
         expect: Option<String>,
+        #[arg(long, hide = true, value_name = "DIGEST", requires = "expect")]
+        expect_login: Option<String>,
     },
 }
 
@@ -50,11 +56,23 @@ pub(super) fn run(command: CodexAccountsCommand) -> anyhow::Result<()> {
         CodexAccountsCommand::Login {
             name,
             expect,
+            expect_login,
             expect_absent,
-        } => duolane::codex_accounts::login(&name, expect.as_deref(), expect_absent),
-        CodexAccountsCommand::Remove { name, yes, expect } => {
-            duolane::codex_accounts::remove(&name, yes, expect.as_deref()).map(|skipped| {
-                if skipped && expect.is_some() {
+        } => duolane::codex_accounts::login(
+            &name,
+            Confirmed::from_args(expect, expect_login).as_ref(),
+            expect_absent,
+        ),
+        CodexAccountsCommand::Remove {
+            name,
+            yes,
+            expect,
+            expect_login,
+        } => {
+            let expected = Confirmed::from_args(expect, expect_login);
+            let monitored = expected.is_some();
+            duolane::codex_accounts::remove(&name, yes, expected).map(|skipped| {
+                if skipped && monitored {
                     std::process::exit(duolane::codex_accounts::SIGN_OUT_SKIPPED);
                 }
             })

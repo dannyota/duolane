@@ -76,6 +76,8 @@ pub(crate) struct Roster {
     entries: Vec<super::roster::Entry>,
     #[cfg(unix)]
     identities: BTreeMap<String, String>,
+    #[cfg(unix)]
+    recorded: BTreeMap<String, String>,
 }
 
 #[cfg(not(unix))]
@@ -96,6 +98,10 @@ impl Roster {
         Vec::new()
     }
 
+    pub(crate) fn recorded_login(&self, _: &str, _: Option<&String>) -> String {
+        crate::account_store::recorded_login::RecordedLogin::Unchecked.digest()
+    }
+
     pub(crate) fn totals(&self, _: &BTreeMap<String, Limits>, _: u64) -> Totals {
         Totals::default()
     }
@@ -105,6 +111,15 @@ impl Roster {
 mod unix {
     use super::super::roster::{self, Entry, Status};
     use super::*;
+    use crate::account_store::recorded_login::RecordedLogin;
+
+    fn record(entries: &[Entry]) -> BTreeMap<String, String> {
+        let digest = |entry: &Entry| roster::recorded_login(entry.account.as_ref());
+        let recorded = entries.iter();
+        recorded
+            .map(|entry| (entry.name.clone(), digest(entry)))
+            .collect()
+    }
 
     fn timestamp(now: u64) -> jiff::Timestamp {
         i64::try_from(now)
@@ -253,6 +268,12 @@ mod unix {
                 .is_some()
         }
 
+        pub(crate) fn recorded_login(&self, name: &str, identity: Option<&String>) -> String {
+            let checked = identity.is_some() && self.identities.get(name) == identity;
+            let recorded = self.recorded.get(name).filter(|_| checked).cloned();
+            recorded.unwrap_or_else(|| RecordedLogin::Unchecked.digest())
+        }
+
         pub(crate) fn unknown(names: &[String]) -> Self {
             Self {
                 entries: names
@@ -264,6 +285,7 @@ mod unix {
                     })
                     .collect(),
                 identities: BTreeMap::new(),
+                recorded: BTreeMap::new(),
             }
         }
 
@@ -290,6 +312,7 @@ mod unix {
             let after = read_ids();
             identities.retain(|name, id| after.get(name) == Some(id));
             (!cancelled.load(std::sync::atomic::Ordering::Relaxed)).then_some(Self {
+                recorded: record(&entries),
                 entries,
                 identities,
             })
@@ -319,6 +342,7 @@ mod unix {
                 identities.insert(name.to_owned(), id);
             }
             (!cancelled.load(std::sync::atomic::Ordering::Relaxed)).then_some(Self {
+                recorded: record(std::slice::from_ref(&entry)),
                 entries: vec![entry],
                 identities,
             })
@@ -344,6 +368,11 @@ mod unix {
             } else {
                 self.identities.remove(name);
             }
+            if let Some(recorded) = update.recorded.get(name) {
+                self.recorded.insert(name.to_owned(), recorded.clone());
+            } else {
+                self.recorded.remove(name);
+            }
             roster::mark_duplicates(&mut self.entries);
         }
 
@@ -359,6 +388,10 @@ mod unix {
                         .filter(|id| previous.identities.get(&entry.name) == Some(*id))
                         .and_then(|_| previous.entries.iter().find(|old| old.name == entry.name))
                         .and_then(|old| old.account.clone());
+                    if entry.account.is_some() {
+                        let shown = roster::recorded_login(entry.account.as_ref());
+                        self.recorded.insert(entry.name.clone(), shown);
+                    }
                 }
             }
             roster::mark_duplicates(&mut self.entries);
@@ -381,6 +414,7 @@ mod unix {
             Self {
                 entries,
                 identities: self.identities.clone(),
+                recorded: self.recorded.clone(),
             }
         }
 
@@ -428,6 +462,7 @@ mod unix {
                 })
                 .collect();
             Self {
+                recorded: record(&entries),
                 entries,
                 identities,
             }

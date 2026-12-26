@@ -75,7 +75,7 @@ mod local {
     }
 
     #[test]
-    fn clicking_a_button_acts_as_its_key_and_a_disabled_button_does_nothing() {
+    fn clicking_a_button_acts_as_its_key_also_when_it_is_dim() {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
         let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts());
@@ -119,6 +119,10 @@ mod local {
         app.accounts.focus = 0;
         click(&mut app, "[D Remove]");
         assert!(!app.accounts.confirming());
+        assert_eq!(
+            app.accounts.controls.message().as_deref(),
+            Some("default is managed by Claude Code")
+        );
         click(&mut app, "[L Sign in]");
         assert!(app.accounts.confirming());
         assert_eq!(
@@ -137,6 +141,8 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "1:2:3:4".into(),
+                "--expect-login".into(),
+                "unchecked".into(),
             ])
         );
         app.accounts.cancel();
@@ -164,6 +170,8 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "1:2:3:4".into(),
+                "--expect-login".into(),
+                "unchecked".into(),
             ])
         );
         accounts.controls.cancel();
@@ -179,6 +187,8 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "absent".into(),
+                "--expect-login".into(),
+                "unchecked".into(),
             ])
         );
         accounts.controls.cancel();
@@ -192,6 +202,8 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "unknown".into(),
+                "--expect-login".into(),
+                "unchecked".into(),
             ])
         );
         accounts.controls.cancel();
@@ -213,6 +225,34 @@ mod local {
             assert!(!accounts.confirming());
             assert_eq!(accounts.controls.message(), None);
         }
+    }
+
+    #[test]
+    fn sign_in_and_remove_pass_the_login_the_confirmation_showed() {
+        use crate::account_store::recorded_login::RecordedLogin::{Absent, Present, Unchecked};
+        use crate::claude_accounts::profile_state::Roster;
+        let roster = |status: &str| Roster::from_status(&[("backup", status)]);
+        let shown = r#"{"loggedIn":true,"email":"Lab@example.com","orgId":"org-1"}"#;
+        let present = Present(&[Some("org-1"), Some("lab@example.com")]).digest();
+        for (status, identity, recorded) in [
+            (shown, "test", present.clone()),
+            (r#"{"loggedIn":false}"#, "test", Absent.digest()),
+            (shown, "other", Unchecked.digest()),
+        ] {
+            let mut accounts = accounts();
+            accounts.identities.insert("backup".into(), identity.into());
+            accounts.details.set_checked(roster(status));
+            for key in ['l', 'd'] {
+                accounts.action_key(key);
+                let args = accounts.controls.pending.as_ref().map(Action::args);
+                let args = args.unwrap_or_default();
+                assert!(args.ends_with(&["--expect-login".into(), recorded.clone()]));
+                accounts.cancel();
+            }
+        }
+        let mut retained = roster("{}");
+        retained.retain_failed(&roster(shown));
+        assert!(retained.recorded_login("backup", Some(&"test".into())) == present);
     }
 
     #[test]
@@ -313,10 +353,21 @@ mod local {
     #[test]
     fn terminal_actions_queue_fixed_arguments_and_removal_runs_captured() {
         for (key, args) in [
-            ('l', ["accounts", "login", "backup", "--expect", "captured"]),
+            (
+                'l',
+                &[
+                    "accounts",
+                    "login",
+                    "backup",
+                    "--expect",
+                    "captured",
+                    "--expect-login",
+                    "unchecked",
+                ][..],
+            ),
             (
                 's',
-                ["accounts", "switch", "backup", "--expect", "captured"],
+                &["accounts", "switch", "backup", "--expect", "captured"],
             ),
         ] {
             let mut accounts = accounts();
@@ -359,7 +410,14 @@ mod local {
         assert_eq!(
             *seen.lock().unwrap(),
             [
-                "accounts", "remove", "backup", "--yes", "--expect", "captured"
+                "accounts",
+                "remove",
+                "backup",
+                "--yes",
+                "--expect",
+                "captured",
+                "--expect-login",
+                "unchecked"
             ]
         );
         assert_eq!(

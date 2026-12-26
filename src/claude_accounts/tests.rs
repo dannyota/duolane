@@ -245,6 +245,7 @@ fn claude_accounts_default_login_probe() {
         );
     }
     let expected = std::env::var("EXPECTED_IDENTITY").ok();
+    let expected = Confirmed::from_args(expected, Some("unreadable".into()));
     let absent = std::env::var_os("EXPECT_ABSENT").is_some();
     let result = login(Some("default".into()), expected, absent);
     match std::env::var("EXPECTED").unwrap().as_str() {

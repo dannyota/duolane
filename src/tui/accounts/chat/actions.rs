@@ -2,8 +2,8 @@ use super::super::Accounts;
 use super::super::controls::{Handoff, Typed, name_refusal, outcome, type_name};
 use crate::claude_accounts::profile_state::Tone;
 use crate::codex_accounts::view::{
-    ACCOUNT_CHANGED, DEFAULT_LOGIN, DEFAULT_REMOVE, Expected, LoginBinding, OVERRIDE_ROW, Row,
-    SavedSelection, State, override_sentence,
+    ACCOUNT_CHANGED, DEFAULT_LOGIN, DEFAULT_REMOVE, Expected, LIST_STEP, LoginBinding,
+    OVERRIDE_ROW, Row, SavedSelection, State, login_fix, override_sentence, use_refusal,
 };
 use crate::text::terminal_text;
 use crate::tui::actions::Finished;
@@ -21,6 +21,7 @@ pub(in crate::tui) struct ChatAction {
     pub(in crate::tui::accounts) kind: ChatKind,
     pub(super) name: String,
     pub(super) login: LoginBinding,
+    pub(super) recorded: String,
     pub(super) selection: SavedSelection,
     pub(super) title: &'static str,
     pub(super) details: Vec<String>,
@@ -57,6 +58,8 @@ impl ChatAction {
                 self.login
                     .command_identity()
                     .unwrap_or_else(|| "unknown".into()),
+                "--expect-login".into(),
+                self.recorded.clone(),
             ]),
         }
         args
@@ -65,19 +68,11 @@ impl ChatAction {
 
 pub(in crate::tui::accounts) enum Overlay {
     Name(String),
-    Confirm(ChatAction),
+    Confirm(Box<ChatAction>),
 }
 
 fn rejected_text(name: &str) -> String {
-    format!("ChatGPT rejected the login of {name}; {}", fix(name))
-}
-
-fn fix(name: &str) -> &'static str {
-    if name == "default" {
-        "run codex login"
-    } else {
-        "press l on it"
-    }
+    format!("ChatGPT rejected the login of {name}; {}", login_fix(name))
 }
 
 impl Accounts {
@@ -104,25 +99,13 @@ impl Accounts {
             return Some(override_sentence(variable));
         }
         let unknown = name != "default" && row.binding.command_identity().is_none();
-        let unidentified =
-            || format!("{name}: home identity unknown; run duolane codex accounts list");
+        let unidentified = || format!("{name}: home identity unknown; {LIST_STEP}");
         match kind {
             ChatKind::Login if name == "default" => Some(DEFAULT_LOGIN.into()),
             ChatKind::Remove if name == "default" => Some(DEFAULT_REMOVE.into()),
-            ChatKind::Use => match row.state {
-                State::Unsafe => Some(format!(
-                    "{name}: {}; run duolane codex accounts list",
-                    row.state.label()
-                )),
-                State::Busy | State::NotSignedIn => {
-                    Some(format!("{name} is not signed in; {}", fix(name)))
-                }
-                State::Expired => Some(format!("{name} login expired; {}", fix(name))),
-                State::SignedIn | State::RefreshesOnUse => self
-                    .login_rejected(row)
-                    .then(|| rejected_text(name))
-                    .or_else(|| unknown.then(unidentified)),
-            },
+            ChatKind::Use => use_refusal(name, row.state)
+                .or_else(|| self.login_rejected(row).then(|| rejected_text(name)))
+                .or_else(|| unknown.then(unidentified)),
             ChatKind::Login | ChatKind::Remove => unknown.then(unidentified),
             ChatKind::Add => None,
         }
@@ -179,12 +162,13 @@ impl Accounts {
             kind,
             name: row.name.clone(),
             login: row.binding.clone(),
+            recorded: row.recorded_login(),
             selection: chat.view.selection.clone(),
             title: kind.title(row.state),
             details: self.confirmation_details(kind, index),
         };
         self.clear_chat_result();
-        self.controls.chat = Some(Overlay::Confirm(action));
+        self.controls.chat = Some(Overlay::Confirm(Box::new(action)));
     }
 
     pub(in crate::tui::accounts) fn type_chat_name(&mut self, code: KeyCode) {
@@ -203,14 +187,15 @@ impl Accounts {
                 }
                 let details = self.confirmation_details(ChatKind::Add, usize::MAX);
                 self.clear_chat_result();
-                self.controls.chat = Some(Overlay::Confirm(ChatAction {
+                self.controls.chat = Some(Overlay::Confirm(Box::new(ChatAction {
                     kind: ChatKind::Add,
                     name,
                     login: Default::default(),
+                    recorded: Default::default(),
                     selection: Default::default(),
                     title: ChatKind::Add.title(State::NotSignedIn),
                     details,
-                }));
+                })));
             }
             Typed::Ignored => {}
         }
@@ -234,7 +219,9 @@ impl Accounts {
             (ChatKind::Add, Some(_)) => Some(format!("{name} already exists; nothing ran")),
             (_, None) => Some(format!("{name} is no longer registered; nothing ran")),
             (_, Some(row)) => {
-                (!action.login.unchanged(name, &row.binding)).then(|| ACCOUNT_CHANGED.to_owned())
+                let unchanged = action.login.unchanged(name, &row.binding)
+                    && action.recorded == row.recorded_login();
+                (!unchanged).then(|| ACCOUNT_CHANGED.to_owned())
             }
         }
     }

@@ -66,7 +66,7 @@ impl Controls {
             return None;
         }
         match self.chat.take() {
-            Some(Overlay::Confirm(action)) => Some(action),
+            Some(Overlay::Confirm(action)) => Some(*action),
             other => {
                 self.chat = other;
                 None
@@ -158,12 +158,17 @@ impl Accounts {
         self.controls.drawn = None;
     }
 
-    pub(in crate::tui) fn question_first_drawn(&mut self, quitting: bool) -> bool {
+    pub(in crate::tui) fn question_first_drawn(&mut self, quitting: bool, covered: bool) -> bool {
         let selection = self.pending.as_ref().filter(|_| self.confirmation_visible);
-        let shown = quitting.then(|| "Quit".to_owned());
-        let shown = shown
-            .or_else(|| selection.map(|(name, _)| format!("Select {name}")))
-            .or_else(|| self.controls.confirmation());
+        let shown = if quitting {
+            Some("Quit".to_owned())
+        } else if covered {
+            None
+        } else {
+            selection
+                .map(|(name, _)| format!("Select {name}"))
+                .or_else(|| self.controls.confirmation())
+        };
         let first = shown.is_some() && shown != self.controls.drawn;
         self.controls.drawn = shown;
         first
@@ -196,6 +201,7 @@ impl Accounts {
                         name,
                         account: None,
                         identity: None,
+                        recorded: String::new(),
                     });
                 }
             }
@@ -248,16 +254,18 @@ impl Accounts {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let account = self
-            .details
-            .roster(&self.names, &self.identities)
+        let roster = self.details.roster(&self.names, &self.identities);
+        let identity = self.identities.get(&name).cloned();
+        let recorded = roster.recorded_login(&name, identity.as_ref());
+        let account = roster
             .states(&self.limits, seconds)
             .into_iter()
             .nth(self.focus)
             .and_then(|state| state.account);
         self.controls.pending = Some(Action {
             kind,
-            identity: self.identities.get(&name).cloned(),
+            identity,
+            recorded,
             name,
             account,
         });

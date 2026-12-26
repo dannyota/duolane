@@ -1,3 +1,4 @@
+use crate::account_store::recorded_login::RecordedLogin;
 use crate::codex_accounts::HomeIdentity;
 #[cfg(unix)]
 use crate::providers::codex::auth::token_store::StoredAuth;
@@ -5,6 +6,7 @@ use crate::providers::codex::sources::CredentialId;
 
 pub(crate) const OVERRIDE_ROW: &str = "(override)";
 pub(crate) const ACCOUNT_CHANGED: &str = "account changed or identity unknown; reload and retry";
+pub(crate) const LIST_STEP: &str = "run duolane codex accounts list";
 pub(crate) const DEFAULT_LOGIN: &str = "the default login belongs to Codex CLI; run codex login";
 pub(crate) const DEFAULT_REMOVE: &str =
     "default (~/.codex) belongs to Codex CLI and cannot be removed";
@@ -113,6 +115,20 @@ impl Row {
             self.email()?.to_lowercase(),
         ))
     }
+
+    pub(crate) fn recorded_login(&self) -> String {
+        if self.credential.is_none() {
+            return match self.state {
+                State::Busy | State::Unsafe => RecordedLogin::Unreadable,
+                _ => RecordedLogin::Absent,
+            }
+            .digest();
+        }
+        let email = self.email().map(str::to_lowercase);
+        let subject = self.binding.subject.as_deref().filter(|_| email.is_none());
+        RecordedLogin::Present(&[self.binding.account.as_deref(), email.as_deref(), subject])
+            .digest()
+    }
 }
 
 impl PartialEq for Row {
@@ -183,6 +199,24 @@ impl View {
 
     pub(crate) fn row(&self, name: &str) -> Option<&Row> {
         self.rows.iter().find(|row| row.name == name)
+    }
+}
+
+pub(crate) fn use_refusal(name: &str, state: State) -> Option<String> {
+    let fix = login_fix(name);
+    match state {
+        State::Unsafe => Some(format!("{name}: {}; {LIST_STEP}", state.label())),
+        State::Busy | State::NotSignedIn => Some(format!("{name} is not signed in; {fix}")),
+        State::Expired => Some(format!("{name} login expired; {fix}")),
+        State::SignedIn | State::RefreshesOnUse => None,
+    }
+}
+
+pub(crate) fn login_fix(name: &str) -> &'static str {
+    if name == "default" {
+        "run codex login"
+    } else {
+        "press l on it"
     }
 }
 
