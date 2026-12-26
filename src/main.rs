@@ -145,6 +145,8 @@ enum CodexAuthCommand {
 }
 
 fn main() -> Result<()> {
+    #[cfg(unix)]
+    duolane::keep_exited_children();
     let mut raw = std::env::args_os().skip(1);
     if raw.next().is_some_and(|command| command == "claude") {
         return duolane::intercept::run_claude(raw.collect(), None);

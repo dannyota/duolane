@@ -1,6 +1,6 @@
 use super::super::Accounts;
 use super::super::picker::{Cells, Outcome, Provider, Section, Stamp, SwitchRow, from_overview};
-use super::super::quick::{Chip, fullest, target};
+use super::super::quick::{Chip, target};
 use super::actions::{ChatKind, Overlay};
 use super::table::account;
 use crate::claude_accounts::profile_state::Tone;
@@ -175,7 +175,7 @@ impl Accounts {
         let state = states.get(index)?;
         Some(ChatChip::Account(Chip {
             name: terminal_text(&chat.view.rows.get(index)?.name),
-            window: fullest(state),
+            window: crate::claude_accounts::profile_state::fullest(state),
             tone: state.status_tone,
         }))
     }

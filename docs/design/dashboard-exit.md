@@ -1,7 +1,10 @@
 # How a dashboard ends
 
 `duolane` first remembers its terminal and decides from it whether a run is
-interactive. Until the dashboard starts, a signal has its default action.
+interactive. Until the dashboard starts, a signal has its default action. Before
+any of that it sets `SIGCHLD` to its default action: a launcher that ignores it
+makes the Linux kernel reap children itself and free their process IDs for
+reuse. A stop sends nothing to a child that is already reaped.
 
 - `duolane monitor` and `duolane demo` exit with 0 on the first quit or signal.
 - `duolane serve` shuts down on a confirmed `q`, `Ctrl-C`, `SIGTERM`, `SIGINT`,

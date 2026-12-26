@@ -49,7 +49,7 @@ pub(super) fn query_timed(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = crate::process_group::Children::of_process()
-        .spawn(&mut command)
+        .spawn_bounded(&mut command)
         .ok()?;
     let deadline = Instant::now() + STATUS_TIMEOUT;
     let pid = rustix::process::Pid::from_raw(child.id() as i32);

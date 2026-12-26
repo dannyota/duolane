@@ -3,7 +3,7 @@ use super::input::SigttouGuard;
 use super::input::{Input, Settled, enable_modes, is_interrupt, set_bracketed_paste, settle};
 use super::terminal_input::TerminalInput;
 #[cfg(unix)]
-use crate::account_store::process::HANDOFF;
+use crate::account_store::HANDOFF;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -101,7 +101,7 @@ fn last_line(text: &str) -> String {
         .rev()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(SUMMARY_CHARS).collect())
+        .map(|line| super::cells::ellipsize(line, SUMMARY_CHARS))
         .unwrap_or_default()
 }
 
@@ -124,7 +124,10 @@ fn summarize(code: Option<i32>, output: &[u8]) -> Finished {
                 line
             },
         },
-        Some(code) => Finished::failed(detail(format!("failed with exit status {code}"))),
+        Some(code) if line.is_empty() => {
+            Finished::failed(format!("failed with exit status {code}"))
+        }
+        Some(_) => Finished::failed(line.strip_prefix("Error: ").unwrap_or(&line)),
         None => Finished::failed(detail("stopped by a signal".into())),
     }
 }
@@ -147,6 +150,7 @@ pub(super) fn capture(
         let mut command = Command::new(program);
         command
             .args(args)
+            .env(HANDOFF, std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer);
@@ -241,11 +245,15 @@ fn terminal_handoff(ops: &mut impl TerminalOps) -> std::io::Result<Finished> {
     Ok(finished.unwrap_or_else(|| Finished::failed("could not start")))
 }
 
-fn unless_stopped(signal: &AtomicBool) -> std::io::Result<()> {
-    if signal.load(Ordering::Acquire) {
-        return Err(std::io::Error::other(HandoffError::Stopped));
+fn unless_stopped(
+    mut stopped: impl FnMut() -> bool,
+    leave: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if !stopped() {
+        return Ok(());
     }
-    Ok(())
+    leave()?;
+    Err(std::io::Error::other(HandoffError::Stopped))
 }
 
 #[derive(Debug)]
@@ -454,15 +462,15 @@ fn run_handoff_ready(
         Ok(program) => handoff(&program, args, &tty, mode)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
-    unless_stopped(signal)?;
+    let stopped = || signal.load(Ordering::Acquire);
+    unless_stopped(stopped, || Ok(()))?;
     enable_raw_mode()?;
     let input = &mut TerminalInput;
     let interrupted = show_result(&mut stdout, label, &finished, mode, signal, input)?;
-    if signal.load(Ordering::Acquire) {
+    unless_stopped(stopped, || {
         set_bracketed_paste(&mut stdout, false);
-        disable_raw_mode()?;
-    }
-    unless_stopped(signal)?;
+        disable_raw_mode()
+    })?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;

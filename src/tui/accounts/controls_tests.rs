@@ -472,8 +472,7 @@ mod local {
                 Finished {
                     ok: false,
                     warned: false,
-                    summary: "failed with exit status 1: Error: Claude logout failed; profile kept"
-                        .into(),
+                    summary: "Claude logout failed; profile kept".into(),
                 }
             },
         );
@@ -504,9 +503,62 @@ mod local {
         );
         assert_eq!(
             accounts.controls.message().as_deref(),
-            Some(
-                "Remove backup: failed, failed with exit status 1: Error: Claude logout failed; profile kept"
-            )
+            Some("Remove backup: failed, Claude logout failed; profile kept")
         );
+    }
+
+    fn failed_remove(name: &str) -> Accounts {
+        let mut accounts = accounts();
+        accounts.names[1] = name.into();
+        accounts.read_details();
+        accounts.action_key('d');
+        show(&mut accounts);
+        accounts.confirm_action_with(roster(&["default", name], "default"), |_, cancel| {
+            let script = "echo 'Error: profile changed or identity unknown; reload and retry' >&2";
+            let args = ["-c".to_owned(), format!("{script}; exit 1")];
+            let shell = std::path::Path::new("/bin/sh");
+            crate::tui::actions::capture(
+                shell,
+                &args,
+                crate::tui::actions::CAPTURE_TIMEOUT,
+                &cancel,
+            )
+        });
+        let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
+        while accounts.controls.busy() && std::time::Instant::now() < deadline {
+            accounts.test_roster = crate::tui::accounts::quick::TestRoster::InMemory;
+            accounts.poll_action();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        accounts
+    }
+
+    fn message_line(accounts: &mut Accounts, width: u16) -> String {
+        let snapshot = crate::monitor::mock_state().into();
+        let buffer = crate::tui::tests::draw(width, 24, |frame| {
+            accounts.render_at(
+                frame,
+                frame.area(),
+                &snapshot,
+                std::time::SystemTime::now(),
+                jiff::tz::TimeZone::UTC,
+            )
+        });
+        let text = crate::tui::tests::buffer_text(&buffer);
+        let line = text.lines().find(|line| line.contains('✗'));
+        line.unwrap_or_default().trim_matches(['│', ' ']).to_owned()
+    }
+
+    #[test]
+    fn a_failed_action_shows_its_whole_advice_at_80_columns() {
+        let advice = "profile changed or identity unknown; reload and retry";
+        for name in ["backup", "a-profile-name-of-32-characters-"] {
+            let mut accounts = failed_remove(name);
+            let wide = message_line(&mut accounts, 130);
+            assert!(wide == format!("✗ Remove {name}: failed, {advice}"));
+            assert!(message_line(&mut accounts, 80) == format!("✗ failed, {advice}"));
+            let narrow = message_line(&mut accounts, 60);
+            assert!(narrow.starts_with("✗ failed, profile") && narrow.ends_with('…'));
+        }
     }
 }

@@ -1,7 +1,5 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
-
-const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";
+use crate::tui::accounts::launch_support::{SESSION, launched_on_default};
 
 fn rig(selected: &str, used: &[(&str, u8)]) -> Rig {
     let names: Vec<&str> = used.iter().map(|(name, _)| *name).collect();
@@ -13,40 +11,6 @@ fn rig(selected: &str, used: &[(&str, u8)]) -> Rig {
     }
     rig.refresh_all_at(T0_SECS);
     rig
-}
-
-fn launched_on_default(rig: &mut Rig) -> (tempfile::TempDir, std::fs::File) {
-    let root = tempfile::tempdir().unwrap();
-    let state = root.path().join("state");
-    let dir = state.join("launches/0123456789abcdef0123456789abcdef");
-    std::fs::create_dir_all(&dir).unwrap();
-    for path in [&state, &state.join("launches"), &dir] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    for (name, text) in [
-        ("session", SESSION),
-        ("profile", "default"),
-        ("liveness.lock", ""),
-    ] {
-        std::fs::write(dir.join(name), text).unwrap();
-        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let lock = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(dir.join("liveness.lock"))
-        .unwrap();
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    let accounts = &mut rig.app.accounts;
-    accounts.session_switch.state_dir = Some(state);
-    let roster = (
-        accounts.names.clone(),
-        accounts.identities.clone(),
-        accounts.selected.clone(),
-        false,
-    );
-    accounts.session_switch.roster_loader = Some(Arc::new(move || Ok(roster.clone())));
-    (root, lock)
 }
 
 fn finish(rig: &mut Rig) {
@@ -71,7 +35,7 @@ fn the_session_switch_never_focuses_a_profile_without_room() {
         ("spare", 50),
     ];
     let mut shown = rig("default", &used);
-    let _launch = launched_on_default(&mut shown);
+    let _launch = launched_on_default(&mut shown.app.accounts);
     shown.app.accounts.switch_session(Some(SESSION), None);
     finish(&mut shown);
     assert!(target(&shown) == Some("spare"));
@@ -89,7 +53,7 @@ fn the_session_switch_offers_near_limit_profiles_when_no_target_has_room() {
         ("spare", 90),
     ];
     let mut rig = rig("default", &used);
-    let _launch = launched_on_default(&mut rig);
+    let _launch = launched_on_default(&mut rig.app.accounts);
     rig.app.accounts.switch_session(Some(SESSION), None);
     finish(&mut rig);
     assert!(target(&rig) == Some("spare"));
@@ -134,7 +98,7 @@ fn a_session_switch_with_nothing_left_says_why_and_what_to_press() {
                     ("backup", r#"{"loggedIn":false}"#),
                 ]);
             }
-            let _launch = launched_on_default(&mut shown);
+            let _launch = launched_on_default(&mut shown.app.accounts);
             shown.app.usage_open = from_usage;
             shown
                 .app
@@ -153,7 +117,7 @@ fn a_session_switch_with_nothing_left_says_why_and_what_to_press() {
 #[test]
 fn the_reminder_still_offers_the_exhausted_profile_saved_by_hand() {
     let mut rig = rig("backup", &[("default", 50), ("backup", 100), ("spare", 10)]);
-    let _launch = launched_on_default(&mut rig);
+    let _launch = launched_on_default(&mut rig.app.accounts);
     rig.app
         .accounts
         .switch_session_from_reminder(SESSION, None, "default", false);
@@ -211,4 +175,33 @@ fn the_poll_keeps_the_pane_without_the_chatgpt_views() {
         accounts.poll_live_at(time_at(T0_SECS));
         assert!(rig.app.accounts.focus == to, "{from} {}", names.len());
     }
+}
+
+#[test]
+fn an_expired_earlier_twin_leaves_the_mark_to_the_usable_profile() {
+    let mut rig = rig("default", &[("default", 50), ("old", 10), ("work", 10)]);
+    rig.set_details(&[
+        (
+            "default",
+            r#"{"loggedIn":true,"email":"default","orgId":"org"}"#,
+        ),
+        (
+            "old",
+            r#"{"loggedIn":true,"email":"work","orgId":"org","loginExpiresAt":"2020-01-01T00:00:00Z"}"#,
+        ),
+        ("work", r#"{"loggedIn":true,"email":"work","orgId":"org"}"#),
+    ]);
+    rig.set_avail("old", "work", T0_SECS, 10);
+    rig.refresh_all_at(T0_SECS);
+    rig.app.usage_open = true;
+    let states = rig.app.accounts.current_states_at(time_at(T0_SECS));
+    assert!(states[2].same_as.as_deref() == Some("old"));
+    let buffer = rig.draw_frame(120, 30, T0_SECS, tz(0), None).0;
+    let text = crate::tui::tests::buffer_text(&buffer);
+    let marked = |name: &str| {
+        let row = format!("★ {name} ");
+        text.lines()
+            .any(|line| line.trim_start_matches(['│', ' ']).starts_with(&row))
+    };
+    assert!(marked("work") && !marked("old"));
 }

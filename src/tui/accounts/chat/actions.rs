@@ -71,6 +71,8 @@ pub(in crate::tui::accounts) enum Overlay {
     Confirm(Box<ChatAction>),
 }
 
+const HINT_NAME: usize = 16;
+
 fn rejected_text(name: &str) -> String {
     format!("ChatGPT rejected the login of {name}; {}", login_fix(name))
 }
@@ -134,9 +136,8 @@ impl Accounts {
             if chat.is_selected(row) {
                 format!("{name} is already selected")
             } else {
-                format!(
-                    "Press Enter to use {name}; running sessions switch on their next Codex request"
-                )
+                let name = crate::tui::cells::ellipsize(name, HINT_NAME);
+                format!("Enter uses {name} from the next Codex request, open sessions too")
             }
         });
         self.say_chat(Tone::Warn, &text);

@@ -167,6 +167,7 @@ fn input_that_never_stops_closes_the_confirmation() {
     let closed = "Confirmation closed: keys kept arriving; nothing ran";
     let enter = || key(KeyCode::Enter);
     let mut rig = Rig::standard();
+    rig.app.accounts.read_details();
     for (name, opener) in [("backup", 'd'), ("", 'd'), ("", 'q')] {
         rig.focus("backup");
         if name.is_empty() {
@@ -610,6 +611,7 @@ fn override_refuses_use_and_allows_login_and_remove() {
 #[test]
 fn claude_action_blocks_chatgpt_action() {
     let mut rig = Rig::standard();
+    rig.app.accounts.read_details();
     rig.press(KeyCode::Down);
     rig.key('d');
     rig.screen(80);

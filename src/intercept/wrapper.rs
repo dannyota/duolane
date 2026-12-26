@@ -170,6 +170,7 @@ fn child_command(
         .args(arguments)
         .env_remove(BASE_URL_VARIABLE)
         .env_remove("DUOLANE_OPENAI_API_KEY")
+        .env_remove(crate::account_store::HANDOFF)
         .envs(child_variables(install, extra_no_proxy, profile.is_some()));
     match launch {
         Some(launch) => {
@@ -530,6 +531,21 @@ mod account_tests {
             .unwrap()
             .to_string_lossy();
         assert_eq!(proxy, "http://duolane:toy@127.0.0.1:1234");
+    }
+
+    #[test]
+    fn a_launched_session_does_not_inherit_the_handoff_mark() {
+        let install = Install {
+            password: "toy".into(),
+            port: 1234,
+            ca: PathBuf::from("ca"),
+        };
+        let command = child_command(&[], None, &install, None, None, &[]);
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "DUOLANE_HANDOFF" && value.is_none())
+        );
     }
 
     #[test]

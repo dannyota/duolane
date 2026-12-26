@@ -120,7 +120,11 @@ impl Accounts {
         };
         #[cfg(not(unix))]
         let mut states = roster.states(&self.limits, seconds);
-        super::quick::mark_suggestion(&self.names, &mut states, &self.selected);
+        crate::claude_accounts::profile_state::mark_suggestion(
+            &self.names,
+            &mut states,
+            &self.selected,
+        );
         #[cfg(unix)]
         let totals = if self.local {
             roster.verified_totals(&usage, seconds)
@@ -241,6 +245,7 @@ impl Accounts {
             if message {
                 self.keep_status = false;
                 self.selection_message = line(inner.bottom() - 1);
+                let note = crate::tui::cells::cut(note, usize::from(inner.width));
                 frame.render_widget(Paragraph::new(note), line(inner.bottom() - 1));
             }
             if buttons && !chat_focused {

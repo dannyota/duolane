@@ -44,9 +44,9 @@ the next launch; it never starts a launch or changes a running session.
   in view. A terminal narrower than the footer or the single-profile notice with
   its border, or too short for the border, the header, one row, and the footer,
   closes the switcher, so every footer button and both windows are always whole.
-- The focus starts on the suggested profile, or on the next [target](#switcher)
-  after the saved one in table order. Arrows, `j`, and `k` move through the
-  rows; `n` moves to the next target.
+- The focus starts on the suggested profile, or on the next
+  [target](#targets-and-suggestion) after the saved one in table order. Arrows,
+  `j`, and `k` move through the rows; `n` moves to the next target.
 - The focus is a profile name, never a row number. When no target exists and the
   saved profile is not listed, the focus starts on the first row. An action
   result that arrives while the switcher closes is still reported. When the
@@ -119,19 +119,9 @@ the next launch; it never starts a launch or changes a running session.
   (open sessions and plain `claude` ignore it), and the next request that goes
   to ChatGPT, from open sessions too (running requests keep their account,
   `api-key` ones use none).
-- A **target** is a login that `n` and the opening focus may land on, for either
-  provider and also without the ChatGPT views. It is not the one in use or its
-  same account, it can sign in (Claude: not signed out or expired; ChatGPT:
-  `signed in` or `signed in (idle)` and not rejected), it is not `limited`, and,
-  with 80% or more of its fuller window used, it has more room than the one in
-  use, unless that one has a red `STATUS` or no fresh usage. Every window a
-  provider reports counts, also one without a column.
-- `★` is the emptiest among the targets and the login in use, in the tables too,
-  by the [suggestion order](monitor-accounts.md#profile-state). So it never
-  marks another name of the account in use.
-- The suggested target comes first, else the next one after the login in use. A
-  section without a target opens on its selected row. Arrows and clicks reach
-  every row.
+- The suggested [target](#targets-and-suggestion) comes first, else the next one
+  after the login in use. A section without a target opens on its selected row.
+  Arrows and clicks reach every row.
 - In Usage, `n` opens the section of the focused table. On Overview the section
   with the worse chip dot opens, red before yellow before the rest, also without
   a target. Equal dots open the section that has a target, then Claude. A
@@ -164,7 +154,11 @@ the next launch; it never starts a launch or changes a running session.
   quickly works. A marked paste presses nothing. No stream of keys closes it, so
   a held arrow keeps moving, as nothing here is destructive.
 - `L` and `M` open Usage focused on the switcher's row, `A` on the table of the
-  focused section.
+  focused section. `L` on a Claude row whose details were not read opens Usage
+  on that row with the text of
+  [account actions](monitor-accounts.md#account-actions),
+  `Checking account details; wait a moment and retry`. `l` opens the
+  confirmation once the check ends.
 - Under an override of one provider its section holds only
   `! unset CLAUDE_CONFIG_DIR for new launches` or
   `! unset <variable> and restart duolane serve`, and takes no focus. Under
@@ -174,6 +168,32 @@ the next launch; it never starts a launch or changes a running session.
   `M manage` below 65 columns, `A add` below 55, and `L sign in` below 48. Two
   sections close below 40 columns. `Enter use` and `Esc close` stay, and dropped
   keys still work.
+
+## Targets and suggestion
+
+One rule serves the Claude table, the ChatGPT table, the switcher, the
+[session switch](monitor-accounts.md#switch-a-session-in-place), and the
+[quota hook](claude-accounts.md#quota-hook). The login in use is the saved or
+selected one, and for the session switch and the hook the profile of the launch.
+
+- A **target** is a login that `n` and the opening focus may land on, for either
+  provider and also without the ChatGPT views. It is not the one in use or its
+  same account, it can sign in (Claude: not signed out or expired; ChatGPT:
+  `signed in` or `signed in (idle)` and not rejected), it is not `limited`, and,
+  with 80% or more of its fuller window used, it has more room than the one in
+  use, unless that one has a red `STATUS` or no fresh usage. Every window a
+  provider reports counts, also one without a column.
+- `★` marks one login among the targets and the login in use, so it never marks
+  another name of the account in use. An unusable login does not hide the mark
+  from a usable one of the same account. The mark comes from the first group
+  that has one, an earlier row winning a tie within a group:
+  1. An `available` login, lowest fuller window first.
+  2. A Claude profile with a fresh `no limits reported` result.
+  3. A `near limit` login, lowest fuller window first.
+- Any other status, such as `limited`, `signed in (idle)`, or `unknown`, which
+  covers stale values, gets no mark, nor does the only login of a provider.
+- The mark is advice only. It never changes the selection and never starts a
+  launch.
 
 ## Header chips
 

@@ -10,7 +10,7 @@ mod name_entry;
 
 pub(in crate::tui) use action::{Action, Kind};
 pub(super) use action::{Handoff, outcome};
-pub(super) use draw::{popup, result_line};
+pub(super) use draw::{RESULT_MARK, popup, result_line};
 pub(super) use name_entry::{Typed, name_refusal, type_name};
 
 const CHECKING: &str = "Checking account details; wait a moment and retry";
@@ -102,6 +102,15 @@ impl Controls {
     pub(in crate::tui::accounts) fn say(&mut self, tone: Tone, message: String) {
         self.tone = tone;
         self.message = message;
+    }
+
+    fn fitted_message(&self, width: usize) -> &str {
+        let room = width.saturating_sub(RESULT_MARK);
+        if self.tone != Tone::Bad || crate::tui::cells::display_width(&self.message) <= room {
+            return &self.message;
+        }
+        let reason = self.message.split_once(": ").map(|(_, reason)| reason);
+        reason.unwrap_or(&self.message)
     }
 
     pub(super) fn clear_buttons(&mut self) {
@@ -479,7 +488,7 @@ impl Accounts {
                 .style(Style::default().fg(crate::tui::YELLOW));
         }
         if !self.controls.message.is_empty() {
-            return result_line(self.controls.tone, &self.controls.message);
+            return result_line(self.controls.tone, self.controls.fitted_message(width));
         }
         if !self.status.is_empty() {
             return Line::from(format!(" {}", self.status))

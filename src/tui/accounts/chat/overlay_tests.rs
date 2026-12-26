@@ -183,7 +183,7 @@ fn chatgpt_refusal_texts() {
     assert!(!rig.open() && rig.message() == "! work is already selected");
     rig.focus("team");
     rig.key('s');
-    let hint = "! Press Enter to use team; running sessions switch on their next Codex request";
+    let hint = "! Enter uses team from the next Codex request, open sessions too";
     assert!(!rig.open() && rig.message() == hint);
     rig.focus("backup");
     rig.key('s');
@@ -520,5 +520,27 @@ fn hostile_email_is_filtered_in_confirmation() {
                 .all(|c| !c.is_control() && !('\u{202a}'..='\u{202e}').contains(&c))
         }));
         rig.press(KeyCode::Esc);
+    }
+}
+
+#[test]
+fn the_switch_hint_keeps_its_advice_at_80_columns() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let long = "a".repeat(32);
+    for name in ["twelve-chars", &long] {
+        fixture.home(name, &login(name, Some(name), None));
+    }
+    let mut rig = Rig::new(fixture);
+    for (name, shown) in [
+        ("twelve-chars", "twelve-chars".to_owned()),
+        (&long, format!("{}…", "a".repeat(15))),
+    ] {
+        rig.app.accounts.focus_chat_row(name);
+        rig.key('s');
+        let pane = chat(&rig.screen(80));
+        let line = pane[pane.len() - 2].trim_matches(['│', ' ']).to_owned();
+        let hint = format!("! Enter uses {shown} from the next Codex request, open sessions too");
+        assert!(line == hint, "{}", line.len());
     }
 }

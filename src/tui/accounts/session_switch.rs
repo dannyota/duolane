@@ -315,7 +315,7 @@ impl Accounts {
         launch: &str,
     ) -> Vec<crate::claude_accounts::profile_state::ProfileState> {
         let mut states = self.current_states();
-        super::quick::mark_suggestion(&self.names, &mut states, launch);
+        crate::claude_accounts::profile_state::mark_suggestion(&self.names, &mut states, launch);
         states
     }
 
@@ -469,7 +469,7 @@ impl Accounts {
                             ),
                         };
                         let states = aligned.verified_states(&usage, now_secs);
-                        let eligible = super::quick::is_candidate(
+                        let eligible = crate::claude_accounts::profile_state::is_candidate(
                             &roster.names,
                             &states,
                             &launch_profile,
@@ -589,7 +589,7 @@ impl Accounts {
                     let states = self.states_from(&launch_profile);
                     let preferred = prefer_selected
                         .then(|| {
-                            super::quick::is_candidate(
+                            crate::claude_accounts::profile_state::is_candidate(
                                 &self.names,
                                 &states,
                                 &launch_profile,

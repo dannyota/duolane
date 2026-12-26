@@ -3,6 +3,7 @@ use super::switcher_support::*;
 use super::test_support::*;
 use super::usage_mock::*;
 use crate::codex_accounts::test_support::{chmod, login};
+use crate::tui::accounts::launch_support::{SESSION, launched_on_default};
 use crate::tui::accounts::quick::TestRoster;
 use crossterm::event::KeyCode;
 
@@ -420,5 +421,84 @@ fn an_unreadable_roster_is_not_reported_as_a_missing_profile() {
             rig.app.accounts.status == "Unable to load local profiles",
             "{key}"
         );
+    }
+}
+
+#[test]
+fn sign_in_from_the_switcher_waits_for_unread_details_on_the_row() {
+    let bin = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("PATH", bin.path()) };
+    let (mut rig, _) = on_disk();
+    rig.app.accounts.details.use_real_runner();
+    rig.key('n');
+    assert!(focused(&mut rig) == "Claude: backup");
+    rig.key('l');
+    assert!(rig.app.usage_open && !rig.open());
+    assert!(rig.app.accounts.focus == 1);
+    let shown = rig.claude_message(80);
+    assert!(
+        shown == "! Checking account details; wait a moment and retry",
+        "{}",
+        shown.len()
+    );
+    assert!(rig.app.accounts.details.checking());
+    let read = until(&mut rig.app.accounts, |accounts| {
+        accounts.details.poll();
+        !accounts.details.checking()
+    });
+    assert!(read);
+    rig.key('l');
+    let asked = rig.popup(80, "Sign in again?");
+    assert!(asked.iter().any(|line| line.contains(" backup ")));
+}
+
+const OUT: &[(&str, &str)] = &[
+    (
+        "default",
+        r#"{"loggedIn":true,"email":"default","orgId":"org"}"#,
+    ),
+    ("backup", r#"{"loggedIn":false}"#),
+];
+
+fn refused_switch(rig: &mut Rig, on_chat: bool) {
+    rig.app.accounts.focus = 0;
+    if on_chat {
+        rig.app.accounts.focus_chat_row("default");
+    }
+    rig.app.usage_open = false;
+    let accounts = &mut rig.app.accounts;
+    accounts.switch_session(Some(SESSION), None);
+    let done = until(accounts, |accounts| {
+        accounts.poll_in_place();
+        !accounts.action_busy()
+    });
+    assert!(done);
+}
+
+#[test]
+fn keys_named_by_a_refused_session_switch_reach_the_right_confirmation() {
+    for on_chat in [false, true] {
+        let mut rig = standard();
+        claude_details(&mut rig, OUT);
+        let _launch = launched_on_default(&mut rig.app.accounts);
+        refused_switch(&mut rig, on_chat);
+        says(&mut rig, "Other profiles need sign-in; press u, then l");
+        rig.key('u');
+        rig.key('l');
+        let asked = rig.popup(80, "Sign in again?");
+        assert!(
+            asked.iter().any(|line| line.contains(" backup ")),
+            "{on_chat}"
+        );
+
+        let mut rig = standard();
+        rig.app.accounts.set_test_roster(&["default"], "default");
+        let _launch = launched_on_default(&mut rig.app.accounts);
+        refused_switch(&mut rig, on_chat);
+        let text = "No other account configured; press u, then a to add one";
+        says(&mut rig, text);
+        rig.key('u');
+        rig.key('a');
+        assert!(!rig.popup(80, "New profile name").is_empty(), "{on_chat}");
     }
 }

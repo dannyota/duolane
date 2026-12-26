@@ -104,6 +104,8 @@ pub(in crate::tui::accounts) fn popup(
         && name.is_some_and(|name| crate::tui::cells::display_width(name) <= inner)
 }
 
+pub(in crate::tui::accounts) const RESULT_MARK: usize = 3;
+
 pub(in crate::tui::accounts) fn result_line(tone: Tone, text: &str) -> Line<'static> {
     let (mark, color) = match tone {
         Tone::Good => ("✓", crate::tui::GREEN),

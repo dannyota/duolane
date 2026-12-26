@@ -179,10 +179,11 @@ stripped env variables, `--expect` identity checks, preflight depth limits,
   `openai-api-key.md` (`#sources`, `#commands`, `#moving-to-the-next-source`),
   `live-usage.md` (`#chatgpt-subscription`, `#when-it-runs`,
   `#what-the-view-shows`), `monitor.md` (`#views`, `#usage-cards`, `#usage`,
-  `#reported-limits`), `monitor-accounts.md` (`#profile-table`, `#quick-switch`,
-  `#profile-state`, `#account-details`, `#account-actions`), `intercept.md`
-  (`#model-picker`), `architecture.md` (`#routing`, `#codex-route`,
-  `#reasoning-across-backends`), plus `README.md` and `docs/wiki/`.
+  `#reported-limits`), `monitor-switcher.md` (`#quick-switch`),
+  `monitor-accounts.md` (`#profile-table`, `#profile-state`, `#account-details`,
+  `#account-actions`), `intercept.md` (`#model-picker`), `architecture.md`
+  (`#routing`, `#codex-route`, `#reasoning-across-backends`), plus `README.md`
+  and `docs/wiki/`.
 
 ## Unverified behavior
 

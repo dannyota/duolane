@@ -12,6 +12,7 @@ pub(crate) mod store;
 #[cfg(unix)]
 pub(crate) mod tree;
 
+pub(crate) const HANDOFF: &str = "DUOLANE_HANDOFF";
 const FIELD_CHARS: usize = 64;
 
 pub(crate) fn valid_name(name: &str) -> bool {
