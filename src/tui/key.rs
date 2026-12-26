@@ -248,9 +248,9 @@ impl MonitorApp {
                         self.accounts.focus_section(provider);
                         self.accounts.action_key('a');
                     }
-                    accounts::PickerAction::Login(provider, name) => {
+                    accounts::PickerAction::Login(provider, name, drawn) => {
                         self.usage_from_switcher();
-                        self.accounts.login_row(provider, &name);
+                        self.accounts.login_row(provider, &name, drawn);
                     }
                     accounts::PickerAction::Use(provider, name) => {
                         let outcome = self.accounts.use_row(provider, &name, self.usage_open);

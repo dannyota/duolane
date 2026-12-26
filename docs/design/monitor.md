@@ -74,7 +74,8 @@ until the line fits:
 
 - Overview: `q`, `?`, `b`, `Tab`, `Enter`, `u`, `f`, and `l`.
 - Usage: `q`, `?`, `b`, `Enter`, `r`, and `Esc`.
-- Both views add `n` in the in-process monitor.
+- Both views add `n` in the in-process monitor, unless
+  [every provider](monitor-switcher.md#switcher) is under an override.
 - Overview drops `b`, the move hint, `l`, `f`, `Tab`, then `s`; Usage drops `b`,
   the move hint, `r`, then `Enter`. Dropped keys still work and stay in `?`.
 

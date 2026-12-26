@@ -120,8 +120,7 @@ impl Accounts {
         };
         #[cfg(not(unix))]
         let mut states = roster.states(&self.limits, seconds);
-        let used = self.names.iter().position(|name| *name == self.selected);
-        super::quick::settle_suggestion(&mut states, used);
+        super::quick::mark_suggestion(&self.names, &mut states, &self.selected);
         #[cfg(unix)]
         let totals = if self.local {
             roster.verified_totals(&usage, seconds)

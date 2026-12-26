@@ -4,6 +4,16 @@ unsafe extern "C" {
 
 static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+const SCRUBBED: &str = "TEST_ENV_SCRUBBED";
+
+fn belongs_to_the_caller(name: &[u8], first_process: bool) -> bool {
+    let name = name.to_ascii_uppercase();
+    let tool = [&b"CLAUDE"[..], b"CODEX", b"OPENAI", b"ANTHROPIC"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix));
+    name.starts_with(b"DUOLANE_") || first_process && (tool || name.ends_with(b"_PROXY"))
+}
+
 extern "C" fn remove_root() {
     if let Some(root) = ROOT.get() {
         let _ = std::fs::remove_dir_all(root);
@@ -28,14 +38,17 @@ extern "C" fn isolate_process_environment() {
         .unwrap_or_else(|err| fail(&format!("cannot create private root: {err}")));
     let root = dir.path().to_path_buf();
     std::mem::forget(dir);
+    let first_process =
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some() && std::env::var_os(SCRUBBED).is_none();
     let inherited: Vec<_> = std::env::vars_os()
         .map(|(name, _)| name)
-        .filter(|name| name.as_encoded_bytes().starts_with(b"DUOLANE_"))
+        .filter(|name| belongs_to_the_caller(name.as_encoded_bytes(), first_process))
         .collect();
     for name in inherited {
         unsafe { std::env::remove_var(name) };
     }
     unsafe { std::env::set_var("DUOLANE_CODEX_PREVIOUS_RESPONSE_ID", "0") };
+    unsafe { std::env::set_var(SCRUBBED, "1") };
     let vars = [
         ("HOME", root.join("home")),
         ("USERPROFILE", root.join("home")),

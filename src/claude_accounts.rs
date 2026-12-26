@@ -476,7 +476,7 @@ mod unix {
     pub(crate) fn save_selection(name: &str, expected: Option<&str>) -> Result<()> {
         save_selection_identity(name, expected, None, false).map(|_| ())
     }
-    pub(super) fn save_selection_identity(
+    pub(crate) fn save_selection_identity(
         name: &str,
         expected: Option<&str>,
         identity_expected: Option<&str>,
@@ -652,7 +652,7 @@ pub(crate) use switch_target::PreparedTarget;
 #[cfg(unix)]
 use unix::claude_command;
 #[cfg(unix)]
-pub(crate) use unix::{Profile, prepare_launch, save_selection};
+pub(crate) use unix::{Profile, prepare_launch, save_selection, save_selection_identity};
 #[cfg(unix)]
 pub use unix::{announce, list, login, remove, select};
 

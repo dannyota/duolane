@@ -107,6 +107,7 @@ impl Row {
         self.binding.email.as_deref()
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn identity(&self) -> Option<(&str, String)> {
         Some((
             self.binding.account.as_deref()?,

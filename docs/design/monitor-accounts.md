@@ -120,13 +120,22 @@ the next launch; it never starts a launch or changes a running session.
   gone, the switcher closes and the message line says that profile no longer
   exists. `Enter`, `L`, and a click act on the named profile or not at all.
 - `Enter` or a click on a row saves that profile through the checked selector,
-  also when it is the one shown as saved, closes the switcher, and reports the
-  result on the Usage message line, or the same fixed refusal text the table's
-  `Enter` uses. Saving a different profile dismisses active
+  closes the switcher, and reports the result on the Usage message line. On the
+  saved profile it writes nothing and says `<name> is already selected`. A
+  `not signed in` profile is refused with
+  `<name> is not signed in; press l on it`. The row is checked
+  [as drawn](monitor-switcher.md#switcher), and a selector failure shows the
+  fixed refusal text of the table's `Enter`.
+- On Overview the footer shows the result too, also for a switcher that closes
+  by itself, on every platform and mode that opens it: a refusal until the
+  switcher opens again or the view changes, a success until the next key. A
+  refusal there ends in `press n, move to it, press L`, and a text too wide ends
+  with `…`.
+- Saving a different profile dismisses active
   [limit notices](monitor-notices.md#limit-notice) for other accounts and
   triggers the
   [previous-profile session reminder](monitor-notices.md#sessions-on-the-previous-profile);
-  saving the same profile again dismisses its own limit notice. `Esc` or `q`
+  choosing the saved profile again dismisses its own limit notice. `Esc` or `q`
   closes without saving and never asks to stop the monitor. A click outside the
   switcher does nothing.
 - The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
@@ -139,9 +148,10 @@ the next launch; it never starts a launch or changes a running session.
   the selection. `n` on the ordinary profile confirmation closes it and opens
   the switcher; on `Switch session` it changes the target as
   [session switching](#switch-a-session-in-place) defines. In Usage, `n` under
-  that override shows the override text. In other blocked states `n` does
-  nothing. While help or setup is open over the switcher, keys and clicks go to
-  them and not to the switcher.
+  that override shows the override text, keeps an unsaved `%` notice, and
+  cancels an open confirmation. In other blocked states `n` does nothing. While
+  help or setup is open over the switcher, keys and clicks go to them and not to
+  the switcher.
 - A result from the switcher stays on the Usage message line until Usage is next
   shown, also when it was saved from Overview.
 
@@ -234,12 +244,11 @@ The table shows the state of each Claude profile from its
   3. A `near limit` profile, lowest fuller window first.
 
   A profile is skipped when its status is `limited` or `unknown`, which covers
-  stale values, when it holds the same account as an earlier row, or when its
-  login is known to be signed out or expired. A roster of one profile has no
-  mark. When the marked profile is no [target](monitor-switcher.md#switcher) and
-  is not the saved one, the mark is on the saved one. The
-  [switcher](#quick-switch) and the [session switch](#switch-a-session-in-place)
-  use this suggestion. The mark is advice only. It never changes the selection
+  stale values, or when it is neither the saved one nor a
+  [target](monitor-switcher.md#switcher). A roster of one profile has no mark.
+  The [switcher](#quick-switch) and the
+  [session switch](#switch-a-session-in-place) use this order, the latter over
+  its own candidates. The mark is advice only. It never changes the selection
   and never starts a launch.
 
 ## Account details

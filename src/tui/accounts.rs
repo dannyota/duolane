@@ -25,12 +25,16 @@ pub(super) fn picker_bar(
     picker::bar(percent, 6, display, true)
 }
 
-type LoadedProfiles = anyhow::Result<(
+#[cfg(unix)]
+type LoadedRoster = (
     Vec<String>,
     std::collections::BTreeMap<String, String>,
     String,
     bool,
-)>;
+);
+
+#[cfg(unix)]
+type LoadedProfiles = anyhow::Result<LoadedRoster>;
 
 pub(super) struct ChatContext {
     pub(super) runtime: tokio::runtime::Handle,

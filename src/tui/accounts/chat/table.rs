@@ -1,11 +1,9 @@
 use super::super::Accounts;
 use super::super::controls::result_line;
-use super::super::quick::settle_suggestion;
+use super::super::quick::mark_suggestion;
 use super::actions::ChatKind;
 use crate::account_store::clean;
-use crate::claude_accounts::profile_state::{
-    NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, suggestion_key,
-};
+use crate::claude_accounts::profile_state::{NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView};
 use crate::codex_accounts::view::{Row, State};
 use crate::text::terminal_text;
 use crate::tui::cells;
@@ -66,6 +64,14 @@ impl Usage {
         }
     }
 
+    fn extra(&self) -> Option<(u64, u64)> {
+        self.windows
+            .iter()
+            .filter(|w| ![FIVE_HOUR_SECONDS, SEVEN_DAY_SECONDS].contains(&w.seconds))
+            .map(|w| (w.seconds / 60, w.percent))
+            .max_by_key(|(_, percent)| *percent)
+    }
+
     fn others(&self, display: UsageDisplay) -> Vec<String> {
         self.windows
             .iter()
@@ -103,39 +109,11 @@ fn profile(row: &Row, usage: &Usage, now: u64) -> ProfileState {
         status_tone,
         five_hour: usage.view(FIVE_HOUR_SECONDS, now),
         seven_day: usage.view(SEVEN_DAY_SECONDS, now),
+        extra: usage.extra(),
         seen: usage.seen.clone(),
         same_as: row.same_as.clone(),
         ..Default::default()
     }
-}
-
-fn suggestion(
-    rows: &[Row],
-    usages: &[Usage],
-    states: &[ProfileState],
-    rejected: &[bool],
-) -> Option<usize> {
-    if rows.len() < 2 {
-        return None;
-    }
-    let candidates = rows
-        .iter()
-        .zip(usages)
-        .zip(states)
-        .enumerate()
-        .filter(|(index, ((row, _), _))| {
-            let covered = row.same_as.is_some()
-                && rows[..*index]
-                    .iter()
-                    .zip(rejected)
-                    .any(|(earlier, rejected)| !rejected && earlier.identity() == row.identity());
-            !covered && row.state == State::SignedIn
-        })
-        .filter_map(|(index, ((_, usage), state))| {
-            let fullest = usage.windows.iter().map(|window| window.percent).max()?;
-            suggestion_key(&state.status, fullest, index)
-        });
-    candidates.min().map(|(_, _, index)| index)
 }
 
 impl Accounts {
@@ -271,18 +249,11 @@ impl Accounts {
                 state
             })
             .collect();
-        let suggested = suggestion(&chat.view.rows, &usages, &states, &rejected)
-            .filter(|_| chat.view.overridden.is_none());
-        if let Some(index) = suggested {
-            states[index].suggested = true;
+        if chat.view.overridden.is_none() {
+            let names: Vec<String> = chat.view.rows.iter().map(|row| row.name.clone()).collect();
+            let selected = chat.view.selected.as_deref().unwrap_or_default();
+            mark_suggestion(&names, &mut states, selected);
         }
-        let selected = chat.view.selected.as_deref();
-        let used = chat
-            .view
-            .rows
-            .iter()
-            .position(|row| Some(row.name.as_str()) == selected);
-        settle_suggestion(&mut states, used);
         (usages, states)
     }
 

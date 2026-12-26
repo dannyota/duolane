@@ -90,46 +90,93 @@ impl Accounts {
             self.poll_chat();
         }
         let overview = self.summary_profile();
-        let skip_disk = {
-            #[cfg(test)]
-            {
-                matches!(self.test_roster, super::quick::TestRoster::InMemory)
-            }
-            #[cfg(not(test))]
-            {
-                false
-            }
-        };
-        let Some(live) = &mut self.live else { return };
-        if live.is_active()
-            && !live.is_paused()
-            && !skip_disk
-            && self
-                .identity_checked
-                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
-        {
+        let due = self.live.as_ref().is_some_and(|live| {
+            live.is_active()
+                && !live.is_paused()
+                && self
+                    .identity_checked
+                    .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
+        });
+        if due && !self.roster_held() {
             self.identity_checked = Some(std::time::Instant::now());
-            let identities = crate::claude_accounts::monitor_roster()
-                .ok()
-                .map(|roster| roster.identities)
-                .unwrap_or_default();
-            let mut changed = false;
+            self.adopt_polled_roster();
+        }
+        let Some(live) = &mut self.live else { return };
+        if live.is_active() {
+            live.set_overview_profile(overview.as_deref(), &self.identities, now);
+        }
+        live.tick(now);
+    }
+
+    #[cfg(unix)]
+    fn roster_held(&self) -> bool {
+        #[cfg(test)]
+        {
+            matches!(self.test_roster, super::quick::TestRoster::InMemory)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    #[cfg(unix)]
+    fn polled_roster(&mut self) -> anyhow::Result<super::LoadedRoster> {
+        #[cfg(test)]
+        if let Some(result) = self.take_test_roster() {
+            return result;
+        }
+        let roster = crate::claude_accounts::monitor_roster()?;
+        Ok((
+            roster.names,
+            roster.identities,
+            roster.selected,
+            roster.overridden,
+        ))
+    }
+
+    #[cfg(unix)]
+    fn adopt_polled_roster(&mut self) {
+        let (names, identities, selected, overridden) = self.polled_roster().unwrap_or_else(|_| {
+            let names = self.names.clone();
+            (
+                names,
+                Default::default(),
+                self.selected.clone(),
+                self.overridden,
+            )
+        });
+        let changed = names != self.names || identities != self.identities;
+        if let Some(live) = &mut self.live {
             for name in &self.names {
                 if self.identities.get(name) != identities.get(name) {
                     live.discard(name);
-                    changed = true;
                 }
             }
-            self.identities = identities;
+        }
+        let held = self.names.get(self.focus).cloned();
+        let previous = std::mem::take(&mut self.selected);
+        self.keeping_focus(|accounts| {
+            accounts.names = names;
+            accounts.identities = identities;
+            accounts.selected = selected;
+            accounts.overridden = overridden;
+        });
+        if !self.chat_views()
+            && let Some(index) = held.and_then(|held| self.names.iter().position(|n| *n == held))
+        {
+            self.focus = index;
+        }
+        if let Some(live) = &mut self.live {
             live.set_identities(&self.identities);
             if changed && live.is_open() {
                 self.details.request(true);
             }
         }
-        if live.is_active() {
-            live.set_overview_profile(overview.as_deref(), &self.identities, now);
+        if previous != self.selected {
+            self.on_roster_selection_changed(&previous);
         }
-        live.tick(now);
+        self.reconcile_picker();
     }
 
     pub(super) fn request_open_view_details(&mut self) {

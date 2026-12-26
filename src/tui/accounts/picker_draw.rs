@@ -1,5 +1,5 @@
 use super::{
-    BAR, Cells, Drawn, FooterButton, Provider, Section, SwitchRow, bar, name_color, pad,
+    BAR, Cells, FooterButton, Provider, Section, SwitchRow, bar, name_color, pad,
     render_overlay_footer, render_overlay_frame,
 };
 use crate::text::terminal_text;
@@ -25,11 +25,12 @@ const FOOTER: [FooterButton; 5] = [ENTER, SIGN_IN, ADD, MANAGE, CLOSE];
 const ALONE_FOOTER: [FooterButton; 2] = [ADD, CLOSE];
 const ALONE_TEXT: &str = " Only one profile. Press A to add another.";
 const MIN_HEIGHT: u16 = 6;
+const TWO_PROVIDER_WIDTH: usize = 40;
 
 fn heading(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => " Claude: next duolane claude you start",
-        Provider::ChatGpt => " ChatGPT: open sessions, next request",
+        Provider::ChatGpt => " ChatGPT: next request, open sessions too",
     }
 }
 
@@ -58,14 +59,14 @@ struct Widths {
 }
 
 impl Widths {
-    fn fit(sections: &[Section], room: usize) -> Self {
+    fn fit(sections: &[Section], room: usize, name_max: usize) -> Self {
         let rows = || sections.iter().flat_map(|section| &section.rows);
         let name = rows()
             .map(|row| cells::display_width(&row.name))
             .chain([7])
             .max()
             .unwrap_or(7)
-            .min(NAME_MAX);
+            .min(name_max);
         let account = rows()
             .map(|row| cells::display_width(&row.email))
             .chain([7])
@@ -258,7 +259,13 @@ impl Accounts {
         } else {
             self.sections(now)
         };
-        let widths = Widths::fit(&sections, usize::from(area.width.saturating_sub(4)));
+        let name_max = if providers {
+            usize::from(area.width).saturating_sub(32).min(NAME_MAX)
+        } else {
+            NAME_MAX
+        };
+        let room = usize::from(area.width.saturating_sub(4));
+        let widths = Widths::fit(&sections, room, name_max);
         let both = sections
             .iter()
             .filter(|section| section.takes_focus())
@@ -273,10 +280,7 @@ impl Accounts {
         };
         let footer_width = width_of(&footer);
         let min_width = if providers {
-            let headings = sections
-                .iter()
-                .map(|section| heading(section.provider).len());
-            headings.fold(widths.base().max(footer_width + 1), usize::max) + 2
+            TWO_PROVIDER_WIDTH
         } else {
             footer_width.max(ALONE_TEXT.len()) + 3
         };
@@ -289,10 +293,7 @@ impl Accounts {
             .any(|section| section.provider == provider && section.has(&focus));
         if !alone && !focus.is_empty() && !listed {
             self.picker = None;
-            match provider {
-                Provider::Claude => self.report_missing_profile(&focus),
-                Provider::ChatGpt => self.report_missing_account(&focus),
-            }
+            self.report_missing(provider, &focus);
             return;
         }
         let entries = self.picker_entries(&sections, &widths, providers);
@@ -375,12 +376,7 @@ impl Accounts {
         }
         frame.render_widget(Paragraph::new(lines), body);
         let buttons = render_overlay_footer(frame, inner, chrome.footer_y, &footer);
-        let drawn = Drawn {
-            identities: self.identities.clone(),
-            saved: self.selected.clone(),
-            chat: self.chat_bindings(),
-            selection: self.chat_selection(),
-        };
+        let drawn = self.drawn_now();
         if let Some(picker) = &mut self.picker {
             picker.first = first;
             picker.rows = rows;

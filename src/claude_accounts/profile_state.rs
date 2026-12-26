@@ -39,6 +39,7 @@ pub(crate) struct ProfileState {
     pub(crate) login: Option<(String, Tone)>,
     pub(crate) same_as: Option<String>,
     pub(crate) suggested: bool,
+    pub(crate) extra: Option<(u64, u64)>,
 }
 
 impl ProfileState {

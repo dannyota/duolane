@@ -1,12 +1,10 @@
 use super::Accounts;
 use crate::claude_accounts::profile_state::{NO_LIMITS_STATUS, ProfileState, Tone};
-use crate::codex_accounts::view::{LoginBinding, SavedSelection};
 use crate::tui::{DIM, PURPLE, RED, TEAL, WHITE, YELLOW, usage_limits::display::UsageDisplay};
 use crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
-use std::collections::BTreeMap;
 
 #[path = "picker_chrome.rs"]
 mod chrome;
@@ -15,19 +13,12 @@ pub(super) use chrome::{FooterButton, pad, render_overlay_footer, render_overlay
 #[path = "picker_draw.rs"]
 mod draw;
 
+#[path = "picker_use.rs"]
+mod choose;
+pub(in crate::tui) use choose::Outcome;
+pub(super) use choose::{Drawn, Stamp, from_overview};
+
 const BAR: usize = 6;
-pub(super) const PRESS_L: &str = "press l on it";
-
-pub(super) fn from_overview(text: String) -> String {
-    match text.strip_suffix(PRESS_L) {
-        Some(start) => {
-            let start = start.replacen("rejected the login of ", "rejected ", 1);
-            format!("{start}press n, select it, press L")
-        }
-        None => text,
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::tui) enum Provider {
     #[default]
@@ -90,43 +81,12 @@ pub(in crate::tui) struct Picker {
     pub(super) drawn: Option<Drawn>,
 }
 
-pub(super) struct Drawn {
-    #[cfg_attr(not(unix), allow(dead_code))]
-    identities: BTreeMap<String, String>,
-    saved: String,
-    pub(super) chat: Vec<(String, LoginBinding)>,
-    pub(super) selection: SavedSelection,
-}
-
-impl Drawn {
-    pub(super) fn binding(&self, name: &str) -> Option<&LoginBinding> {
-        self.chat
-            .iter()
-            .find(|(row, _)| row == name)
-            .map(|(_, binding)| binding)
-    }
-}
-
 pub(in crate::tui) enum PickerAction {
     None,
     Manage(Provider, String),
     Add(Provider),
-    Login(Provider, String),
+    Login(Provider, String, Option<Stamp>),
     Use(Provider, String),
-}
-
-pub(in crate::tui) struct Outcome {
-    pub(in crate::tui) text: String,
-    pub(in crate::tui) done: bool,
-}
-
-impl Outcome {
-    pub(super) fn refused(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            done: false,
-        }
-    }
 }
 
 fn signed_out(state: Option<&ProfileState>) -> bool {
@@ -201,8 +161,7 @@ impl Accounts {
         let mut states = roster.verified_states(&self.usage_limits(time), now);
         #[cfg(not(unix))]
         let mut states = roster.states(&self.usage_limits(time), now);
-        let used = self.names.iter().position(|name| *name == self.selected);
-        super::quick::settle_suggestion(&mut states, used);
+        super::quick::mark_suggestion(&self.names, &mut states, &self.selected);
         states
     }
 
@@ -223,58 +182,12 @@ impl Accounts {
         self.picker.is_some()
     }
 
-    fn report_missing_profile(&mut self, name: &str) {
-        self.display_notice = None;
-        self.controls.clear_message();
-        self.status = format!("{} no longer exists", crate::text::terminal_text(name));
-        self.plain_selection_status = false;
-        self.keep_status = true;
-        let text = self.status.clone();
-        self.show_overview_message(&text);
-    }
-
-    pub(super) fn drop_switcher(&mut self) {
-        if self.picker.take().is_some() {
-            self.show_overview_message("Unable to load local profiles");
-        }
-    }
-
-    pub(super) fn reconcile_picker(&mut self) {
-        let Some(picker) = &self.picker else {
-            return;
-        };
-        if self.overridden && self.chat.is_none() {
-            self.picker = None;
-            return;
-        }
-        if picker.provider != Provider::Claude {
-            return;
-        }
-        let focus = picker.focus.clone();
-        let replaced = picker
-            .drawn
-            .as_ref()
-            .is_some_and(|drawn| drawn.identities.get(&focus) != self.identities.get(&focus));
-        if self.overridden {
-            self.picker = None;
-        } else if !focus.is_empty() && !self.names.contains(&focus) {
-            self.picker = None;
-            self.report_missing_profile(&focus);
-        } else if replaced {
-            self.picker = None;
-            let text = format!("{focus} changed; check it and try again");
-            let text = crate::text::terminal_text(&text);
-            self.show_overview_message(&text);
-            self.say(Tone::Warn, text);
-        }
-    }
-
     pub(in crate::tui) fn login_named(&mut self, name: &str) {
         if let Some(index) = self.names.iter().position(|candidate| candidate == name) {
             self.focus = index;
             self.action_key('l');
         } else {
-            self.report_missing_profile(name);
+            self.report_missing(Provider::Claude, name);
         }
     }
 
@@ -294,51 +207,6 @@ impl Accounts {
             Provider::Claude => self.focus_claude(),
             Provider::ChatGpt => self.focus_chat_table(),
         }
-    }
-
-    pub(in crate::tui) fn login_row(&mut self, provider: Provider, name: &str) {
-        self.load_roster(false, super::quick::StatusPolicy::PreserveUnread);
-        match provider {
-            Provider::Claude => self.login_named(name),
-            Provider::ChatGpt if self.has_account(name) => {
-                self.focus_chat_row(name);
-                self.action_key('l');
-            }
-            Provider::ChatGpt => self.report_missing_account(name),
-        }
-    }
-
-    pub(in crate::tui) fn use_row(
-        &mut self,
-        provider: Provider,
-        name: &str,
-        usage: bool,
-    ) -> Option<Outcome> {
-        match provider {
-            Provider::Claude => self.use_claude(name, usage),
-            Provider::ChatGpt => self.use_chat(name, usage),
-        }
-    }
-
-    fn use_claude(&mut self, name: &str, usage: bool) -> Option<Outcome> {
-        let index = self.names.iter().position(|candidate| candidate == name);
-        if index.is_some_and(|index| signed_out(self.current_states().get(index))) {
-            self.picker = None;
-            let mut text = format!("{name} is not signed in; {PRESS_L}");
-            if usage {
-                self.focus_row(Provider::Claude, name);
-            } else {
-                text = from_overview(text);
-            }
-            let text = crate::text::terminal_text(&text);
-            self.say(Tone::Warn, text.clone());
-            return Some(Outcome::refused(text));
-        }
-        let done = self.use_focused(name)?;
-        Some(Outcome {
-            text: self.status.clone(),
-            done,
-        })
     }
 
     fn claude_section(&self, now: std::time::SystemTime) -> Section {
@@ -364,7 +232,7 @@ impl Accounts {
             })
             .collect();
         let blocked = if self.overridden {
-            Some("! CLAUDE_CONFIG_DIR overrides selection".into())
+            Some("! unset CLAUDE_CONFIG_DIR for new launches".into())
         } else if self.names.is_empty() {
             Some("Unable to load local profiles".into())
         } else {
@@ -441,19 +309,9 @@ impl Accounts {
         self.picker = Some(Picker {
             provider,
             focus: self.first_focus(provider),
+            drawn: Some(self.drawn_now()),
             ..Default::default()
         });
-    }
-
-    fn show_override(&mut self, provider: Provider) -> bool {
-        match provider {
-            Provider::Claude if self.overridden => {
-                self.say(Tone::Warn, "CLAUDE_CONFIG_DIR overrides selection".into());
-            }
-            Provider::ChatGpt if self.chat_overridden() => self.clear_chat_result(),
-            _ => return false,
-        }
-        true
     }
 
     pub(in crate::tui) fn picker_key(&mut self, code: KeyCode) -> PickerAction {
@@ -481,10 +339,7 @@ impl Accounts {
         let current = sections.iter().find(|section| section.provider == provider);
         if !focus.is_empty() && !current.is_some_and(|section| section.has(&focus)) {
             self.picker = None;
-            match provider {
-                Provider::Claude => self.report_missing_profile(&focus),
-                Provider::ChatGpt => self.report_missing_account(&focus),
-            }
+            self.report_missing(provider, &focus);
             return PickerAction::None;
         }
         match code {
@@ -524,8 +379,9 @@ impl Accounts {
                 return PickerAction::Add(provider);
             }
             KeyCode::Char('l' | 'L') => {
-                self.picker = None;
-                return PickerAction::Login(provider, focus);
+                let drawn = self.picker.take().and_then(|picker| picker.drawn);
+                let stamp = drawn.and_then(|drawn| drawn.stamp(provider, &focus));
+                return PickerAction::Login(provider, focus, stamp);
             }
             _ => {}
         }
@@ -563,50 +419,6 @@ impl Accounts {
         }
     }
 
-    fn use_focused(&mut self, name: &str) -> Option<bool> {
-        self.use_focused_with(name, |name, expected| {
-            #[cfg(unix)]
-            {
-                crate::claude_accounts::save_selection(name, Some(expected)).map_err(|_| ())
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = (name, expected);
-                Err(())
-            }
-        })
-    }
-
-    pub(super) fn use_focused_with(
-        &mut self,
-        name: &str,
-        save: impl FnOnce(&str, &str) -> Result<(), ()>,
-    ) -> Option<bool> {
-        let expected = self
-            .picker
-            .take()
-            .and_then(|picker| picker.drawn)
-            .map_or_else(|| self.selected.clone(), |drawn| drawn.saved);
-        if !self.names.iter().any(|candidate| candidate == name) {
-            self.report_missing_profile(name);
-            return None;
-        }
-        self.display_notice = None;
-        self.controls.clear_message();
-        self.keep_status = true;
-        let saved = save(name, &expected).is_ok();
-        if saved {
-            self.status = format!("{name} saved for the next launch");
-            self.plain_selection_status = true;
-            let previous = std::mem::replace(&mut self.selected, name.to_owned());
-            self.on_selection_saved(&previous);
-        } else {
-            self.status = super::SELECTION_REFUSED.into();
-            self.plain_selection_status = false;
-        }
-        Some(saved)
-    }
-
     pub(in crate::tui) fn picker_click(&mut self, x: u16, y: u16) -> Option<KeyCode> {
         let at = Position::new(x, y);
         let picker = self.picker.as_ref()?;
@@ -620,11 +432,6 @@ impl Accounts {
             Some((provider, name.clone()))
         });
         if let Some((provider, name)) = clicked {
-            if provider == Provider::Claude && !self.names.contains(&name) {
-                self.picker = None;
-                self.report_missing_profile(&name);
-                return None;
-            }
             self.set_focus(provider, name);
             return Some(KeyCode::Enter);
         }

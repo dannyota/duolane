@@ -72,7 +72,7 @@ pub(super) fn render_chrome_header(
 
 fn chip_line(
     provider: accounts::Provider,
-    chip: Option<(&str, Option<(&'static str, u64)>)>,
+    chip: Option<(&str, Option<(&str, u64)>)>,
     tone: Color,
     bars: bool,
     display: usage_limits::display::UsageDisplay,
@@ -129,7 +129,9 @@ fn render_chips(
     let line_up = |bars: bool, chat_window: bool, with_chat: bool| {
         let mut lines = Vec::new();
         if let Some(chip) = &claude {
-            let shown = Some((chip.name.as_str(), chip.window));
+            let window = chip.window.as_ref();
+            let window = window.map(|(label, percent)| (label.as_ref(), *percent));
+            let shown = Some((chip.name.as_str(), window));
             let line = chip_line(Provider::Claude, shown, color(chip.tone), bars, display);
             lines.push((Provider::Claude, line));
         }
@@ -137,7 +139,8 @@ fn render_chips(
             let (shown, tone) = match chip {
                 ChatChip::NotUsable => (None, RED),
                 ChatChip::Account(chip) => {
-                    let window = chip.window.filter(|_| chat_window);
+                    let window = chip.window.as_ref().filter(|_| chat_window);
+                    let window = window.map(|(label, percent)| (label.as_ref(), *percent));
                     (Some((chip.name.as_str(), window)), color(chip.tone))
                 }
             };
@@ -152,18 +155,17 @@ fn render_chips(
     };
     let mut lines = line_up(true, true, true);
     let fits = width(&lines) <= room;
-    if app.accounts.chat_views() {
-        for (bars, chat_window, with_chat) in [
-            (false, true, true),
-            (false, false, true),
-            (false, false, false),
-        ] {
-            if width(&lines) <= room {
-                break;
-            }
-            lines = line_up(bars, chat_window, with_chat);
+    for (bars, chat_window, with_chat) in [
+        (false, true, true),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        if width(&lines) <= room {
+            break;
         }
+        lines = line_up(bars, chat_window, with_chat);
     }
+    while width(&lines) > room && lines.pop().is_some() {}
     for (provider, line) in lines {
         let width = (line.width() as u16).min(area.right().saturating_sub(*x));
         let rect = Rect::new(*x, area.y, width, area.height);
@@ -344,8 +346,7 @@ pub(super) fn render_chrome_footer(
             FooterItem::Key("r", " refresh", KeyCode::Char('r')),
         )),
         usage.then_some((None, FooterItem::Key("Esc", " back", KeyCode::Esc))),
-        app.accounts
-            .local
+        (app.accounts.local && app.accounts.switch_help().n.is_some())
             .then_some((None, FooterItem::Key("n", " switch", KeyCode::Char('n')))),
         switch_hint.then_some((
             Some(5),

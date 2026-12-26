@@ -50,7 +50,7 @@ fn a_success_replaces_a_refusal_in_the_overview_footer_until_the_next_key() {
     refuse_gone(&mut rig);
     shows(
         &mut rig,
-        "gone is not signed in; press n, select it, press L",
+        "gone is not signed in; press n, move to it, press L",
     );
     rig.key('n');
     shows_behind_switcher(&mut rig, &idle);
@@ -94,7 +94,7 @@ fn a_rejected_login_is_worded_for_the_view_it_is_refused_in() {
     rig.press(KeyCode::Enter);
     shows(
         &mut rig,
-        "ChatGPT rejected backup; press n, select it, press L",
+        "ChatGPT rejected backup; press n, move to it, press L",
     );
 }
 
@@ -209,7 +209,7 @@ fn enter_on_a_signed_out_claude_profile_is_refused() {
         } else {
             shows(
                 &mut rig,
-                "backup is not signed in; press n, select it, press L",
+                "backup is not signed in; press n, move to it, press L",
             );
         }
     }
@@ -240,14 +240,14 @@ fn the_focused_section_heading_stays_on_the_first_line_when_rows_scroll() {
     rig.press(KeyCode::Up);
     let lines = switcher_sized(&mut rig, 120, 9);
     assert!(lines.len() == 9, "{}", lines.len());
-    assert!(lines[2].contains("ChatGPT: open sessions"), "2");
+    assert!(lines[2].contains("ChatGPT: next request"), "2");
     assert!(lines[5].contains("✓ work"), "5");
     rig.press(KeyCode::Up);
     rig.press(KeyCode::Up);
     rig.press(KeyCode::Up);
     let lines = switcher_sized(&mut rig, 120, 9);
     assert!(
-        lines[2].contains("ChatGPT: open sessions"),
+        lines[2].contains("ChatGPT: next request"),
         "{}",
         lines.len()
     );
@@ -315,19 +315,19 @@ fn overview_refusals_of_a_long_name_end_with_an_ellipsis_at_60_columns() {
                 fixture.home(NAME, &login(NAME, Some("acct-long"), None));
             },
             |mock| mock.refuse("toy-abcdefghijklmnop"),
-            "ChatGPT rejected abcdefghijklmnop; press n, select it, pres…",
+            "ChatGPT rejected abcdefghijklmnop; press n, move to it, pre…",
         ),
         (
             |fixture| without_auth(fixture, NAME),
             |_| {},
-            "abcdefghijklmnop is not signed in; press n, select it, pres…",
+            "abcdefghijklmnop is not signed in; press n, move to it, pre…",
         ),
         (
             |fixture| {
                 fixture.home(NAME, &lapsed("acct-long", "long@example.com", false));
             },
             |_| {},
-            "abcdefghijklmnop login expired; press n, select it, press L",
+            "abcdefghijklmnop login expired; press n, move to it, press L",
         ),
     ];
     for (case, (prepare, mocked, text)) in cases.into_iter().enumerate() {
@@ -388,7 +388,7 @@ fn a_limited_chatgpt_login_is_not_a_target() {
     let mut rig = work_and_backup(91.0, 100.0);
     rig.app.usage_open = false;
     rig.key('n');
-    at(&mut rig, "Claude: backup");
+    at(&mut rig, "ChatGPT: work");
     rig.press(KeyCode::Esc);
     rig.app.usage_open = true;
     rig.focus("default");
@@ -410,7 +410,7 @@ fn a_limited_claude_profile_is_not_a_target() {
     let mut rig = claude_at(|name| if name == "default" { 91 } else { 100 });
     rig.app.usage_open = false;
     rig.key('n');
-    at(&mut rig, "ChatGPT: backup");
+    at(&mut rig, "Claude: default");
     rig.press(KeyCode::Esc);
     rig.app.usage_open = true;
     rig.app.accounts.focus = 0;

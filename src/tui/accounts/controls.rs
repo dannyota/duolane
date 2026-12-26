@@ -97,7 +97,7 @@ impl Controls {
         }
     }
 
-    fn say(&mut self, tone: Tone, message: String) {
+    pub(in crate::tui::accounts) fn say(&mut self, tone: Tone, message: String) {
         self.tone = tone;
         self.message = message;
     }

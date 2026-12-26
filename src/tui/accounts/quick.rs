@@ -1,5 +1,8 @@
 use super::Accounts;
-use crate::claude_accounts::profile_state::{NEAR_LIMIT_PERCENT, ProfileState, Tone};
+use crate::claude_accounts::profile_state::{
+    NEAR_LIMIT_PERCENT, NO_LIMITS_STATUS, ProfileState, Tone, suggestion_key,
+};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub(super) enum StatusPolicy {
@@ -25,18 +28,24 @@ pub(super) enum TestRoster {
 
 pub(in crate::tui) struct Chip {
     pub(in crate::tui) name: String,
-    pub(in crate::tui) window: Option<(&'static str, u64)>,
+    pub(in crate::tui) window: Option<(Cow<'static, str>, u64)>,
     pub(in crate::tui) tone: Tone,
 }
 
-pub(super) fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
-    [
+pub(super) fn fullest(state: &ProfileState) -> Option<(Cow<'static, str>, u64)> {
+    let extra = state
+        .extra
+        .map(|(minutes, percent)| (Cow::from(format!("{minutes}m")), percent));
+    let named = [
         ("5h", state.five_hour.as_ref()),
         ("week", state.seven_day.as_ref()),
     ]
     .into_iter()
-    .filter_map(|(label, view)| view.map(|view| (label, view.percent)))
-    .max_by_key(|(_, percent)| *percent)
+    .filter_map(|(label, view)| view.map(|view| (Cow::from(label), view.percent)));
+    extra
+        .into_iter()
+        .chain(named)
+        .max_by_key(|(_, percent)| *percent)
 }
 
 fn now(time: std::time::SystemTime) -> u64 {
@@ -87,20 +96,45 @@ pub(super) fn has_room(candidate: &ProfileState, used: Option<&ProfileState>) ->
     };
     full < NEAR_LIMIT_PERCENT
         || used.is_none_or(|used| {
-            signed_out(used) || fullest(used).is_none_or(|(_, used)| full < used)
+            used.status_tone == Tone::Bad
+                || signed_out(used)
+                || fullest(used).is_none_or(|(_, used)| full < used)
         })
 }
 
-pub(super) fn settle_suggestion(states: &mut [ProfileState], used: Option<usize>) {
-    let Some(used) = used else { return };
-    let Some(marked) = states.iter().position(|state| state.suggested) else {
-        return;
-    };
-    if marked != used && !has_room(&states[marked], states.get(used)) {
-        states[marked].suggested = false;
-        if let Some(state) = states.get_mut(used) {
-            state.suggested = true;
-        }
+pub(super) fn is_target(
+    names: &[String],
+    states: &[ProfileState],
+    used: &str,
+    index: usize,
+) -> bool {
+    let current = names.iter().position(|name| name == used);
+    let current = current.and_then(|index| states.get(index));
+    is_candidate(names, states, used, &names[index])
+        && states
+            .get(index)
+            .is_none_or(|state| has_room(state, current))
+}
+
+pub(super) fn mark_suggestion(names: &[String], states: &mut [ProfileState], used: &str) {
+    let in_use = names.iter().position(|name| name == used);
+    let marked = states
+        .iter()
+        .enumerate()
+        .filter(|(index, state)| {
+            let serves = Some(*index) == in_use && !signed_out(state);
+            !state.stale && (serves || is_target(names, states, used, *index))
+        })
+        .filter_map(|(index, state)| {
+            let full = fullest(state).map(|(_, percent)| percent);
+            let full = full.or((state.status == NO_LIMITS_STATUS).then_some(0))?;
+            suggestion_key(&state.status, full, index)
+        })
+        .min()
+        .map(|(_, _, index)| index)
+        .filter(|_| names.len() > 1);
+    for (index, state) in states.iter_mut().enumerate() {
+        state.suggested = Some(index) == marked;
     }
 }
 
@@ -110,11 +144,8 @@ pub(super) fn switcher_target(
     saved: &str,
     after: Option<&str>,
 ) -> Option<usize> {
-    let used = names.iter().position(|name| name == saved);
-    let used = used.and_then(|index| states.get(index));
     next(names, states, saved, after, |index| {
-        is_candidate(names, states, saved, &names[index])
-            && states.get(index).is_none_or(|state| has_room(state, used))
+        is_target(names, states, saved, index)
     })
 }
 
@@ -228,7 +259,13 @@ impl Accounts {
         Some(Chip {
             name: self.selected.clone(),
             window: state.and_then(fullest),
-            tone: state.map_or(Tone::Dim, |state| state.status_tone),
+            tone: state.map_or(Tone::Dim, |state| {
+                if signed_out(state) {
+                    Tone::Bad
+                } else {
+                    state.status_tone
+                }
+            }),
         })
     }
 
@@ -410,6 +447,31 @@ mod tests {
         let states = roster.verified_states(&Default::default(), 100);
         assert_eq!(target(&names, &states, "default", None), Some(2));
         assert_eq!(target(&names, &states, "default", Some("other")), None);
+    }
+
+    #[test]
+    fn a_login_that_cannot_serve_leaves_room_and_every_window_counts() {
+        use crate::claude_accounts::profile_state::WindowView;
+        let five = |percent| {
+            Some(WindowView {
+                percent,
+                reset: None,
+                reset_in: None,
+            })
+        };
+        let state = |percent, extra, status_tone| ProfileState {
+            five_hour: five(percent),
+            extra,
+            status_tone,
+            ..Default::default()
+        };
+        let candidate = state(85, None, Tone::Warn);
+        assert!(!has_room(&candidate, Some(&state(80, None, Tone::Warn))));
+        assert!(has_room(&candidate, Some(&state(80, None, Tone::Bad))));
+        let other = state(10, Some((120, 95)), Tone::Warn);
+        assert!(!has_room(&other, Some(&state(50, None, Tone::Good))));
+        let shown = fullest(&other).map(|(label, percent)| (label.into_owned(), percent));
+        assert_eq!(shown, Some(("120m".to_owned(), 95)));
     }
 
     #[test]

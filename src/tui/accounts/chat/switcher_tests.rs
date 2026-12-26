@@ -37,7 +37,7 @@ fn two_section_switcher_snapshot_120() {
             "│ Claude: next duolane claude you start                         │",
             "│ ✓ default  -                 not checked  -                   │",
             "│   backup   -                 not checked  -                   │",
-            "│ ChatGPT: open sessions, next request                          │",
+            "│ ChatGPT: next request, open sessions too                      │",
             "│   default  dev@example.com   ███░░░  42%  ███░░░  42%         │",
             "│ ★ backup   lab@example.com   ░░░░░░   8%  ░░░░░░   8%         │",
             "│   team     dev@team.example  signed in (idle)                 │",
@@ -61,7 +61,7 @@ fn two_section_switcher_snapshot_80() {
             "│ Claude: next duolane claude you start                         │",
             "│ ✓ default  -                 not checked  -                   │",
             "│   backup   -                 not checked  -                   │",
-            "│ ChatGPT: open sessions, next request                          │",
+            "│ ChatGPT: next request, open sessions too                      │",
             "│   default  dev@example.com   ███░░░  42%  ███░░░  42%         │",
             "│ ★ backup   lab@example.com   ░░░░░░   8%  ░░░░░░   8%         │",
             "│   team     dev@team.example  signed in (idle)                 │",
@@ -85,7 +85,7 @@ fn two_section_switcher_snapshot_60() {
             "│ Claude: next duolane claude you start                 │",
             "│ ✓ default  -                 not checked  -           │",
             "│   backup   -                 not checked  -           │",
-            "│ ChatGPT: open sessions, next request                  │",
+            "│ ChatGPT: next request, open sessions too              │",
             "│   default  dev@example.com   ███░░░  42%  ███░░░  42% │",
             "│ ★ backup   lab@example.com   ░░░░░░   8%  ░░░░░░   8% │",
             "│   team     dev@team.example  signed in (idle)         │",
@@ -213,7 +213,7 @@ fn switcher_section_shows_override_and_takes_no_focus() {
     rig.key('n');
     let text = switcher(&mut rig, 120).join("\n");
     assert!(
-        text.contains("! CLAUDE_CONFIG_DIR overrides selection"),
+        text.contains("! unset CLAUDE_CONFIG_DIR for new launches"),
         "{}",
         text.len()
     );
@@ -504,13 +504,13 @@ fn switcher_enter_on_an_unusable_row_shows_the_next_step() {
     let screen = crate::tui::tests::buffer_text(&draw(&mut rig, 80, 30).0);
     let footer = screen.lines().last().unwrap_or_default();
     assert!(
-        footer.starts_with("gone is not signed in; press n, select it, press L"),
+        footer.starts_with("gone is not signed in; press n, move to it, press L"),
         "{}",
         footer.len()
     );
     says(
         &mut rig,
-        "! gone is not signed in; press n, select it, press L",
+        "! gone is not signed in; press n, move to it, press L",
     );
 }
 

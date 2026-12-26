@@ -176,7 +176,7 @@ impl Accounts {
             chat.read();
         }
         self.sync_chat_targets();
-        self.reconcile_chat_picker();
+        self.reconcile_picker();
     }
 
     #[cfg(unix)]
@@ -561,6 +561,8 @@ mod privacy_tests;
 mod readability_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod switcher_review_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod switcher_rules_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod switcher_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

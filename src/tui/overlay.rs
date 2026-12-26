@@ -1,4 +1,4 @@
-use super::cells::spinner;
+use super::cells::{self, spinner};
 use super::{BG, DIM, DIM_WHITE, TEAL, WHITE, YELLOW};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
@@ -93,7 +93,7 @@ pub(super) struct Help {
 
 #[derive(Clone, Copy)]
 pub(super) struct SwitchHelp {
-    pub(super) n: &'static str,
+    pub(super) n: Option<&'static str>,
     pub(super) tab: bool,
 }
 
@@ -108,21 +108,30 @@ fn table_keys(keys: HelpKeys, switch: SwitchHelp) -> Vec<(&'static str, &'static
         lines.extend([
             ("Enter", "use for the next launch"),
             ("a l d s", "add / sign in / remove / switch"),
-            ("n", switch.n),
             ("o", "sessions left on previous profile"),
         ]);
     } else {
         lines.extend([
             ("Enter", "use for new Codex requests"),
             ("a l d", "add / sign in / remove"),
-            ("n", switch.n),
         ]);
     }
+    lines.extend(switcher_keys(switch));
     if switch.tab {
         lines.push(("Tab", "other provider in the switcher"));
     }
     lines.push(("Esc", "back / close overlay"));
     lines
+}
+
+fn switcher_keys(switch: SwitchHelp) -> Vec<(&'static str, &'static str)> {
+    switch.n.map_or_else(Vec::new, |n| {
+        vec![
+            ("n", n),
+            ("n again", "next account in the switcher"),
+            ("m", "manage the switcher account in Usage"),
+        ]
+    })
 }
 
 pub(super) fn render_help_overlay(
@@ -149,7 +158,6 @@ pub(super) fn render_help_overlay(
             ("u", "open Usage"),
             ("f", "cycle request filter chip"),
             ("l", "toggle Detail drawer / sign in"),
-            ("n", switch.n),
             ("s", "switch the selected session in place"),
             ("o", "sessions left on previous profile"),
             ("r", "refresh usage / reload accounts"),
@@ -171,7 +179,10 @@ pub(super) fn render_help_overlay(
     } else {
         lines.extend(table_keys(keys, switch));
     }
-    let width = 48.min(area.width.saturating_sub(4)).max(24);
+    if keys == HelpKeys::All {
+        lines.extend(switcher_keys(switch));
+    }
+    let width = 52.min(area.width.saturating_sub(4)).max(24);
     let height = (lines.len() as u16 + 2)
         .min(area.height.saturating_sub(2))
         .max(8);
@@ -196,7 +207,10 @@ pub(super) fn render_help_overlay(
             Line::from(vec![
                 Span::raw("  "),
                 Span::styled(format!("{key:<11}"), Style::default().fg(TEAL)),
-                Span::styled(label, Style::default().fg(DIM_WHITE)),
+                Span::styled(
+                    cells::ellipsize(label, usize::from(inner.width).saturating_sub(13)),
+                    Style::default().fg(DIM_WHITE),
+                ),
             ])
         })
         .collect::<Vec<_>>();
@@ -261,7 +275,7 @@ mod tests {
     fn help_overlay_names_usage_view() {
         let buffer = crate::tui::tests::draw(80, 24, |frame| {
             let switch = super::SwitchHelp {
-                n: "switch Claude account",
+                n: Some("switch Claude account"),
                 tab: false,
             };
             let help = super::Help {
