@@ -110,10 +110,9 @@ the next launch; it never starts a launch or changes a running session.
   in view. A terminal narrower than the footer or the single-profile notice with
   its border, or too short for the border, the header, one row, and the footer,
   closes the switcher, so every footer button and both windows are always whole.
-- The focus starts on the suggested profile, or on the profile after the saved
-  one in table order, skipping the saved profile, profiles with the same
-  account, and signed-out or expired ones. Arrows, `j`, and `k` move through the
-  rows; `n` moves to the next such target.
+- The focus starts on the suggested profile, or on the next
+  [target](monitor-switcher.md#switcher) after the saved one in table order.
+  Arrows, `j`, and `k` move through the rows; `n` moves to the next target.
 - The focus is a profile name, never a row number. When no target exists and the
   saved profile is not listed, the focus starts on the first row. An action
   result that arrives while the switcher closes is still reported. When the
@@ -139,9 +138,10 @@ the next launch; it never starts a launch or changes a running session.
   account command's run or confirmation, or when `CLAUDE_CONFIG_DIR` overrides
   the selection. `n` on the ordinary profile confirmation closes it and opens
   the switcher; on `Switch session` it changes the target as
-  [session switching](#switch-a-session-in-place) defines. In other blocked
-  states `n` does nothing. While help or setup is open over the switcher, keys
-  and clicks go to them and not to the switcher.
+  [session switching](#switch-a-session-in-place) defines. In Usage, `n` under
+  that override shows the override text. In other blocked states `n` does
+  nothing. While help or setup is open over the switcher, keys and clicks go to
+  them and not to the switcher.
 - A result from the switcher stays on the Usage message line until Usage is next
   shown, also when it was saved from Overview.
 
@@ -236,9 +236,11 @@ The table shows the state of each Claude profile from its
   A profile is skipped when its status is `limited` or `unknown`, which covers
   stale values, when it holds the same account as an earlier row, or when its
   login is known to be signed out or expired. A roster of one profile has no
-  mark. The [switcher](#quick-switch) and the
-  [session switch](#switch-a-session-in-place) use this suggestion. The mark is
-  advice only. It never changes the selection and never starts a launch.
+  mark. When the marked profile is no [target](monitor-switcher.md#switcher) and
+  is not the saved one, the mark is on the saved one. The
+  [switcher](#quick-switch) and the [session switch](#switch-a-session-in-place)
+  use this suggestion. The mark is advice only. It never changes the selection
+  and never starts a launch.
 
 ## Account details
 

@@ -285,7 +285,7 @@ impl Accounts {
         self.say_chat(tone, &text);
     }
 
-    pub(super) fn clear_chat_result(&mut self) {
+    pub(in crate::tui::accounts) fn clear_chat_result(&mut self) {
         if let Some(chat) = &mut self.chat {
             chat.result = None;
         }

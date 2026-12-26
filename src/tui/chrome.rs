@@ -251,7 +251,8 @@ pub(super) fn render_chrome_footer(
         && let Some(banner) = app.accounts.overview_banner()
     {
         frame.render_widget(
-            Paragraph::new(banner).style(Style::default().fg(YELLOW).bg(PANEL_BG)),
+            Paragraph::new(cells::ellipsize(banner, usize::from(area.width)))
+                .style(Style::default().fg(YELLOW).bg(PANEL_BG)),
             area,
         );
         return;

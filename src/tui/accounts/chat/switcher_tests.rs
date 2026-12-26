@@ -427,7 +427,7 @@ fn footer_and_help_name_the_providers_the_switcher_offers() {
         assert!(
             footer(&mut rig).contains("n switch"),
             "{}",
-            footer(&mut rig)
+            footer(&mut rig).len()
         );
         let text = help(&mut rig);
         assert!(
@@ -478,22 +478,14 @@ fn paste_presses_no_switcher_key() {
 }
 
 #[test]
-fn endless_input_closes_the_switcher_and_says_so() {
+fn a_held_key_keeps_the_switcher_open() {
     let mut rig = on_overview();
-    let mut flood = Script::new(
+    let mut held = Script::new(
         std::iter::once((0, key(KeyCode::Char('n'))))
-            .chain((1..16).map(|step| (step * 100, key(KeyCode::Char('j')))))
-            .chain([(1600, key(KeyCode::Enter))]),
+            .chain((1..=60).map(|step| (step * 30, key(KeyCode::Down)))),
     );
-    while rig.step(&mut flood) {}
-    assert!(!rig.app.accounts.picker_open() && !rig.open());
-    assert!(rig.selected() == b"work\n");
-    let shown = overview_footer(&mut rig, 80);
-    assert!(
-        shown == "Switcher closed: keys kept arriving; nothing ran",
-        "{}",
-        shown.len()
-    );
+    while rig.step(&mut held) {}
+    assert!(rig.app.accounts.picker_open());
 }
 
 #[test]

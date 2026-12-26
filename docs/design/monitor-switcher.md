@@ -35,14 +35,24 @@ actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
   (open sessions and plain `claude` ignore it), and for open sessions the next
   request that goes to ChatGPT (running requests keep their account, `api-key`
   ones use none).
-- A ChatGPT **target** is not the selected account or the same account, and is
-  `signed in` or `signed in (idle)`; the suggested one is first, else the next
-  after the selected one. A section opens on its first target, else its selected
-  row.
+- A **target** is a login that `n` and the opening focus may land on, for either
+  provider and also without the ChatGPT views. It is not the one in use or its
+  same account, it can sign in (Claude: not signed out or expired; ChatGPT:
+  `signed in` or `signed in (idle)` and not rejected), it is not `limited`, and,
+  with 80% or more of its fuller window used, it has more room than the one in
+  use, unless that one cannot serve or has no fresh usage.
+- The suggested target comes first, else the next one after the login in use. A
+  section without a target opens on its selected row, where `Enter` changes
+  nothing. Arrows and clicks reach every row, and `Enter` there works.
+- `★` agrees with that definition: it marks a target or the login in use. When
+  the emptiest login has 80% or more used and no more room than the one in use,
+  the mark is on the one in use.
 - In Usage, `n` opens the section of the focused table. On Overview it opens the
   ChatGPT section when its chip dot is worse than Claude's, red before yellow
   before the rest, and it has a target, else the Claude section, and the other
   one when only that has a target.
+- In Usage, `n` on a table whose provider is under an override opens nothing;
+  that table's line shows the override.
 - A chip opens its section, as does `n` on `Use this ChatGPT account?` for
   ChatGPT. A section that takes no focus gives way to the other.
 - `Enter` or a row click uses the account without a confirmation, as it signs
@@ -53,16 +63,16 @@ actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
   [refusals](monitor-codex-accounts.md#refusals). A Claude profile that is
   `not signed in` is refused with `<name> is not signed in; press l on it`.
 - A refusal in Usage moves the focus to the refused row. On Overview it ends in
-  `press n, select it, press L` instead of `press l on it`.
-- The ChatGPT line shows a ChatGPT result. The Overview footer shows a refusal
-  until the switcher opens again or the view changes, and a ChatGPT success
-  until the next key.
+  `press n, select it, press L` instead of `press l on it`, and a rejected login
+  reads `ChatGPT rejected <name>; press n, select it, press L`. A footer text
+  too wide ends with `…`.
+- The provider's table line shows the result. The Overview footer shows a
+  refusal until the switcher opens again or the view changes, and a success,
+  such as `<name> saved for the next launch`, until the next key.
 - Keys act as soon as the switcher opens, without the quiet period of a
   [confirmation](monitor-accounts.md#account-actions), so `n` then `Enter` typed
-  quickly works. A marked paste presses nothing. Keys that arrive for 1 second
-  without a 150 ms gap close it with
-  `Switcher closed: keys kept arriving; nothing ran`, and no key acts until the
-  input was quiet once.
+  quickly works. A marked paste presses nothing. No stream of keys closes it, so
+  a held arrow keeps moving, as nothing here is destructive.
 - When the focused row's binding (Claude: identity) changes, the switcher closes
   with `<name> changed; check it and try again`; a row that is gone, also for
   `L`, gives `<name> no longer exists`. A switcher that closes by itself shows

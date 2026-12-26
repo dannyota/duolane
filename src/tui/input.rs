@@ -3,8 +3,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::io;
 use std::time::{Duration, Instant};
 
-pub(super) const QUIET: Duration = Duration::from_millis(150);
-pub(super) const FLOOD: Duration = Duration::from_secs(1);
+const QUIET: Duration = Duration::from_millis(150);
+const FLOOD: Duration = Duration::from_secs(1);
 
 pub(super) trait Input {
     fn now(&self) -> Instant;
@@ -126,21 +126,11 @@ impl MonitorApp {
                 }
             }
         }
-        if !input.waiting(timeout)? {
-            return Ok(None);
+        if input.waiting(timeout)? {
+            input.read().map(Some)
+        } else {
+            Ok(None)
         }
-        let event = input.read()?;
-        let typed = matches!(&event, Event::Key(key) if key.kind != KeyEventKind::Release)
-            || matches!(event, Event::Paste(_));
-        if typed
-            && !is_interrupt(&event)
-            && !is_escape(&event)
-            && self.accounts.switcher_flooded(input.now())
-        {
-            self.accounts.set_input_flooded(true);
-            return Ok(None);
-        }
-        Ok(Some(event))
     }
 
     pub(super) fn paste(&mut self, text: &str) {

@@ -1,5 +1,5 @@
 use super::Accounts;
-use crate::claude_accounts::profile_state::{ProfileState, Tone};
+use crate::claude_accounts::profile_state::{NEAR_LIMIT_PERCENT, ProfileState, Tone};
 
 #[derive(Clone, Copy)]
 pub(super) enum StatusPolicy {
@@ -78,15 +78,66 @@ pub(super) fn is_candidate(
         && !states.get(index).is_some_and(signed_out)
 }
 
+pub(super) fn has_room(candidate: &ProfileState, used: Option<&ProfileState>) -> bool {
+    if candidate.status_tone == Tone::Bad {
+        return false;
+    }
+    let Some((_, full)) = fullest(candidate) else {
+        return true;
+    };
+    full < NEAR_LIMIT_PERCENT
+        || used.is_none_or(|used| {
+            signed_out(used) || fullest(used).is_none_or(|(_, used)| full < used)
+        })
+}
+
+pub(super) fn settle_suggestion(states: &mut [ProfileState], used: Option<usize>) {
+    let Some(used) = used else { return };
+    let Some(marked) = states.iter().position(|state| state.suggested) else {
+        return;
+    };
+    if marked != used && !has_room(&states[marked], states.get(used)) {
+        states[marked].suggested = false;
+        if let Some(state) = states.get_mut(used) {
+            state.suggested = true;
+        }
+    }
+}
+
+pub(super) fn switcher_target(
+    names: &[String],
+    states: &[ProfileState],
+    saved: &str,
+    after: Option<&str>,
+) -> Option<usize> {
+    let used = names.iter().position(|name| name == saved);
+    let used = used.and_then(|index| states.get(index));
+    next(names, states, saved, after, |index| {
+        is_candidate(names, states, saved, &names[index])
+            && states.get(index).is_none_or(|state| has_room(state, used))
+    })
+}
+
 pub(super) fn target(
     names: &[String],
     states: &[ProfileState],
     saved: &str,
     after: Option<&str>,
 ) -> Option<usize> {
+    next(names, states, saved, after, |index| {
+        is_candidate(names, states, saved, &names[index])
+    })
+}
+
+fn next(
+    names: &[String],
+    states: &[ProfileState],
+    saved: &str,
+    after: Option<&str>,
+    candidate: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let position = |name: &str| names.iter().position(|candidate| candidate == name);
     let saved_index = position(saved);
-    let candidate = |index: usize| is_candidate(names, states, saved, &names[index]);
     if after.is_none()
         && let Some(index) = states.iter().position(|state| state.suggested)
         && candidate(index)

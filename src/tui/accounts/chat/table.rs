@@ -1,5 +1,6 @@
 use super::super::Accounts;
 use super::super::controls::result_line;
+use super::super::quick::settle_suggestion;
 use super::actions::ChatKind;
 use crate::account_store::clean;
 use crate::claude_accounts::profile_state::{
@@ -275,6 +276,13 @@ impl Accounts {
         if let Some(index) = suggested {
             states[index].suggested = true;
         }
+        let selected = chat.view.selected.as_deref();
+        let used = chat
+            .view
+            .rows
+            .iter()
+            .position(|row| Some(row.name.as_str()) == selected);
+        settle_suggestion(&mut states, used);
         (usages, states)
     }
 

@@ -1,9 +1,7 @@
 use super::Accounts;
 use super::chat::actions::{ChatAction, Overlay};
-use super::picker::Provider;
 use crate::claude_accounts::profile_state::Tone;
 use crate::tui::actions::{self, Finished};
-use crate::tui::input::{FLOOD, QUIET};
 use crossterm::event::KeyCode;
 
 mod action;
@@ -23,7 +21,6 @@ pub(super) struct Controls {
     visible: bool,
     drawn: Option<String>,
     flooded: bool,
-    burst: Option<(std::time::Instant, std::time::Instant)>,
     pub(super) passing: Option<String>,
     runner: actions::Runner,
     handoff: Option<Handoff>,
@@ -171,30 +168,6 @@ impl Accounts {
         let first = shown.is_some() && shown != self.controls.drawn;
         self.controls.drawn = shown;
         first
-    }
-
-    pub(in crate::tui) fn switcher_flooded(&mut self, now: std::time::Instant) -> bool {
-        const CLOSED: &str = "Switcher closed: keys kept arriving; nothing ran";
-        let Some(provider) = self.picker.as_ref().map(|picker| picker.provider) else {
-            self.controls.burst = None;
-            return false;
-        };
-        let since = match self.controls.burst {
-            Some((since, last)) if now.duration_since(last) < QUIET => since,
-            _ => now,
-        };
-        self.controls.burst = Some((since, now));
-        if now.duration_since(since) < FLOOD {
-            return false;
-        }
-        self.controls.burst = None;
-        self.picker = None;
-        self.show_overview_message(CLOSED);
-        match provider {
-            Provider::Claude => self.say(Tone::Warn, CLOSED.into()),
-            Provider::ChatGpt => self.say_chat(Tone::Warn, CLOSED),
-        }
-        true
     }
 
     pub(super) fn say(&mut self, tone: Tone, message: String) {

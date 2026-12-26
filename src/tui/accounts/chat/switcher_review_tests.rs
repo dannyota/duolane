@@ -94,7 +94,7 @@ fn a_rejected_login_is_worded_for_the_view_it_is_refused_in() {
     rig.press(KeyCode::Enter);
     shows(
         &mut rig,
-        "ChatGPT rejected the login of backup; press n, select it, press L",
+        "ChatGPT rejected backup; press n, select it, press L",
     );
 }
 
@@ -303,4 +303,248 @@ fn main_footers_drop_whole_items_until_they_fit() {
         rig.app.usage_open = usage;
         assert!(footer(&mut rig, width) == text, "{usage} {width}");
     }
+}
+
+#[test]
+fn overview_refusals_of_a_long_name_end_with_an_ellipsis_at_60_columns() {
+    const NAME: &str = "abcdefghijklmnop";
+    type Case = (fn(&Fixture), fn(&Mock), &'static str);
+    let cases: [Case; 3] = [
+        (
+            |fixture| {
+                fixture.home(NAME, &login(NAME, Some("acct-long"), None));
+            },
+            |mock| mock.refuse("toy-abcdefghijklmnop"),
+            "ChatGPT rejected abcdefghijklmnop; press n, select it, pres…",
+        ),
+        (
+            |fixture| without_auth(fixture, NAME),
+            |_| {},
+            "abcdefghijklmnop is not signed in; press n, select it, pres…",
+        ),
+        (
+            |fixture| {
+                fixture.home(NAME, &lapsed("acct-long", "long@example.com", false));
+            },
+            |_| {},
+            "abcdefghijklmnop login expired; press n, select it, press L",
+        ),
+    ];
+    for (case, (prepare, mocked, text)) in cases.into_iter().enumerate() {
+        let fixture = Fixture::new();
+        fixture.standard();
+        prepare(&fixture);
+        let mut rig = rig_with(fixture, mocked);
+        rig.app.usage_open = false;
+        rig.key('n');
+        for _ in 0..8 {
+            if focused(&mut rig) == format!("ChatGPT: {NAME}") {
+                break;
+            }
+            rig.press(KeyCode::Down);
+        }
+        rig.press(KeyCode::Enter);
+        assert!(overview_footer(&mut rig, 60) == text, "{case}");
+    }
+}
+
+const BOTH: &[(&str, &str)] = &[
+    (
+        "default",
+        r#"{"loggedIn":true,"email":"default","orgId":"org"}"#,
+    ),
+    (
+        "backup",
+        r#"{"loggedIn":true,"email":"backup","orgId":"org"}"#,
+    ),
+];
+
+fn work_and_backup(work: f64, backup: f64) -> Rig {
+    let fixture = Fixture::new();
+    for name in ["work", "backup"] {
+        let account = format!("acct-{name}");
+        fixture.home(name, &login(name, Some(&account), None));
+    }
+    fixture.select("work");
+    rig_with(fixture, |mock| {
+        mock.week("acct-work", work);
+        mock.week("acct-backup", backup);
+    })
+}
+
+fn claude_at(percent: fn(&str) -> u8) -> Rig {
+    let mut rig = standard();
+    claude_usage(&mut rig, BOTH, percent);
+    rig
+}
+
+fn at(rig: &mut Rig, row: &str) {
+    let now = focused(rig);
+    assert!(now == row, "{}", now.len());
+}
+
+#[test]
+fn a_limited_chatgpt_login_is_not_a_target() {
+    let mut rig = work_and_backup(91.0, 100.0);
+    rig.app.usage_open = false;
+    rig.key('n');
+    at(&mut rig, "Claude: backup");
+    rig.press(KeyCode::Esc);
+    rig.app.usage_open = true;
+    rig.focus("default");
+    rig.key('n');
+    at(&mut rig, "ChatGPT: work");
+    rig.key('n');
+    at(&mut rig, "ChatGPT: work");
+    rig.press(KeyCode::Enter);
+    assert!(rig.selected() == b"work\n");
+    rig.key('n');
+    rig.press(KeyCode::Up);
+    at(&mut rig, "ChatGPT: backup");
+    rig.press(KeyCode::Enter);
+    assert!(rig.selected() == b"backup\n");
+}
+
+#[test]
+fn a_limited_claude_profile_is_not_a_target() {
+    let mut rig = claude_at(|name| if name == "default" { 91 } else { 100 });
+    rig.app.usage_open = false;
+    rig.key('n');
+    at(&mut rig, "ChatGPT: backup");
+    rig.press(KeyCode::Esc);
+    rig.app.usage_open = true;
+    rig.app.accounts.focus = 0;
+    rig.key('n');
+    at(&mut rig, "Claude: default");
+    rig.key('n');
+    at(&mut rig, "Claude: default");
+    rig.press(KeyCode::Down);
+    at(&mut rig, "Claude: backup");
+}
+
+#[test]
+fn a_near_limit_login_is_a_target_only_with_more_room() {
+    for (work, backup, row) in [
+        (91.0, 91.0, "ChatGPT: work"),
+        (85.0, 90.0, "ChatGPT: work"),
+        (91.0, 85.0, "ChatGPT: backup"),
+    ] {
+        let mut rig = work_and_backup(work, backup);
+        rig.focus("default");
+        rig.key('n');
+        at(&mut rig, row);
+    }
+}
+
+#[test]
+fn the_suggestion_mark_stays_off_limited_and_fuller_logins() {
+    let fixture = Fixture::new();
+    fixture.default(&login("default", Some("acct-default"), None));
+    for name in ["work", "backup"] {
+        let account = format!("acct-{name}");
+        fixture.home(name, &login(name, Some(&account), None));
+    }
+    fixture.select("work");
+    let mut rig = rig_with(fixture, |mock| {
+        mock.week("acct-default", 90.0);
+        mock.week("acct-work", 85.0);
+        mock.week("acct-backup", 100.0);
+    });
+    let marked = |line: &String| line.contains('★') && !line.to_lowercase().contains("suggested");
+    let table = chat(&rig.screen(120));
+    let count = table.iter().filter(|line| marked(line)).count();
+    assert!(
+        count == 1 && row_of(&table, "work").contains('★'),
+        "{count}"
+    );
+    rig.focus("default");
+    rig.key('n');
+    at(&mut rig, "ChatGPT: work");
+    let lines = switcher(&mut rig, 120);
+    assert!(!lines.iter().any(marked), "{}", lines.len());
+}
+
+#[test]
+fn a_claude_switch_from_overview_is_reported_until_the_next_key() {
+    let mut rig = on_overview();
+    let store = rig.fixture.root.join("config/claude-accounts/backup");
+    let store = crate::account_store::store::checked_dir(&store, true)
+        .unwrap()
+        .unwrap();
+    crate::account_store::store::private_replace(&store, ".duolane-ready", b"ready\n").unwrap();
+    let idle = overview_footer(&mut rig, 80);
+    rig.key('n');
+    rig.press(KeyCode::Enter);
+    let saved = "backup saved for the next launch";
+    let shown = overview_footer(&mut rig, 80);
+    assert!(shown == saved, "{}", shown.len());
+    rig.key('y');
+    assert!(overview_footer(&mut rig, 80) == idle);
+}
+
+#[test]
+fn n_on_an_overridden_table_shows_the_override_and_opens_nothing() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.override_home(&login("elsewhere", Some("acct-else"), None));
+    let mut rig = rig_from(fixture);
+    rig.focus("team");
+    rig.key('n');
+    assert!(!rig.app.accounts.picker_open());
+    assert!(rig.message().contains("unset CODEX_HOME"));
+    rig.app.usage_open = false;
+    rig.key('n');
+    assert!(rig.app.accounts.picker_open());
+
+    let mut rig = standard();
+    claude_override(&mut rig);
+    rig.app.accounts.focus = 0;
+    rig.key('n');
+    assert!(!rig.app.accounts.picker_open());
+    let lines = table(&rig.screen(120), "Claude profiles");
+    let shows = |line: &String| line.contains("! CLAUDE_CONFIG_DIR overrides selection");
+    assert!(lines.iter().any(shows), "{}", lines.len());
+    rig.app.usage_open = false;
+    rig.key('n');
+    assert!(rig.app.accounts.picker_open());
+}
+
+fn claude_override(rig: &mut Rig) {
+    unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", rig.fixture.root.join("elsewhere")) };
+    rig.app.accounts.test_roster = TestRoster::Custom(Box::new(|| {
+        Ok((
+            vec!["default".into(), "backup".into()],
+            Default::default(),
+            "default".into(),
+            true,
+        ))
+    }));
+    rig.app.accounts.enter();
+}
+
+#[test]
+fn an_equally_full_login_leaves_the_mark_and_the_focus_on_the_one_in_use() {
+    let fixture = Fixture::new();
+    fixture.default(&login("default", Some("acct-default"), None));
+    fixture.home("work", &login("work", Some("acct-work"), None));
+    fixture.select("work");
+    let mut rig = rig_with(fixture, |mock| {
+        mock.week("acct-default", 91.0);
+        mock.week("acct-work", 91.0);
+    });
+    let table = chat(&rig.screen(120));
+    assert!(row_of(&table, "work").contains('★'), "{}", table.len());
+    assert!(!row_of(&table, "default").contains('★'), "{}", table.len());
+
+    let mut rig = claude_at(|_| 91);
+    rig.app.accounts.focus = 0;
+    let lines = table_of(&mut rig, "Claude profiles");
+    assert!(row_of(&lines, "default").contains('★'), "{}", lines.len());
+    assert!(!row_of(&lines, "backup").contains('★'), "{}", lines.len());
+    rig.key('n');
+    at(&mut rig, "Claude: default");
+}
+
+fn table_of(rig: &mut Rig, title: &str) -> Vec<String> {
+    table(&rig.screen(120), title)
 }

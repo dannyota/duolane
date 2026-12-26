@@ -30,14 +30,14 @@ fn message_line_names_the_times_the_columns_drop() {
     fixture.standard();
     let usage = usage();
     let mut accounts = settled(&fixture, &usage, &["default", "backup", "work"]);
-    for _ in 0..5 {
+    for _ in 0..2 {
         accounts.down();
     }
-    assert!(message(&mut accounts, 120) == "work · ops@example.com");
+    assert!(message(&mut accounts, 120) == "default · dev@example.com");
     assert!(
-        message(&mut accounts, 60) == "ops@example.com · 5H resets in 42m, WEEK 2d3h · seen now"
+        message(&mut accounts, 60) == "dev@example.com · 5H resets in 42m, WEEK 2d3h · seen now"
     );
-    assert!(message(&mut accounts, 52) == "ops@example.com · 5H resets in 42m, WEEK 2d3h");
+    assert!(message(&mut accounts, 52) == "dev@example.com · 5H resets in 42m, WEEK 2d3h");
 }
 
 #[test]
@@ -46,11 +46,11 @@ fn suggested_row_ends_its_message_line_with_the_reason() {
     fixture.standard();
     let usage = usage();
     let mut accounts = settled(&fixture, &usage, &["default", "backup", "work"]);
-    for _ in 0..2 {
+    for _ in 0..5 {
         accounts.down();
     }
-    assert!(row_of(&chat(&render(&mut accounts, 120, 30)), "default").starts_with("│ ★"));
-    assert!(message(&mut accounts, 120) == "default · dev@example.com · ★ suggested: most room");
+    assert!(row_of(&chat(&render(&mut accounts, 120, 30)), "work").starts_with("│●★"));
+    assert!(message(&mut accounts, 120) == "work · ops@example.com · ★ suggested: most room");
     assert!(message(&mut accounts, 60) == "5H resets in 42m, WEEK 2d3h · ★ suggested: most room");
 }
 

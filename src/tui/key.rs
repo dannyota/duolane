@@ -255,7 +255,7 @@ impl MonitorApp {
                     accounts::PickerAction::Use(provider, name) => {
                         let outcome = self.accounts.use_row(provider, &name, self.usage_open);
                         if !self.usage_open {
-                            self.accounts.show_outcome(outcome, provider);
+                            self.accounts.show_outcome(outcome);
                         }
                     }
                 }

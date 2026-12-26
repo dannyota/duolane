@@ -155,14 +155,20 @@ pub(super) fn claude_details(rig: &mut Rig, profiles: &'static [(&'static str, &
 }
 
 pub(super) fn limit_claude(rig: &mut Rig) {
+    let default = &[(
+        "default",
+        r#"{"loggedIn":true,"email":"default","orgId":"org"}"#,
+    )];
+    claude_usage(rig, default, |_| 100);
+}
+
+pub(super) fn claude_usage(
+    rig: &mut Rig,
+    profiles: &'static [(&'static str, &'static str)],
+    percent: fn(&str) -> u8,
+) {
     use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveWindow};
-    claude_details(
-        rig,
-        &[(
-            "default",
-            r#"{"loggedIn":true,"email":"dev","orgId":"org"}"#,
-        )],
-    );
+    claude_details(rig, profiles);
     let context = crate::tui::accounts::ChatContext {
         runtime: rig.fixture.runtime.handle().clone(),
         provider: std::sync::Arc::new(
@@ -175,17 +181,17 @@ pub(super) fn limit_claude(rig: &mut Rig) {
         endpoint: Some(rig.mock.endpoint.clone()),
     };
     let mut live = crate::tui::accounts::live_usage::LiveUsage::new(
-        |_, _| {
+        |name, _| {
             Ok(LiveAccount {
-                email: "dev".into(),
+                email: name.into(),
                 organization: "org".into(),
             })
         },
-        |_, _, _| {
+        move |name, _, _| {
             Ok(LiveClaudeUsage {
                 observed: jiff::Timestamp::now(),
                 five_hour: Some(LiveWindow {
-                    used_percent: 100,
+                    used_percent: percent(name),
                     resets_at: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(2)),
                 }),
                 seven_day: None,

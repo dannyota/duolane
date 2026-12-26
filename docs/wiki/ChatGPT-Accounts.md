@@ -52,7 +52,7 @@ uses the new one. `duolane codex accounts remove work` signs `work` out and
 deletes it.
 
 If `CODEX_HOME` or `DUOLANE_CODEX_AUTH_FILE` is set for `duolane serve`,
-switching has no effect: unset it and restart.
+switching has no effect: unset it and restart `duolane serve`.
 
 ## What `STATUS` means
 

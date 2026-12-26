@@ -1,6 +1,6 @@
 use super::super::Accounts;
 use super::super::picker::{Cells, Outcome, Provider, Section, SwitchRow, from_overview};
-use super::super::quick::{Chip, fullest};
+use super::super::quick::{Chip, fullest, has_room};
 use super::actions::{ChatKind, Overlay};
 use super::table::account;
 use crate::claude_accounts::profile_state::Tone;
@@ -48,6 +48,12 @@ impl Accounts {
 
     pub(in crate::tui) fn chat_views(&self) -> bool {
         self.chat.is_some()
+    }
+
+    pub(in crate::tui::accounts) fn chat_overridden(&self) -> bool {
+        self.chat
+            .as_ref()
+            .is_some_and(|chat| chat.view.overridden.is_some())
     }
 
     pub(in crate::tui) fn confirming_chat_use(&self) -> bool {
@@ -135,25 +141,31 @@ impl Accounts {
     pub(in crate::tui::accounts) fn chat_target(&self, after: Option<&str>) -> Option<String> {
         let chat = self.chat.as_ref()?;
         let rows = &chat.view.rows;
-        if after.is_none() {
-            let (_, states) = self.chat_states(self.clock_now());
-            let suggested = rows
-                .iter()
-                .zip(&states)
-                .find(|(row, state)| state.suggested && self.is_target(row));
-            if let Some((row, _)) = suggested {
-                return Some(row.name.clone());
-            }
+        let (_, states) = self.chat_states(self.clock_now());
+        let selected = chat.view.selected.as_deref();
+        let used = rows
+            .iter()
+            .position(|row| Some(row.name.as_str()) == selected)
+            .and_then(|index| states.get(index));
+        let fits = |index: usize| {
+            self.is_target(&rows[index])
+                && states.get(index).is_some_and(|state| has_room(state, used))
+        };
+        if after.is_none()
+            && let Some(index) = states.iter().position(|state| state.suggested)
+            && fits(index)
+        {
+            return Some(rows[index].name.clone());
         }
-        let from = after.or(chat.view.selected.as_deref());
+        let from = after.or(selected);
         let start = rows
             .iter()
             .position(|row| Some(row.name.as_str()) == from)
             .unwrap_or(0);
         (1..=rows.len())
-            .map(|step| &rows[(start + step) % rows.len()])
-            .find(|row| self.is_target(row) && Some(row.name.as_str()) != after)
-            .map(|row| row.name.clone())
+            .map(|step| (start + step) % rows.len())
+            .find(|&index| fits(index) && Some(rows[index].name.as_str()) != after)
+            .map(|index| rows[index].name.clone())
     }
 
     pub(in crate::tui::accounts) fn chat_first_focus(&self) -> String {
@@ -178,7 +190,8 @@ impl Accounts {
         });
         let states = self.current_states();
         let claude_target = !self.overridden
-            && super::super::quick::target(&self.names, &states, &self.selected, None).is_some();
+            && super::super::quick::switcher_target(&self.names, &states, &self.selected, None)
+                .is_some();
         let chat_target = self
             .chat
             .as_ref()

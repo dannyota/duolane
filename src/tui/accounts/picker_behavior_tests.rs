@@ -474,7 +474,7 @@ fn keys_under_help_or_setup_do_not_reach_switcher() {
 }
 
 #[test]
-fn n_under_override_changes_nothing() {
+fn n_under_override_says_so_and_saves_nothing() {
     let mut accounts = accounts();
     accounts.finish(
         "Remove old",
@@ -487,16 +487,16 @@ fn n_under_override_changes_nothing() {
     accounts.status = "prior status".into();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     press(&mut app, KeyCode::Char('%'));
-    let notice = app.accounts.display_notice.clone();
-    let action_msg = app.accounts.controls.message();
     let status = app.accounts.status.clone();
-    assert!(notice.is_some() && action_msg.is_some());
+    assert!(app.accounts.display_notice.is_some());
 
     app.accounts.overridden = true;
     press(&mut app, KeyCode::Char('n'));
     assert!(!app.accounts.picker_open());
-    assert_eq!(app.accounts.display_notice, notice);
-    assert_eq!(app.accounts.controls.message(), action_msg);
+    assert_eq!(
+        app.accounts.controls.message().as_deref(),
+        Some("CLAUDE_CONFIG_DIR overrides selection")
+    );
     assert_eq!(app.accounts.status, status);
 }
 
