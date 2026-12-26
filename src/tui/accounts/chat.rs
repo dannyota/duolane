@@ -300,6 +300,15 @@ impl Accounts {
             .map(|used| used.floor() as u64)
     }
 
+    fn chat_refreshing(&self, row: &Row) -> bool {
+        #[cfg(unix)]
+        if let Some(live) = &self.live {
+            return live.chat_refreshing(&row.binding);
+        }
+        let _ = row;
+        false
+    }
+
     pub(super) fn login_rejected(&self, row: &Row) -> bool {
         #[cfg(unix)]
         if let Some(live) = &self.live {
@@ -307,6 +316,13 @@ impl Accounts {
         }
         let _ = row;
         false
+    }
+
+    #[cfg(unix)]
+    pub(super) fn focused_chat_login(&self) -> Option<LoginBinding> {
+        let chat = self.chat.as_ref().filter(|_| self.chat_focused())?;
+        let row = chat.view.rows.get(chat.focused_index())?;
+        Some(row.binding.clone())
     }
 
     pub(in crate::tui) fn refresh_by_key(&mut self) {
@@ -324,13 +340,9 @@ impl Accounts {
             }
         };
         if open {
-            self.reload();
+            self.reload_as(true);
         } else {
             self.reload_overview();
-        }
-        #[cfg(unix)]
-        if let Some(live) = &mut self.live {
-            live.ask_by_key();
         }
     }
 
@@ -561,6 +573,8 @@ mod overlay_tests;
 mod privacy_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod readability_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod sign_in_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod switcher_review_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

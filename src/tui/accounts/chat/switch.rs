@@ -75,22 +75,23 @@ impl Accounts {
                     color,
                     widens,
                 };
-                let cells = if self.login_rejected(row) && row.state.usable() {
-                    text(state.status.clone(), RED, true)
-                } else if let Some(label) = usage.label {
-                    let color = if label.warning { YELLOW } else { DIM };
-                    text(label.text, color, true)
-                } else if five.is_some() || week.is_some() {
-                    Cells::Bars {
-                        five,
-                        week,
-                        empty: "-",
-                    }
-                } else if row.state == State::SignedIn && usage.seen.is_none() {
-                    text("not checked".into(), DIM, true)
-                } else {
-                    text(state.status.clone(), color, true)
-                };
+                let cells =
+                    if usage.label.is_none() && self.login_rejected(row) && row.state.usable() {
+                        text(state.status.clone(), RED, true)
+                    } else if let Some(label) = usage.label {
+                        let color = if label.warning { YELLOW } else { DIM };
+                        text(label.text, color, true)
+                    } else if five.is_some() || week.is_some() {
+                        Cells::Bars {
+                            five,
+                            week,
+                            empty: "-",
+                        }
+                    } else if row.state == State::SignedIn && usage.seen.is_none() {
+                        text("not checked".into(), DIM, true)
+                    } else {
+                        text(state.status.clone(), color, true)
+                    };
                 SwitchRow {
                     name: row.name.clone(),
                     email: account(row),

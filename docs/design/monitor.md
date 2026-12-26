@@ -158,10 +158,11 @@ other card.
   of its row in Usage, and never takes numbers from the record. Overview keeps
   the roster and that profile's
   [account details](monitor-accounts.md#account-details) current. When the named
-  profile changes, the card refreshes the new one at once, within the 30 second
-  floor of [when it runs](live-usage.md#when-it-runs). When there is neither a
-  use time nor a saved profile, such as when the roster cannot be read, the
-  title names none and the card shows `not checked` with no refresh button.
+  profile changes, the card refreshes the new one at once, as an automatic
+  refresh under [when it runs](live-usage.md#when-it-runs). When there is
+  neither a use time nor a saved profile, such as when the roster cannot be
+  read, the title names none and the card shows `not checked` with no refresh
+  button.
 - The Claude card's last line reads `N more · fullest week P% <profile>`. N
   counts the other profiles. The named profile is the other profile with the
   highest fresh `WEEK` percent used, an earlier row winning a tie, leaving out

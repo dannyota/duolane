@@ -74,6 +74,14 @@ impl Chats {
         if own_flying {
             return;
         }
+        for target in self.targets.iter().flatten() {
+            let shares = !marked && !shared_flying && user.is_some();
+            if (target.binding == login || (shares && user_key(&target.binding) == user))
+                && let Some(slot) = self.slots.get_mut(&target.binding)
+            {
+                slot.drop_request();
+            }
+        }
         let mut logins = vec![login];
         if user.is_some() && !marked && !shared_flying {
             logins.extend(
@@ -103,6 +111,31 @@ impl Chats {
                     slot.state = Some(ResultState::Failed(error.failure));
                 }
                 Err(_) => slot.state = None,
+            }
+        }
+    }
+
+    fn answer(&mut self, job: &Job, login: Option<&LoginBinding>, reply: &ChatReply) {
+        let credential = reply.login.as_ref().and_then(LoginRecord::credential);
+        let failure = match &reply.result {
+            _ if login.is_some_and(|login| *login != job.sender.binding) => {
+                LiveChatGptFailure::LoginChanged
+            }
+            Ok(_) => LiveChatGptFailure::LoginChanged,
+            Err(_) if rejected(reply) && self.is_rejected(credential) => return,
+            Err(error) => error.failure,
+        };
+        for member in &job.members {
+            let rejected = self.targets.iter().flatten().any(|target| {
+                target.binding == member.binding && self.is_rejected(target.credential)
+            });
+            if rejected {
+                continue;
+            }
+            let slot = self.slots.entry(member.binding.clone()).or_default();
+            if slot.state.is_none() {
+                slot.tag = None;
+                slot.state = Some(ResultState::Failed(failure));
             }
         }
     }
@@ -143,7 +176,6 @@ impl Chats {
                     .and_then(|clock| clock.asked)
                     .is_some_and(|asked| asked.elapsed() < super::super::COOLDOWN)
         });
-        self.by_key.retain(|key| slots.contains(key));
         self.clocks.retain(|key, clock| {
             if floors.contains(key) {
                 return true;
@@ -167,16 +199,21 @@ impl LiveUsage {
             return;
         };
         let run = self.chats.running.remove(index);
-        self.chats.restore(&run);
+        self.chats.restore(&run, None);
         if !(cancelled || self.paused) {
             self.chats.mark(&reply);
+            self.chats.drop_requests(self.usage_open);
             let login = self.chats.destination(reply.login.as_ref());
             if login.as_ref() != Some(&run.job.sender.binding) {
                 self.chats.hold(&run);
+                if let Some(clock) = self.chats.clocks.get_mut(&run.job.primary()) {
+                    clock.due = None;
+                }
             }
-            if let Some(login) = login {
+            if let Some(login) = login.clone() {
                 self.chats.file(login, run.started_at, &reply);
             }
+            self.chats.answer(&run.job, login.as_ref(), &reply);
         }
         self.chats.finishing.push(run.handle);
     }

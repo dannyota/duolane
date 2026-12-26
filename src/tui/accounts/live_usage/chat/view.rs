@@ -62,6 +62,12 @@ impl Chats {
 }
 
 impl LiveUsage {
+    pub(in crate::tui::accounts) fn chat_refreshing(&self, row: &LoginBinding) -> bool {
+        self.chats
+            .slot(row)
+            .is_some_and(|slot| matches!(slot.state, Some(ResultState::Refreshing)))
+    }
+
     pub(in crate::tui::accounts) fn chat_value(
         &self,
         row: &LoginBinding,
@@ -80,9 +86,13 @@ impl LiveUsage {
         };
         let value = self.chats.value(&login, now);
         let slot = self.chats.slot(&login);
+        let tag = slot.and_then(|slot| slot.tag.as_deref());
+        let unowned =
+            tag.is_none() && matches!(value, Row::Failed(error) if error.reason().is_some());
         if !matches!(value, Row::Refreshing)
+            && !unowned
             && current_tag.is_some()
-            && current_tag != slot.and_then(|slot| slot.tag.as_deref())
+            && current_tag != tag
         {
             return Row::Unknown;
         }

@@ -1,5 +1,7 @@
 use super::*;
 use crate::agy::live_usage::{LiveAgyFailure, LiveAgyUsage};
+use crate::agy::quota::Reuse;
+use crate::tui::ASK_JOIN;
 use crate::tui::agy_usage::AgyPaneView;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +35,6 @@ pub(super) struct Usage {
     program: Option<PathBuf>,
     bridge: Option<crate::agy::Bridge>,
     worker: Option<Worker>,
-    last: Option<Instant>,
     next: Option<Instant>,
     value: Option<Result<LiveAgyUsage, LiveAgyFailure>>,
     limit_reached: bool,
@@ -48,7 +49,6 @@ impl Default for Usage {
             program: None,
             bridge: None,
             worker: None,
-            last: None,
             next: None,
             value: None,
             limit_reached: false,
@@ -99,38 +99,42 @@ impl Usage {
     }
 
     pub fn refresh_at(&mut self, now: Instant) {
-        self.start_refresh(now, None);
+        self.start_refresh(now, ASK_JOIN, None);
     }
 
-    fn start_refresh(&mut self, now: Instant, timed_limit: Option<usize>) {
+    pub fn start_at(&mut self, now: Instant) {
+        self.start_refresh(now, REFRESH_FLOOR, None);
+    }
+
+    fn start_refresh(&mut self, now: Instant, floor: Duration, timed_limit: Option<usize>) {
         self.poll();
         if self.next.is_none() {
             self.next = Some(now + REFRESH_INTERVAL);
         }
-        if self.worker.is_some()
-            || self
-                .last
-                .is_some_and(|last| now.saturating_duration_since(last) < REFRESH_FLOOR)
-        {
+        if self.worker.is_some() {
             return;
         }
         let Some(bridge) = self.bridge.as_ref() else {
             return;
         };
-        let waiter = match bridge.quota_start(false, timed_limit.unwrap_or(50)) {
-            Ok(waiter) => waiter,
-            Err(_) => {
-                self.next = Some(now + REFRESH_INTERVAL);
-                if timed_limit.is_none() {
-                    self.limit_reached = true;
-                    self.value = None;
+        let waiter =
+            match bridge.quota_start(now, Reuse::StartedWithin(floor), timed_limit.unwrap_or(50)) {
+                Ok(waiter) => waiter,
+                Err(_) => {
+                    self.next = Some(now + REFRESH_INTERVAL);
+                    if timed_limit.is_none() {
+                        self.limit_reached = true;
+                        self.value = None;
+                    }
+                    return;
                 }
-                return;
-            }
-        };
+            };
         self.limit_reached = false;
-        self.last = Some(now);
-        self.next = Some(now + REFRESH_INTERVAL);
+        self.next = Some(waiter.asked() + REFRESH_INTERVAL);
+        if let Some(outcome) = waiter.outcome() {
+            self.value = Some(outcome.map(|snapshot| snapshot.display_usage()));
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let worker =
@@ -155,7 +159,7 @@ impl Usage {
     pub fn tick_at(&mut self, now: Instant) {
         self.poll();
         if self.next.is_some_and(|next| now >= next) {
-            self.start_refresh(now, Some(TIMED_REFRESH_SLOT_LIMIT));
+            self.start_refresh(now, REFRESH_FLOOR, Some(TIMED_REFRESH_SLOT_LIMIT));
         }
     }
 
@@ -303,8 +307,121 @@ mod tests {
         assert_eq!(bridge.screen(None).processes_in_use, 0);
     }
 
+    fn counting_usage(dir: &std::path::Path) -> Usage {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("agy");
+        let quoted = |name: &str| dir.join(name).to_string_lossy().replace('\'', "'\\''");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho x >> '{calls}'\nwhile [ -e '{hold}' ]; do sleep 0.01; done\nn=$(wc -l < '{calls}' | tr -d ' ')\nprintf '{{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{{\"data\":{{\"groups\":[{{\"name\":\"g%s\"}}]}}}}}}' \"$n\"\n",
+                calls = quoted("calls"),
+                hold = quoted("hold"),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut usage = Usage::default();
+        usage.set_bridge(Some(crate::agy::Bridge::new(program, false, true)));
+        usage
+    }
+
+    fn finish(usage: &mut Usage) -> Option<String> {
+        let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
+        while usage.worker.is_some() {
+            assert!(Instant::now() < deadline, "no quota result");
+            std::thread::yield_now();
+            usage.poll();
+        }
+        match &usage.value {
+            Some(Ok(value)) => value.groups.first().map(|group| group.name.clone()),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn cooldown_blocks_within_30s_and_timed_refresh_runs_after_5m() {
+    fn a_request_after_five_seconds_shows_a_new_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        let t0 = Instant::now();
+        usage.start_at(t0);
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.refresh_at(t0 + Duration::from_secs(6));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+    }
+
+    #[test]
+    fn a_request_joins_a_recent_or_running_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        std::fs::write(dir.path().join("hold"), b"x").unwrap();
+        let t0 = Instant::now();
+        usage.refresh_at(t0);
+        usage.refresh_at(t0 + Duration::from_secs(20));
+        std::fs::remove_file(dir.path().join("hold")).unwrap();
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.refresh_at(t0 + Duration::from_secs(4));
+        assert!(usage.worker.is_none());
+    }
+
+    #[test]
+    fn a_request_counts_from_the_start_of_an_attempt_another_reader_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        let bridge = usage.bridge.clone().unwrap();
+        let t0 = Instant::now();
+        std::fs::write(dir.path().join("hold"), b"x").unwrap();
+        drop(bridge.quota_start(t0, Reuse::Running, 50).unwrap());
+        usage.refresh_at(t0 + Duration::from_secs(4));
+        assert!(usage.worker.is_some());
+        std::fs::remove_file(dir.path().join("hold")).unwrap();
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        assert_eq!(usage.next, Some(t0 + REFRESH_INTERVAL));
+
+        usage.refresh_at(t0 + Duration::from_secs(6));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+    }
+
+    #[test]
+    fn the_screen_shows_a_recent_attempt_another_reader_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        let bridge = usage.bridge.clone().unwrap();
+        let t0 = Instant::now();
+        let waiter = bridge.quota_start(t0, Reuse::Snapshot, 50).unwrap();
+        assert!(waiter.wait(&AtomicBool::new(false)).is_ok());
+
+        usage.refresh_at(t0 + Duration::from_secs(4));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.start_at(t0 + Duration::from_secs(29));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.start_at(t0 + Duration::from_secs(30));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+    }
+
+    #[test]
+    fn automatic_refreshes_run_every_five_minutes_and_keep_the_thirty_second_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        let t0 = Instant::now();
+        usage.start_at(t0);
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.tick_at(t0 + Duration::from_secs(299));
+        assert!(usage.worker.is_none());
+        let t5 = t0 + Duration::from_secs(300);
+        usage.tick_at(t5);
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+
+        usage.next = Some(t5);
+        usage.tick_at(t5 + Duration::from_secs(29));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+        usage.next = Some(t5);
+        usage.tick_at(t5 + Duration::from_secs(30));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g3"));
+    }
+
+    #[test]
+    fn a_failed_source_is_asked_again_by_a_request() {
         let mut usage = Usage::default();
         usage.set_bridge(Some(crate::agy::Bridge::new(
             PathBuf::from("/bin/false"),
@@ -312,11 +429,9 @@ mod tests {
             true,
         )));
         let t0 = Instant::now();
-        usage.last = Some(t0);
-        usage.refresh_at(t0 + Duration::from_secs(10));
-        assert!(usage.worker.is_none());
-        assert_eq!(usage.next, Some(t0 + Duration::from_secs(310)));
-        usage.tick_at(t0 + Duration::from_secs(310));
+        usage.refresh_at(t0);
+        assert_eq!(finish(&mut usage), None);
+        usage.refresh_at(t0 + Duration::from_secs(6));
         assert!(usage.worker.is_some());
         usage.shutdown();
     }

@@ -67,7 +67,8 @@ impl LiveChatGptFailure {
             Self::TimedOut => Some("timed out"),
             Self::SignedOut => Some("signed out"),
             Self::LoginRejected => Some("login rejected"),
-            Self::NotConfigured | Self::LoginChanged => None,
+            Self::LoginChanged => Some("login changed"),
+            Self::NotConfigured => None,
         }
     }
 }

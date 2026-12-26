@@ -6,22 +6,45 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
-struct Flight {
-    started: tokio::time::Instant,
-    result: Mutex<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
-    ready: Condvar,
-    async_ready: tokio::sync::watch::Sender<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
+type Outcome = Result<QuotaSnapshot, LiveAgyFailure>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Reuse {
+    Running,
+    Snapshot,
+    StartedWithin(Duration),
 }
 
-#[derive(Default)]
-struct State {
-    flight: Option<Arc<Flight>>,
-    cache: Option<(QuotaSnapshot, Instant)>,
+struct Finished {
+    outcome: Outcome,
+    snapshot_until: Instant,
+}
+
+struct Flight {
+    asked: Instant,
+    started: tokio::time::Instant,
+    finished: Mutex<Option<Finished>>,
+    ready: Condvar,
+    async_ready: tokio::sync::watch::Sender<Option<Outcome>>,
+}
+
+impl Flight {
+    fn answers(&self, reuse: Reuse, now: Instant) -> bool {
+        let finished = self.finished.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(finished) = finished.as_ref() else {
+            return true;
+        };
+        match reuse {
+            Reuse::Running => false,
+            Reuse::Snapshot => finished.outcome.is_ok() && now < finished.snapshot_until,
+            Reuse::StartedWithin(floor) => now.saturating_duration_since(self.asked) < floor,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Coordinator {
-    state: Arc<Mutex<State>>,
+    last: Mutex<Option<Arc<Flight>>>,
 }
 
 pub(crate) struct QuotaWaiter {
@@ -29,7 +52,20 @@ pub(crate) struct QuotaWaiter {
 }
 
 impl QuotaWaiter {
-    pub(crate) async fn wait_async(self) -> Result<QuotaSnapshot, LiveAgyFailure> {
+    pub(crate) fn asked(&self) -> Instant {
+        self.flight.asked
+    }
+
+    pub(crate) fn outcome(&self) -> Option<Outcome> {
+        let finished = self
+            .flight
+            .finished
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        finished.as_ref().map(|finished| finished.outcome.clone())
+    }
+
+    pub(crate) async fn wait_async(self) -> Outcome {
         let mut receiver = self.flight.async_ready.subscribe();
         loop {
             if let Some(result) = receiver.borrow_and_update().clone() {
@@ -41,19 +77,23 @@ impl QuotaWaiter {
         }
     }
 
-    pub(crate) fn wait(self, cancel: &AtomicBool) -> Result<QuotaSnapshot, LiveAgyFailure> {
-        let mut result = self.flight.result.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn wait(self, cancel: &AtomicBool) -> Outcome {
+        let mut finished = self
+            .flight
+            .finished
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(value) = &*result {
-                return value.clone();
+            if let Some(finished) = &*finished {
+                return finished.outcome.clone();
             }
             if cancel.load(Ordering::Acquire) {
                 return Err(LiveAgyFailure::Failed);
             }
-            result = self
+            finished = self
                 .flight
                 .ready
-                .wait_timeout(result, Duration::from_millis(50))
+                .wait_timeout(finished, Duration::from_millis(50))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
@@ -62,12 +102,7 @@ impl QuotaWaiter {
 
 impl Coordinator {
     pub(crate) fn wait_for_shutdown(&self) {
-        let flight = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .flight
-            .clone();
+        let flight = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(flight) = flight {
             let _ = QuotaWaiter { flight }.wait(&AtomicBool::new(false));
         }
@@ -76,52 +111,39 @@ impl Coordinator {
     pub(crate) fn start(
         &self,
         bridge: Bridge,
-        cached: bool,
+        now: Instant,
+        reuse: Reuse,
         limit: usize,
     ) -> Result<QuotaWaiter, LiveAgyFailure> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(flight) = &state.flight {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flight) = last.as_ref().filter(|flight| flight.answers(reuse, now)) {
             return Ok(QuotaWaiter {
                 flight: flight.clone(),
-            });
-        }
-        if cached
-            && let Some((value, expires)) = &state.cache
-            && Instant::now() < *expires
-        {
-            return Ok(QuotaWaiter {
-                flight: Arc::new(Flight {
-                    started: tokio::time::Instant::now(),
-                    result: Mutex::new(Some(Ok(value.clone()))),
-                    ready: Condvar::new(),
-                    async_ready: tokio::sync::watch::channel(Some(Ok(value.clone()))).0,
-                }),
             });
         }
         let permit = bridge
             .usage_permit_below(limit)
             .ok_or(LiveAgyFailure::ProcessLimitReached)?;
         let flight = Arc::new(Flight {
+            asked: now,
             started: tokio::time::Instant::now(),
-            result: Mutex::new(None),
+            finished: Mutex::new(None),
             ready: Condvar::new(),
             async_ready: tokio::sync::watch::channel(None).0,
         });
-        state.flight = Some(flight.clone());
-        state.cache = None;
-        let state = self.state.clone();
+        *last = Some(flight.clone());
         let result_flight = flight.clone();
         std::thread::spawn(move || {
             let cancel = AtomicBool::new(false);
-            let result = run_usage(
+            let outcome = run_usage(
                 bridge.program(),
                 &cancel,
                 &bridge.shutdown_flag(),
                 &bridge.children(),
             );
             drop(permit);
-            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(snapshot) = &result {
+            let mut snapshot_until = Instant::now();
+            if let Ok(snapshot) = &outcome {
                 let now = SystemTime::now();
                 let age = now.duration_since(snapshot.observed_at).unwrap_or_default();
                 let until_reset = snapshot
@@ -134,14 +156,16 @@ impl Coordinator {
                     .min()
                     .unwrap_or(Duration::from_secs(15));
                 let remaining = Duration::from_secs(15).saturating_sub(age).min(until_reset);
-                state.cache = Some((snapshot.clone(), Instant::now() + remaining));
+                snapshot_until += remaining;
             }
             *result_flight
-                .result
+                .finished
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
-            result_flight.async_ready.send_replace(Some(result));
-            state.flight = None;
+                .unwrap_or_else(|e| e.into_inner()) = Some(Finished {
+                outcome: outcome.clone(),
+                snapshot_until,
+            });
+            result_flight.async_ready.send_replace(Some(outcome));
             result_flight.ready.notify_all();
         });
         Ok(QuotaWaiter { flight })
@@ -501,7 +525,11 @@ impl super::hub::Hub {
             _ = async { match deadline { Some(end) => tokio::time::sleep_until(end).await, None => std::future::pending().await } } => None,
             result = async {
                 loop {
-                    let waiter = bridge.quota_start(false, super::children::PROCESS_LIMIT)?;
+                    let waiter = bridge.quota_start(
+                        Instant::now(),
+                        Reuse::Running,
+                        super::children::PROCESS_LIMIT,
+                    )?;
                     let stale = waiter.flight.started <= receipt.1;
                     let result = waiter.wait_async().await;
                     if !stale { break result; }

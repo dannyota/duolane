@@ -425,8 +425,8 @@ impl Accounts {
         self.load_roster(true, super::quick::StatusPolicy::Clear);
         self.refresh_limits();
         self.refresh_used();
-        if matches!(action.kind, Kind::Login | Kind::Add) {
-            self.discard_live_usage_after_login(&action.name);
+        if finished.ok && matches!(action.kind, Kind::Login | Kind::Add) {
+            self.ask_signed_in_profile(&action.name);
         }
         self.resume_live_usage();
         if self.local {

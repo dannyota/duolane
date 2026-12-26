@@ -549,7 +549,6 @@ fn cooldown_survives_profile_switching_accounts() {
         "one".into(),
         0,
         Instant::now(),
-        false,
         Ok(LiveAccount {
             email: "other".into(),
             organization: "org".into(),
