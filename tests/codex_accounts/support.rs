@@ -9,6 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 const FAKE: &str = r#"#!/bin/sh
 dir=${0%/*}
@@ -77,8 +78,9 @@ impl Tty {
     pub fn kill_group(mut self) {
         let kill = || unsafe { libc::kill(-self.pid(), libc::SIGKILL) } == 0;
         assert!(kill());
-        while kill() || kill() {
-            std::thread::sleep(std::time::Duration::from_millis(2));
+        let until = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < until && (kill() || kill()) {
+            std::thread::sleep(Duration::from_millis(2));
         }
         self.child.wait().unwrap();
     }
