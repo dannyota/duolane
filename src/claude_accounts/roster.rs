@@ -8,7 +8,6 @@ use crate::account_store::{clean, signals::Signals};
 use crossterm::style::Stylize;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,18 +41,19 @@ pub(super) fn query_timed(
     if cancelled.load(Ordering::Relaxed) {
         return None;
     }
-    let mut child = super::claude_command(config)
+    let mut command = super::claude_command(config);
+    command
         .args(["auth", "status", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = crate::process_group::Children::of_process()
+        .spawn(&mut command)
         .ok()?;
     let deadline = Instant::now() + STATUS_TIMEOUT;
     let pid = rustix::process::Pid::from_raw(child.id() as i32);
     let result = (|| {
-        let mut stdout = child.stdout.take()?;
+        let mut stdout = child.stdout()?;
         rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK).ok()?;
         let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
@@ -104,8 +104,7 @@ pub(super) fn query_timed(
             }
         }
     })();
-    crate::process_group::stop_group(child.id());
-    let _ = child.wait();
+    drop(child);
     result
 }
 

@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const SCREEN_ON: &[u8] = b"\x1b[?2004h";
+pub const SCREEN_ENTERED: &[u8] = b"\x1b[?1049h";
 pub const SCREEN_OFF: &[u8] = b"\x1b[?1049l";
 const CURSOR_QUERY: &[u8] = b"\x1b[6n";
 pub const CURSOR_OFF: &[u8] = b"\x1b[?25l";
@@ -167,6 +168,13 @@ impl Screen {
             .extend(self.chunks.recv_timeout(TEST_WATCHDOG).unwrap());
     }
 
+    pub fn rest(mut self) -> Vec<u8> {
+        let _ = self.stop.send(());
+        self.reader.join().unwrap();
+        self.seen.extend(self.chunks.iter().flatten());
+        self.seen
+    }
+
     pub fn types(&mut self, keys: &[u8]) {
         self.keyboard.write_all(keys).unwrap();
     }
@@ -175,6 +183,13 @@ impl Screen {
         let _ = self.stop.send(());
         self.reader.join().unwrap();
     }
+}
+
+pub fn count(shown: &[u8], text: &[u8]) -> usize {
+    shown
+        .windows(text.len())
+        .filter(|bytes| *bytes == text)
+        .count()
 }
 
 pub fn close_when_shown(master: File, slave: File, menu: bool, typed: &[u8]) {

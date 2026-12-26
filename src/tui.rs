@@ -44,7 +44,8 @@ mod sessions;
 mod shutdown;
 mod subscription;
 pub(crate) mod terminal_input;
-pub use shutdown::{StopSignals, force_quit};
+pub(crate) use input::SigttouGuard;
+pub use shutdown::{Stop, StopSignals, force_quit};
 pub use terminal_input::Tty;
 mod usage_limits;
 mod usage_stats;
@@ -193,18 +194,11 @@ fn run_monitor_within(
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
     let mut app = MonitorApp::from_session(config);
     let closed = || tty.closed();
+    let signals = StopSignals::received();
     let (mut guard, screen) = match setup_terminal(pointer_supported) {
         Ok(ready) => ready,
         Err(error) => {
-            let forced = shutdown::force_asked;
-            return app.finish(
-                Err(error),
-                closed(),
-                closed,
-                closed_limit,
-                forced,
-                || Ok(()),
-            );
+            return app.finish(Err(error), closed(), closed, closed_limit, signals);
         }
     };
     let mut screen = std::mem::ManuallyDrop::new(screen);
@@ -216,10 +210,12 @@ fn run_monitor_within(
         &mut snapshot,
         &mut app,
         &mut guard.pointer,
-        StopSignals::received(),
+        signals,
     );
-    let gone = ended.is_err() && closed();
-    guard.suspended = ended.as_ref().is_err_and(actions::terminal_handoff_error);
+    let handoff = ended.as_ref().err().and_then(actions::handoff_error);
+    let stopped = matches!(handoff, Some(actions::HandoffError::Stopped));
+    let gone = ended.is_err() && (stopped || closed());
+    guard.suspended = handoff.is_some();
     app.begin_shutdown();
     if ended.is_err() && !gone && !guard.suspended {
         let state = snapshot();
@@ -227,21 +223,7 @@ fn run_monitor_within(
             render(frame, &mut app, state.snapshot());
         });
     }
-    let suspended = guard.suspended;
-    app.finish(
-        ended,
-        gone,
-        closed,
-        closed_limit,
-        shutdown::force_asked,
-        || {
-            if !suspended {
-                guard.pointer.reset(screen.backend_mut())?;
-                screen.show_cursor()?;
-            }
-            Ok(())
-        },
-    )
+    app.finish(ended, gone, closed, closed_limit, signals)
 }
 
 fn run_monitor_events(
@@ -252,7 +234,7 @@ fn run_monitor_events(
     signals: &StopSignals,
 ) -> Result<MonitorExit, anyhow::Error> {
     loop {
-        if signals.forced.load(std::sync::atomic::Ordering::Acquire) {
+        if signals.is_forced() {
             app.begin_shutdown();
             return Ok(MonitorExit::ForceQuit);
         }
@@ -260,9 +242,7 @@ fn run_monitor_events(
             app.begin_shutdown();
         }
         app.poll_accounts();
-        if monitor_selection::handoff(app, terminal, &signals.requested)? {
-            continue;
-        }
+        monitor_selection::handoff(app, terminal, &signals.requested)?;
         let update = snapshot();
         let state = update.snapshot();
         let recent_len = app.filtered_recent_count(state);

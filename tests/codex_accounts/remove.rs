@@ -322,6 +322,31 @@ fn a_killed_remove_leaves_both_locks_with_codex_logout() {
 }
 
 #[test]
+fn a_killed_handoff_takes_every_codex_run_and_its_locks_along() {
+    for (command, args) in [
+        ("logout", &["remove", "work", "--yes"][..]),
+        ("debug", &["login", "work"]),
+    ] {
+        let (fixture, home) = account("work");
+        fixture.next_login(&auth());
+        let started = Gate::new(fixture.fake().join("ready"));
+        fixture.on(
+            command,
+            &format!("echo > \"$dir/ready\"; {}", read_line("$dir/hold")),
+        );
+        let tty = fixture.handed_off(args);
+        started.wait();
+        tty.kill_group();
+        for lock in [
+            fixture.store().join(".account-work.lock"),
+            home.join("auth.json.duolane.lock"),
+        ] {
+            wait_free(&lock);
+        }
+    }
+}
+
+#[test]
 fn the_remove_prompt_names_the_email_when_it_is_known() {
     let fixture = Fixture::new();
     let long = "a".repeat(80);

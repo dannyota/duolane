@@ -405,7 +405,7 @@ fn on_own_terminal(tty: &Tty) -> Result<bool> {
             .ok()
             .zip(rustix::process::getsid(None).ok())
             .is_some_and(|(tty, process)| tty == process);
-    Ok(same && ours || tty.closed())
+    Ok(same && (ours || tty.closed()))
 }
 
 fn serve(tty: &Tty, review: bool, limits: super::limits::Limits) -> Result<()> {
@@ -624,6 +624,34 @@ mod tests {
         thread.join().unwrap();
         assert!(exited);
         assert!(elapsed < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn two_terminals_stay_headless_when_the_input_closes() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let pty = || {
+            let (mut master, mut slave) = (-1, -1);
+            let null = std::ptr::null_mut();
+            unsafe {
+                let (modes, size) = (std::ptr::null_mut(), std::ptr::null_mut());
+                assert_eq!(libc::openpty(&mut master, &mut slave, null, modes, size), 0);
+                (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+            }
+        };
+        let ((input_master, input), (_output_master, output)) = (pty(), pty());
+        let kept = (
+            rustix::io::dup(std::io::stdin()).unwrap(),
+            rustix::io::dup(std::io::stdout()).unwrap(),
+        );
+        rustix::stdio::dup2_stdin(&input).unwrap();
+        rustix::stdio::dup2_stdout(&output).unwrap();
+        let tty = crate::tui::Tty::remember();
+        drop(input_master);
+        let interactive = super::on_own_terminal(tty);
+        let closed = tty.closed();
+        rustix::stdio::dup2_stdin(&kept.0).unwrap();
+        rustix::stdio::dup2_stdout(&kept.1).unwrap();
+        assert!(closed && !interactive.unwrap());
     }
 
     #[test]

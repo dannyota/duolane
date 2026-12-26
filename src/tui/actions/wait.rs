@@ -1,36 +1,23 @@
 use super::{Finished, HandoffMode};
-use crate::tui::{StopSignals, Tty};
+use crate::tui::{Stop, StopSignals, Tty};
 use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const STOP_GRACE: Duration = Duration::from_secs(5);
-const FORCED_GRACE: Duration = Duration::from_secs(1);
 
 pub(super) struct Watch<'a> {
     pub(super) closed: &'a dyn Fn() -> bool,
-    pub(super) requested: &'a AtomicBool,
-    pub(super) forced: &'a AtomicBool,
+    pub(super) signals: &'a StopSignals,
     pub(super) grace: Duration,
-    pub(super) forced_grace: Duration,
 }
 
-impl<'a> Watch<'a> {
-    pub(super) fn new(requested: &'a AtomicBool) -> Self {
+impl Watch<'_> {
+    pub(super) fn new() -> Self {
         Self {
             closed: &|| Tty::remember().closed(),
-            requested,
-            forced: &StopSignals::received().forced,
+            signals: StopSignals::received(),
             grace: STOP_GRACE,
-            forced_grace: FORCED_GRACE,
-        }
-    }
-
-    fn grace(&self) -> Option<Duration> {
-        if self.forced.load(Ordering::Acquire) || (self.closed)() {
-            Some(self.forced_grace)
-        } else {
-            self.requested.load(Ordering::Acquire).then_some(self.grace)
         }
     }
 }
@@ -55,12 +42,16 @@ pub(super) fn continue_until_exit(
             Ok(None) | Err(rustix::io::Errno::INTR) => {}
             Err(_) => break Finished::failed("could not wait"),
         }
-        if let Some(grace) = watch.grace() {
+        let closed = (watch.closed)();
+        if closed {
+            watch.signals.begin(Stop::Hangup);
+        }
+        if watch.signals.requested.load(Ordering::Acquire) {
             let asked = asked.get_or_insert_with(|| {
                 let _ = kill_process(pid, Signal::TERM);
                 Instant::now()
             });
-            if asked.elapsed() >= grace {
+            if closed || watch.signals.is_forced() || asked.elapsed() >= watch.grace {
                 break Finished::failed("stopped with the proxy");
             }
         }

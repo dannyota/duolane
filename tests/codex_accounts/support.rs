@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -71,6 +72,15 @@ impl Tty {
 
     pub fn signal(&self, signal: i32) {
         assert!(unsafe { libc::kill(self.pid(), signal) } == 0);
+    }
+
+    pub fn kill_group(mut self) {
+        let kill = || unsafe { libc::kill(-self.pid(), libc::SIGKILL) } == 0;
+        assert!(kill());
+        while kill() || kill() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        self.child.wait().unwrap();
     }
 
     pub fn kill(mut self) {
@@ -187,7 +197,16 @@ impl Fixture {
         log.lines().map(str::to_owned).collect()
     }
 
+    pub fn handed_off(&self, args: &[&str]) -> Tty {
+        let monitor = std::process::id().to_string();
+        self.start(args, &[("DUOLANE_HANDOFF", &monitor)], true)
+    }
+
     pub fn tty(&self, args: &[&str], env: &[(&str, &str)]) -> Tty {
+        self.start(args, env, false)
+    }
+
+    fn start(&self, args: &[&str], env: &[(&str, &str)], group: bool) -> Tty {
         let path = format!("{}:/usr/bin:/bin", self.fake().display());
         let (master, slave) = pty();
         let child = {
@@ -198,6 +217,9 @@ impl Fixture {
                 .stdin(Stdio::from(slave.try_clone().unwrap()))
                 .stderr(Stdio::from(slave))
                 .stdout(Stdio::piped());
+            if group {
+                command.process_group(0);
+            }
             command.spawn().unwrap()
         };
         let mut reader = master.try_clone().unwrap();

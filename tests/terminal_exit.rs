@@ -8,6 +8,7 @@ mod terminal;
 mod watchdog;
 
 use std::io::BufRead;
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -39,7 +40,7 @@ fn serve_with_a_held_request_quits_at_once_on_a_second_typed_interrupt() {
     let mut held = Held::serve(root.path(), true);
     let screen = held.screen.as_mut().unwrap();
     screen.types(b"\x03");
-    until(|| std::net::TcpStream::connect(&held.address).err());
+    until(|| TcpStream::connect(&held.address).err());
     screen.types(b"\x03");
     let code = held.code();
     assert!(code == Some(130), "{code:?}");
@@ -138,34 +139,108 @@ fn hands_off(root: &Path, screen: &mut Screen) -> i32 {
     })
 }
 
-fn sign_in_that_ignores_signals(root: &Path) {
+fn sign_in(root: &Path, script: &str) {
     let child = root.join("child");
     let script = format!(
-        "case \"$*\" in *login*) trap '' HUP TERM INT; echo $$ > '{0}.tmp'; /bin/mv '{0}.tmp' '{0}'; exec /bin/sleep 90;; esac; exit 1",
+        "case \"$*\" in *login*) {script}; echo $$ > '{0}.tmp'; /bin/mv '{0}.tmp' '{0}'; while :; do /bin/sleep 0.05; done;; esac; exit 1",
         child.display()
     );
     program(root, "claude", &script);
 }
 
+fn stubborn_sign_in(root: &Path) {
+    sign_in(root, "trap '' HUP TERM INT");
+}
+
+fn alive(child: i32) -> bool {
+    unsafe { libc::kill(child, 0) == 0 }
+}
+
 fn assert_stopped(child: i32) {
-    until(|| (unsafe { libc::kill(child, 0) } != 0).then_some(()));
+    until(|| (!alive(child)).then_some(()));
 }
 
 #[test]
-fn a_signal_during_a_handoff_stops_the_command_and_serve() {
+fn a_signal_during_a_handoff_closes_the_listeners_and_asks_the_command() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let root = root();
-        sign_in_that_ignores_signals(root.path());
+        let (refused, asked) = (root.path().join("refused"), root.path().join("asked"));
+        sign_in(
+            root.path(),
+            &format!(
+                "trap 'while [ ! -f {} ]; do /bin/sleep 0.05; done; echo > {}; exit 0' TERM",
+                refused.display(),
+                asked.display()
+            ),
+        );
         let port = free_port();
         let serve = command(root.path(), &["serve", "--port", &port]);
         let (mut running, master, _slave) = in_terminal(serve, true);
         let mut screen = Screen::of(master);
         let child = hands_off(root.path(), &mut screen);
         assert!(unsafe { libc::kill(running.0.id() as i32, signal) } == 0);
+        until(|| TcpStream::connect(format!("127.0.0.1:{port}")).err());
+        std::fs::write(&refused, "").unwrap();
         let code = running.exited().map(|status| status.code());
-        assert_stopped(child);
         assert!(code == Some(Some(0)), "{signal} {code:?}");
-        screen.shows(SCREEN_OFF);
+        assert!(asked.exists(), "{signal}");
+        assert!(!alive(child));
+        let shown = screen.rest();
+        assert!(count(&shown, SCREEN_ENTERED) == 1, "{signal}");
+        assert!(count(&shown, b"Press Enter") == 0, "{signal}");
+    }
+}
+
+#[test]
+fn a_second_signal_during_a_handoff_forces_the_quit() {
+    let root = root();
+    stubborn_sign_in(root.path());
+    let port = free_port();
+    let serve = command(root.path(), &["serve", "--port", &port]);
+    let (mut running, master, _slave) = in_terminal(serve, true);
+    let child = hands_off(root.path(), &mut Screen::of(master));
+    let signal = || assert!(unsafe { libc::kill(running.0.id() as i32, libc::SIGTERM) } == 0);
+    signal();
+    until(|| TcpStream::connect(format!("127.0.0.1:{port}")).err());
+    signal();
+    let code = running.exited().map(|status| status.code());
+    assert!(code == Some(Some(130)), "{code:?}");
+    assert_stopped(child);
+}
+
+#[test]
+fn an_interrupt_typed_during_a_handoff_reaches_only_the_command() {
+    let root = root();
+    sign_in(root.path(), "trap 'exit 7' INT");
+    let port = free_port();
+    let serve = command(root.path(), &["serve", "--port", &port]);
+    let (mut running, master, _slave) = in_terminal(serve, true);
+    let mut screen = Screen::of(master);
+    hands_off(root.path(), &mut screen);
+    screen.types(b"q\x03");
+    screen.shows(b"Press Enter");
+    TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    screen.types(b"\x03");
+    let code = running.exited().map(|status| status.code());
+    assert!(code == Some(Some(0)), "{code:?}");
+}
+
+#[test]
+fn a_shutdown_ignores_quit_keys_and_a_terminal_that_closes_without_a_signal() {
+    let root = root();
+    for closes in [true, false] {
+        let mut held = Held::serve(root.path(), true);
+        let screen = held.screen.as_mut().unwrap();
+        screen.types(b"\x03");
+        screen.shows(b"Shutting down");
+        screen.types(b"qy");
+        held.stops_accepting();
+        if closes {
+            held.close();
+        }
+        held.answer();
+        let code = held.code();
+        assert!(code == Some(0), "{closes} {code:?}");
     }
 }
 
@@ -173,7 +248,7 @@ fn a_signal_during_a_handoff_stops_the_command_and_serve() {
 fn a_terminal_that_closes_during_a_handoff_stops_the_command_and_serve() {
     for signalled in [true, false] {
         let root = root();
-        sign_in_that_ignores_signals(root.path());
+        stubborn_sign_in(root.path());
         let port = free_port();
         let status = root.path().join("status");
         let mut serve = command(root.path(), &["serve", "--port", &port]);

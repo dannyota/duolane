@@ -1,5 +1,5 @@
 use super::commands::Held;
-use crate::account_store::process::{inherit_login_lock, run_in_terminal};
+use crate::account_store::process::{STOP_GRACE, inherit_login_lock, run_in_terminal};
 use crate::account_store::store;
 use crate::account_store::tree::list_entries_nofollow;
 use anyhow::{Context, Result, bail};
@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(super) const RUN_LIMIT: Duration = Duration::from_secs(30);
-const STOP_GRACE: Duration = Duration::from_secs(5);
 const CONFIG: &[u8] = b"cli_auth_credentials_store = \"file\"\n";
 const KEPT_VARIABLE: &str = "CODEX_CA_CERTIFICATE";
 const DROPPED_PREFIXES: [&str; 3] = ["CODEX_", "OPENAI_", "DUOLANE_"];

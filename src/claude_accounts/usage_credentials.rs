@@ -3,7 +3,6 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -257,17 +256,18 @@ fn keychain_with(
         return Err(LookupError::Failure);
     }
     let deadline = now() + Duration::from_secs(5);
-    let mut child = Command::new(command)
+    let mut command = Command::new(command);
+    command
         .args(["find-generic-password", "-a", account, "-w", "-s", service])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = crate::process_group::Children::of_process()
+        .spawn(&mut command)
         .map_err(|_| LookupError::Fallback)?;
     let pid = rustix::process::Pid::from_raw(child.id() as i32);
     let result = (|| {
-        let mut stdout = child.stdout.take().ok_or(LookupError::Failure)?;
+        let mut stdout = child.stdout().ok_or(LookupError::Failure)?;
         rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)
             .map_err(|_| LookupError::Failure)?;
         let mut bytes = SecretBytes(Vec::with_capacity(LIMIT + 1));
@@ -319,8 +319,7 @@ fn keychain_with(
             wait(eof, child.id());
         }
     })();
-    crate::process_group::stop_group(child.id());
-    let _ = child.wait();
+    drop(child);
     result
 }
 

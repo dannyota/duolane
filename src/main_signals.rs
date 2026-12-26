@@ -1,53 +1,10 @@
-use duolane::tui::StopSignals;
-use std::time::Duration;
-use tokio::time::Instant;
+use duolane::tui::{Stop, StopSignals};
 
-const ONE_HANGUP: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Received {
-    #[cfg_attr(not(unix), allow(dead_code))]
-    Hangup,
-    Stop,
-}
-
-pub(super) struct FirstSignal {
-    kind: Received,
-    at: Instant,
-}
-
-impl FirstSignal {
-    pub(super) fn now(kind: Received) -> Self {
-        let at = Instant::now();
-        Self { kind, at }
-    }
-
-    pub(super) fn is_forced_by(&self, again: Received) -> bool {
-        let one_terminal = self.kind == Received::Hangup && again == Received::Hangup;
-        !one_terminal || self.at.elapsed() >= ONE_HANGUP
-    }
-}
-
-impl ServiceShutdownSignals {
-    pub(super) async fn forced(&mut self, first: Received) -> std::io::Result<()> {
-        let first = FirstSignal::now(first);
-        while !first.is_forced_by(self.recv().await?) {}
-        Ok(())
-    }
-}
-
-pub(super) fn watch(runtime: &tokio::runtime::Runtime) -> std::io::Result<()> {
-    let mut signals = {
-        let _guard = runtime.enter();
-        ServiceShutdownSignals::new()?
-    };
-    runtime.spawn(async move {
-        let Ok(first) = signals.recv().await else {
-            return;
-        };
-        StopSignals::received().request();
-        if signals.forced(first).await.is_ok() {
-            StopSignals::received().force();
+pub(super) fn watch() -> std::io::Result<()> {
+    let mut signals = ServiceShutdownSignals::new()?;
+    tokio::spawn(async move {
+        while let Ok(stop) = signals.recv().await {
+            StopSignals::received().signal(stop);
         }
     });
     Ok(())
@@ -80,11 +37,11 @@ impl ServiceShutdownSignals {
         })
     }
 
-    pub(super) async fn recv(&mut self) -> std::io::Result<Received> {
+    pub(super) async fn recv(&mut self) -> std::io::Result<Stop> {
         tokio::select! {
-            _ = self.interrupt.recv() => Ok(Received::Stop),
-            _ = self.terminate.recv() => Ok(Received::Stop),
-            _ = self.hangup.recv() => Ok(Received::Hangup),
+            _ = self.interrupt.recv() => Ok(Stop::Asked),
+            _ = self.terminate.recv() => Ok(Stop::Asked),
+            _ = self.hangup.recv() => Ok(Stop::Hangup),
         }
     }
 }
@@ -102,9 +59,10 @@ impl ServiceShutdownSignals {
         })
     }
 
-    pub(super) async fn recv(&mut self) -> std::io::Result<Received> {
-        let _ = self.ctrl_c.recv().await;
-        Ok(Received::Stop)
+    pub(super) async fn recv(&mut self) -> std::io::Result<Stop> {
+        let received = self.ctrl_c.recv().await;
+        let ended = || std::io::Error::other("signals ended");
+        received.map(|()| Stop::Asked).ok_or_else(ended)
     }
 }
 
@@ -117,7 +75,7 @@ impl ServiceShutdownSignals {
         Ok(Self)
     }
 
-    pub(super) async fn recv(&mut self) -> std::io::Result<Received> {
-        tokio::signal::ctrl_c().await.map(|()| Received::Stop)
+    pub(super) async fn recv(&mut self) -> std::io::Result<Stop> {
+        tokio::signal::ctrl_c().await.map(|()| Stop::Asked)
     }
 }

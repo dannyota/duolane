@@ -1,8 +1,9 @@
 use super::terminal_input::interrupted;
 use super::{MonitorApp, MonitorExit, MonitorPhase};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 const SLICE: Duration = Duration::from_millis(50);
 
@@ -10,43 +11,96 @@ const FORCED_EXIT: i32 = 130;
 
 pub(super) const CLOSED_LIMIT: Duration = Duration::from_secs(30);
 
+const ONE_HANGUP: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Hangup,
+    Asked,
+}
+
 pub struct StopSignals {
+    first: Mutex<Option<(Stop, tokio::time::Instant)>>,
     pub(super) requested: AtomicBool,
-    pub(super) forced: AtomicBool,
+    forced: AtomicBool,
+    changed: Notify,
 }
 
 impl StopSignals {
-    pub fn received() -> &'static Self {
-        static RECEIVED: StopSignals = StopSignals {
+    pub(super) const fn new() -> Self {
+        Self {
+            first: Mutex::new(None),
             requested: AtomicBool::new(false),
             forced: AtomicBool::new(false),
-        };
+            changed: Notify::const_new(),
+        }
+    }
+
+    pub fn received() -> &'static Self {
+        static RECEIVED: StopSignals = StopSignals::new();
         &RECEIVED
     }
 
-    pub fn request(&self) {
+    pub(super) fn begin(&self, stop: Stop) -> Option<(Stop, tokio::time::Instant)> {
+        let mut first = self.first.lock().unwrap_or_else(|e| e.into_inner());
+        let earlier = *first;
+        first.get_or_insert_with(|| (stop, tokio::time::Instant::now()));
         self.requested.store(true, Ordering::Release);
+        self.changed.notify_waiters();
+        earlier
     }
 
-    pub fn force(&self) {
-        self.forced.store(true, Ordering::Release);
+    pub fn signal(&self, stop: Stop) {
+        let Some((first, at)) = self.begin(stop) else {
+            return;
+        };
+        let one_terminal = (first, stop) == (Stop::Hangup, Stop::Hangup);
+        if !one_terminal || at.elapsed() >= ONE_HANGUP {
+            self.forced.store(true, Ordering::Release);
+            self.changed.notify_waiters();
+        }
+    }
+
+    pub(super) fn is_forced(&self) -> bool {
+        self.forced.load(Ordering::Acquire)
+    }
+
+    pub async fn stopping(&self) {
+        self.raised(&self.requested).await;
+    }
+
+    pub async fn forcing(&self) {
+        self.raised(&self.forced).await;
+    }
+
+    async fn raised(&self, flag: &AtomicBool) {
+        loop {
+            let changed = self.changed.notified();
+            if flag.load(Ordering::Acquire) {
+                return;
+            }
+            changed.await;
+        }
     }
 }
 
 pub fn force_quit() -> ! {
-    #[cfg(unix)]
-    crate::process_group::stop_children();
+    stop_children();
     if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
         let mut screen = std::io::stdout();
         super::pointer::reset_shape(&mut screen);
-        super::input::restore_screen(&mut screen, true);
-        let _ = crossterm::terminal::disable_raw_mode();
+        super::input::restore_terminal(&mut screen, true);
     }
     std::process::exit(FORCED_EXIT)
 }
 
-pub(super) fn force_asked() -> bool {
-    StopSignals::received().forced.load(Ordering::Acquire) || interrupted()
+fn stop_children() {
+    #[cfg(unix)]
+    crate::process_group::Children::of_process().kill();
+}
+
+fn force_asked() -> bool {
+    StopSignals::received().is_forced() || interrupted()
 }
 
 fn close_then_stop(
@@ -59,11 +113,12 @@ fn close_then_stop(
     let (stopped, watched) = mpsc::channel::<()>();
     std::thread::scope(|scope| {
         let watch = move || {
-            while watched.recv_timeout(SLICE) == Err(mpsc::RecvTimeoutError::Timeout) {
-                if forced() {
-                    return quit();
+            while !forced() {
+                if watched.recv_timeout(SLICE) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    return;
                 }
             }
+            quit();
         };
         let _ = std::thread::Builder::new().spawn_scoped(scope, watch);
         stop();
@@ -98,6 +153,8 @@ impl MonitorApp {
             return;
         }
         self.phase = MonitorPhase::ShuttingDown;
+        let closed = super::Tty::remember().closed();
+        StopSignals::received().begin(if closed { Stop::Hangup } else { Stop::Asked });
         let Some(listeners) = self.shutdown.take() else {
             return self.stop_workers();
         };
@@ -130,11 +187,11 @@ impl MonitorApp {
         gone: bool,
         closed: impl FnMut() -> bool,
         closed_limit: Duration,
-        forced: impl FnMut() -> bool,
-        leave: impl FnOnce() -> std::io::Result<()>,
+        signals: &StopSignals,
     ) -> anyhow::Result<MonitorExit> {
         let exit = ended.or_else(|error| {
             self.begin_shutdown();
+            let forced = || signals.is_forced() || interrupted();
             if !self.server_stops(closed, closed_limit, forced) {
                 Ok(MonitorExit::ForceQuit)
             } else if gone {
@@ -143,9 +200,10 @@ impl MonitorApp {
                 Err(error)
             }
         });
-        let _ = leave();
-        #[cfg(unix)]
-        crate::process_group::stop_children();
+        stop_children();
+        if signals.is_forced() {
+            return Ok(MonitorExit::ForceQuit);
+        }
         exit
     }
 
@@ -239,6 +297,29 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 200"));
     }
 
+    fn finished(
+        ended: anyhow::Result<MonitorExit>,
+        gone: bool,
+        limit: Duration,
+        signals: usize,
+    ) -> anyhow::Result<MonitorExit> {
+        let mut app = crate::tui::mouse_tests::app();
+        let (completed, complete) = mpsc::channel();
+        app.shutdown_complete = Some(complete);
+        let running = limit.is_zero().then_some(completed);
+        let received = StopSignals::new();
+        for _ in 0..signals {
+            received.signal(Stop::Asked);
+        }
+        let exit = app.finish(ended, gone, || true, limit, &received);
+        drop(running);
+        exit
+    }
+
+    fn failed() -> anyhow::Result<MonitorExit> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
+    }
+
     #[test]
     fn a_decided_exit_survives_a_terminal_that_closes_afterwards() {
         for decided in [
@@ -246,33 +327,55 @@ mod tests {
             MonitorExit::ShutdownComplete,
             MonitorExit::Detached,
         ] {
-            let mut app = crate::tui::mouse_tests::app();
-            let leave = || Err(std::io::ErrorKind::BrokenPipe.into());
-            let exit = app.finish(Ok(decided), false, || true, CLOSED_LIMIT, || false, leave);
+            let exit = finished(Ok(decided), false, CLOSED_LIMIT, 1);
             assert_eq!(exit.unwrap(), decided);
         }
     }
 
     #[test]
     fn only_a_terminal_that_was_gone_with_the_error_makes_it_a_normal_end() {
-        let end = |gone: bool, limit: Duration| {
-            let mut app = crate::tui::mouse_tests::app();
-            let (completed, complete) = mpsc::channel();
-            app.shutdown_complete = Some(complete);
-            let running = limit.is_zero().then_some(completed);
-            let error = Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
-            let exit = app.finish(error, gone, || true, limit, || false, || Ok(()));
-            drop(running);
-            exit
-        };
         assert_eq!(
-            end(true, CLOSED_LIMIT).unwrap(),
+            finished(failed(), true, CLOSED_LIMIT, 1).unwrap(),
             MonitorExit::ShutdownComplete
         );
-        assert!(end(false, CLOSED_LIMIT).is_err());
+        assert!(finished(failed(), false, CLOSED_LIMIT, 1).is_err());
         for gone in [true, false] {
-            let exit = end(gone, Duration::ZERO);
+            let exit = finished(failed(), gone, Duration::ZERO, 1);
             assert_eq!(exit.unwrap(), MonitorExit::ForceQuit);
+        }
+    }
+
+    #[test]
+    fn a_forced_quit_wins_over_every_other_end() {
+        let complete = Ok(MonitorExit::ShutdownComplete);
+        for (ended, gone) in [(complete, false), (failed(), true), (failed(), false)] {
+            let exit = finished(ended, gone, CLOSED_LIMIT, 2);
+            assert_eq!(exit.unwrap(), MonitorExit::ForceQuit);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hangups_of_one_closed_terminal_count_once_for_a_second() {
+        let received = StopSignals::new();
+        received.signal(Stop::Hangup);
+        received.stopping().await;
+        tokio::time::advance(Duration::from_millis(999)).await;
+        received.signal(Stop::Hangup);
+        assert!(!received.is_forced());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        received.signal(Stop::Hangup);
+        assert!(received.is_forced());
+        received.forcing().await;
+        for (first, again) in [
+            (Stop::Hangup, Stop::Asked),
+            (Stop::Asked, Stop::Hangup),
+            (Stop::Asked, Stop::Asked),
+        ] {
+            let received = StopSignals::new();
+            assert!(received.begin(first).is_none());
+            assert!(!received.is_forced());
+            received.signal(again);
+            assert!(received.is_forced(), "{first:?} {again:?}");
         }
     }
 
@@ -280,17 +383,22 @@ mod tests {
     fn listeners_close_first_and_a_forced_quit_does_not_wait_for_the_workers() {
         let (listeners, mut closed) = tokio::sync::oneshot::channel();
         let stop = || assert_eq!(closed.try_recv(), Ok(()));
-        close_then_stop(
-            listeners,
-            stop,
-            || true,
-            || panic!("the workers had stopped"),
-        );
+        close_then_stop(listeners, stop, || false, || panic!("nobody forced it"));
 
         let (listeners, _closed) = tokio::sync::oneshot::channel();
         let (quit, asked) = mpsc::channel();
         let stuck = || asked.recv_timeout(TEST_WATCHDOG).unwrap();
         close_then_stop(listeners, stuck, || true, move || quit.send(()).unwrap());
+
+        let (listeners, _closed) = tokio::sync::oneshot::channel();
+        let quit = AtomicBool::new(false);
+        close_then_stop(
+            listeners,
+            || (),
+            || true,
+            || quit.store(true, Ordering::Release),
+        );
+        assert!(quit.into_inner());
     }
 
     #[cfg(unix)]

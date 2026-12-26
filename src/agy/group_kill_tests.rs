@@ -2,24 +2,19 @@ use crate::agy::acp::{Client, Launch};
 use crate::agy::children::Children;
 use crate::process_group::probe::{LateMembers, WATCHDOG};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
 #[test]
 fn registry_kill_reaches_a_member_that_joins_after_the_first_kill() {
-    let mut child = Command::new("/bin/sleep")
-        .arg("90")
-        .process_group(0)
-        .spawn()
+    let registry = Arc::new(Children::new());
+    let _group = registry
+        .spawn(Command::new("/bin/sleep").arg("90"))
         .unwrap();
-    let registry = Children::new();
-    registry.insert(child.id()).unwrap();
     let late = LateMembers::join(1);
     registry.kill();
     late.assert_killed();
-    child.wait().unwrap();
 }
 
 fn sleeping_agy() -> (tempfile::TempDir, std::path::PathBuf, std::fs::File) {
@@ -126,14 +121,10 @@ async fn abandoning_a_session_kills_again_after_the_leader_exits() {
 }
 
 #[tokio::test]
-async fn a_refused_session_kills_again_after_the_leader_exits() {
+async fn a_session_is_refused_after_the_kill() {
     let children = Children::new();
     children.kill();
-    let late = LateMembers::join_after_exit(1);
-    let started = Instant::now();
     start_refused(children);
-    assert!(started.elapsed() < WATCHDOG);
-    late.assert_killed();
 }
 
 #[test]

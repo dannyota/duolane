@@ -13,10 +13,10 @@ it under another profile. Codex is unchanged.
   lowercase ASCII letters, digits, hyphens, or underscores, starts with a letter
   or digit, and is not `default`. Reusing a name signs in to that profile again.
   A new profile is selectable only after the login command succeeds. Close any
-  Claude Code process using that profile before logging in again. After a
-  successful login it prints the account that signed in and warns when another
-  profile holds the same account, because the browser signs in whichever
-  claude.ai account is already open.
+  Claude Code process using that profile before logging in again. It then prints
+  the account that signed in and warns when another profile holds it, because
+  the browser uses the claude.ai account already open. A stop signal sends
+  `claude` `SIGTERM`, then `SIGKILL` after 5 seconds.
 - `duolane accounts login default` signs in to the default login (first sign-in,
   or signing in again when it has expired or been signed out). It runs the same
   `claude auth login` with `CLAUDE_CONFIG_DIR` removed, so it targets

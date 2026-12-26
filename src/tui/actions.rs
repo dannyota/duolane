@@ -1,5 +1,9 @@
+#[cfg(unix)]
+use super::input::SigttouGuard;
 use super::input::{Input, Settled, enable_modes, is_interrupt, set_bracketed_paste, settle};
 use super::terminal_input::TerminalInput;
+#[cfg(unix)]
+use crate::account_store::process::HANDOFF;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -132,9 +136,8 @@ pub(super) fn capture(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Finished {
-    use crate::process_group::{Leader, leader, stop_group};
+    use crate::process_group::{Children, Leader, leader};
     use std::io::{ErrorKind, Read};
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
@@ -146,9 +149,8 @@ pub(super) fn capture(
             .args(args)
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0);
-        let child = command.spawn()?;
+            .stderr(writer);
+        let child = Children::of_process().spawn(&mut command)?;
         Ok::<_, std::io::Error>((child, reader))
     })();
     let (mut child, mut reader) = match spawned {
@@ -194,8 +196,7 @@ pub(super) fn capture(
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    stop_group(child.id());
-    let status = match child.wait() {
+    let status = match child.stop() {
         Ok(status) => status,
         Err(error) => {
             let kind = error.kind();
@@ -215,37 +216,6 @@ pub(super) fn capture(
 #[cfg(not(unix))]
 pub(super) fn capture(_: &Path, _: &[String], _: Duration, _: &AtomicBool) -> Finished {
     Finished::failed("unsupported on this platform")
-}
-
-#[cfg(unix)]
-struct IgnoreTtou {
-    previous: libc::sigaction,
-    active: bool,
-}
-
-#[cfg(unix)]
-impl IgnoreTtou {
-    fn install() -> Self {
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = libc::SIG_IGN;
-            libc::sigemptyset(&mut action.sa_mask);
-            let mut previous = std::mem::zeroed();
-            let active = libc::sigaction(libc::SIGTTOU, &action, &mut previous) == 0;
-            Self { previous, active }
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for IgnoreTtou {
-    fn drop(&mut self) {
-        if self.active {
-            unsafe {
-                libc::sigaction(libc::SIGTTOU, &self.previous, std::ptr::null_mut());
-            }
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -271,24 +241,34 @@ fn terminal_handoff(ops: &mut impl TerminalOps) -> std::io::Result<Finished> {
     Ok(finished.unwrap_or_else(|| Finished::failed("could not start")))
 }
 
-#[derive(Debug)]
-pub(super) struct TerminalHandoffError(pub(super) std::io::Error);
+fn unless_stopped(signal: &AtomicBool) -> std::io::Result<()> {
+    if signal.load(Ordering::Acquire) {
+        return Err(std::io::Error::other(HandoffError::Stopped));
+    }
+    Ok(())
+}
 
-impl std::fmt::Display for TerminalHandoffError {
+#[derive(Debug)]
+pub(super) enum HandoffError {
+    Stopped,
+    Terminal(std::io::Error),
+}
+
+impl std::fmt::Display for HandoffError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "terminal handoff failed: {}", self.0)
+        match self {
+            Self::Stopped => write!(f, "stopped during a handoff"),
+            Self::Terminal(error) => write!(f, "terminal handoff failed: {error}"),
+        }
     }
 }
 
-impl std::error::Error for TerminalHandoffError {}
+impl std::error::Error for HandoffError {}
 
-pub(super) fn terminal_handoff_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
-            error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<TerminalHandoffError>())
-        })
+pub(super) fn handoff_error(error: &anyhow::Error) -> Option<&HandoffError> {
+    error.chain().find_map(|cause| {
+        let error = cause.downcast_ref::<std::io::Error>()?;
+        error.get_ref()?.downcast_ref::<HandoffError>()
     })
 }
 
@@ -298,30 +278,27 @@ pub(super) fn handoff(
     args: &[String],
     terminal: &std::fs::File,
     mode: HandoffMode,
-    signal: &AtomicBool,
 ) -> std::io::Result<Finished> {
-    use crate::process_group::stop_group;
-    use rustix::process::{WaitOptions, waitpid};
+    use crate::process_group::{Children, Group};
     use std::io::IsTerminal;
-    use std::os::unix::process::CommandExt;
 
-    let _ignore = IgnoreTtou::install();
     let ours = rustix::process::getpgrp();
     let mut command = std::process::Command::new(program);
     command
         .args(args)
-        .stdin(terminal.try_clone()?)
-        .process_group(0);
+        .env(HANDOFF, std::process::id().to_string())
+        .stdin(terminal.try_clone()?);
+    let children = Children::of_process();
     let spawned = if mode.terminal_stderr && !std::io::stderr().is_terminal() {
         std::fs::OpenOptions::new()
             .write(true)
             .open("/dev/tty")
-            .and_then(|terminal| command.stderr(terminal).spawn())
+            .and_then(|terminal| children.spawn(command.stderr(terminal)))
     } else {
-        command.spawn()
+        children.spawn(&mut command)
     };
-    let child = match spawned {
-        Ok(child) => child,
+    let group = match spawned {
+        Ok(group) => group,
         Err(error) => {
             return Ok(Finished::failed(format!(
                 "could not start: {}",
@@ -329,15 +306,14 @@ pub(super) fn handoff(
             )));
         }
     };
-    let Some(pid) = i32::try_from(child.id())
+    let pid = i32::try_from(group.id())
         .ok()
         .and_then(rustix::process::Pid::from_raw)
-    else {
-        stop_group(child.id());
-        return Err(std::io::Error::other("invalid child process id"));
-    };
+        .ok_or_else(|| std::io::Error::other("invalid child process id"))?;
+    let _blocked = SigttouGuard::new();
     struct Ops<'a> {
         terminal: &'a std::fs::File,
+        group: Group,
         pid: rustix::process::Pid,
         ours: rustix::process::Pid,
         mode: HandoffMode,
@@ -357,7 +333,7 @@ pub(super) fn handoff(
             continue_until_exit(self.pid, self.mode, &self.watch)
         }
         fn take(&mut self) -> std::io::Result<()> {
-            stop_group(self.pid.as_raw_pid() as u32);
+            let _ = self.group.stop();
             rustix::termios::tcsetpgrp(self.terminal, self.ours).map_err(|e| {
                 std::io::Error::other(format!("could not reclaim terminal foreground: {e}"))
             })
@@ -369,16 +345,15 @@ pub(super) fn handoff(
                 })
         }
     }
-    let result = terminal_handoff(&mut Ops {
+    terminal_handoff(&mut Ops {
         terminal,
+        group,
         pid,
         ours,
         mode,
-        watch: Watch::new(signal),
-    });
-    stop_group(child.id());
-    let _ = waitpid(Some(pid), WaitOptions::empty());
-    result.map_err(|error| std::io::Error::other(TerminalHandoffError(error)))
+        watch: Watch::new(),
+    })
+    .map_err(|error| std::io::Error::other(HandoffError::Terminal(error)))
 }
 
 #[cfg(not(unix))]
@@ -387,7 +362,6 @@ pub(super) fn handoff(
     _: &[String],
     _: &std::fs::File,
     _: HandoffMode,
-    _: &AtomicBool,
 ) -> std::io::Result<Finished> {
     Ok(Finished::failed("unsupported on this platform"))
 }
@@ -477,12 +451,18 @@ fn run_handoff_ready(
     terminal.show_cursor()?;
     writeln!(stdout, "\n$ duolane {}\n", args.join(" "))?;
     let finished = match program() {
-        Ok(program) => handoff(&program, args, &tty, mode, signal)?,
+        Ok(program) => handoff(&program, args, &tty, mode)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
+    unless_stopped(signal)?;
     enable_raw_mode()?;
     let input = &mut TerminalInput;
     let interrupted = show_result(&mut stdout, label, &finished, mode, signal, input)?;
+    if signal.load(Ordering::Acquire) {
+        set_bracketed_paste(&mut stdout, false);
+        disable_raw_mode()?;
+    }
+    unless_stopped(signal)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;

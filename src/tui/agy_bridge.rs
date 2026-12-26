@@ -19,6 +19,7 @@ pub(super) mod screen_loop;
 mod selection;
 #[path = "agy_bridge_usage.rs"]
 mod usage;
+use crate::tui::input::SigttouGuard;
 use crossterm::event::KeyEvent;
 use ratatui::text::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,32 +43,6 @@ fn cancel_prompt(id: uuid::Uuid, session: &str, project: &str, width: usize) -> 
         agy_text::fit(project, project_width),
         suffix
     ))
-}
-
-struct SigttouGuard(libc::sigset_t);
-
-impl SigttouGuard {
-    fn new() -> Option<Self> {
-        unsafe {
-            let mut signals = std::mem::zeroed();
-            let mut previous = std::mem::zeroed();
-            if libc::sigemptyset(&mut signals) != 0
-                || libc::sigaddset(&mut signals, libc::SIGTTOU) != 0
-                || libc::pthread_sigmask(libc::SIG_BLOCK, &signals, &mut previous) != 0
-            {
-                return None;
-            }
-            Some(Self(previous))
-        }
-    }
-}
-
-impl Drop for SigttouGuard {
-    fn drop(&mut self) {
-        unsafe {
-            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
-        }
-    }
 }
 
 fn run_session<R>(

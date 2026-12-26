@@ -15,9 +15,8 @@ use duolane::{
     server::{self, ServerConfig},
     text::terminal_text,
     traffic::{TRAFFIC_CAPTURE_WARNING, traffic_capture_enabled},
-    tui::{self, MonitorExit, MonitorUiConfig, Tty},
+    tui::{self, MonitorExit, MonitorUiConfig, StopSignals, Tty},
 };
-use signals::ServiceShutdownSignals;
 use std::io::Write;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -294,7 +293,7 @@ fn main() -> Result<()> {
                         monitor_listen_url
                             .push_str("  traffic capture on: stores conversation content");
                     }
-                    signals::watch(&runtime)?;
+                    runtime.block_on(async { signals::watch() })?;
                     let server_monitor = monitor.clone();
                     let server_registry = registry.clone();
                     let server_task = runtime.spawn(async move {
@@ -304,7 +303,10 @@ fn main() -> Result<()> {
                             Some(server_monitor),
                             server_registry,
                             async move {
-                                let _ = shutdown_rx.await;
+                                tokio::select! {
+                                    _ = shutdown_rx => (),
+                                    () = StopSignals::received().stopping() => (),
+                                }
                             },
                         )
                         .await;
@@ -338,7 +340,7 @@ fn main() -> Result<()> {
                 .worker_threads(1)
                 .enable_all()
                 .build()?;
-            signals::watch(&runtime)?;
+            runtime.block_on(async { signals::watch() })?;
             tui::run_mock_monitor(tty, config::port(), &registry)
         }
         Commands::Monitor { url } => {
@@ -368,7 +370,7 @@ fn main() -> Result<()> {
                     url.clone(),
                 ))
                 .map_err(|err| anyhow::anyhow!(terminal_text(&format!("{err:#}"))))?;
-            signals::watch(&runtime)?;
+            runtime.block_on(async { signals::watch() })?;
             tui::run_attached_monitor(tty, || monitor.snapshot(), url.to_string())
         }
         Commands::Models => {
@@ -395,25 +397,12 @@ fn notice(text: &str) {
 }
 
 async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -> Result<()> {
-    let mut signals = ServiceShutdownSignals::new()?;
-    let (shutdown, stopped) = tokio::sync::oneshot::channel();
-    let server = server::serve_with_registry(config, registry, async {
-        let _ = stopped.await;
-    });
-    tokio::pin!(server);
+    signals::watch()?;
+    let signals = StopSignals::received();
     tokio::select! {
-        result = &mut server => result,
-        signal = signals.recv() => {
-            let first = signal?;
-            let _ = shutdown.send(());
-            tokio::select! {
-                result = &mut server => result,
-                forced = signals.forced(first) => {
-                    forced?;
-                    tui::force_quit();
-                }
-            }
-        }
+        biased;
+        () = signals.forcing() => tui::force_quit(),
+        result = server::serve_with_registry(config, registry, signals.stopping()) => result,
     }
 }
 
