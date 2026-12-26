@@ -127,7 +127,12 @@ A live value belongs to the account, not the profile name.
   Claude Code, and changed back between the two checks is not detected.
 - When the first check reports the profile signed out, the refresh ends at once
   as `signed out`. Its cooldown is kept per profile, because no account is
-  known.
+  known. So is that of a refresh that fails before the account's attempt starts.
+- When newer account details report a profile signed out, its value and account
+  are dropped and it reads `unknown · signed out`, as after its own check. When
+  they report a login for a signed-out profile, or another account, it is
+  checked again. Details that arrive while its refresh waits or runs are
+  compared when that refresh ends, so one request makes one check.
 - After the first check, the account is marked as refreshing before a child is
   scheduled, so profiles that hold the same account start one attempt and share
   its value. A profile that joins the result is checked again before it shows
@@ -219,11 +224,14 @@ monitors never run this check.
   never uses a read that started before its `end_turn` receipt: it waits for
   such a read to finish and then starts or joins a later one. Explicit MCP quota
   reads may reuse a successful snapshot for 15 seconds after receipt, or until
-  the first future reset, whichever comes first. The screen keeps its own
-  display age and refresh schedule. A failed attempt never returns an older
-  quota value as its result. A caller that stops waiting detaches without
-  cancelling other consumers. A request must await reaping before another quota
-  process can start. Keep snapshots only in bridge memory.
+  the first future reset, whichever comes first. The coordinator keeps the start
+  and the result of the last attempt in one record. The screen applies the two
+  limits of [when it runs](#when-it-runs) to that record, whichever consumer
+  started the attempt, and keeps its own display age and 5 minute schedule. A
+  failed attempt never returns an older quota value as its result. A caller that
+  stops waiting detaches without cancelling other consumers. A request must
+  await reaping before another quota process can start. Keep snapshots only in
+  bridge memory.
 - Expose fixed failures to the screen and as MCP tool errors: `timed out`,
   `failed` (start or nonzero exit), `output too large`, `invalid output`, and
   `process limit reached`. No error contains child output. Task confirmation
@@ -282,13 +290,38 @@ is up, and asks for more only while its usage details are open.
   table, a click refreshes nothing, and
   [layout and focus](monitor-codex-accounts.md#layout-and-focus) owns focus and
   keys. Clicks are ignored while a confirmation or other overlay is open.
-- A screen does not ask a source (a Claude account, the ChatGPT subscription, or
-  the Antigravity plan) again within 30 seconds of its last attempt's start,
-  measured on the monotonic clock, failed or not; an attempt cancelled when the
-  details closed does not count. `r` or a click within that time leaves the
-  source as it is. Opening the details is the exception for Claude: it asks
-  every Claude profile again, also within that time, and also a profile last
-  found signed out (owner, 2026-12-04).
+- A refresh the user asks for makes a new provider call for each source it
+  covers: `r`, every [refresh button](tui-layout.md#refresh-button), a click on
+  the plain ChatGPT pane, and opening the usage details. If the source's last
+  attempt started less than 5 seconds ago, or is still running, the request
+  joins it: it shows that attempt's result and starts no second call, so a held
+  key cannot flood a provider. An older result never answers a request. Profiles
+  on one account share one call for one request. A failed or signed out source
+  is asked again under the same rule. The same limit replaces the
+  [wait after an unread login](monitor-codex-accounts.md#live-usage) for a
+  request (owner, 2026-12-26).
+- A request is never dropped without an effect. One that cannot run yet is kept
+  and runs once: for a profile that an account action or a session switch holds,
+  when the profile is free; for an attempt that a terminal handoff cut off, when
+  the monitor owns the terminal again; for one that a replaced profile directory
+  cut off, at once; and for a ChatGPT call beyond the two-call limit, when a
+  slot frees (owner, 2026-12-26). It shares the call its own request already
+  made for the same account. It ends without a call only when its source is
+  removed, can no longer be asked, or is no longer shown.
+- A sign-in that completes, `l` or `a` of either provider, is a user's request
+  for that one account. It runs when the monitor owns the terminal again, waits
+  for neither limit, and never joins an attempt from before the sign-in, because
+  the login may differ. One sign-in makes one call. A failed or cancelled
+  sign-in is no request (owner, 2026-12-26).
+- An automatic refresh does not ask a source (a Claude account, the ChatGPT
+  subscription, or the Antigravity plan) again within 30 seconds of its last
+  attempt's start, failed or not. It is one that starts from a due time, a
+  screen start, a changed card profile, a roster change, or the end of a
+  terminal handoff. A source without a result, because it is new, its attempt
+  gave none, or its result was cut off or discarded, is due as soon as this
+  limit allows.
+- Both times are measured on the monotonic clock. An attempt cancelled when the
+  details closed does not count.
 - At most two Claude attempts cover lookup, HTTP, and fallback, separate from
   account checks. Poll cancellation within 50 ms, with no detached blocking HTTP
   or Keychain work.
@@ -313,13 +346,13 @@ is up, and asks for more only while its usage details are open.
 
 ## What the view shows
 
-- A row or pane in the usage details being refreshed shows `refreshing` in place
-  of its numbers. It does not keep its previous numbers, dimmed or otherwise,
-  because they may no longer be current.
-- A usage card is the exception, as its own rule: while its source refreshes, a
-  card whose value is still fresh keeps its numbers and shows `[↻ …]` on its
-  button. A card without a fresh value shows `refreshing`. Every other state
-  shows on a card as below.
+- A row or pane in the usage details that is being refreshed, or whose request
+  waits to run, shows `refreshing` in place of its numbers. It does not keep its
+  previous numbers, dimmed or otherwise, because they may no longer be current.
+- A usage card is the exception, as its own rule: while its source refreshes or
+  waits, a card whose value is still fresh keeps its numbers and shows `[↻ …]`
+  on its button. A card without a fresh value shows `refreshing`. Every other
+  state shows on a card as below.
 - A value shows its numbers and bars while it is fresh: observed less than 15
   minutes ago and with no reset passed. A value checked each frame that is no
   longer fresh shows `stale` with its age in yellow, and no percent or bar.

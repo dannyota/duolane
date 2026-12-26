@@ -161,6 +161,49 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
 }
 
 #[test]
+fn only_a_finished_claude_sign_in_is_asked_at_once() {
+    let now = SystemTime::now();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let count = checks.clone();
+    let live = live_usage::LiveUsage::new(
+        move |name, _| {
+            if name == "backup" {
+                count.fetch_add(1, Ordering::SeqCst);
+                return Err(LiveFailure::SignedOut);
+            }
+            Ok(account("default@example.test"))
+        },
+        move |_, _, _| Ok(claude_usage(now, 5)),
+        |_| Err(LiveChatGptFailure::NotConfigured.into()),
+    );
+    let mut app = in_memory_app(&["default", "backup"], "default", live);
+    app.usage_open = true;
+    app.accounts.open();
+    settle_accounts(&mut app.accounts, now);
+    for (ok, wanted) in [(false, 1), (true, 2)] {
+        app.accounts.focus = 1;
+        app.accounts.read_details();
+        app.accounts.action_key('l');
+        crate::tui::tests::draw(80, 24, |frame| {
+            app.accounts.render_action(frame, frame.area());
+        });
+        app.accounts.confirm_action_with(
+            Some((vec!["default".into(), "backup".into()], "default".into())),
+            |_, _| panic!("login is a handoff"),
+        );
+        let finished = Finished {
+            ok,
+            warned: false,
+            summary: "toy result".into(),
+        };
+        app.accounts.run_handoff_with(|_, _| Ok(finished)).unwrap();
+        settle_accounts(&mut app.accounts, now);
+        assert_eq!(checks.load(Ordering::SeqCst), wanted);
+    }
+    app.accounts.shutdown();
+}
+
+#[test]
 fn monotonic_due_ignores_wall_clock_steps_and_pauses_during_handoff() {
     let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     let claude_reads = Arc::new(AtomicUsize::new(0));
@@ -233,7 +276,7 @@ fn monotonic_due_ignores_wall_clock_steps_and_pauses_during_handoff() {
 }
 
 #[test]
-fn opening_usage_during_inflight_overview_check_forces_new_read() {
+fn opening_usage_after_five_seconds_during_an_overview_check_forces_new_read() {
     let t0 = SystemTime::now();
     let reads = Arc::new(AtomicUsize::new(0));
     let two_checking = Arc::new(AtomicBool::new(false));
@@ -271,6 +314,7 @@ fn opening_usage_during_inflight_overview_check_forces_new_read() {
         two_checking.load(Ordering::SeqCst)
     });
 
+    live.age_asks(Duration::from_secs(6));
     live.open(&["two".into()], &ids, t0 + Duration::from_secs(6));
     release_two.store(true, Ordering::SeqCst);
     wait_until(|| {

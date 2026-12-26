@@ -408,6 +408,7 @@ impl Accounts {
                 value,
                 account,
                 identity,
+                refreshing: false,
                 ..
             } = live.card_claude(name, now)
             else {

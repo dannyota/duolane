@@ -95,6 +95,7 @@ use crate::{
     registry::Registry,
 };
 
+const ASK_JOIN: std::time::Duration = std::time::Duration::from_secs(5);
 const TEAL: Color = Color::Rgb(78, 201, 176);
 const WHITE: Color = Color::Rgb(240, 244, 248);
 const DIM_WHITE: Color = Color::Rgb(180, 190, 200);

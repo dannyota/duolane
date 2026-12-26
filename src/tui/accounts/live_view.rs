@@ -151,11 +151,8 @@ impl Accounts {
             self.focus = index;
         }
         let changed = before.0 != self.names || before.1 != self.identities;
-        if let Some(live) = &mut self.live {
-            live.set_identities(&self.identities);
-            if changed && live.is_open() {
-                self.details.request(true);
-            }
+        if changed && self.live.as_ref().is_some_and(|live| live.is_open()) {
+            self.details.request(true);
         }
     }
 
@@ -177,11 +174,7 @@ impl Accounts {
             Ok((names, identities, selected, overridden)) => {
                 let previous_selected = self.selected.clone();
                 if let Some(live) = &mut self.live {
-                    for (name, identity) in &self.identities {
-                        if identities.get(name) != Some(identity) {
-                            live.discard(name);
-                        }
-                    }
+                    live.set_profiles(&names, &identities);
                 }
                 self.identity_checked = Some(std::time::Instant::now());
                 self.names = names;
@@ -222,9 +215,7 @@ impl Accounts {
                 let previous_selected = self.selected.clone();
                 self.remember_selected(&previous_selected);
                 if let Some(live) = &mut self.live {
-                    for name in self.identities.keys() {
-                        live.discard(name);
-                    }
+                    live.set_profiles(&[], &BTreeMap::new());
                 }
                 self.names.clear();
                 self.identities.clear();
@@ -432,7 +423,8 @@ impl Accounts {
         {
             let overview = self.summary_profile();
             if let Some(live) = &mut self.live {
-                live.refresh_overview_claude(overview.as_deref(), &self.identities, now);
+                let trigger = super::live_usage::Trigger::User;
+                live.refresh_overview_claude(trigger, overview.as_deref(), &self.identities, now);
             }
             if let Some(name) = overview.as_deref() {
                 self.request_overview_profile_details(name, true);

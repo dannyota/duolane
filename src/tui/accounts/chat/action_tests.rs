@@ -527,48 +527,6 @@ fn chatgpt_handoff_gives_terminal_as_stderr() {
 }
 
 #[test]
-fn login_and_remove_drop_that_accounts_usage() {
-    for key in ['l', 'd'] {
-        for rejected in [false, true] {
-            let mut rig = Rig::standard();
-            if rejected {
-                rig.mock.refuse("toy-backup");
-                later(&mut rig.app.accounts);
-                quiet(&mut rig.app.accounts);
-                rig.mock.allow();
-            }
-            let shown = if rejected {
-                "login rejected"
-            } else {
-                "available"
-            };
-            assert!(shows(&mut rig.app.accounts, "backup", shown));
-            let calls = rig.mock.count("acct-backup");
-            rig.focus("backup");
-            rig.key(key);
-            rig.confirm();
-            assert!(rig.handoff(false).is_some());
-            assert!(rig.message().starts_with("✗ "));
-            assert!(
-                shows(&mut rig.app.accounts, "backup", "not checked"),
-                "{key} {rejected}"
-            );
-            assert!(shows(&mut rig.app.accounts, "default", "available"));
-            assert!(rig.mock.count("acct-backup") == calls);
-
-            let accounts = &mut rig.app.accounts;
-            accounts.live.as_mut().unwrap().expire_chat_floors();
-            assert!(until(accounts, |accounts| shows(
-                accounts,
-                "backup",
-                "available"
-            )));
-            assert!(rig.mock.count("acct-backup") == calls + 1);
-        }
-    }
-}
-
-#[test]
 fn override_refuses_use_and_allows_login_and_remove() {
     let fixture = Fixture::new();
     fixture.standard();

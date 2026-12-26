@@ -268,6 +268,13 @@ impl Accounts {
             live.forget_chat_login(&action.login);
         }
         self.reload_chat();
+        #[cfg(unix)]
+        if finished.ok
+            && matches!(action.kind, ChatKind::Login | ChatKind::Add)
+            && let Some(live) = &mut self.live
+        {
+            live.ask_signed_in_chat(&action.name);
+        }
         self.resume_live_usage();
         let (tone, text) = outcome(&action.label(), finished);
         self.say_chat(tone, &text);

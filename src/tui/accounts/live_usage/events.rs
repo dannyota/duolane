@@ -1,27 +1,27 @@
 use super::*;
+use crate::tui::ASK_JOIN;
 
 impl LiveUsage {
     pub(super) fn poll(&mut self, now: SystemTime) {
+        self.poll_events(now);
+        self.run_kept();
+    }
+
+    pub(super) fn poll_events(&mut self, now: SystemTime) {
         self.reap_finishing();
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Checked {
                     id,
-                    mut open_epoch,
                     name,
                     version,
                     started_at,
                     cancelled,
-                    mut force,
                     result,
                 } => {
                     let active = self.take_active_check(id);
                     if active && !cancelled && !self.paused {
-                        if self.usage_open && open_epoch != self.open_epoch {
-                            open_epoch = self.open_epoch;
-                            force = true;
-                        }
-                        self.checked_at(open_epoch, name, version, started_at, force, result, now);
+                        self.checked(name, version, started_at, result, now);
                     }
                 }
                 Event::Started { id, at } => {
@@ -69,35 +69,33 @@ impl LiveUsage {
                             .filter(|p| p.version == *version)
                             .and_then(|p| p.identity.clone().map(|id| (source.clone(), id)))
                     });
+                    let result = if source.is_some() {
+                        result
+                    } else {
+                        Err(LiveFailure::NotAvailable)
+                    };
                     if let Some(at) = group.started_at {
-                        let due = at + PERIOD;
                         self.attempts.retain(|a| a.account != group.account);
                         self.attempts.push(Attempt {
-                            open_epoch: group.open_epoch,
+                            request: group.request,
                             source: name.clone(),
                             account: group.account.clone(),
                             at,
-                            due,
-                            result: None,
+                            due: at + PERIOD,
+                            result: Some(result.clone()),
                             identity: self.profiles.get(&name).and_then(|p| p.identity.clone()),
                         });
                     } else {
-                        let due = started_at + PERIOD;
                         for (profile_name, version) in &group.profiles {
                             if let Some(profile) = self
                                 .profiles
                                 .get_mut(profile_name)
                                 .filter(|p| p.version == *version)
                             {
-                                profile.due = Some(due);
+                                profile.fail(started_at);
                             }
                         }
                     }
-                    let result = if source.is_some() {
-                        result
-                    } else {
-                        Err(LiveFailure::NotAvailable)
-                    };
                     self.completed(group, result, now, source);
                 }
                 Event::Verified {
@@ -119,7 +117,6 @@ impl LiveUsage {
                             .get_mut(&name)
                             .filter(|p| p.version == version)
                     {
-                        let due = started_at + PERIOD;
                         profile.previous = None;
                         profile.state = Some(match result {
                             Ok(found) if found == account => ResultState::Value(
@@ -129,17 +126,16 @@ impl LiveUsage {
                             ),
                             Ok(found) => {
                                 profile.account = Some(found);
-                                profile.due = Some(due);
+                                profile.fail(started_at);
                                 ResultState::Failed(LiveFailure::NotAvailable)
                             }
                             Err(LiveFailure::SignedOut) => {
                                 profile.account = None;
-                                profile.signed_out_at = Some(started_at);
-                                profile.due = Some(due);
+                                profile.fail(started_at);
                                 ResultState::Failed(LiveFailure::SignedOut)
                             }
                             Err(error) => {
-                                profile.due = Some(due);
+                                profile.fail(started_at);
                                 ResultState::Failed(error)
                             }
                         });
@@ -163,29 +159,6 @@ impl LiveUsage {
         name: String,
         version: u64,
         started_at: Instant,
-        force: bool,
-        result: Result<LiveAccount, LiveFailure>,
-        now: SystemTime,
-    ) {
-        self.checked_at(
-            self.open_epoch,
-            name,
-            version,
-            started_at,
-            force,
-            result,
-            now,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn checked_at(
-        &mut self,
-        open_epoch: u64,
-        name: String,
-        version: u64,
-        started_at: Instant,
-        force: bool,
         result: Result<LiveAccount, LiveFailure>,
         now: SystemTime,
     ) {
@@ -202,8 +175,7 @@ impl LiveUsage {
                 if error == LiveFailure::SignedOut {
                     profile.account = None;
                 }
-                profile.signed_out_at = Some(started_at);
-                profile.due = Some(started_at + PERIOD);
+                profile.fail(started_at);
                 profile.previous = None;
                 profile.state = Some(ResultState::Failed(error));
                 return;
@@ -213,22 +185,29 @@ impl LiveUsage {
             profile.previous = None;
         }
         profile.account = Some(account.clone());
-        profile.signed_out_at = None;
-        profile.due = None;
+        profile.failed = None;
+        let asked = profile.asked;
+        let signed_in = profile.signed_in;
         if let Some(group) = self.groups.iter_mut().find(|g| g.account == account) {
+            group.request = group.request.max(asked);
             if !group.profiles.iter().any(|(existing, _)| existing == &name) {
                 group.profiles.push((name, version));
             }
         } else if let Some(attempt) = self.attempts.iter().find(|a| {
             a.account == account
-                && a.at.elapsed() < COOLDOWN
-                && (!force || a.open_epoch == open_epoch)
+                && if asked == 0 {
+                    a.at.elapsed() < COOLDOWN
+                } else {
+                    a.result.is_some()
+                        && signed_in.is_none_or(|signed_in| a.at >= signed_in)
+                        && (a.request >= asked || a.at.elapsed() < ASK_JOIN)
+                }
         }) {
             if let Some(result) = &attempt.result {
                 self.completed(
                     Group {
                         id: 0,
-                        open_epoch,
+                        request: asked,
                         account,
                         profiles: vec![(name, version)],
                         running: false,
@@ -242,13 +221,12 @@ impl LiveUsage {
                         .map(|id| (attempt.source.clone(), id)),
                 );
             } else {
-                profile.previous = None;
-                profile.state = None;
+                profile.clear();
             }
         } else {
             self.groups.push_back(Group {
                 id: 0,
-                open_epoch,
+                request: asked,
                 account,
                 profiles: vec![(name, version)],
                 running: false,
@@ -266,11 +244,8 @@ impl LiveUsage {
                 break;
             };
             if Some(queued.name.as_str()) == self.blocked_profile.as_deref() {
-                if let Some(profile) = self.profiles.get_mut(&queued.name)
-                    && matches!(profile.state, Some(ResultState::Refreshing))
-                {
-                    profile.state = None;
-                    profile.previous = None;
+                if let Some(profile) = self.profiles.get_mut(&queued.name) {
+                    profile.cut_off();
                 }
                 continue;
             }
@@ -301,12 +276,10 @@ impl LiveUsage {
                 let cancelled = worker_cancel.load(Ordering::Acquire);
                 let _ = tx.send(Event::Checked {
                     id,
-                    open_epoch: queued.open_epoch,
                     name,
                     version: queued.version,
                     started_at,
                     cancelled,
-                    force: queued.force,
                     result,
                 });
             });
@@ -391,15 +364,10 @@ impl LiveUsage {
         now: SystemTime,
         source: Option<(String, String)>,
     ) {
-        if let Some(attempt) = self
-            .attempts
-            .iter_mut()
-            .find(|a| a.account == group.account)
-        {
-            attempt.result = Some(result.clone());
-        }
         let mut verifies = Vec::new();
         for (index, (name, version)) in group.profiles.into_iter().enumerate() {
+            let held = self.paused || Some(name.as_str()) == self.blocked_profile.as_deref();
+            let read_here = index == 0 && group.running;
             let Some(profile) = self
                 .profiles
                 .get_mut(&name)
@@ -407,17 +375,22 @@ impl LiveUsage {
             else {
                 continue;
             };
-            profile.source = if result.is_ok() && !(index == 0 && group.running) {
+            if held && !read_here && result.is_ok() {
+                profile.cut_off();
+                continue;
+            }
+            profile.source = if result.is_ok() && !read_here {
                 source.clone()
             } else {
                 None
             };
+            profile.answered = Some(Instant::now());
             match &result {
                 Err(error) => {
                     profile.previous = None;
                     profile.state = Some(ResultState::Failed(*error));
                 }
-                Ok(usage) if index == 0 && group.running => {
+                Ok(usage) if read_here => {
                     profile.previous = None;
                     profile.state = Some(ResultState::Value(
                         usage.clone(),
@@ -426,12 +399,7 @@ impl LiveUsage {
                     ));
                 }
                 Ok(usage) => {
-                    if self.paused || Some(name.as_str()) == self.blocked_profile.as_deref() {
-                        profile.previous = None;
-                        profile.state = None;
-                    } else {
-                        verifies.push((name, version, group.account.clone(), usage.clone()));
-                    }
+                    verifies.push((name, version, group.account.clone(), usage.clone()));
                 }
             }
         }
@@ -470,32 +438,28 @@ impl LiveUsage {
         }
     }
 
-    pub(super) fn profile_due(&self, name: &str) -> Option<Instant> {
-        let profile = self.profiles.get(name)?;
-        let account_due = profile.account.as_ref().and_then(|account| {
+    fn profile_due(&self, profile: &Profile) -> Option<Instant> {
+        let attempt = profile.account.as_ref().and_then(|account| {
             self.attempts
                 .iter()
                 .find(|attempt| attempt.account == *account)
-                .map(|attempt| attempt.due)
         });
-        match (profile.due, account_due) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
+        let failed = profile.failed.as_ref();
+        if profile.state.is_none() {
+            let last = failed.map(|f| f.at).max(attempt.map(|a| a.at));
+            return last.map(|at| at + COOLDOWN);
         }
+        failed.map(|f| f.due).max(attempt.map(|a| a.due))
     }
 
     pub(super) fn is_profile_due(&self, name: &str, now: Instant) -> bool {
-        if Some(name) == self.blocked_profile.as_deref() {
+        if Some(name) == self.blocked_profile.as_deref() || self.has_inflight_profile(name) {
             return false;
         }
         let Some(profile) = self.profiles.get(name) else {
-            return false;
+            return true;
         };
-        if matches!(profile.state, Some(ResultState::Refreshing)) || self.has_inflight_profile(name)
-        {
-            return false;
-        }
-        self.profile_due(name).is_some_and(|at| now >= at)
+        !profile.refreshing() && self.profile_due(profile).is_none_or(|due| now >= due)
     }
 
     fn has_inflight_profile(&self, name: &str) -> bool {

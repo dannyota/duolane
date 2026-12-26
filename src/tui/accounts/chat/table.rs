@@ -155,7 +155,7 @@ impl Accounts {
         } else {
             state == State::SignedIn
         };
-        if !chat.configured || !asked || self.login_rejected(row) {
+        if !chat.configured || !asked || (self.login_rejected(row) && !self.chat_refreshing(row)) {
             return not_asked();
         }
         let unread = if state == State::SignedIn {

@@ -275,6 +275,10 @@ impl Accounts {
     }
 
     pub(super) fn reload(&mut self) {
+        self.reload_as(false);
+    }
+
+    pub(super) fn reload_as(&mut self, by_key: bool) {
         self.controls.clear_message();
         self.load_roster(true, quick::StatusPolicy::Clear);
         self.refresh_limits();
@@ -282,13 +286,25 @@ impl Accounts {
         #[cfg(unix)]
         {
             let overview = self.summary_profile();
+            let trigger = if by_key {
+                live_usage::Trigger::Key
+            } else {
+                live_usage::Trigger::Auto
+            };
+            let focused = self.focused_chat_login();
             if let Some(live) = &mut self.live {
                 let now = std::time::SystemTime::now();
                 if live.is_open() {
                     live.sync_overview_profile(overview.as_deref());
-                    live.refresh(&self.names, &self.identities, now);
+                    live.refresh_from(
+                        trigger,
+                        focused.as_ref(),
+                        &self.names,
+                        &self.identities,
+                        now,
+                    );
                 } else if live.is_active() {
-                    live.refresh_overview(overview.as_deref(), &self.identities, now);
+                    live.refresh_overview_as(trigger, overview.as_deref(), &self.identities, now);
                 }
             }
         }
@@ -407,7 +423,8 @@ impl Accounts {
         {
             let overview = self.summary_profile();
             if let Some(live) = &mut self.live {
-                live.refresh_overview(overview.as_deref(), &self.identities, now);
+                let trigger = live_usage::Trigger::Key;
+                live.refresh_overview_as(trigger, overview.as_deref(), &self.identities, now);
             }
             if let Some(name) = overview.as_deref() {
                 self.request_overview_profile_details(name, true);
@@ -434,10 +451,10 @@ impl Accounts {
         let _ = name;
     }
 
-    pub(super) fn discard_live_usage_after_login(&mut self, name: &str) {
+    pub(super) fn ask_signed_in_profile(&mut self, name: &str) {
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
-            live.discard_after_login(name);
+            live.ask_signed_in(name);
         }
         #[cfg(not(unix))]
         let _ = name;

@@ -254,7 +254,7 @@ fn new_credential_clears_rejection() {
 }
 
 #[test]
-fn same_account_rows_share_one_call() {
+fn same_account_rows_share_one_call_for_each_request() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.default(&login(
@@ -268,10 +268,19 @@ fn same_account_rows_share_one_call() {
     quiet(&mut accounts);
     assert!(mock.count("acct-work") == 1);
     assert!(mock.sent_as("toy-work") == 1 && mock.sent_as("toy-default") == 0);
+
+    mock.week("acct-work", 77.0);
+    let live = accounts.live.as_mut().unwrap();
+    live.age_asks(std::time::Duration::from_secs(6));
+    accounts.refresh_by_key();
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 2);
+    assert!(shows(&mut accounts, "default", "77%"));
+    assert!(shows(&mut accounts, "work", "77%"));
 }
 
 #[test]
-fn opening_usage_keeps_chatgpt_floor_and_two_call_limit() {
+fn reopening_usage_joins_recent_chatgpt_calls_and_asks_again_after_five_seconds() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.home(
@@ -299,6 +308,50 @@ fn opening_usage_keeps_chatgpt_floor_and_two_call_limit() {
     open_usage(&mut accounts);
     quiet(&mut accounts);
     assert!(mock.asked().len() == 4);
+
+    accounts.close();
+    let live = accounts.live.as_mut().unwrap();
+    live.age_asks(std::time::Duration::from_secs(6));
+    mock.hold(true);
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 6));
+    for _ in 0..40 {
+        accounts.poll_live();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(mock.asked().len() == 6);
+    mock.hold(false);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 8));
+    assert!(mock.most_flying() == 2);
+}
+
+#[test]
+fn a_queued_request_still_runs_when_another_login_of_the_account_takes_over() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    for name in ["zeta", "zulu"] {
+        fixture.home(
+            name,
+            &login(name, Some("acct-zeta"), Some("zeta@example.com")),
+        );
+    }
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 4));
+    quiet(&mut accounts);
+
+    let live = accounts.live.as_mut().unwrap();
+    live.age_asks(std::time::Duration::from_secs(6));
+    mock.hold(true);
+    accounts.refresh_by_key();
+    assert!(until(&mut accounts, |_| mock.asked().len() == 6));
+    fixture.select("zulu");
+    poll(&mut accounts);
+    mock.hold(false);
+    assert!(until(&mut accounts, |_| mock.count("acct-zeta") == 2));
+    quiet(&mut accounts);
+    assert!(mock.count("acct-zeta") == 2);
 }
 
 #[test]

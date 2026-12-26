@@ -219,7 +219,8 @@ impl Rig {
         }
         let live = self.app.accounts.live.as_mut().unwrap();
         live.expire_cooldowns();
-        live.refresh_profiles(&list, &self.app.accounts.identities, true);
+        let trigger = crate::tui::accounts::live_usage::Trigger::User;
+        live.refresh_profiles(&list, &self.app.accounts.identities, trigger);
         self.wait_live(&list, now);
         self.app.accounts.refresh_if_due_at(now);
     }

@@ -91,7 +91,7 @@ value is stale.
 
 - An unmoved left release on the button, under the
   [armed press](tui-selection.md#armed-presses) rule, refreshes the card's
-  source under the 30 second floor and every other rule of
+  source as a user's request under the rules of
   [when it runs](live-usage.md#when-it-runs). `r` on a dashboard refreshes the
   sources of every plan card on the screen.
 - The refresh buttons and the [filter chips](#filter-chips) are the only click

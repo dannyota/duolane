@@ -46,7 +46,7 @@ impl LiveUsage {
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
         self.poll(now);
-        self.start_chat();
+        self.ask_chat(Trigger::User);
     }
 
     pub(in crate::tui::accounts) fn refresh_overview_chat(&mut self, now: SystemTime) {
@@ -55,93 +55,52 @@ impl LiveUsage {
             return;
         }
         self.poll(now);
-        self.ask_chat(true);
+        self.ask_chat(Trigger::Key);
+    }
+
+    fn detach(&mut self, name: &str) -> Vec<RunningTask> {
+        self.check_queue.retain(|queued| queued.name != name);
+        let mut tasks = Vec::new();
+        for running in [&mut self.active_checks, &mut self.active_verifies] {
+            tasks.extend(running.extract_if(.., |task| task.name == name));
+        }
+        for mut group in std::mem::take(&mut self.groups) {
+            let leads = group.profiles.first().is_some_and(|(p, _)| p == name);
+            if group.running && leads {
+                let id = group.id;
+                tasks.extend(self.active_reads.extract_if(.., |task| task.id == id));
+                group.id = 0;
+                group.running = false;
+                group.started_at = None;
+            }
+            group.profiles.retain(|(profile, _)| profile != name);
+            if !group.profiles.is_empty() {
+                self.groups.push_back(group);
+            }
+        }
+        for task in &tasks {
+            task.cancel.store(true, Ordering::Release);
+        }
+        tasks
     }
 
     pub(in crate::tui::accounts) fn stop_profile(&mut self, name: &str) {
-        self.poll(SystemTime::now());
-        self.check_queue.retain(|queued| queued.name != name);
-        let mut to_join = Vec::new();
-        let mut i = 0;
-        while i < self.active_checks.len() {
-            if self.active_checks[i].name == name {
-                let task = self.active_checks.swap_remove(i);
-                task.cancel.store(true, Ordering::Release);
-                to_join.push(task);
-            } else {
-                i += 1;
-            }
-        }
-        let mut i = 0;
-        while i < self.active_verifies.len() {
-            if self.active_verifies[i].name == name {
-                let task = self.active_verifies.swap_remove(i);
-                task.cancel.store(true, Ordering::Release);
-                to_join.push(task);
-            } else {
-                i += 1;
-            }
-        }
-        let mut requeue = Vec::new();
-        let mut remaining_groups = VecDeque::new();
-        while let Some(mut group) = self.groups.pop_front() {
-            let is_leader = group
-                .profiles
-                .first()
-                .is_some_and(|(profile, _)| profile == name);
-            if group.running && is_leader {
-                let read_id = group.id;
-                if let Some(pos) = self.active_reads.iter().position(|t| t.id == read_id) {
-                    let task = self.active_reads.swap_remove(pos);
-                    task.cancel.store(true, Ordering::Release);
-                    to_join.push(task);
-                }
-                group.profiles.retain(|(profile, _)| profile != name);
-                if !group.profiles.is_empty() {
-                    requeue.push(Group {
-                        id: 0,
-                        open_epoch: group.open_epoch,
-                        account: group.account,
-                        profiles: group.profiles,
-                        running: false,
-                        started_at: None,
-                    });
-                }
-            } else {
-                group.profiles.retain(|(profile, _)| profile != name);
-                if !group.profiles.is_empty() {
-                    remaining_groups.push_back(group);
-                }
-            }
-        }
-        self.groups = remaining_groups;
-        let mut i = 0;
-        while i < self.finishing.len() {
-            if self.finishing[i].name == name {
-                let task = self.finishing.swap_remove(i);
-                task.cancel.store(true, Ordering::Release);
-                to_join.push(task);
-            } else {
-                i += 1;
-            }
+        self.poll_events(SystemTime::now());
+        let mut tasks = self.detach(name);
+        for task in self.finishing.extract_if(.., |task| task.name == name) {
+            task.cancel.store(true, Ordering::Release);
+            tasks.push(task);
         }
         if let Some(profile) = self.profiles.get_mut(name) {
-            profile.version = profile.version.wrapping_add(1);
-            if matches!(profile.state, Some(ResultState::Refreshing)) {
-                profile.state = None;
-                profile.previous = None;
-            }
+            profile.cut_off();
         }
-        for task in to_join {
+        for task in tasks {
             let _ = task.handle.join();
             if task.is_read {
                 self.active_read_ids.remove(&task.id);
             }
         }
-        for group in requeue {
-            self.groups.push_back(group);
-        }
-        self.poll(SystemTime::now());
+        self.poll_events(SystemTime::now());
     }
 
     pub(in crate::tui::accounts) fn pause(&mut self) {
@@ -164,11 +123,7 @@ impl LiveUsage {
         self.groups.clear();
         let chat_handles = self.chats.stop();
         for profile in self.profiles.values_mut() {
-            if matches!(profile.state, Some(ResultState::Refreshing)) {
-                profile.version = profile.version.wrapping_add(1);
-                profile.state = None;
-                profile.previous = None;
-            }
+            profile.cut_off();
         }
         for task in to_join {
             let _ = task.handle.join();
@@ -197,8 +152,8 @@ impl LiveUsage {
                 attempt.due += paused_for;
             }
             for profile in self.profiles.values_mut() {
-                if let Some(due) = &mut profile.due {
-                    *due += paused_for;
+                if let Some(failed) = &mut profile.failed {
+                    failed.due += paused_for;
                 }
             }
         }
@@ -232,9 +187,9 @@ impl LiveUsage {
         handles.extend(self.chats.stop());
         self.active_read_ids.clear();
         for profile in self.profiles.values_mut() {
-            if matches!(profile.state, Some(ResultState::Refreshing)) {
+            if profile.refreshing() {
                 profile.version = profile.version.wrapping_add(1);
-                profile.state = None;
+                profile.clear();
             }
             profile.previous = None;
         }
@@ -252,15 +207,20 @@ impl LiveUsage {
 
     #[cfg(test)]
     pub(in crate::tui::accounts) fn expire_cooldowns(&mut self) {
+        self.age_asks(COOLDOWN);
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn age_asks(&mut self, by: Duration) {
         for attempt in &mut self.attempts {
-            attempt.at -= COOLDOWN;
+            attempt.at -= by;
         }
         for profile in self.profiles.values_mut() {
-            if let Some(at) = &mut profile.signed_out_at {
-                *at -= COOLDOWN;
+            if let Some(failed) = &mut profile.failed {
+                failed.at -= by;
             }
         }
-        self.expire_chat_floors();
+        self.age_chat_asks(by);
     }
 }
 
@@ -271,31 +231,27 @@ impl LiveUsage {
         account: Option<&LiveAccount>,
         sequence: u64,
     ) {
-        let discard = self.profiles.get(name).is_some_and(|profile| {
-            profile.sequence.load(Ordering::Relaxed) != 0
-                && sequence > profile.sequence.load(Ordering::Relaxed)
-                && (account.is_none()
-                    || profile
-                        .account
-                        .as_ref()
-                        .is_some_and(|verified| Some(verified) != account)
-                    || (account.is_some()
-                        && matches!(
-                            profile.state,
-                            Some(ResultState::Failed(LiveFailure::SignedOut))
-                        )))
-        });
-        if discard {
-            let existing_due = self.profile_due(name);
-            self.discard(name);
-            if let Some(profile) = self.profiles.get_mut(name) {
-                if account.is_some() && profile.account.as_ref() != account {
-                    profile.account = None;
-                    profile.signed_out_at = None;
-                }
-                if profile.due.is_none() {
-                    profile.due = existing_due;
-                }
+        let Some(profile) = self.profiles.get(name) else {
+            return;
+        };
+        let checked = profile.sequence.load(Ordering::Relaxed);
+        if checked == 0 || sequence <= checked || profile.refreshing() {
+            return;
+        }
+        let signed_out = matches!(
+            profile.state,
+            Some(ResultState::Failed(LiveFailure::SignedOut))
+        );
+        let changed = profile.account.is_some() && profile.account.as_ref() != account;
+        if !changed && !(signed_out && account.is_some()) {
+            return;
+        }
+        self.discard(name);
+        if let Some(profile) = self.profiles.get_mut(name) {
+            profile.account = None;
+            if account.is_none() {
+                profile.fail(Instant::now());
+                profile.state = Some(ResultState::Failed(LiveFailure::SignedOut));
             }
         }
     }
@@ -384,37 +340,25 @@ fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTim
 }
 
 impl LiveUsage {
-    pub(in crate::tui::accounts) fn discard_after_login(&mut self, name: &str) {
-        self.discard(name);
-        if let Some(profile) = self.profiles.get_mut(name) {
-            profile.account = None;
-            profile.signed_out_at = None;
-            profile.due = None;
-        }
-    }
-
     pub(in crate::tui::accounts) fn discard(&mut self, name: &str) {
         for attempt in &mut self.attempts {
             if attempt.source == name {
                 attempt.result = None;
             }
         }
+        let tasks = self.detach(name);
+        self.finishing.extend(tasks);
         for profile in self.profiles.values_mut() {
             if profile
                 .source
                 .as_ref()
                 .is_some_and(|(source, _)| source == name)
             {
-                profile.version = profile.version.wrapping_add(1);
-                profile.state = None;
-                profile.previous = None;
-                profile.source = None;
+                profile.forget_value();
             }
         }
         if let Some(profile) = self.profiles.get_mut(name) {
-            profile.version = profile.version.wrapping_add(1);
-            profile.state = None;
-            profile.previous = None;
+            profile.forget_value();
             profile.identity = None;
         }
     }
@@ -448,6 +392,17 @@ impl LiveUsage {
 }
 
 impl LiveUsage {
+    pub(in crate::tui::accounts) fn set_profiles(
+        &mut self,
+        profiles: &[String],
+        identities: &BTreeMap<String, String>,
+    ) {
+        if self.usage_open {
+            self.selected = profiles.to_vec();
+        }
+        self.set_identities(identities);
+    }
+
     pub(in crate::tui::accounts) fn set_identities(
         &mut self,
         identities: &BTreeMap<String, String>,
@@ -471,8 +426,8 @@ impl LiveUsage {
             attempt.due -= by;
         }
         for profile in self.profiles.values_mut() {
-            if let Some(due) = &mut profile.due {
-                *due -= by;
+            if let Some(failed) = &mut profile.failed {
+                failed.due -= by;
             }
         }
     }
