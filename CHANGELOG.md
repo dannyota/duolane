@@ -17,8 +17,10 @@
 
 ### Changed
 
-- `r`, a refresh button, and opening Usage always ask the provider again. Within
-  30 seconds of the last check they used to do nothing and leave the old number.
+- `r`, a refresh button, and opening Usage always ask the provider again, unless
+  a check started less than 5 seconds ago. Within 30 seconds of the last check
+  they used to do nothing and leave the old number. A row that waits for its turn
+  shows `refreshing`.
 - In the monitor, only a key pressed after a confirmation shows can confirm it.
   Keys typed ahead and pastes are dropped.
 - A signal during a shutdown, such as closing the window after `Ctrl-C`, forces
