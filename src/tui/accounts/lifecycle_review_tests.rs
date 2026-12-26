@@ -233,7 +233,7 @@ fn monotonic_due_ignores_wall_clock_steps_and_pauses_during_handoff() {
 }
 
 #[test]
-fn opening_usage_during_inflight_overview_check_forces_new_read() {
+fn opening_usage_after_five_seconds_during_an_overview_check_forces_new_read() {
     let t0 = SystemTime::now();
     let reads = Arc::new(AtomicUsize::new(0));
     let two_checking = Arc::new(AtomicBool::new(false));
@@ -271,6 +271,7 @@ fn opening_usage_during_inflight_overview_check_forces_new_read() {
         two_checking.load(Ordering::SeqCst)
     });
 
+    live.age_asks(Duration::from_secs(6));
     live.open(&["two".into()], &ids, t0 + Duration::from_secs(6));
     release_two.store(true, Ordering::SeqCst);
     wait_until(|| {

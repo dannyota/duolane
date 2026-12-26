@@ -14,6 +14,8 @@ use tokio::sync::watch;
 mod chat;
 pub(super) use chat::{ChatAsk, ChatReply, ChatTarget};
 
+use crate::tui::ASK_JOIN;
+
 const COOLDOWN: Duration = Duration::from_secs(30);
 const PERIOD: Duration = Duration::from_secs(300);
 const FRESH: Duration = Duration::from_secs(900);
@@ -27,6 +29,13 @@ type ReadClaude = dyn Fn(
     ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
     + Send
     + Sync;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Trigger {
+    Auto,
+    User,
+    Key,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ResultState<T, A, E> {
@@ -71,6 +80,8 @@ struct Profile {
     version: u64,
     sequence: Arc<AtomicU64>,
     source: Option<(String, String)>,
+    asked: u64,
+    answered: Option<Instant>,
 }
 
 impl Profile {
@@ -85,13 +96,15 @@ impl Profile {
             version: 0,
             sequence: Arc::new(AtomicU64::new(0)),
             source: None,
+            asked: 0,
+            answered: None,
         }
     }
 }
 
 struct Group {
     id: u64,
-    open_epoch: u64,
+    request: u64,
     account: LiveAccount,
     profiles: Vec<(String, u64)>,
     running: bool,
@@ -99,7 +112,7 @@ struct Group {
 }
 
 struct Attempt {
-    open_epoch: u64,
+    request: u64,
     source: String,
     account: LiveAccount,
     at: Instant,
@@ -111,8 +124,6 @@ struct Attempt {
 struct QueuedCheck {
     name: String,
     version: u64,
-    open_epoch: u64,
-    force: bool,
     sequence: Arc<AtomicU64>,
 }
 
@@ -127,12 +138,10 @@ struct RunningTask {
 enum Event {
     Checked {
         id: u64,
-        open_epoch: u64,
         name: String,
         version: u64,
         started_at: Instant,
         cancelled: bool,
-        force: bool,
         result: Result<LiveAccount, LiveFailure>,
     },
     Started {
@@ -187,7 +196,7 @@ pub(super) struct LiveUsage {
     blocked_profile: Option<String>,
     paused: bool,
     paused_at: Option<Instant>,
-    open_epoch: u64,
+    request: u64,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -293,7 +302,7 @@ impl LiveUsage {
             blocked_profile: None,
             paused: false,
             paused_at: None,
-            open_epoch: 0,
+            request: 0,
             tx,
             rx,
         }
@@ -347,7 +356,7 @@ impl LiveUsage {
         self.poll(now);
         self.set_identities(identities);
         if let Some(name) = profile {
-            self.refresh_profiles(&[name.to_owned()], identities, false);
+            self.refresh_profiles(&[name.to_owned()], identities, Trigger::Auto);
         }
         self.start_chat();
     }
@@ -366,12 +375,13 @@ impl LiveUsage {
         self.poll(now);
         self.set_identities(identities);
         if let Some(name) = profile {
-            self.refresh_profiles(&[name.to_owned()], identities, false);
+            self.refresh_profiles(&[name.to_owned()], identities, Trigger::Auto);
         }
     }
 
     pub(in crate::tui::accounts) fn refresh_overview_claude(
         &mut self,
+        trigger: Trigger,
         profile: Option<&str>,
         identities: &BTreeMap<String, String>,
         now: SystemTime,
@@ -384,7 +394,7 @@ impl LiveUsage {
         self.poll(now);
         self.set_identities(identities);
         if let Some(name) = profile {
-            self.refresh_profiles(&[name.to_owned()], identities, false);
+            self.refresh_profiles(&[name.to_owned()], identities, trigger);
         }
     }
 
@@ -394,8 +404,18 @@ impl LiveUsage {
         identities: &BTreeMap<String, String>,
         now: SystemTime,
     ) {
-        self.refresh_overview_claude(profile, identities, now);
-        self.start_chat();
+        self.refresh_overview_as(Trigger::Auto, profile, identities, now);
+    }
+
+    pub(in crate::tui::accounts) fn refresh_overview_as(
+        &mut self,
+        trigger: Trigger,
+        profile: Option<&str>,
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        self.refresh_overview_claude(trigger, profile, identities, now);
+        self.ask_chat(trigger);
     }
 
     pub(super) fn open(
@@ -407,26 +427,28 @@ impl LiveUsage {
         if self.usage_open {
             return;
         }
-        self.open_epoch = self.open_epoch.wrapping_add(1);
         self.usage_open = true;
-        for group in &mut self.groups {
-            group.open_epoch = self.open_epoch;
-        }
-        for queued in &mut self.check_queue {
-            queued.open_epoch = self.open_epoch;
-            queued.force = true;
-        }
         self.selected = profiles.to_vec();
         if self.paused {
             return;
         }
         self.poll(now);
-        self.refresh_profiles(profiles, identities, true);
-        self.start_chat();
+        self.refresh_profiles(profiles, identities, Trigger::User);
+        self.ask_chat(Trigger::User);
     }
 
     pub(super) fn refresh(
         &mut self,
+        profiles: &[String],
+        identities: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) {
+        self.refresh_as(Trigger::Auto, profiles, identities, now);
+    }
+
+    pub(in crate::tui::accounts) fn refresh_as(
+        &mut self,
+        trigger: Trigger,
         profiles: &[String],
         identities: &BTreeMap<String, String>,
         now: SystemTime,
@@ -436,20 +458,26 @@ impl LiveUsage {
             return;
         }
         self.selected = profiles.to_vec();
-        self.refresh_profiles(profiles, identities, false);
-        self.start_chat();
+        self.refresh_profiles(profiles, identities, trigger);
+        self.ask_chat(trigger);
     }
 
     pub(super) fn refresh_profiles(
         &mut self,
         profiles: &[String],
         identities: &BTreeMap<String, String>,
-        force: bool,
+        trigger: Trigger,
     ) {
         if self.paused || !self.is_active() {
             return;
         }
         self.set_identities(identities);
+        let asked = if trigger == Trigger::Auto {
+            0
+        } else {
+            self.request = self.request.wrapping_add(1).max(1);
+            self.request
+        };
         for name in profiles {
             if Some(name.as_str()) == self.blocked_profile.as_deref() {
                 continue;
@@ -457,25 +485,20 @@ impl LiveUsage {
             let Some(identity) = identities.get(name) else {
                 continue;
             };
+            if asked != 0 && self.join_refresh(name, asked) {
+                continue;
+            }
             let profile = self
                 .profiles
                 .entry(name.clone())
                 .or_insert_with(Profile::new);
-            if matches!(profile.state, Some(ResultState::Refreshing)) {
+            if asked == 0 && matches!(profile.state, Some(ResultState::Refreshing)) {
                 continue;
             }
-            if !force
-                && (profile
-                    .signed_out_at
-                    .is_some_and(|at| at.elapsed() < COOLDOWN)
-                    || profile.account.as_ref().is_some_and(|account| {
-                        self.attempts.iter().any(|attempt| {
-                            attempt.account == *account && attempt.at.elapsed() < COOLDOWN
-                        })
-                    }))
-            {
+            if recently_asked(profile, &self.attempts, asked != 0) {
                 continue;
             }
+            profile.asked = asked;
             profile.source = None;
             profile.sequence = Arc::new(AtomicU64::new(0));
             let sequence = profile.sequence.clone();
@@ -483,6 +506,7 @@ impl LiveUsage {
                 Some(ResultState::Value(value, account, observed)) => {
                     Some((value, account, observed, profile.identity.clone()))
                 }
+                Some(ResultState::Refreshing) => profile.previous.take(),
                 _ => None,
             };
             profile.identity = Some(identity.clone());
@@ -490,12 +514,40 @@ impl LiveUsage {
             self.check_queue.push_back(QueuedCheck {
                 name: name.clone(),
                 version: profile.version,
-                open_epoch: self.open_epoch,
-                force,
                 sequence,
             });
         }
         self.start_queued_checks();
+    }
+
+    fn join_refresh(&mut self, name: &str, asked: u64) -> bool {
+        let Some(profile) = self
+            .profiles
+            .get_mut(name)
+            .filter(|profile| matches!(profile.state, Some(ResultState::Refreshing)))
+        else {
+            return false;
+        };
+        profile.asked = asked;
+        let answered_long_ago = profile.account.as_ref().is_some_and(|account| {
+            self.attempts
+                .iter()
+                .any(|a| a.account == *account && a.at.elapsed() >= ASK_JOIN)
+        });
+        if answered_long_ago
+            && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name)
+        {
+            let task = self.active_verifies.swap_remove(pos);
+            task.cancel.store(true, Ordering::Release);
+            self.finishing.push(task);
+            return false;
+        }
+        for group in &mut self.groups {
+            if group.profiles.iter().any(|(member, _)| member == name) {
+                group.request = asked;
+            }
+        }
+        true
     }
 
     pub(super) fn tick(&mut self, now: SystemTime) {
@@ -520,7 +572,7 @@ impl LiveUsage {
             .collect();
         if !due.is_empty() {
             let identities = self.identities.clone();
-            self.refresh_profiles(&due, &identities, false);
+            self.refresh_profiles(&due, &identities, Trigger::Auto);
         }
     }
 
@@ -612,6 +664,21 @@ impl LiveUsage {
     }
 }
 
+fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> bool {
+    let floor = if by_user { ASK_JOIN } else { COOLDOWN };
+    if by_user && profile.state.is_none() {
+        return false;
+    }
+    profile.signed_out_at.is_some_and(|at| at.elapsed() < floor)
+        || profile.account.as_ref().is_some_and(|account| {
+            attempts.iter().any(|attempt| {
+                attempt.account == *account
+                    && attempt.at.elapsed() < floor
+                    && (!by_user || profile.answered.is_some_and(|at| at >= attempt.at))
+            })
+        })
+}
+
 mod events;
 mod lifecycle;
 use lifecycle::timestamp_time;
@@ -623,3 +690,7 @@ mod tests;
 #[cfg(test)]
 #[path = "live_usage/incomplete_tests.rs"]
 mod incomplete_tests;
+
+#[cfg(test)]
+#[path = "live_usage/ask_tests.rs"]
+mod ask_tests;

@@ -282,13 +282,23 @@ is up, and asks for more only while its usage details are open.
   table, a click refreshes nothing, and
   [layout and focus](monitor-codex-accounts.md#layout-and-focus) owns focus and
   keys. Clicks are ignored while a confirmation or other overlay is open.
-- A screen does not ask a source (a Claude account, the ChatGPT subscription, or
-  the Antigravity plan) again within 30 seconds of its last attempt's start,
-  measured on the monotonic clock, failed or not; an attempt cancelled when the
-  details closed does not count. `r` or a click within that time leaves the
-  source as it is. Opening the details is the exception for Claude: it asks
-  every Claude profile again, also within that time, and also a profile last
-  found signed out (owner, 2026-12-04).
+- A refresh the user asks for makes a new provider call for each source it
+  covers: `r`, every [refresh button](tui-layout.md#refresh-button), a click on
+  the plain ChatGPT pane, and opening the usage details. If the source's last
+  attempt started less than 5 seconds ago, or is still running, the request
+  joins it: it shows that attempt's result and starts no second call, so a held
+  key cannot flood a provider. An older result never answers a request. Profiles
+  on one account share one call for one request. A failed or signed out source
+  is asked again under the same rule (owner, 2026-12-26). The
+  [wait after an unread login](monitor-codex-accounts.md#live-usage) still
+  applies.
+- An automatic refresh does not ask a source (a Claude account, the ChatGPT
+  subscription, or the Antigravity plan) again within 30 seconds of its last
+  attempt's start, failed or not. It is one that starts from a due time, a
+  screen start, a changed card profile, a roster change, or the end of a
+  terminal handoff.
+- Both times are measured on the monotonic clock. An attempt cancelled when the
+  details closed does not count.
 - At most two Claude attempts cover lookup, HTTP, and fallback, separate from
   account checks. Poll cancellation within 50 ms, with no detached blocking HTTP
   or Keychain work.

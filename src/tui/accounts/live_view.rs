@@ -432,7 +432,8 @@ impl Accounts {
         {
             let overview = self.summary_profile();
             if let Some(live) = &mut self.live {
-                live.refresh_overview_claude(overview.as_deref(), &self.identities, now);
+                let trigger = super::live_usage::Trigger::User;
+                live.refresh_overview_claude(trigger, overview.as_deref(), &self.identities, now);
             }
             if let Some(name) = overview.as_deref() {
                 self.request_overview_profile_details(name, true);

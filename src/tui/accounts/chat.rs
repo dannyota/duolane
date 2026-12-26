@@ -324,7 +324,7 @@ impl Accounts {
             }
         };
         if open {
-            self.reload();
+            self.reload_as(true);
         } else {
             self.reload_overview();
         }

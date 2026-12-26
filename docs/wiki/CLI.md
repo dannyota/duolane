@@ -96,12 +96,11 @@ as their keys.
 
 In the local Unix monitor, each refreshable plan card ends its title with a
 refresh button showing the value's age (or `[↻ …]` while refreshing). Releasing
-a left click on that button without movement refreshes only that card's source,
-under the 30-second cooldown. In the one-line band, the right-end slot holds one
-button that refreshes every plan card's sources. Press `r` in Overview to reload
-the roster and refresh both plan card sources. Attached, demo, and non-Unix
-monitors show no refresh buttons; their Codex card shows reported limits and age
-text.
+a left click on that button without movement refreshes only that card's source.
+In the one-line band, the right-end slot holds one button that refreshes every
+plan card's sources. Press `r` in Overview to reload the roster and refresh both
+plan card sources. Attached, demo, and non-Unix monitors show no refresh
+buttons; their Codex card shows reported limits and age text.
 
 Drag text in usage cards, the one-line band (excluding its right-end slot), the
 `Detail` drawer, Session detail, Request detail, or Usage account and provider
@@ -128,12 +127,15 @@ In the local Unix monitor, the Claude profiles form a table with the columns of
 on the login, status, and the age of the usage. The local monitor asks Anthropic
 and OpenAI for the current usage when it starts, on `r`, on a card's refresh
 button, when Usage opens, and every 5 minutes, without spending tokens; a row
-shows `refreshing` meanwhile. Overview keeps the Claude card's profile and
-ChatGPT current; Usage checks every Claude profile too. A value older than 15
-minutes or past its reset reads `stale` and shows no number. A login under 3
-days is yellow. `●` marks the profile saved for the next launch and `★` the
-available profile with the most room; duolane never switches on its own. The
-bottom border of the pane gives the total over the accounts with fresh usage.
+shows `refreshing` meanwhile. `r`, a refresh button, and opening Usage always
+ask again, unless the last attempt started under 5 seconds ago or is still
+running; then you see that attempt's result. The `duolane agy serve` terminal
+does the same. Overview keeps the Claude card's profile and ChatGPT current;
+Usage checks every Claude profile too. A value older than 15 minutes or past its
+reset reads `stale` and shows no number. A login under 3 days is yellow. `●`
+marks the profile saved for the next launch and `★` the available profile with
+the most room; duolane never switches on its own. The bottom border of the pane
+gives the total over the accounts with fresh usage.
 
 The local monitor also lists your ChatGPT logins in a `ChatGPT accounts` table,
 with the same percent bars. [ChatGPT Accounts](ChatGPT-Accounts.md) explains how

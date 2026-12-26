@@ -144,6 +144,7 @@ impl Chats {
                     .is_some_and(|asked| asked.elapsed() < super::super::COOLDOWN)
         });
         self.by_key.retain(|key| slots.contains(key));
+        self.by_user.retain(|key| slots.contains(key));
         self.clocks.retain(|key, clock| {
             if floors.contains(key) {
                 return true;

@@ -46,7 +46,7 @@ impl LiveUsage {
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
         self.poll(now);
-        self.start_chat();
+        self.ask_chat(Trigger::User);
     }
 
     pub(in crate::tui::accounts) fn refresh_overview_chat(&mut self, now: SystemTime) {
@@ -55,7 +55,7 @@ impl LiveUsage {
             return;
         }
         self.poll(now);
-        self.ask_chat(true);
+        self.ask_chat(Trigger::Key);
     }
 
     pub(in crate::tui::accounts) fn stop_profile(&mut self, name: &str) {
@@ -100,7 +100,7 @@ impl LiveUsage {
                 if !group.profiles.is_empty() {
                     requeue.push(Group {
                         id: 0,
-                        open_epoch: group.open_epoch,
+                        request: group.request,
                         account: group.account,
                         profiles: group.profiles,
                         running: false,
@@ -252,15 +252,20 @@ impl LiveUsage {
 
     #[cfg(test)]
     pub(in crate::tui::accounts) fn expire_cooldowns(&mut self) {
+        self.age_asks(COOLDOWN);
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn age_asks(&mut self, by: Duration) {
         for attempt in &mut self.attempts {
-            attempt.at -= COOLDOWN;
+            attempt.at -= by;
         }
         for profile in self.profiles.values_mut() {
             if let Some(at) = &mut profile.signed_out_at {
-                *at -= COOLDOWN;
+                *at -= by;
             }
         }
-        self.expire_chat_floors();
+        self.age_chat_asks(by);
     }
 }
 

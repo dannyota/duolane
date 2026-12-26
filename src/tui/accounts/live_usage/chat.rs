@@ -1,10 +1,11 @@
-use super::{Event, LiveUsage, ResultState};
+use super::{Event, LiveUsage, ResultState, Trigger};
 use crate::codex_accounts::view::{LoginBinding, State};
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
 use crate::providers::codex::sources::CredentialId;
+use crate::tui::ASK_JOIN;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
 pub(in crate::tui::accounts) use crate::providers::codex::live_usage::LiveReply as ChatReply;
@@ -96,6 +97,7 @@ pub(super) struct Chats {
     slots: HashMap<LoginBinding, Slot>,
     clocks: HashMap<FloorKey, Clock>,
     by_key: HashSet<LoginBinding>,
+    by_user: HashSet<LoginBinding>,
     rejected: Vec<CredentialId>,
     held: Vec<Held>,
     complete: bool,
@@ -119,12 +121,12 @@ fn user_key(binding: &LoginBinding) -> Option<FloorKey> {
         .map(|(account, email)| FloorKey::User(account, email))
 }
 
-fn floor_passed(clocks: &HashMap<FloorKey, Clock>, job: &Job) -> bool {
+fn floor_passed(clocks: &HashMap<FloorKey, Clock>, job: &Job, floor: Duration) -> bool {
     job.floors().iter().all(|key| {
         clocks
             .get(key)
             .and_then(|clock| clock.asked)
-            .is_none_or(|asked| asked.elapsed() >= super::COOLDOWN)
+            .is_none_or(|asked| asked.elapsed() >= floor)
     })
 }
 
@@ -137,6 +139,7 @@ impl Chats {
             slots: HashMap::new(),
             clocks: HashMap::new(),
             by_key: HashSet::new(),
+            by_user: HashSet::new(),
             rejected: Vec::new(),
             held: Vec::new(),
             complete: true,
@@ -233,6 +236,13 @@ impl Chats {
         }
     }
 
+    fn flying(&self, job: &Job) -> bool {
+        let floors = job.floors();
+        self.running
+            .iter()
+            .any(|run| run.job.floors().iter().any(|key| floors.contains(key)))
+    }
+
     fn waits(&self, job: &Job) -> bool {
         self.held.iter().any(|held| {
             held.in_use == job.sender.in_use
@@ -313,13 +323,14 @@ impl Chats {
     pub(super) fn stop(&mut self) -> Vec<std::thread::JoinHandle<()>> {
         self.cancel(false);
         self.by_key.clear();
+        self.by_user.clear();
         for slot in self.slots.values_mut() {
             slot.previous = None;
         }
         std::mem::take(&mut self.finishing)
     }
 
-    pub(super) fn resume(&mut self, paused_for: std::time::Duration) {
+    pub(super) fn resume(&mut self, paused_for: Duration) {
         for clock in self.clocks.values_mut() {
             if let Some(due) = &mut clock.due {
                 *due += paused_for;
@@ -349,7 +360,7 @@ impl LiveUsage {
         self.chats.prune();
         if before.is_some_and(|before| before != self.chats.in_use()) {
             for job in self.chats.jobs(false).iter().filter(|job| job.in_use()) {
-                if floor_passed(&self.chats.clocks, job)
+                if floor_passed(&self.chats.clocks, job, super::COOLDOWN)
                     && let Some(clock) = self.chats.clocks.get_mut(&job.primary())
                 {
                     clock.due = None;
@@ -367,29 +378,37 @@ impl LiveUsage {
     }
 
     pub(super) fn start_chat(&mut self) {
-        self.ask_chat(false);
+        self.ask_chat(Trigger::Auto);
     }
 
-    pub(super) fn ask_chat(&mut self, by_key: bool) {
+    pub(super) fn ask_chat(&mut self, trigger: Trigger) {
         if !self.chats.enabled || self.paused || !self.is_active() {
             return;
         }
-        for job in self.chats.jobs(by_key) {
-            if !(self.usage_open || job.in_use()) || !floor_passed(&self.chats.clocks, &job) {
+        for job in self.chats.jobs(trigger == Trigger::Key) {
+            if !(self.usage_open || job.in_use()) {
                 continue;
             }
-            if let Some(clock) = self.chats.clocks.get_mut(&job.primary()) {
-                clock.due = None;
-            }
-            if by_key {
-                self.chats.by_key.insert(job.sender.binding);
+            if trigger == Trigger::Auto {
+                if floor_passed(&self.chats.clocks, &job, super::COOLDOWN)
+                    && let Some(clock) = self.chats.clocks.get_mut(&job.primary())
+                {
+                    clock.due = None;
+                }
+            } else if floor_passed(&self.chats.clocks, &job, ASK_JOIN) && !self.chats.flying(&job) {
+                let asked = if trigger == Trigger::Key {
+                    &mut self.chats.by_key
+                } else {
+                    &mut self.chats.by_user
+                };
+                asked.insert(job.sender.binding);
             }
         }
         self.pump_chats();
     }
 
     pub(in crate::tui::accounts) fn ask_by_key(&mut self) {
-        self.ask_chat(true);
+        self.ask_chat(Trigger::Key);
     }
 
     pub(super) fn pump_chats(&mut self) {
@@ -402,23 +421,20 @@ impl LiveUsage {
             if self.chats.running.len() + self.chats.finishing() >= CALLS {
                 break;
             }
-            let wanted = self.chats.by_key.contains(&job.sender.binding)
+            let asked = self.chats.by_key.contains(&job.sender.binding)
+                || self.chats.by_user.contains(&job.sender.binding);
+            let floor = if asked { ASK_JOIN } else { super::COOLDOWN };
+            let wanted = asked
                 || self
                     .chats
                     .clocks
                     .get(&job.primary())
                     .and_then(|clock| clock.due)
                     .is_none_or(|due| now >= due);
-            let floors = job.floors();
-            let flying = self
-                .chats
-                .running
-                .iter()
-                .any(|run| run.job.floors().iter().any(|key| floors.contains(key)));
             if (self.usage_open || job.in_use())
                 && wanted
-                && !flying
-                && floor_passed(&self.chats.clocks, &job)
+                && !self.chats.flying(&job)
+                && floor_passed(&self.chats.clocks, &job, floor)
                 && !self.chats.waits(&job)
             {
                 self.start_job(job, now);
@@ -428,6 +444,7 @@ impl LiveUsage {
 
     fn start_job(&mut self, job: Job, started_at: Instant) {
         self.chats.by_key.remove(&job.sender.binding);
+        self.chats.by_user.remove(&job.sender.binding);
         let mut restore = Vec::new();
         for key in job.floors() {
             if restore.iter().any(|(known, _)| *known == key) {
@@ -475,6 +492,9 @@ impl LiveUsage {
         self.chats
             .by_key
             .retain(|login| Some(login) == in_use.as_ref());
+        self.chats
+            .by_user
+            .retain(|login| Some(login) == in_use.as_ref());
         self.chats.cancel(true);
     }
 }
@@ -504,12 +524,16 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn expire_chat_floors(&mut self) {
+        self.age_chat_asks(super::COOLDOWN);
+    }
+
+    pub(in crate::tui::accounts) fn age_chat_asks(&mut self, by: Duration) {
         for held in &mut self.chats.held {
-            held.since -= super::COOLDOWN;
+            held.since -= by;
         }
         for clock in self.chats.clocks.values_mut() {
             if let Some(asked) = &mut clock.asked {
-                *asked -= super::COOLDOWN;
+                *asked -= by;
             }
         }
     }

@@ -352,7 +352,7 @@ where
         let flushed = clock.now();
         if !usage_started {
             usage_started = true;
-            dashboard.usage.refresh_at(flushed);
+            dashboard.usage.start_at(flushed);
         }
         mouse_state.mark_frame(frame_targets, flushed);
         match dashboard.visible_prompt_size() {

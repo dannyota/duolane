@@ -271,7 +271,7 @@ fn same_account_rows_share_one_call() {
 }
 
 #[test]
-fn opening_usage_keeps_chatgpt_floor_and_two_call_limit() {
+fn reopening_usage_joins_recent_chatgpt_calls_and_asks_again_after_five_seconds() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.home(
@@ -299,6 +299,21 @@ fn opening_usage_keeps_chatgpt_floor_and_two_call_limit() {
     open_usage(&mut accounts);
     quiet(&mut accounts);
     assert!(mock.asked().len() == 4);
+
+    accounts.close();
+    let live = accounts.live.as_mut().unwrap();
+    live.age_asks(std::time::Duration::from_secs(6));
+    mock.hold(true);
+    open_usage(&mut accounts);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 6));
+    for _ in 0..40 {
+        accounts.poll_live();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(mock.asked().len() == 6);
+    mock.hold(false);
+    assert!(until(&mut accounts, |_| mock.asked().len() == 8));
+    assert!(mock.most_flying() == 2);
 }
 
 #[test]
