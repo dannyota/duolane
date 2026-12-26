@@ -97,7 +97,7 @@ async fn cancellation_with_an_open_call_keeps_its_status_and_reaps_the_child() {
     rig.mark("dangling");
     rig.mark("hang");
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("prompting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -176,7 +176,7 @@ async fn close_stream_errors_and_unanswerable_requests_fail_while_clean_eof_and_
     rig.mark("hang");
     rig.mark("close-corrupt");
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("prompting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -219,7 +219,7 @@ async fn end_turn_during_cancel_grace_with_unsettled_call_reports_cancelled() {
     rig.mark("hang");
     rig.mark("cancel-end-turn");
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("prompting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -241,7 +241,7 @@ async fn cancel_during_slow_exit_returns_quickly_as_cancelled_and_reaps_child() 
     let rig = Rig::new(false);
     rig.mark("slow-exit-hang");
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("exiting").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -274,7 +274,7 @@ async fn shutdown_during_hung_review_creation_returns_quickly() {
     let ino = rig.workspace.ino;
     let create =
         tokio::spawn(async move { bridge.request(&path, dev, ino, Request::CreateReview).await });
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while !rig.workspace.path.join("creating").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -328,7 +328,7 @@ async fn violation_during_close_followed_by_cancel_while_reaping_keeps_violation
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     *crate::agy::acp::REAP_GATE.lock().unwrap() = Some((entered_tx, release_rx));
     let id = rig.send(true).await;
-    tokio::time::timeout(Duration::from_secs(30), entered_rx)
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, entered_rx)
         .await
         .unwrap()
         .unwrap();
@@ -357,7 +357,7 @@ async fn violation_during_close_followed_by_cancel_while_reaping_keeps_violation
     let ino = rig.workspace.ino;
     let create =
         tokio::spawn(async move { bridge.request(&path, dev, ino, Request::CreateReview).await });
-    tokio::time::timeout(Duration::from_secs(30), entered_rx)
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, entered_rx)
         .await
         .unwrap()
         .unwrap();
@@ -389,7 +389,7 @@ async fn expired_deadline_during_verify_review_times_out_without_sending_prompt(
         .as_str()
         .unwrap()
         .to_owned();
-    tokio::time::timeout(Duration::from_secs(30), entered_rx)
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, entered_rx)
         .await
         .unwrap()
         .unwrap();

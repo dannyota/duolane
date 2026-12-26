@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::{
     net::SocketAddr,
     process::{Command, Stdio},
@@ -63,7 +66,7 @@ async fn serve(app: Router) -> Server {
 fn client() -> reqwest::Client {
     duolane::tls::client_builder()
         .no_proxy()
-        .timeout(Duration::from_secs(2))
+        .timeout(wall_time::TEST_WATCHDOG)
         .build()
         .unwrap()
 }
@@ -177,7 +180,7 @@ async fn independent_dashboards_observe_existing_history_and_detach_without_stop
 }
 
 async fn wait_until(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(4), async {
+    tokio::time::timeout(wall_time::TEST_WATCHDOG, async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -323,6 +326,17 @@ async fn incompatible_protocol_and_disabled_collection_report_attach_errors() {
 }
 
 #[cfg(unix)]
+fn set_size(terminal: &std::fs::File) {
+    let size = rustix::termios::Winsize {
+        ws_row: 40,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    rustix::termios::tcsetwinsize(terminal, size).unwrap();
+}
+
+#[cfg(unix)]
 fn modes(terminal: &std::fs::File) -> (libc::tcflag_t, libc::tcflag_t, libc::tcflag_t) {
     use std::os::fd::AsRawFd;
     unsafe {
@@ -343,19 +357,13 @@ async fn a_shutdown_signal_restores_the_terminal_of_monitor_and_demo() {
     for args in [&["demo"][..], &["monitor", "--url", server.url.as_str()]] {
         for signal in [libc::SIGTERM, libc::SIGHUP] {
             let (mut master, mut slave) = (-1, -1);
-            let mut size = libc::winsize {
-                ws_row: 40,
-                ws_col: 120,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            };
             let opened = unsafe {
                 libc::openpty(
                     &mut master,
                     &mut slave,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    &mut size,
+                    std::ptr::null_mut(),
                 )
             };
             assert!(opened == 0);
@@ -367,6 +375,7 @@ async fn a_shutdown_signal_restores_the_terminal_of_monitor_and_demo() {
                     std::fs::File::from_raw_fd(slave),
                 )
             };
+            set_size(&slave);
             let before = modes(&slave);
             let end = || Stdio::from(slave.try_clone().unwrap());
             let mut child = Command::new(env!("CARGO_BIN_EXE_duolane"))

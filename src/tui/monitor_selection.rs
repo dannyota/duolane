@@ -368,8 +368,7 @@ impl Drop for super::TerminalGuard {
             return;
         }
         super::pointer::restore(&mut self.pointer, &mut std::io::stdout(), |writer| {
-            super::input::restore_screen(writer, self.mouse_capture_attempted);
-            let _ = crossterm::terminal::disable_raw_mode();
+            super::input::restore_terminal(writer, self.mouse_capture_attempted);
         });
     }
 }

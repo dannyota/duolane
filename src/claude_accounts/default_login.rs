@@ -1,7 +1,8 @@
 use super::identity::default_identity;
 use super::roster::{PROFILE_CHANGED, check_login};
 use super::unix::{claude_command, read_selection, selector_dir};
-use crate::account_store::{process::inherit_login_lock, recorded_login::Confirmed, store};
+use crate::account_store::process::{STOP_GRACE, inherit_login_lock, run_in_terminal};
+use crate::account_store::{recorded_login::Confirmed, signals::Signals, store};
 use anyhow::{Context, Result, ensure};
 use std::fs::File;
 use std::process::{Command, ExitStatus};
@@ -80,9 +81,10 @@ pub(super) fn login(expected: Option<&Confirmed>, absent: bool) -> Result<()> {
 }
 
 pub(super) fn start_claude(command: &mut Command) -> Result<ExitStatus> {
-    command
-        .status()
-        .context("cannot start `claude`; install Claude Code or put it on PATH")
+    let signals = Signals::install()?;
+    run_in_terminal(command, signals.cancel_flag(), STOP_GRACE)
+        .context("cannot start `claude`; install Claude Code or put it on PATH")?
+        .context("interrupted")
 }
 
 #[cfg(test)]

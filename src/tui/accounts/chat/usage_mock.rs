@@ -230,7 +230,7 @@ pub(super) fn poll(accounts: &mut Accounts) {
 }
 
 pub(super) fn until(accounts: &mut Accounts, ready: impl Fn(&mut Accounts) -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     loop {
         accounts.poll_live();
         if ready(accounts) {
@@ -249,7 +249,7 @@ pub(super) fn quiet(accounts: &mut Accounts) {
 }
 
 pub(super) fn drain(accounts: &mut Accounts) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     loop {
         accounts.chat.as_mut().unwrap().checked = Some(Instant::now());
         accounts.poll_live();

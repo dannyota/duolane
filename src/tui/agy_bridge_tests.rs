@@ -76,7 +76,7 @@ fn event_source_preserves_read_time_and_joins_on_drop() {
     let before = std::time::Instant::now();
     tx.send(Event::Key(key(KeyCode::Enter))).unwrap();
     let (_, stamp) = source
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
         .unwrap()
         .unwrap();
     assert!(stamp >= before && stamp <= std::time::Instant::now());
@@ -227,6 +227,20 @@ fn blocked_input_reader_does_not_block_drop() {
 }
 
 #[test]
+fn a_stuck_reader_of_a_closed_terminal_is_an_error() {
+    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let read = move |_| {
+        let _ = stuck.recv();
+        Ok(None)
+    };
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let mut source = input::EventSource::spawn_with_stop(stop, read, || {}, || true);
+    let error = source.recv_timeout(Duration::ZERO).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    drop(release);
+}
+
+#[test]
 fn terminal_restore_is_owned_once_and_skips_headless() {
     let entered = AtomicBool::new(false);
     let count = std::cell::Cell::new(0);
@@ -319,7 +333,9 @@ fn quit_begins_shutdown_and_restores_terminal_before_joining_usage_worker() {
         },
         |dashboard, _| {
             let worker = std::thread::spawn(move || {
-                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                release_rx
+                    .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+                    .unwrap();
                 worker_events.lock().unwrap().push("worker_exit");
                 Err(crate::agy::live_usage::LiveAgyFailure::Failed)
             });
@@ -356,7 +372,7 @@ fn quit_begins_shutdown_and_restores_terminal_before_joining_usage_worker() {
             _: Duration,
         ) -> std::io::Result<Option<(Event, std::time::Instant)>> {
             if !self.sent {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
                 while !self.pid_file.exists() && std::time::Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(10));
                 }

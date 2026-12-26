@@ -15,9 +15,9 @@ use duolane::{
     server::{self, ServerConfig},
     text::terminal_text,
     traffic::{TRAFFIC_CAPTURE_WARNING, traffic_capture_enabled},
-    tui::{self, MonitorExit, MonitorUiConfig},
+    tui::{self, MonitorExit, MonitorUiConfig, StopSignals, Tty},
 };
-use std::io::IsTerminal;
+use std::io::Write;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -149,6 +149,7 @@ fn main() -> Result<()> {
     if raw.next().is_some_and(|command| command == "claude") {
         return duolane::intercept::run_claude(raw.collect(), None);
     }
+    let tty = Tty::remember();
     let args: Vec<_> = std::env::args_os().collect();
     let sensitive = args
         .windows(3)
@@ -186,7 +187,7 @@ fn main() -> Result<()> {
 
     match commands {
         #[cfg(unix)]
-        Commands::Agy(args) => duolane::agy::run(args),
+        Commands::Agy(args) => duolane::agy::run(args, tty),
         Commands::Version => {
             println!("duolane {}", VERSION);
             Ok(())
@@ -209,13 +210,15 @@ fn main() -> Result<()> {
             })?;
             let exposed = !InboundPolicy::from_config(ip)?.is_loopback();
             if exposed {
-                eprintln!("{PLAIN_HTTP_WARNING}");
+                notice(PLAIN_HTTP_WARNING);
             }
             if traffic_capture_enabled() {
-                eprintln!("{TRAFFIC_CAPTURE_WARNING}");
+                notice(TRAFFIC_CAPTURE_WARNING);
             }
             duolane::upstream_url::check_upstream_urls()?;
-            duolane::codex_accounts::warn_selection();
+            if !tty.closed() {
+                duolane::codex_accounts::warn_selection();
+            }
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
@@ -233,22 +236,21 @@ fn main() -> Result<()> {
                         .and_then(|provider| provider.missing_login_hint())
                 {
                     let hint = hint.replacen("run", "Run", 1);
-                    eprintln!("ChatGPT login is unavailable. {hint}.");
+                    notice(&format!("ChatGPT login is unavailable. {hint}."));
                 }
                 for warning in startup.warnings() {
                     use duolane::providers::codex::source_startup::StartupWarning;
-                    eprintln!(
-                        "{}",
-                        match warning {
-                            StartupWarning::ApiKeyInactive =>
-                                "OpenAI API key is not selected by the Codex auth order.",
-                            StartupWarning::ApiKeyUnavailable =>
-                                "OpenAI API key is unavailable for the Codex auth order.",
+                    notice(match warning {
+                        StartupWarning::ApiKeyInactive => {
+                            "OpenAI API key is not selected by the Codex auth order."
                         }
-                    );
+                        StartupWarning::ApiKeyUnavailable => {
+                            "OpenAI API key is unavailable for the Codex auth order."
+                        }
+                    });
                 }
             }
-            match select_serve_mode(std::io::stdout().is_terminal(), no_monitor) {
+            match select_serve_mode(tty.is_output(), no_monitor) {
                 ServeMode::Plain => {
                     print_server_banner(&bind_address, effective_port, intercept_port, &registry);
                     runtime
@@ -291,7 +293,7 @@ fn main() -> Result<()> {
                         monitor_listen_url
                             .push_str("  traffic capture on: stores conversation content");
                     }
-                    let (shutdown_signal, signal_task) = watch_shutdown_signals(&runtime)?;
+                    runtime.block_on(async { signals::watch() })?;
                     let server_monitor = monitor.clone();
                     let server_registry = registry.clone();
                     let server_task = runtime.spawn(async move {
@@ -301,7 +303,10 @@ fn main() -> Result<()> {
                             Some(server_monitor),
                             server_registry,
                             async move {
-                                let _ = shutdown_rx.await;
+                                tokio::select! {
+                                    _ = shutdown_rx => (),
+                                    () = StopSignals::received().stopping() => (),
+                                }
                             },
                         )
                         .await;
@@ -309,6 +314,7 @@ fn main() -> Result<()> {
                         result
                     });
                     let ui_result = tui::run_monitor(
+                        tty,
                         monitor,
                         MonitorUiConfig {
                             runtime: runtime.handle().clone(),
@@ -317,14 +323,10 @@ fn main() -> Result<()> {
                             registry: &registry,
                             shutdown: Some(shutdown_tx),
                             shutdown_complete: Some(shutdown_complete_rx),
-                            shutdown_signal,
                         },
                     );
-                    signal_task.abort();
                     if matches!(&ui_result, Ok(MonitorExit::ForceQuit)) {
-                        server_task.abort();
-                        let _ = runtime.block_on(server_task);
-                        std::process::exit(130);
+                        tui::force_quit();
                     }
                     let server_result = runtime.block_on(server_task)?;
                     ui_result?;
@@ -338,8 +340,8 @@ fn main() -> Result<()> {
                 .worker_threads(1)
                 .enable_all()
                 .build()?;
-            let (signal, _) = watch_shutdown_signals(&runtime)?;
-            tui::run_mock_monitor(config::port(), &registry, signal)
+            runtime.block_on(async { signals::watch() })?;
+            tui::run_mock_monitor(tty, config::port(), &registry)
         }
         Commands::Monitor { url } => {
             let url = url.unwrap_or_else(|| {
@@ -368,9 +370,8 @@ fn main() -> Result<()> {
                     url.clone(),
                 ))
                 .map_err(|err| anyhow::anyhow!(terminal_text(&format!("{err:#}"))))?;
-            let (signal, _) = watch_shutdown_signals(&runtime)?;
-            tui::run_attached_monitor(|| monitor.snapshot(), url.to_string(), signal)?;
-            Ok(())
+            runtime.block_on(async { signals::watch() })?;
+            tui::run_attached_monitor(tty, || monitor.snapshot(), url.to_string())
         }
         Commands::Models => {
             print_models(&Registry::with_default_alias())?;
@@ -391,115 +392,17 @@ fn main() -> Result<()> {
     }
 }
 
-type ShutdownWatch = (
-    std::sync::Arc<std::sync::atomic::AtomicBool>,
-    tokio::task::JoinHandle<()>,
-);
-
-fn watch_shutdown_signals(runtime: &tokio::runtime::Runtime) -> std::io::Result<ShutdownWatch> {
-    let received = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = received.clone();
-    let mut signals = {
-        let _guard = runtime.enter();
-        ServiceShutdownSignals::new()?
-    };
-    let task = runtime.spawn(async move {
-        if signals.recv().await.is_ok() {
-            flag.store(true, std::sync::atomic::Ordering::Release);
-        }
-    });
-    Ok((received, task))
+fn notice(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
 }
 
 async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -> Result<()> {
-    let mut signals = ServiceShutdownSignals::new()?;
-    let (shutdown, stopped) = tokio::sync::oneshot::channel();
-    let server = server::serve_with_registry(config, registry, async {
-        let _ = stopped.await;
-    });
-    tokio::pin!(server);
+    signals::watch()?;
+    let signals = StopSignals::received();
     tokio::select! {
-        result = &mut server => result,
-        signal = signals.recv() => {
-            signal?;
-            let _ = shutdown.send(());
-            tokio::select! {
-                result = &mut server => result,
-                signal = signals.recv() => {
-                    signal?;
-                    std::process::exit(130);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-fn shutdown_signal_kinds() -> [tokio::signal::unix::SignalKind; 3] {
-    [
-        tokio::signal::unix::SignalKind::interrupt(),
-        tokio::signal::unix::SignalKind::terminate(),
-        tokio::signal::unix::SignalKind::hangup(),
-    ]
-}
-
-#[cfg(unix)]
-struct ServiceShutdownSignals {
-    interrupt: tokio::signal::unix::Signal,
-    terminate: tokio::signal::unix::Signal,
-    hangup: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
-impl ServiceShutdownSignals {
-    fn new() -> std::io::Result<Self> {
-        let [interrupt, terminate, hangup] = shutdown_signal_kinds();
-        Ok(Self {
-            interrupt: tokio::signal::unix::signal(interrupt)?,
-            terminate: tokio::signal::unix::signal(terminate)?,
-            hangup: tokio::signal::unix::signal(hangup)?,
-        })
-    }
-
-    async fn recv(&mut self) -> std::io::Result<()> {
-        tokio::select! {
-            _ = self.interrupt.recv() => Ok(()),
-            _ = self.terminate.recv() => Ok(()),
-            _ = self.hangup.recv() => Ok(()),
-        }
-    }
-}
-
-#[cfg(windows)]
-struct ServiceShutdownSignals {
-    ctrl_c: tokio::signal::windows::CtrlC,
-}
-
-#[cfg(windows)]
-impl ServiceShutdownSignals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self {
-            ctrl_c: tokio::signal::windows::ctrl_c()?,
-        })
-    }
-
-    async fn recv(&mut self) -> std::io::Result<()> {
-        let _ = self.ctrl_c.recv().await;
-        Ok(())
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-struct ServiceShutdownSignals;
-
-#[cfg(not(any(unix, windows)))]
-impl ServiceShutdownSignals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self)
-    }
-
-    async fn recv(&mut self) -> std::io::Result<()> {
-        tokio::signal::ctrl_c().await
+        biased;
+        () = signals.forcing() => tui::force_quit(),
+        result = server::serve_with_registry(config, registry, signals.stopping()) => result,
     }
 }
 
@@ -669,6 +572,8 @@ fn alias_names() -> usize {
 mod accounts;
 #[path = "main_codex_accounts.rs"]
 mod codex_accounts;
+#[path = "main_signals.rs"]
+mod signals;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

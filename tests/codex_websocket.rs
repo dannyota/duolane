@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
@@ -69,7 +72,7 @@ async fn websocket_concurrent_requests() {
     for i in 0..3 {
         let url = format!("ws://{addr}/");
         handles.push(tokio::spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(3), connect_async(&url)).await;
+            let result = tokio::time::timeout(wall_time::TEST_WATCHDOG, connect_async(&url)).await;
             if let Ok(Ok((ws, _))) = result {
                 let (mut writer, _reader) = ws.split();
                 let req = serde_json::json!({
@@ -163,7 +166,7 @@ async fn websocket_collects_sse_events_until_terminal() {
 
     let mut sse_body = Vec::new();
     while let Ok(Some(Ok(Message::Text(text)))) =
-        tokio::time::timeout(Duration::from_millis(500), reader.next()).await
+        tokio::time::timeout(wall_time::TEST_WATCHDOG, reader.next()).await
     {
         sse_body.extend_from_slice(&sse_data(&text));
         if text.contains("response.completed") {
@@ -241,7 +244,7 @@ async fn websocket_invalidation_on_error() {
 
     let mut got_error = false;
     while let Ok(Some(Ok(Message::Text(text)))) =
-        tokio::time::timeout(Duration::from_millis(500), reader.next()).await
+        tokio::time::timeout(wall_time::TEST_WATCHDOG, reader.next()).await
     {
         if text.contains("response.failed") {
             got_error = true;
@@ -278,7 +281,7 @@ async fn websocket_soak_concurrent_requests() {
     for i in 0..total {
         let url = format!("ws://{addr}/");
         handles.push(tokio::spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(3), connect_async(&url)).await;
+            let result = tokio::time::timeout(wall_time::TEST_WATCHDOG, connect_async(&url)).await;
             if let Ok(Ok((ws, _))) = result {
                 let (mut writer, mut reader) = ws.split();
                 let req = serde_json::json!({

@@ -1,6 +1,10 @@
-use super::input::{
-    Input, Settled, TerminalInput, enable_modes, is_interrupt, set_bracketed_paste, settle,
-};
+#[cfg(unix)]
+use super::input::SigttouGuard;
+use super::input::{Input, Settled, enable_modes, is_interrupt, set_bracketed_paste, settle};
+use super::terminal_input::TerminalInput;
+#[cfg(unix)]
+use crate::account_store::process::HANDOFF;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -8,6 +12,11 @@ use std::sync::{
     mpsc,
 };
 use std::time::Duration;
+
+#[cfg(unix)]
+mod wait;
+#[cfg(unix)]
+use wait::{Watch, continue_until_exit};
 
 pub(super) const OUTPUT_LIMIT: usize = 64 * 1024;
 pub(super) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -127,9 +136,8 @@ pub(super) fn capture(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Finished {
-    use crate::process_group::{Leader, leader, stop_group};
+    use crate::process_group::{Children, Leader, leader};
     use std::io::{ErrorKind, Read};
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
@@ -141,9 +149,8 @@ pub(super) fn capture(
             .args(args)
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0);
-        let child = command.spawn()?;
+            .stderr(writer);
+        let child = Children::of_process().spawn(&mut command)?;
         Ok::<_, std::io::Error>((child, reader))
     })();
     let (mut child, mut reader) = match spawned {
@@ -189,11 +196,14 @@ pub(super) fn capture(
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    stop_group(child.id());
-    let status = match child.wait() {
+    let status = match child.stop() {
         Ok(status) => status,
         Err(error) => {
-            eprintln!("could not reap account action child: {}", error.kind());
+            let kind = error.kind();
+            let _ = writeln!(
+                std::io::stderr(),
+                "could not reap account action child: {kind}"
+            );
             return Finished::failed(format!("could not reap child: {}", error.kind()));
         }
     };
@@ -206,37 +216,6 @@ pub(super) fn capture(
 #[cfg(not(unix))]
 pub(super) fn capture(_: &Path, _: &[String], _: Duration, _: &AtomicBool) -> Finished {
     Finished::failed("unsupported on this platform")
-}
-
-#[cfg(unix)]
-struct IgnoreTtou {
-    previous: libc::sigaction,
-    active: bool,
-}
-
-#[cfg(unix)]
-impl IgnoreTtou {
-    fn install() -> Self {
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = libc::SIG_IGN;
-            libc::sigemptyset(&mut action.sa_mask);
-            let mut previous = std::mem::zeroed();
-            let active = libc::sigaction(libc::SIGTTOU, &action, &mut previous) == 0;
-            Self { previous, active }
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for IgnoreTtou {
-    fn drop(&mut self) {
-        if self.active {
-            unsafe {
-                libc::sigaction(libc::SIGTTOU, &self.previous, std::ptr::null_mut());
-            }
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -262,42 +241,35 @@ fn terminal_handoff(ops: &mut impl TerminalOps) -> std::io::Result<Finished> {
     Ok(finished.unwrap_or_else(|| Finished::failed("could not start")))
 }
 
-#[derive(Debug)]
-pub(super) struct TerminalHandoffError(pub(super) std::io::Error);
-
-impl std::fmt::Display for TerminalHandoffError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "terminal handoff failed: {}", self.0)
+fn unless_stopped(signal: &AtomicBool) -> std::io::Result<()> {
+    if signal.load(Ordering::Acquire) {
+        return Err(std::io::Error::other(HandoffError::Stopped));
     }
+    Ok(())
 }
 
-impl std::error::Error for TerminalHandoffError {}
-
-pub(super) fn terminal_handoff_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
-            error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<TerminalHandoffError>())
-        })
-    })
+#[derive(Debug)]
+pub(super) enum HandoffError {
+    Stopped,
+    Terminal(std::io::Error),
 }
 
-#[cfg(unix)]
-fn continue_until_exit(pid: rustix::process::Pid, mode: HandoffMode) -> Finished {
-    use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
-    let _ = kill_process_group(pid, Signal::CONT);
-    let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
-    loop {
-        match waitid(WaitId::Pid(pid), options) {
-            Ok(Some(status)) if status.stopped() => {
-                let _ = kill_process_group(pid, Signal::CONT);
-            }
-            Ok(Some(status)) => break mode.finish(status.exit_status()),
-            Ok(None) | Err(rustix::io::Errno::INTR) => {}
-            Err(_) => break Finished::failed("could not wait"),
+impl std::fmt::Display for HandoffError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => write!(f, "stopped during a handoff"),
+            Self::Terminal(error) => write!(f, "terminal handoff failed: {error}"),
         }
     }
+}
+
+impl std::error::Error for HandoffError {}
+
+pub(super) fn handoff_error(error: &anyhow::Error) -> Option<&HandoffError> {
+    error.chain().find_map(|cause| {
+        let error = cause.downcast_ref::<std::io::Error>()?;
+        error.get_ref()?.downcast_ref::<HandoffError>()
+    })
 }
 
 #[cfg(unix)]
@@ -307,28 +279,26 @@ pub(super) fn handoff(
     terminal: &std::fs::File,
     mode: HandoffMode,
 ) -> std::io::Result<Finished> {
-    use crate::process_group::stop_group;
-    use rustix::process::{WaitOptions, waitpid};
+    use crate::process_group::{Children, Group};
     use std::io::IsTerminal;
-    use std::os::unix::process::CommandExt;
 
-    let _ignore = IgnoreTtou::install();
     let ours = rustix::process::getpgrp();
     let mut command = std::process::Command::new(program);
     command
         .args(args)
-        .stdin(terminal.try_clone()?)
-        .process_group(0);
+        .env(HANDOFF, std::process::id().to_string())
+        .stdin(terminal.try_clone()?);
+    let children = Children::of_process();
     let spawned = if mode.terminal_stderr && !std::io::stderr().is_terminal() {
         std::fs::OpenOptions::new()
             .write(true)
             .open("/dev/tty")
-            .and_then(|terminal| command.stderr(terminal).spawn())
+            .and_then(|terminal| children.spawn(command.stderr(terminal)))
     } else {
-        command.spawn()
+        children.spawn(&mut command)
     };
-    let child = match spawned {
-        Ok(child) => child,
+    let group = match spawned {
+        Ok(group) => group,
         Err(error) => {
             return Ok(Finished::failed(format!(
                 "could not start: {}",
@@ -336,18 +306,18 @@ pub(super) fn handoff(
             )));
         }
     };
-    let Some(pid) = i32::try_from(child.id())
+    let pid = i32::try_from(group.id())
         .ok()
         .and_then(rustix::process::Pid::from_raw)
-    else {
-        stop_group(child.id());
-        return Err(std::io::Error::other("invalid child process id"));
-    };
+        .ok_or_else(|| std::io::Error::other("invalid child process id"))?;
+    let _blocked = SigttouGuard::new();
     struct Ops<'a> {
         terminal: &'a std::fs::File,
+        group: Group,
         pid: rustix::process::Pid,
         ours: rustix::process::Pid,
         mode: HandoffMode,
+        watch: Watch<'a>,
     }
     impl TerminalOps for Ops<'_> {
         type Saved = rustix::termios::Termios;
@@ -360,10 +330,10 @@ pub(super) fn handoff(
             })
         }
         fn wait(&mut self) -> Finished {
-            continue_until_exit(self.pid, self.mode)
+            continue_until_exit(self.pid, self.mode, &self.watch)
         }
         fn take(&mut self) -> std::io::Result<()> {
-            stop_group(self.pid.as_raw_pid() as u32);
+            let _ = self.group.stop();
             rustix::termios::tcsetpgrp(self.terminal, self.ours).map_err(|e| {
                 std::io::Error::other(format!("could not reclaim terminal foreground: {e}"))
             })
@@ -375,15 +345,15 @@ pub(super) fn handoff(
                 })
         }
     }
-    let result = terminal_handoff(&mut Ops {
+    terminal_handoff(&mut Ops {
         terminal,
+        group,
         pid,
         ours,
         mode,
-    });
-    stop_group(child.id());
-    let _ = waitpid(Some(pid), WaitOptions::empty());
-    result.map_err(|error| std::io::Error::other(TerminalHandoffError(error)))
+        watch: Watch::new(),
+    })
+    .map_err(|error| std::io::Error::other(HandoffError::Terminal(error)))
 }
 
 #[cfg(not(unix))]
@@ -479,14 +449,20 @@ fn run_handoff_ready(
     leave_dashboard(&mut stdout)?;
     disable_raw_mode()?;
     terminal.show_cursor()?;
-    println!("\n$ duolane {}\n", args.join(" "));
+    writeln!(stdout, "\n$ duolane {}\n", args.join(" "))?;
     let finished = match program() {
         Ok(program) => handoff(&program, args, &tty, mode)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
+    unless_stopped(signal)?;
     enable_raw_mode()?;
     let input = &mut TerminalInput;
     let interrupted = show_result(&mut stdout, label, &finished, mode, signal, input)?;
+    if signal.load(Ordering::Acquire) {
+        set_bracketed_paste(&mut stdout, false);
+        disable_raw_mode()?;
+    }
+    unless_stopped(signal)?;
     enter_dashboard(&mut stdout)?;
     terminal.hide_cursor()?;
     terminal.clear()?;
@@ -618,7 +594,10 @@ impl Runner {
         if let Some(job) = self.job.take() {
             job.cancel.store(true, Ordering::Release);
             if job.thread.join().is_err() {
-                eprintln!("account action thread failed during shutdown");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "account action thread failed during shutdown"
+                );
             }
         }
     }

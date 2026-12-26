@@ -1,6 +1,9 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -134,7 +137,7 @@ async fn real_process_empty_tool_completion_preserves_negative_cases() {
         let _proxy = Child(command.spawn().unwrap());
         let client = duolane::tls::client_builder()
             .no_proxy()
-            .timeout(Duration::from_secs(30))
+            .timeout(wall_time::TEST_WATCHDOG)
             .build()
             .unwrap();
         let base = format!("http://127.0.0.1:{port}");

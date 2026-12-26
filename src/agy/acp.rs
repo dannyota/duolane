@@ -3,9 +3,7 @@ use super::{
     review_tracker::{Answer, ReviewTracker, Violation},
     wire,
 };
-use crate::process_group::{
-    Leader, kill_exited_group_paced, kill_group_after_exit, kill_group_paced, kill_groups, leader,
-};
+use crate::process_group::{Group, Leader, kill_exited_group_paced, kill_group_paced, leader};
 #[path = "acp_review.rs"]
 mod review;
 use anyhow::{Result, anyhow, bail};
@@ -13,9 +11,9 @@ use review::ReplayGuard;
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    os::unix::process::CommandExt,
+    os::unix::process::CommandExt as _,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::Duration,
 };
 use tokio::process::{ChildStdin, ChildStdout};
@@ -51,14 +49,10 @@ impl std::fmt::Display for AcpError {
 impl std::error::Error for AcpError {}
 
 pub(super) struct Client {
-    child: Child,
+    group: Option<Group>,
     stdin: Option<ChildStdin>,
     stdout: wire::Reader<ChildStdout>,
-    pgid: Option<u32>,
     id: u64,
-    children: std::sync::Arc<super::children::Children>,
-    slot: Option<usize>,
-    child_id: u32,
     permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     review: Option<ReviewLaunch>,
     tracker: Option<ReviewTracker>,
@@ -178,54 +172,26 @@ impl Client {
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0);
+            .stderr(Stdio::null());
         if let Launch::Review(review) = &launch {
             review.verify()?;
         }
-        let mut child = command
-            .spawn()
+        let mut group = children
+            .spawn(&mut command)
             .map_err(|_| anyhow!("failed to start agy"))?;
-        let child_id = child.id();
-        let Some(slot) = children.insert(child_id) else {
-            kill_groups(&[child_id]);
-            let _ = child.kill();
-            kill_group_after_exit(child_id);
-            let _ = child.wait();
-            bail!("process limit reached");
-        };
-        let pgid = Some(child_id);
-        let pipes = (|| -> Result<(ChildStdin, ChildStdout)> {
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| anyhow!("agy stdin unavailable"))?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| anyhow!("agy stdout unavailable"))?;
-            Ok((ChildStdin::from_std(stdin)?, ChildStdout::from_std(stdout)?))
-        })();
-        let (stdin, stdout) = match pipes {
-            Ok(pipes) => pipes,
-            Err(error) => {
-                kill_groups(&[child_id]);
-                let _ = child.kill();
-                children.remove(slot, child_id);
-                kill_group_after_exit(child_id);
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
+        let stdin = group
+            .stdin()
+            .ok_or_else(|| anyhow!("agy stdin unavailable"))?;
+        let stdout = group
+            .stdout()
+            .ok_or_else(|| anyhow!("agy stdout unavailable"))?;
+        let stdin = ChildStdin::from_std(stdin)?;
+        let stdout = ChildStdout::from_std(stdout)?;
         Ok(Self {
-            child,
+            group: Some(group),
             stdin: Some(stdin),
             stdout: wire::Reader::new(stdout),
-            pgid,
             id: 0,
-            children,
-            slot: Some(slot),
-            child_id,
             permit,
             tracker: matches!(launch, Launch::Review(_)).then(ReviewTracker::default),
             review: launch.into_review(),
@@ -244,7 +210,7 @@ impl Client {
     }
 
     pub(super) async fn finish_review(&mut self) -> bool {
-        if self.slot.is_some() {
+        if self.group.is_some() {
             return false;
         }
         match self.review.take() {
@@ -338,40 +304,25 @@ impl Client {
         self.stop_inner(true).await
     }
 
-    fn untrack(&mut self) {
-        if let Some(slot) = self.slot.take() {
-            self.children.remove(slot, self.child_id);
-        }
-    }
     pub(super) fn abandon(mut self) {
-        self.kill_group();
-        self.untrack();
-        kill_group_after_exit(self.child_id);
-        let _ = self.child.wait();
+        drop(self.group.take());
     }
 
     async fn wait_reaped(&mut self, timeout: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let state = leader(self.child_id);
-            if state == Leader::Exited {
-                kill_exited_group_paced(self.child_id).await;
-            }
-            let done = if state == Leader::Running {
-                false
-            } else if let Some(slot) = self.slot {
-                self.children
-                    .poll(slot, self.child_id, || match self.child.try_wait() {
-                        Ok(Some(_)) => true,
-                        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => true,
-                        _ => false,
-                    })
-            } else {
-                matches!(self.child.try_wait(), Ok(Some(_)))
+            let Some(group) = self.group.as_mut() else {
+                return true;
             };
-            if done {
-                self.slot = None;
-                self.pgid = None;
+            let state = leader(group.id());
+            if state == Leader::Exited {
+                kill_exited_group_paced(group.id()).await;
+            }
+            if state != Leader::Running {
+                let _ = group.try_reap();
+            }
+            if group.reaped() {
+                self.group = None;
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -381,9 +332,15 @@ impl Client {
         }
     }
 
+    fn kill_leader(&mut self) {
+        if let Some(group) = &mut self.group {
+            group.kill_leader();
+        }
+    }
+
     pub(super) async fn reap(&mut self) {
         loop {
-            let _ = self.child.kill();
+            self.kill_leader();
             if self.wait_reaped(Duration::from_secs(2)).await {
                 return;
             }
@@ -401,10 +358,9 @@ impl Client {
     }
 
     async fn kill_and_reap(&mut self) -> Result<()> {
-        if let Some(pgid) = self.pgid {
-            kill_group_paced(pgid).await;
-            self.pgid = None;
-            let _ = self.child.kill();
+        if let Some(group) = &mut self.group {
+            kill_group_paced(group.id()).await;
+            group.kill_leader();
         }
         #[cfg(test)]
         {
@@ -418,16 +374,9 @@ impl Client {
             if self.wait_reaped(Duration::from_secs(2)).await {
                 return Ok(());
             }
-            let _ = self.child.kill();
+            self.kill_leader();
         }
         bail!("agy process cleanup could not be confirmed; restart the service")
-    }
-
-    fn kill_group(&mut self) {
-        if let Some(pgid) = self.pgid.take() {
-            kill_groups(&[pgid]);
-            let _ = self.child.kill();
-        }
     }
 }
 
@@ -465,47 +414,12 @@ fn validate_envelope(message: &Value) -> Result<()> {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.kill_group();
-        let review = std::sync::Arc::new(std::sync::Mutex::new(self.review.take()));
-        if let Some(slot) = self.slot.take() {
-            let children = self.children.clone();
-            let id = self.child_id;
-            let permit = self.permit.take();
-            let worker_permit = permit.clone();
-            let worker_review = review.clone();
-            children.remove(slot, id);
-            let wait = move || {
-                kill_group_after_exit(id);
-                let mut status = 0;
-                loop {
-                    let result = unsafe { libc::waitpid(id as libc::pid_t, &mut status, 0) };
-                    if result >= 0
-                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
-                    {
-                        break;
-                    }
-                }
-            };
-            if std::thread::Builder::new()
-                .spawn(move || {
-                    let _permit = worker_permit;
-                    wait();
-                    drop(
-                        worker_review
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .take(),
-                    );
-                })
-                .is_err()
-            {
-                wait();
-                drop(review.lock().unwrap_or_else(|e| e.into_inner()).take());
-            }
-            drop(permit);
-        } else {
-            drop(review.lock().unwrap_or_else(|e| e.into_inner()).take());
-        }
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        group.kill();
+        let held = (group, self.review.take(), self.permit.take());
+        let _ = std::thread::Builder::new().spawn(move || drop(held));
     }
 }
 
@@ -537,7 +451,7 @@ mod tests {
         assert!(client.wait_reaped(Duration::from_secs(30)).await);
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
-        let pid = client.child.id();
+        let pid = client.group.as_ref().unwrap().id();
         client.stop().await.unwrap();
         assert_ne!(unsafe { libc::kill(pid as libc::pid_t, 0) }, 0);
     }
@@ -570,7 +484,7 @@ with open('finished', 'w') as marker:
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while !dir.path().join("ready").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -621,11 +535,11 @@ with open('finished', 'w') as marker:
     async fn send_times_out_when_child_does_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("agy");
-        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 90\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = Client::start(&program, &File::open(dir.path()).unwrap(), true).unwrap();
         let outcome = tokio::time::timeout(
-            Duration::from_secs(10),
+            crate::test_watchdog::TEST_WATCHDOG,
             client.send(&json!("x".repeat(512 * 1024))),
         )
         .await;

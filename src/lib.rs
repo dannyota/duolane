@@ -27,6 +27,9 @@ pub mod request_identity;
 pub mod retry;
 pub mod server;
 pub mod session;
+#[cfg(test)]
+#[path = "../tests/support/watchdog.rs"]
+pub(crate) mod test_watchdog;
 pub mod text;
 pub mod tls;
 pub mod traffic;

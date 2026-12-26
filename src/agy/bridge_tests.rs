@@ -29,7 +29,7 @@ async fn stalled_open_does_not_block_other_projects_or_shutdown() {
     });
     started_rx.await.unwrap();
     let response = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
+        crate::test_watchdog::TEST_WATCHDOG,
         bridge.request(
             &second.path,
             second.dev,
@@ -50,7 +50,7 @@ async fn stalled_open_does_not_block_other_projects_or_shutdown() {
         "invalid task ID; use a UUID or a prefix of at least 8 characters"
     );
     bridge.begin_shutdown();
-    tokio::time::timeout(std::time::Duration::from_secs(1), bridge.closed())
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, bridge.closed())
         .await
         .unwrap();
     release_tx.send(()).unwrap();
@@ -155,7 +155,7 @@ async fn isolates_projects_and_replaces_only_when_idle() {
         "project directory was replaced while tasks are running"
     );
     drop(operation);
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         loop {
             if !bridge.inner.state.lock().unwrap().projects[&first.path]
                 .hub

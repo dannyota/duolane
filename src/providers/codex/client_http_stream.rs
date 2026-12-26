@@ -1984,7 +1984,7 @@ mod tests {
         ));
         client.auth_manager().set_test_auth(http_test_auth());
         let mut events = tokio::time::timeout(
-            Duration::from_secs(10),
+            crate::test_watchdog::TEST_WATCHDOG,
             client.stream_codex_http_events(
                 &buffered_test_request(),
                 &http_test_context(),

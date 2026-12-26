@@ -4,6 +4,9 @@ mod hermetic;
 #[path = "support/isolated_codex.rs"]
 mod isolated_codex;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
@@ -32,6 +35,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 use tower::util::ServiceExt;
+use wall_time::watchdog;
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -419,13 +423,9 @@ async fn assert_codex_http_retries_structural_body_error(first_body: Vec<u8>) {
     .await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = tokio::time::timeout(
-        Duration::from_secs(2),
-        axum::body::to_bytes(response.into_body(), usize::MAX),
-    )
-    .await
-    .expect("retried stream must finish")
-    .unwrap();
+    let body = watchdog(axum::body::to_bytes(response.into_body(), usize::MAX))
+        .await
+        .unwrap();
     let text = String::from_utf8_lossy(&body);
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "stream body: {text}");
     assert!(text.contains("retry succeeded"), "stream body: {text}");
@@ -476,13 +476,9 @@ async fn assert_codex_http_presemantic_retry(first_response: Vec<u8>) {
     .await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = tokio::time::timeout(
-        Duration::from_secs(2),
-        axum::body::to_bytes(response.into_body(), usize::MAX),
-    )
-    .await
-    .expect("retried stream must finish")
-    .unwrap();
+    let body = watchdog(axum::body::to_bytes(response.into_body(), usize::MAX))
+        .await
+        .unwrap();
     let text = String::from_utf8_lossy(&body);
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "stream body: {text}");
     assert!(text.contains("retry succeeded"), "stream body: {text}");
@@ -567,7 +563,7 @@ async fn spawn_websocket_credited_rate_limit_upstream() -> String {
     addr_str
 }
 
-async fn spawn_websocket_delayed_terminal_upstream() -> String {
+async fn spawn_websocket_held_terminal_upstream(release: Arc<tokio::sync::Notify>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let addr_str = format!("http://{addr}");
@@ -585,7 +581,7 @@ async fn spawn_websocket_delayed_terminal_upstream() -> String {
                 let _ = ws.send(Message::text(event.to_string())).await;
             }
 
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            release.notified().await;
 
             let terminal_events = [
                 r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message"}}"#,
@@ -2255,23 +2251,18 @@ async fn smoke_codex_http_stream_returns_before_upstream_completion() {
     let _config_env = EnvGuard::set("DUOLANE_CONFIG_DIR", config.path());
     let _base_url_env = EnvGuard::set("DUOLANE_CODEX_BASE_URL", &upstream);
     let _transport_env = EnvGuard::set("DUOLANE_CODEX_TRANSPORT", "http");
-    let response = tokio::time::timeout(
-        Duration::from_secs(3),
-        call_messages_body(json!({
-            "model": "gpt-5.5",
-            "max_tokens": 64,
-            "stream": true,
-            "messages": [{"role":"user","content":"hello"}]
-        })),
-    )
-    .await
-    .expect("duolane must return streaming headers before upstream completion");
+    let response = watchdog(call_messages_body(json!({
+        "model": "gpt-5.5",
+        "max_tokens": 64,
+        "stream": true,
+        "messages": [{"role":"user","content":"hello"}]
+    })))
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let mut body = response.into_body();
-    let first = tokio::time::timeout(Duration::from_millis(200), body.frame())
+    let first = watchdog(body.frame())
         .await
-        .expect("initial Anthropic heartbeat must arrive before upstream completion")
         .unwrap()
         .unwrap()
         .into_data()
@@ -2282,7 +2273,9 @@ async fn smoke_codex_http_stream_returns_before_upstream_completion() {
     assert!(first.contains("incremental ok"));
 
     release.notify_one();
-    let rest = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let rest = watchdog(axum::body::to_bytes(body, usize::MAX))
+        .await
+        .unwrap();
     let rest = String::from_utf8(rest.to_vec()).unwrap();
     assert!(rest.contains("event: message_stop"), "stream body: {rest}");
 }
@@ -2661,13 +2654,9 @@ async fn smoke_codex_http_does_not_retry_overload_after_semantic_output() {
     .await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = tokio::time::timeout(
-        Duration::from_secs(2),
-        axum::body::to_bytes(response.into_body(), usize::MAX),
-    )
-    .await
-    .expect("failed semantic stream must terminate")
-    .unwrap();
+    let body = watchdog(axum::body::to_bytes(response.into_body(), usize::MAX))
+        .await
+        .unwrap();
     let text = String::from_utf8_lossy(&body);
     assert_eq!(attempts.load(Ordering::SeqCst), 1, "stream body: {text}");
     assert!(text.contains("partial output"), "stream body: {text}");
@@ -2716,6 +2705,13 @@ async fn smoke_codex_http_stops_after_retry_limit() {
     assert_eq!(attempts.load(Ordering::SeqCst), 4);
 }
 
+async fn run_without_advancing_time(wall: Duration) {
+    let started = std::time::Instant::now();
+    while started.elapsed() < wall {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn smoke_codex_http_cancels_retry_backoff_when_request_drops() {
@@ -2746,23 +2742,25 @@ async fn smoke_codex_http_cancels_retry_backoff_when_request_drops() {
     let _config_env = EnvGuard::set("DUOLANE_CONFIG_DIR", config.path());
     let _base_url_env = EnvGuard::set("DUOLANE_CODEX_BASE_URL", &upstream);
     let _transport_env = EnvGuard::set("DUOLANE_CODEX_TRANSPORT", "http");
+    tokio::time::pause();
     let request = tokio::spawn(call_messages_body(json!({
         "model": "gpt-5.5",
         "max_tokens": 64,
         "stream": true,
         "messages": [{"role":"user","content":"hello"}]
     })));
-    tokio::time::timeout(Duration::from_secs(5), async {
+    watchdog(async {
         while attempts.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
         }
     })
-    .await
-    .expect("first upstream attempt must start");
+    .await;
+    run_without_advancing_time(Duration::from_millis(100)).await;
     request.abort();
-    let _ = request.await;
+    let _ = watchdog(request).await;
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    run_without_advancing_time(Duration::from_millis(300)).await;
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }
 
@@ -2793,13 +2791,9 @@ async fn smoke_codex_http_body_error_after_semantic_output_preserves_message() {
     .await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = tokio::time::timeout(
-        Duration::from_secs(2),
-        axum::body::to_bytes(response.into_body(), usize::MAX),
-    )
-    .await
-    .expect("failed semantic stream must terminate")
-    .unwrap();
+    let body = watchdog(axum::body::to_bytes(response.into_body(), usize::MAX))
+        .await
+        .unwrap();
     let text = String::from_utf8_lossy(&body);
     assert!(
         text.contains("partial before body error"),
@@ -2876,7 +2870,7 @@ async fn collect_http_tool_stream(
     let _config_env = EnvGuard::set("DUOLANE_CONFIG_DIR", config.path());
     let _base_url_env = EnvGuard::set("DUOLANE_CODEX_BASE_URL", &upstream);
     let _transport_env = EnvGuard::set("DUOLANE_CODEX_TRANSPORT", "http");
-    let (status, body) = tokio::time::timeout(Duration::from_secs(30), async {
+    let (status, body) = tokio::time::timeout(wall_time::TEST_WATCHDOG, async {
         let response = call_messages_body(json!({
             "model": "gpt-5.5",
             "max_tokens": 64,
@@ -3481,28 +3475,25 @@ async fn smoke_codex_websocket_stream_returns_delta_before_terminal() {
     let _codex_auth = write_codex_auth(config.path());
     clear_codex_websocket_pool_for_tests();
 
-    let upstream = spawn_websocket_delayed_terminal_upstream().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let upstream = spawn_websocket_held_terminal_upstream(release.clone()).await;
 
     let _config_env = EnvGuard::set("DUOLANE_CONFIG_DIR", config.path());
     let _base_url_env = EnvGuard::set("DUOLANE_CODEX_BASE_URL", &upstream);
     let _transport_env = EnvGuard::set("DUOLANE_CODEX_TRANSPORT", "websocket");
 
-    let response = tokio::time::timeout(
-        Duration::from_millis(1_500),
-        call_messages_body(json!({
-            "model": "gpt-5.5",
-            "max_tokens": 64,
-            "stream": true,
-            "messages": [{"role":"user","content":"hello"}]
-        })),
-    )
-    .await
-    .expect("streaming response should start before terminal upstream event");
+    let response = watchdog(call_messages_body(json!({
+        "model": "gpt-5.5",
+        "max_tokens": 64,
+        "stream": true,
+        "messages": [{"role":"user","content":"hello"}]
+    })))
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let mut body = response.into_body();
     let mut collected = Vec::new();
-    let read = tokio::time::timeout(Duration::from_millis(500), async {
+    watchdog(async {
         while !String::from_utf8_lossy(&collected).contains("text_delta") {
             let Some(frame) = body.frame().await else {
                 break;
@@ -3514,7 +3505,6 @@ async fn smoke_codex_websocket_stream_returns_delta_before_terminal() {
         }
     })
     .await;
-    assert!(read.is_ok(), "stream did not yield an early text delta");
     let text = String::from_utf8_lossy(&collected);
     assert!(text.contains("early chunk"), "stream body: {text}");
     assert!(
@@ -3525,6 +3515,12 @@ async fn smoke_codex_websocket_stream_returns_delta_before_terminal() {
         !text.contains("message_stop"),
         "stream finished too early: {text}"
     );
+
+    release.notify_one();
+    let rest = watchdog(axum::body::to_bytes(body, usize::MAX))
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&rest).contains("message_stop"));
 }
 
 #[allow(clippy::await_holding_lock)]

@@ -142,7 +142,7 @@ for line in sys.stdin:
         result = changes.changed() => result.unwrap(),
     }
     task.cancel();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), turn)
+    let outcome = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, turn)
         .await
         .unwrap()
         .unwrap();

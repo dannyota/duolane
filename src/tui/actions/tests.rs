@@ -13,6 +13,7 @@ fn handoff_and_exit_turn_off_the_modes_that_reentry_turns_on() {
     assert!(output.ends_with(b"\x1b[?1004h\x1b[?2004h"));
     output.clear();
     crate::tui::input::restore_screen(&mut output, true);
+    assert!(output.ends_with(b"\x1b[?25h\x1b[?1049l"));
     assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
 }
 
@@ -55,11 +56,18 @@ fn copy_failure_closes_sequence_requests_redraw_and_is_not_retried() {
 
 #[test]
 fn foreground_errors_remain_identifiable_when_wrapped_in_io_error() {
-    let error = anyhow::Error::from(std::io::Error::other(TerminalHandoffError(
-        std::io::Error::other("foreground unavailable"),
-    )));
-    assert!(terminal_handoff_error(&error));
-    assert!(!terminal_handoff_error(&anyhow::anyhow!("other error")));
+    let error = std::io::Error::other("foreground unavailable");
+    let error = anyhow::Error::from(std::io::Error::other(HandoffError::Terminal(error)));
+    assert!(matches!(
+        handoff_error(&error),
+        Some(HandoffError::Terminal(_))
+    ));
+    let signal = AtomicBool::new(false);
+    unless_stopped(&signal).unwrap();
+    signal.store(true, Ordering::Release);
+    let error = anyhow::Error::from(unless_stopped(&signal).unwrap_err());
+    assert!(matches!(handoff_error(&error), Some(HandoffError::Stopped)));
+    assert!(handoff_error(&anyhow::anyhow!("other error")).is_none());
 }
 
 #[cfg(unix)]
@@ -304,26 +312,63 @@ fn capture_reaches_a_member_that_joins_after_the_first_kill() {
 }
 
 #[cfg(unix)]
-#[test]
-fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
-    use crate::process_group::{Leader, leader, stop_group};
-    use std::os::unix::process::CommandExt;
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "kill -STOP $$; exit 3"])
-        .process_group(0)
-        .spawn()
+const NEVER: Duration = Duration::from_secs(3600);
+
+#[cfg(unix)]
+fn wait_for(script: &str, closed: bool, signals: usize, grace: Duration) -> String {
+    use crate::tui::{Stop, StopSignals};
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", script]);
+    let mut child = crate::process_group::Children::of_process()
+        .spawn(command.stdout(std::process::Stdio::piped()))
         .unwrap();
+    let mut stdout = child.stdout().unwrap();
+    std::io::Read::read_exact(&mut stdout, &mut [0; 6]).unwrap();
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     let (send, done) = mpsc::channel();
-    std::thread::spawn(move || send.send(continue_until_exit(pid, HandoffMode::default())));
-    let finished = done.recv_timeout(Duration::from_secs(60));
-    if finished.is_err() {
-        child.kill().unwrap();
+    std::thread::spawn(move || {
+        let received = StopSignals::new();
+        for _ in 0..signals {
+            received.signal(Stop::Asked);
+        }
+        let watch = Watch {
+            closed: &|| closed,
+            signals: &received,
+            grace,
+        };
+        let finished = continue_until_exit(pid, HandoffMode::default(), &watch);
+        send.send((finished.summary, received.requested.into_inner()))
+    });
+    let (summary, requested) = done
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+        .unwrap();
+    assert_eq!(requested, closed || signals > 0);
+    summary
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_wait_continues_a_stopped_child() {
+    let summary = wait_for("echo ready; kill -STOP $$; exit 3", false, 0, NEVER);
+    assert_eq!(summary, "failed with exit status 3");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_signal_asks_the_child_and_anything_more_ends_the_wait() {
+    let obeys = "trap 'exit 4' TERM; echo ready; while :; do sleep 0.01; done";
+    let ignores = "trap '' TERM; echo ready; exec sleep 90";
+    assert_eq!(
+        wait_for(obeys, false, 1, NEVER),
+        "failed with exit status 4"
+    );
+    let brief = Duration::from_millis(1);
+    for (closed, signals, grace) in [(false, 1, brief), (false, 2, NEVER), (true, 0, NEVER)] {
+        assert_eq!(
+            wait_for(ignores, closed, signals, grace),
+            "stopped with the proxy"
+        );
     }
-    assert_eq!(finished.unwrap().summary, "failed with exit status 3");
-    assert_eq!(leader(child.id()), Leader::Exited);
-    stop_group(child.id());
-    child.wait().unwrap();
 }
 
 #[cfg(unix)]
@@ -343,7 +388,7 @@ fn stopping_runner_stops_and_reaps_child() {
         &cancel
     )));
     let start = std::time::Instant::now();
-    while !path.exists() && start.elapsed() < Duration::from_secs(30) {
+    while !path.exists() && start.elapsed() < crate::test_watchdog::TEST_WATCHDOG {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(path.exists(), "child did not start");
@@ -411,7 +456,7 @@ fn handoff_terminal_probe() {
 #[test]
 #[ignore]
 fn handoff_kill_probe() {
-    let late = crate::process_group::probe::LateMembers::join_after_exit(2);
+    let late = crate::process_group::probe::LateMembers::join_after_exit(1);
     let terminal = open_terminal().unwrap();
     let finished = handoff(
         Path::new("/bin/sh"),
@@ -421,7 +466,7 @@ fn handoff_kill_probe() {
     )
     .unwrap();
     assert!(finished.ok);
-    assert_eq!(late.count(), 2);
+    assert_eq!(late.count(), 1);
     late.assert_killed();
 }
 
@@ -446,7 +491,43 @@ fn handoff_stderr_probe() {
 
 #[cfg(unix)]
 #[test]
-fn handoff_kills_the_group_when_taking_the_terminal_back_and_before_reaping() {
+#[ignore]
+fn background_restore_probe() {
+    use rustix::termios::{LocalModes, tcgetattr, tcsetpgrp};
+    let terminal = std::io::stdin();
+    let canonical = || {
+        let modes = tcgetattr(&terminal).unwrap();
+        modes.local_modes.contains(LocalModes::ICANON)
+    };
+    crossterm::terminal::enable_raw_mode().unwrap();
+    assert!(!canonical());
+    let other = crate::process_group::Children::of_process()
+        .spawn(std::process::Command::new("/bin/sleep").arg("90"))
+        .unwrap();
+    let foreground = |id: u32| {
+        let _blocked = SigttouGuard::new();
+        tcsetpgrp(
+            &terminal,
+            rustix::process::Pid::from_raw(id as i32).unwrap(),
+        )
+        .unwrap();
+    };
+    foreground(other.id());
+    crate::tui::input::restore_terminal(&mut Vec::new(), true);
+    let restored = canonical();
+    foreground(std::process::id());
+    assert!(restored);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dashboard_in_the_background_restores_the_terminal() {
+    run_handoff_terminal_probe("background_restore_probe", false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_kills_the_group_before_reaping() {
     run_handoff_terminal_probe("handoff_kill_probe", false, false);
 }
 

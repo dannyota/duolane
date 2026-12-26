@@ -21,7 +21,6 @@ impl UiSession {
             listen_url: config.listen_url,
             shutdown: config.shutdown,
             shutdown_complete: config.shutdown_complete,
-            shutdown_signal: config.shutdown_signal,
         }
     }
 
@@ -36,7 +35,6 @@ impl UiSession {
             setup_text,
             shutdown: None,
             shutdown_complete: None,
-            shutdown_signal: Default::default(),
         }
     }
 
@@ -48,7 +46,6 @@ impl UiSession {
             setup_text: mock_setup_text(port, registry),
             shutdown: None,
             shutdown_complete: None,
-            shutdown_signal: Default::default(),
         }
     }
 }

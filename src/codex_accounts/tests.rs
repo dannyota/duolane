@@ -5,6 +5,7 @@ use super::view::{ACCOUNT_CHANGED, Expected, LoginBinding, SavedSelection};
 use crate::account_store::store::LOCK_POLLS;
 use crate::codex_accounts::HomeIdentity;
 use std::fs::{File, Permissions};
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,19 @@ use std::time::Duration;
 
 const LONG: Duration = Duration::from_secs(60);
 
+#[path = "../../tests/support/fifos.rs"]
+mod fifos;
+#[path = "../../tests/support/hold.rs"]
+mod hold;
+
 struct Fixture {
     temp: tempfile::TempDir,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fifos::release(self.temp.path());
+    }
 }
 
 fn chmod(path: &Path, mode: u32) {
@@ -42,6 +54,7 @@ impl Fixture {
             chmod(&path, 0o600);
         }
         chmod(fixture.temp.path(), 0o700);
+        fixture.fifo("hold");
         fixture
     }
 
@@ -286,9 +299,11 @@ fn login_and_remove_wait_for_their_locks_before_changing_anything() {
 fn a_hanging_model_list_does_not_stop_login_or_keep_its_locks() {
     let fixture = Fixture::new();
     let go = fixture.fifo("go");
-    let codex = fixture.codex(
-        "case \"$1\" in login) echo '{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"b\"}}' > auth.json; (read line < \"$dir/go\") >/dev/null 2>&1 </dev/null & ;; debug) exec /bin/sleep 600 ;; esac",
-    );
+    let codex = fixture.codex(&format!(
+        "case \"$1\" in login) echo '{{\"tokens\":{{\"access_token\":\"a\",\"refresh_token\":\"b\"}}}}' > auth.json; ({}) >/dev/null 2>&1 </dev/null & ;; debug) exec {} >/dev/null ;; esac",
+        hold::read_line("$dir/go"),
+        hold::hold("$dir/hold"),
+    ));
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
         config: fixture.temp.path(),
@@ -323,7 +338,7 @@ fn remove_unregisters_the_home_before_deleting_it() {
 #[test]
 fn a_logout_timeout_keeps_the_account() {
     let fixture = Fixture::new();
-    let codex = fixture.codex("exec /bin/sleep 600");
+    let codex = fixture.codex(&format!("exec {} >/dev/null", hold::hold("$dir/hold")));
     let cancelled = AtomicBool::new(false);
     let mut host = Host {
         config: fixture.temp.path(),
@@ -342,8 +357,10 @@ fn a_logout_timeout_keeps_the_account() {
 fn remove_is_busy_while_login_runs() {
     let fixture = Fixture::new();
     let [ready, go] = ["ready", "go"].map(|name| fixture.fifo(name));
-    let codex = fixture
-        .codex("[ \"$1\" != login ] || { : > \"$dir/ready\"; read line < \"$dir/go\"; exit 1; }");
+    let codex = fixture.codex(&format!(
+        "[ \"$1\" != login ] || {{ echo > \"$dir/ready\"; {}; exit 1; }}",
+        hold::read_line("$dir/go")
+    ));
     let config = fixture.temp.path().to_path_buf();
     let program = codex.clone();
     let login = std::thread::spawn(move || {
@@ -358,7 +375,11 @@ fn remove_is_busy_while_login_runs() {
         login_in(&mut host, &program, "work", None, false).is_err()
     });
     let (send, started) = std::sync::mpsc::channel();
-    std::thread::spawn(move || send.send(std::fs::read(ready).is_ok()));
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = File::open(ready).and_then(|file| BufReader::new(file).read_line(&mut line));
+        send.send(read.is_ok() && line.ends_with('\n'))
+    });
     assert!(started.recv_timeout(LONG).unwrap());
 
     let cancelled = AtomicBool::new(false);

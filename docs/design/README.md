@@ -26,6 +26,7 @@ These documents describe the intended product. Where the code differs, the
 | [Monitor accounts](monitor-accounts.md)               | Claude profiles, account details, and actions in Usage          |
 | [Monitor Codex accounts](monitor-codex-accounts.md)   | ChatGPT accounts in Usage, and Codex card                       |
 | [Monitor account switcher](monitor-switcher.md)       | The `n` switcher and the header chips                           |
+| [How a dashboard ends](dashboard-exit.md)             | Quit, signals, a closed terminal, and what `serve` waits for    |
 | [Monitor notices](monitor-notices.md)                 | Limit notices and previous-profile session reminders            |
 | [Live usage](live-usage.md)                           | Asking the providers for current plan usage                     |
 | [Claude usage command](claude-usage-command.md)       | The `/usage` fallback command, its cleanup, and its output      |

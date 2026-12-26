@@ -1,3 +1,6 @@
+use super::signals::ServiceShutdownSignals;
+#[cfg(unix)]
+use super::signals::shutdown_signal_kinds;
 use super::*;
 
 #[test]
@@ -25,7 +28,7 @@ fn demo_command_parses_without_server_options() {
 #[tokio::test]
 async fn shutdown_signal_setup_and_receive_preserve_io_results() {
     fn assert_constructor(_: fn() -> std::io::Result<ServiceShutdownSignals>) {}
-    fn assert_io_future<F: std::future::Future<Output = std::io::Result<()>>>(_: &F) {}
+    fn assert_io_future<F: std::future::Future<Output = std::io::Result<tui::Stop>>>(_: &F) {}
 
     assert_constructor(ServiceShutdownSignals::new);
     let mut signals = ServiceShutdownSignals::new().unwrap();

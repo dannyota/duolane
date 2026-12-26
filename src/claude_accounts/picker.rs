@@ -12,6 +12,7 @@ struct RawMode;
 
 impl Drop for RawMode {
     fn drop(&mut self) {
+        let _blocked = crate::tui::SigttouGuard::new();
         let _ = execute!(std::io::stdout(), Show);
         let _ = crossterm::terminal::disable_raw_mode();
     }
@@ -115,7 +116,7 @@ pub(super) fn interactive(
         start,
         width as usize,
         color,
-        || Ok(crossterm::event::read()?),
+        || Ok(crate::tui::terminal_input::next_event()?),
         &mut out,
     )
 }

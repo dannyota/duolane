@@ -11,7 +11,7 @@ async fn abandoned_review_launch_removes_its_profile() {
     };
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("agent");
-    std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+    std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 90\n").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let hub = Hub::new(
         program,
@@ -46,7 +46,7 @@ async fn abandoned_review_launch_removes_its_profile() {
     assert!(worker.await.unwrap());
     assert_eq!(profiles(), 1);
     release_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while profiles() != 0 || hub.inner.processes.load(Ordering::Acquire) != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

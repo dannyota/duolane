@@ -296,7 +296,7 @@ mod tests {
     use super::*;
 
     fn wait(details: &mut Details) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
         while std::time::Instant::now() < deadline {
             details.poll();
             if !details.checking() {

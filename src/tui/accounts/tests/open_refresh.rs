@@ -89,7 +89,7 @@ fn wait_until(
     app: &mut crate::tui::MonitorApp,
     mut ready: impl FnMut(&crate::tui::MonitorApp) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while Instant::now() < deadline {
         app.accounts.refresh_if_due();
         if ready(app) {
@@ -187,7 +187,7 @@ fn rapid_reopen_cancels_inflight_read_and_settles_on_new_usage() {
             let current = active.fetch_add(1, Ordering::SeqCst) + 1;
             maximum.fetch_max(current, Ordering::SeqCst);
             if count == 1 {
-                let deadline = Instant::now() + Duration::from_secs(30);
+                let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
                 while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
                     std::thread::yield_now();
                 }

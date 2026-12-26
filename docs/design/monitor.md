@@ -129,20 +129,6 @@ requests, and the [drawer](#drawer).
   lines and leaves Recent requests at least 4; a smaller terminal shrinks it to
   fit without forgetting the chosen height. Any other click on that border does
   nothing.
-- In Ghostty, Kitty, and foot the pointer shows `ns-resize` while it is over
-  that border or dragging it, through
-  [OSC 22](https://ghostty.org/docs/vt/osc/22), and `default` otherwise. The
-  monitor tracks the last mouse position and recomputes the shape after each
-  frame, so an overlay, another view, or a moved border also restores it. It
-  resets the shape when it stops drawing, on every exit path including a panic,
-  before the terminal is restored. Writing the sequence is best effort: a failed
-  write neither stops the monitor nor changes how it exits.
-- The terminal is recognized from `TERM_PROGRAM` `ghostty` or `TERM`
-  `xterm-ghostty`, `xterm-kitty`, `foot`, or `foot-extra`. Inside tmux or
-  screen, seen from `TMUX`, `STY`, `TERM_PROGRAM` `tmux`, or a `TERM` starting
-  with `tmux` or `screen`, and in any other terminal, no sequence is sent,
-  because terminals disagree on shape names and some print what they do not
-  parse. WezTerm does not handle OSC 22.
 - Sessions shows a Queue count after the active count. The row for requests
   without a session counts them too.
 - Below the expanded width the tables omit Queue, the timeline, Wait, First, and
@@ -336,9 +322,9 @@ selects text, as the [gesture contract](tui-selection.md#gesture-and-click)
 defines. `Enter` opens a confirmation for a different Claude profile; `Enter`
 confirms it and `Esc` cancels. With no confirmation open, `Esc` returns to
 Overview. Display both the focused row and the profile selected for the next
-launch. Keep the existing shutdown and help controls in both views. The
-in-process monitor stacks the Claude profiles above the ChatGPT accounts or pane
-at every width, as
+launch. Keep the existing [shutdown](dashboard-exit.md) and help controls in
+both views. The in-process monitor stacks the Claude profiles above the ChatGPT
+accounts or pane at every width, as
 [layout and focus](monitor-codex-accounts.md#layout-and-focus) defines. The
 read-only monitors stack them below 90 cells and put them side by side from
 there.

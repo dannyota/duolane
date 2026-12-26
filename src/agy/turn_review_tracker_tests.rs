@@ -78,7 +78,7 @@ async fn run_tracked(workspace: &Path, turns: Vec<Value>, mode_confirmed: bool) 
         workspace.to_path_buf(),
     );
     let outcome = tokio::time::timeout(
-        Duration::from_secs(30),
+        crate::test_watchdog::TEST_WATCHDOG,
         run(
             &mut client,
             &task,

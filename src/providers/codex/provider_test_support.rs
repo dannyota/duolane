@@ -147,7 +147,7 @@ pub(super) async fn assert_no_websocket_replay_after_hosted_search(
             emit_live_event(&mut websocket, &event).await;
         }
     };
-    let status = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let status = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         tokio::select! {
             _ = server => None,
             status = request(client) => Some(status),

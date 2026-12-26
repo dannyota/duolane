@@ -1,6 +1,12 @@
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
+#[path = "support/watchdog.rs"]
+mod wall_time;
+
+#[path = "support/hold.rs"]
+mod hold;
+
 #[cfg(unix)]
 mod unix {
     use serde_json::{Value, json};
@@ -59,7 +65,7 @@ mod unix {
             self.input.flush().unwrap();
             let line = self
                 .output
-                .recv_timeout(Duration::from_secs(30))
+                .recv_timeout(crate::wall_time::TEST_WATCHDOG)
                 .expect("MCP response timed out");
             let response: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(response["id"], self.id);
@@ -77,7 +83,7 @@ mod unix {
         }
 
         fn status_until(&mut self, task: &str, predicate: impl Fn(&Value) -> bool) -> Value {
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
             loop {
                 let status = self.ok("agy_get_status", json!({"task_id":task}));
                 if predicate(&status) {
@@ -110,7 +116,7 @@ mod unix {
 
     fn fake_agy(bin: &Path) {
         let fake = bin.join("agy");
-        fs::write(&fake, r##"#!/bin/sh
+        let script = r##"#!/bin/sh
 printf '%s\n' "$*" > "$HOME/args-$$.tmp" && /bin/mv "$HOME/args-$$.tmp" "$HOME/args-$$"
 prompt_id=
 session=
@@ -213,10 +219,10 @@ while IFS= read -r line; do
             esac
             case "$line" in
                 *'"text":"wait for update"'*)
-                    (while [ ! -f release-update ]; do /bin/sleep 0.05; done
+                    (@WAIT_UPDATE@ &&
                     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"later\"}}}}") & ;;
                 *'"text":"complete on trigger"'*)
-                    (while [ ! -f release-complete ]; do /bin/sleep 0.05; done
+                    (@WAIT_COMPLETE@ &&
                     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"done\"}}}}"
                     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$prompt_id,\"result\":{\"stopReason\":\"end_turn\"}}") & ;;
             esac
@@ -249,7 +255,10 @@ while IFS= read -r line; do
     id=${id%%,*}
     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
 done
-"##).unwrap();
+"##
+        .replace("@WAIT_UPDATE@", &crate::hold::wait_for("release-update"))
+        .replace("@WAIT_COMPLETE@", &crate::hold::wait_for("release-complete"));
+        fs::write(&fake, script).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
@@ -290,7 +299,7 @@ done
         }
         let mut bridge = Process(cmd.spawn().unwrap());
         let socket = root.join("s/agy/bridge.sock");
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
         while !socket.exists() {
             assert!(
                 bridge.0.try_wait().unwrap().is_none(),
@@ -303,9 +312,11 @@ done
     }
 
     fn wait_exit(process: &mut Process) -> std::process::ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let started = Instant::now();
+        let deadline = started + crate::wall_time::TEST_WATCHDOG;
         loop {
             if let Some(status) = process.0.try_wait().unwrap() {
+                assert!(started.elapsed() < Duration::from_secs(30));
                 return status;
             }
             assert!(Instant::now() < deadline, "process exit timed out");
@@ -321,7 +332,7 @@ done
     }
 
     fn wait_file(path: &Path) -> String {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + crate::wall_time::TEST_WATCHDOG;
         loop {
             if let Ok(value) = fs::read_to_string(path)
                 && !value.is_empty()

@@ -12,22 +12,6 @@ pub(super) trait Input {
     fn read(&mut self) -> io::Result<Event>;
 }
 
-pub(super) struct TerminalInput;
-
-impl Input for TerminalInput {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn waiting(&mut self, timeout: Duration) -> io::Result<bool> {
-        event::poll(timeout)
-    }
-
-    fn read(&mut self) -> io::Result<Event> {
-        event::read()
-    }
-}
-
 pub(super) enum Settled {
     Quiet,
     Stopped(Event),
@@ -90,7 +74,52 @@ pub(super) fn restore_screen(writer: &mut impl io::Write, modes: bool) {
         let _ = crossterm::execute!(writer, event::DisableFocusChange);
         let _ = crossterm::execute!(writer, event::DisableMouseCapture);
     }
+    let _ = crossterm::execute!(writer, crossterm::cursor::Show);
     let _ = crossterm::execute!(writer, crossterm::terminal::LeaveAlternateScreen);
+}
+
+pub(super) fn restore_terminal(writer: &mut impl io::Write, modes: bool) {
+    let _blocked = SigttouGuard::new();
+    restore_screen(writer, modes);
+    let _ = crossterm::terminal::disable_raw_mode();
+}
+
+pub(crate) struct SigttouGuard {
+    #[cfg(unix)]
+    previous: libc::sigset_t,
+}
+
+#[cfg(unix)]
+impl SigttouGuard {
+    pub(crate) fn new() -> Option<Self> {
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            let mut previous = std::mem::zeroed();
+            if libc::sigemptyset(&mut signals) != 0
+                || libc::sigaddset(&mut signals, libc::SIGTTOU) != 0
+                || libc::pthread_sigmask(libc::SIG_BLOCK, &signals, &mut previous) != 0
+            {
+                return None;
+            }
+            Some(Self { previous })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SigttouGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, std::ptr::null_mut());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl SigttouGuard {
+    pub(crate) fn new() -> Option<Self> {
+        Some(Self {})
+    }
 }
 
 impl MonitorApp {

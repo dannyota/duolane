@@ -892,6 +892,7 @@ mod tests {
     #[allow(clippy::result_large_err)]
     #[tokio::test]
     async fn account_changes_after_websocket_sends_retry_once_then_conflict() {
+        crate::retry::set_zero_retry_delay_for_tests(true);
         for streaming in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -927,6 +928,7 @@ mod tests {
             assert_no_queued_connection(&listener);
             assert_eq!(response.status(), StatusCode::CONFLICT);
         }
+        crate::retry::set_zero_retry_delay_for_tests(false);
     }
 
     #[test]
@@ -1009,7 +1011,7 @@ mod tests {
             first.into_body().collect().await.unwrap();
             let second = serde_json::from_value(serde_json::json!({"model":"gpt-5.6-sol","max_tokens":32,"stream":streaming,"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"first"},{"role":"user","content":"x".repeat(5000)}]})).unwrap();
             let response = tokio::time::timeout(
-                std::time::Duration::from_secs(8),
+                crate::test_watchdog::TEST_WATCHDOG,
                 provider.handle_messages_inner(second, ctx, Some(owner.clone())),
             )
             .await

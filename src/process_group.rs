@@ -1,12 +1,17 @@
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const KILL_BOUND: Duration = Duration::from_millis(100);
 const KILL_GAP: Duration = Duration::from_millis(2);
 const EMPTY_KILLS: u8 = 2;
+const START_BOUND: Duration = Duration::from_secs(1);
 
-pub(crate) fn kill_groups(leaders: &[u32]) {
+fn kill_groups(leaders: &[u32]) {
     kill_until(leaders, KILL_BOUND, cfg!(target_os = "linux"), signal);
 }
 
@@ -99,14 +104,138 @@ pub(crate) fn leader(id: u32) -> Leader {
     }
 }
 
-pub(crate) fn stop_group(id: u32) {
-    if leader(id) != Leader::Reaped {
-        kill_groups(&[id]);
-        kill_group_after_exit(id);
+#[derive(Default)]
+struct State {
+    groups: Vec<u32>,
+    starting: usize,
+    closed: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Children {
+    state: Mutex<State>,
+    started: Condvar,
+}
+
+impl Children {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn of_process() -> &'static Arc<Self> {
+        static CHILDREN: LazyLock<Arc<Children>> = LazyLock::new(Default::default);
+        &CHILDREN
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn spawn(self: &Arc<Self>, command: &mut Command) -> io::Result<Group> {
+        let refused = || io::Error::other("no process may start any more");
+        {
+            let mut state = self.state();
+            if state.closed {
+                return Err(refused());
+            }
+            state.starting += 1;
+        }
+        let spawned = command.process_group(0).spawn();
+        let mut state = self.state();
+        state.starting -= 1;
+        self.started.notify_all();
+        let group = Group {
+            child: spawned?,
+            children: self.clone(),
+            reaped: false,
+        };
+        state.groups.push(group.id());
+        if state.closed {
+            kill_groups(&[group.id()]);
+            drop(state);
+            drop(group);
+            return Err(refused());
+        }
+        Ok(group)
+    }
+
+    pub(crate) fn kill(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        kill_groups(&state.groups);
+        let _ = self
+            .started
+            .wait_timeout_while(state, START_BOUND, |state| state.starting > 0);
     }
 }
 
-pub(crate) fn kill_group_after_exit(id: u32) {
+pub(crate) struct Group {
+    child: Child,
+    children: Arc<Children>,
+    reaped: bool,
+}
+
+impl Group {
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(crate) fn stdin(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
+    }
+
+    pub(crate) fn stdout(&mut self) -> Option<ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    pub(crate) fn reaped(&self) -> bool {
+        self.reaped
+    }
+
+    pub(crate) fn kill(&self) {
+        if !self.reaped {
+            kill_groups(&[self.id()]);
+        }
+    }
+
+    pub(crate) fn kill_leader(&mut self) {
+        let _ = self.child.kill();
+    }
+
+    pub(crate) fn try_reap(&mut self) -> io::Result<Option<ExitStatus>> {
+        let mut state = self.children.state();
+        let status = self.child.try_wait();
+        let lost = |error: &io::Error| error.raw_os_error() == Some(libc::ECHILD);
+        if matches!(&status, Ok(Some(_))) || status.as_ref().is_err_and(lost) {
+            state.groups.retain(|group| *group != self.child.id());
+            self.reaped = true;
+        }
+        status
+    }
+
+    pub(crate) fn stop(&mut self) -> io::Result<ExitStatus> {
+        self.kill();
+        if !self.reaped {
+            kill_group_after_exit(self.id());
+        }
+        loop {
+            if let Some(status) = self.try_reap()? {
+                return Ok(status);
+            }
+            std::thread::sleep(KILL_GAP);
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.stop();
+        }
+    }
+}
+
+fn kill_group_after_exit(id: u32) {
     let Some(pid) = Pid::from_raw(id as i32) else {
         return;
     };

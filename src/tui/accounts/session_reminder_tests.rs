@@ -73,7 +73,7 @@ mod probe;
 mod ui;
 
 pub(super) const T0: u64 = 1_798_113_600;
-pub(super) const WATCHDOG: Duration = Duration::from_secs(15);
+pub(super) const WATCHDOG: Duration = crate::test_watchdog::TEST_WATCHDOG;
 pub(super) const UUID_A: &str = "550e8400-e29b-41d4-a716-446655440001";
 pub(super) const UUID_B: &str = "550e8400-e29b-41d4-a716-446655440002";
 pub(super) const UUID_C: &str = "550e8400-e29b-41d4-a716-446655440003";

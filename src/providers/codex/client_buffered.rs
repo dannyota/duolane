@@ -1101,7 +1101,7 @@ mod tests {
                 send_completed_websocket_response(&mut websocket, id).await;
                 if index < 2 {
                     let closed =
-                        tokio::time::timeout(std::time::Duration::from_secs(5), websocket.next())
+                        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, websocket.next())
                             .await
                             .unwrap();
                     assert!(matches!(
@@ -1173,7 +1173,7 @@ mod tests {
                 let _ = next_websocket_json(&mut ws).await;
                 send_completed_websocket_response(&mut ws, id).await;
             }
-            let closed = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            let closed = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, ws.next())
                 .await
                 .unwrap();
             assert!(matches!(
@@ -2129,7 +2129,7 @@ mod tests {
         let request = buffered_test_request();
         let context = http_test_context();
         let cache = CodexHttpBodyCache::new();
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let result = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             tokio::select! {
                 _ = server => None,
                 result = client.post_codex_with_transport(&request, &context, None, crate::config::CodexTransport::Http, &cache) => Some(result),
@@ -2165,7 +2165,7 @@ mod tests {
         let request = buffered_test_request();
         let context = http_test_context();
         let cache = CodexHttpBodyCache::new();
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let result = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             tokio::select! {
                 _ = server => None,
                 result = client.post_codex_with_transport(&request, &context, None, crate::config::CodexTransport::Http, &cache) => Some(result),
@@ -2221,7 +2221,7 @@ mod tests {
             gate.clone(),
         );
         let cache = CodexHttpBodyCache::new();
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let result = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             tokio::select! {
                 _ = server => None,
                 result = client.post_codex_with_transport(&request, &attempt.context, None, crate::config::CodexTransport::Http, &cache) => Some(result),
@@ -2314,7 +2314,7 @@ mod tests {
         let request = buffered_test_request();
         let context = http_test_context();
         let http_body = CodexHttpBodyCache::new();
-        let response = tokio::time::timeout(Duration::from_secs(10), async {
+        let response = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             tokio::select! {
                 _ = server => None,
                 result = client.post_codex_with_transport(

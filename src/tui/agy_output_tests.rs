@@ -71,10 +71,14 @@ fn watchdog_restore_waits_for_output_and_revokes_ownership() {
     let writing = std::thread::spawn(move || {
         let _guard = lock();
         locked_tx.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        release_rx
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+            .unwrap();
         clipboard::send(&mut writer.clone(), "toy").unwrap();
     });
-    locked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    locked_rx
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+        .unwrap();
     let (started_tx, started_rx) = mpsc::channel();
     let restore_entered = entered.clone();
     let mut restore_writer = SharedWriter(bytes.clone());
@@ -82,7 +86,9 @@ fn watchdog_restore_waits_for_output_and_revokes_ownership() {
         started_tx.send(()).unwrap();
         super::super::restore_terminal_output_with(&restore_entered, &mut restore_writer, || {});
     });
-    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    started_rx
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+        .unwrap();
     release_tx.send(()).unwrap();
     writing.join().unwrap();
     restoring.join().unwrap();
@@ -123,9 +129,13 @@ fn raw_cleanup_and_revocation_precede_blocked_output_restore() {
     let blocker = std::thread::spawn(move || {
         let _guard = lock();
         locked_tx.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        release_rx
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+            .unwrap();
     });
-    locked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    locked_rx
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+        .unwrap();
     let (clean_tx, clean_rx) = mpsc::channel();
     let restore_entered = entered.clone();
     let restore = std::thread::spawn(move || {

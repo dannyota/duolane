@@ -235,7 +235,6 @@ for line in sys.stdin:
 mod review_snapshot_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn review_mode_effort_is_visible_while_prompt_is_running() {
@@ -279,7 +278,7 @@ for line in sys.stdin:
             .unwrap();
         let id = task["task_id"].as_str().unwrap().to_owned();
         let status = tokio::time::timeout(
-            Duration::from_secs(20),
+            crate::test_watchdog::TEST_WATCHDOG,
             hub.request(Request::Status {
                 task_id: id.clone(),
                 cursor: None,

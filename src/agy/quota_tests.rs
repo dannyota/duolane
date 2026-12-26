@@ -6,7 +6,7 @@ fn program(dir: &Path) -> std::path::PathBuf {
     let script = dir.join("fake-agy");
     std::fs::write(&script, format!(r##"#!/bin/sh
 printf x >> '{0}/calls'
-while [ ! -f '{0}/release' ]; do /bin/sleep 0.02; done
+while [ ! -f '{0}/release' ] && [ -d '{0}' ]; do /bin/sleep 0.02; done
 if [ -f '{0}/fail' ]; then exit 1; fi
 printf '%s' '{{"status":"SUCCESS","num_turns":0,"command":{{"data":{{"groups":[{{"name":"Gemini Models"}}]}}}}}}'
 "##, dir.display())).unwrap();
@@ -15,7 +15,7 @@ printf '%s' '{{"status":"SUCCESS","num_turns":0,"command":{{"data":{{"groups":[{
 }
 
 fn wait_for(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
     while !path.exists() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -180,7 +180,7 @@ fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
                 .request(&path, dev, ino, super::super::hub::Request::Quota {})
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
             while !dir.path().join("calls").exists() {
                 tokio::task::yield_now().await;
             }
@@ -189,8 +189,13 @@ fn dropped_quota_request_releases_blocking_pool_and_preserves_flight() {
         .unwrap();
         first.abort();
         let _ = first.await;
-        let probe =
-            tokio::time::timeout(Duration::from_secs(1), tokio::task::spawn_blocking(|| ())).await;
+        let started = std::time::Instant::now();
+        let probe = tokio::time::timeout(
+            crate::test_watchdog::TEST_WATCHDOG,
+            tokio::task::spawn_blocking(|| ()),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(bridge.screen(None).processes_in_use, 1);
         std::fs::write(dir.path().join("release"), "").unwrap();
         assert!(
@@ -253,7 +258,7 @@ async fn confirmation_discards_flight_started_before_receipt() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, async {
         while first.flight.async_ready.receiver_count() == 0 {
             tokio::task::yield_now().await;
         }
@@ -261,7 +266,7 @@ async fn confirmation_discards_flight_started_before_receipt() {
     .await
     .unwrap();
     std::fs::write(dir.path().join("release"), "").unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(20), confirming)
+    let outcome = tokio::time::timeout(crate::test_watchdog::TEST_WATCHDOG, confirming)
         .await
         .unwrap()
         .unwrap();

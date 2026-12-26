@@ -16,7 +16,7 @@ mod lock_tests;
 #[path = "lifecycle_review_tests.rs"]
 mod review_tests;
 
-const WATCHDOG: Duration = Duration::from_secs(30);
+const WATCHDOG: Duration = crate::test_watchdog::TEST_WATCHDOG;
 
 fn account(email: &str) -> LiveAccount {
     LiveAccount {
@@ -582,7 +582,11 @@ fn closing_usage_cancels_non_card_and_keeps_card_and_chatgpt() {
     app.usage_open = false;
     app.accounts.close();
 
-    assert!(reaped_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    assert!(
+        reaped_rx
+            .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+            .is_ok()
+    );
     assert!(!card_cancelled.load(Ordering::SeqCst));
     assert!(!chat_cancelled.load(Ordering::SeqCst));
 

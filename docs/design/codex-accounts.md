@@ -181,7 +181,11 @@ after a stopped `codex login` once any surviving process has exited.
   account stays busy while a surviving descendant runs.
 - `codex login` uses the terminal, untimed; a signal sends it SIGTERM, then
   SIGKILL after 5 seconds. `codex debug models` and `codex logout`, with no I/O,
-  are [group-killed](antigravity.md#sessions-and-tasks) at 30 seconds.
+  are [group-killed](antigravity.md#sessions-and-tasks) at 30 seconds. In a
+  [monitor handoff](dashboard-exit.md) they stay in the command's process group,
+  so one kill of that group ends them and frees the locks. The monitor marks a
+  handoff with its process ID in `DUOLANE_HANDOFF`, which counts only for its
+  direct child.
 
 ### Login
 
