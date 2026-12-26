@@ -102,10 +102,9 @@ an account the monitor does not ask, and for every account under a custom Codex
 base URL, which has no live usage, both windows and `SEEN` show `-`. The
 `refreshing`, `stale`, and `unknown · <reason>` labels follow the profile table.
 
-`★` follows the [profile state](monitor-accounts.md#profile-state) suggestion
-rules without `no limits reported`: `signed in`, fresh, no override. Only such a
-login, not rejected, covers a later row of its account. The top border shows
-`★ Suggested` only with such a row.
+`★` follows [targets and suggestion](monitor-switcher.md#targets-and-suggestion)
+and never shows under an override. The top border shows `★ Suggested` only with
+such a row.
 
 ### Message line
 
@@ -220,7 +219,8 @@ owns which login a call uses and which row shows the result.
 The keys act on the focused table only. Both providers share one running action.
 `s` runs nothing and has no button: it shows the refusal of `Enter`,
 `<name> is already selected`, or
-`Press Enter to use <name>; running sessions switch on their next Codex request`.
+`Enter uses <name> from the next Codex request, open sessions too`, with the
+name cut at 16 cells.
 
 ### Use
 

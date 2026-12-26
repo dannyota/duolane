@@ -17,12 +17,6 @@ pub(crate) fn inherit_login_lock(command: &mut Command, lock: &File) -> Result<(
 }
 
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
-pub(crate) const HANDOFF: &str = "DUOLANE_HANDOFF";
-
-fn handed_off() -> bool {
-    let monitor = rustix::process::getppid().map(|pid| pid.as_raw_pid().to_string());
-    monitor.is_some() && std::env::var(HANDOFF).ok() == monitor
-}
 
 pub(crate) fn run_bounded(
     command: &mut Command,
@@ -35,10 +29,7 @@ pub(crate) fn run_bounded(
     let deadline = Instant::now() + timeout;
     let stop = || cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline;
     command.stdin(Stdio::null());
-    if handed_off() {
-        return run(command, stop, Duration::ZERO);
-    }
-    let mut group = Children::of_process().spawn(command)?;
+    let mut group = Children::of_process().spawn_bounded(command)?;
     poll(|| group.try_reap(), stop)
 }
 
@@ -51,14 +42,6 @@ pub(crate) fn run_in_terminal(
     if stop() {
         return Ok(None);
     }
-    run(command, stop, grace)
-}
-
-fn run(
-    command: &mut Command,
-    stop: impl Fn() -> bool,
-    grace: Duration,
-) -> Result<Option<ExitStatus>> {
     let mut child = command.spawn()?;
     let status = poll(|| child.try_wait(), stop);
     if !matches!(status, Ok(Some(_))) {

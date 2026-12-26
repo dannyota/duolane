@@ -428,8 +428,6 @@ fn verified_duplicate_accounts_count_once_and_skip_suggestion() {
     .into();
     let states = roster.verified_states(&values, 100);
     assert_eq!(states[1].same_as.as_deref(), Some("first"));
-    assert!(!states[1].suggested);
-    assert!(states[2].suggested);
     assert!(roster.verified_total(&values, 100).contains("5H 35% used"));
     assert!(roster.verified_total(&values, 100).contains("2 of 2"));
 }

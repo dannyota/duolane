@@ -1,5 +1,7 @@
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, getppid, kill_process, kill_process_group, waitid,
+};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus};
@@ -10,6 +12,15 @@ const KILL_BOUND: Duration = Duration::from_millis(100);
 const KILL_GAP: Duration = Duration::from_millis(2);
 const EMPTY_KILLS: u8 = 2;
 const START_BOUND: Duration = Duration::from_secs(1);
+
+pub fn keep_exited_children() {
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+}
+
+fn handed_off() -> bool {
+    let monitor = getppid().map(|pid| pid.as_raw_pid().to_string());
+    monitor.is_some() && std::env::var(crate::account_store::HANDOFF).ok() == monitor
+}
 
 fn kill_groups(leaders: &[u32]) {
     kill_until(leaders, KILL_BOUND, cfg!(target_os = "linux"), signal);
@@ -132,6 +143,14 @@ impl Children {
     }
 
     pub(crate) fn spawn(self: &Arc<Self>, command: &mut Command) -> io::Result<Group> {
+        self.start(command, true)
+    }
+
+    pub(crate) fn spawn_bounded(self: &Arc<Self>, command: &mut Command) -> io::Result<Group> {
+        self.start(command, !handed_off())
+    }
+
+    fn start(self: &Arc<Self>, command: &mut Command, leads: bool) -> io::Result<Group> {
         let refused = || io::Error::other("no process may start any more");
         {
             let mut state = self.state();
@@ -140,18 +159,24 @@ impl Children {
             }
             state.starting += 1;
         }
-        let spawned = command.process_group(0).spawn();
+        if leads {
+            command.process_group(0);
+        }
+        let spawned = command.spawn();
         let mut state = self.state();
         state.starting -= 1;
         self.started.notify_all();
         let group = Group {
             child: spawned?,
             children: self.clone(),
+            leads,
             reaped: false,
         };
-        state.groups.push(group.id());
+        if leads {
+            state.groups.push(group.id());
+        }
         if state.closed {
-            kill_groups(&[group.id()]);
+            group.kill();
             drop(state);
             drop(group);
             return Err(refused());
@@ -162,6 +187,7 @@ impl Children {
     pub(crate) fn kill(&self) {
         let mut state = self.state();
         state.closed = true;
+        state.groups.retain(|id| leader(*id) != Leader::Reaped);
         kill_groups(&state.groups);
         let _ = self
             .started
@@ -172,6 +198,7 @@ impl Children {
 pub(crate) struct Group {
     child: Child,
     children: Arc<Children>,
+    leads: bool,
     reaped: bool,
 }
 
@@ -193,8 +220,13 @@ impl Group {
     }
 
     pub(crate) fn kill(&self) {
-        if !self.reaped {
+        if self.reaped || leader(self.id()) == Leader::Reaped {
+            return;
+        }
+        if self.leads {
             kill_groups(&[self.id()]);
+        } else if let Some(pid) = Pid::from_raw(self.id() as i32) {
+            let _ = kill_process(pid, Signal::KILL);
         }
     }
 
@@ -215,7 +247,7 @@ impl Group {
 
     pub(crate) fn stop(&mut self) -> io::Result<ExitStatus> {
         self.kill();
-        if !self.reaped {
+        if self.leads && !self.reaped {
             kill_group_after_exit(self.id());
         }
         loop {
@@ -329,6 +361,10 @@ pub(crate) mod probe {
 
         pub(crate) fn count(&self) -> usize {
             self.members.borrow().len()
+        }
+
+        pub(crate) fn signalled_reaped(&self) -> bool {
+            self.signalled_reaped.get()
         }
 
         pub(crate) fn stop_joining(&self) {

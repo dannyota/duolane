@@ -1,9 +1,10 @@
 use super::super::Accounts;
 use super::super::controls::result_line;
-use super::super::quick::mark_suggestion;
 use super::actions::ChatKind;
 use crate::account_store::clean;
-use crate::claude_accounts::profile_state::{NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView};
+use crate::claude_accounts::profile_state::{
+    NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, mark_suggestion,
+};
 use crate::codex_accounts::view::{LIST_STEP, Row, State};
 use crate::text::terminal_text;
 use crate::tui::cells;
@@ -391,7 +392,7 @@ impl Accounts {
         if let Some((tone, text)) = &chat.result
             && (*tone != Tone::Good || chat.view.failure.is_none())
         {
-            return cut(result_line(*tone, text), shown.width);
+            return cells::cut(result_line(*tone, text), shown.width);
         }
         if let Some(failure) = &chat.view.failure {
             let failure = terminal_text(failure);
@@ -557,7 +558,7 @@ fn short_failure(failure: &str, width: usize) -> Line<'static> {
     let text = path.map_or_else(|| reason.to_owned(), |path| format!("{reason}: {path}"));
     let room = width.saturating_sub(cells::display_width(LIST_STEP) + 4);
     let text = cells::ellipsize(&text, room);
-    cut(joined(&[text], &[Span::raw(LIST_STEP)]), width)
+    cells::cut(joined(&[text], &[Span::raw(LIST_STEP)]), width)
 }
 
 fn fitted(mut who: Vec<String>, mut rest: Vec<Span<'static>>, width: usize) -> Line<'static> {
@@ -576,30 +577,9 @@ fn fitted(mut who: Vec<String>, mut rest: Vec<Span<'static>>, width: usize) -> L
         } else if !rest.is_empty() && !who.is_empty() {
             who.remove(0);
         } else {
-            return cut(line, width);
+            return cells::cut(line, width);
         }
     }
-}
-
-fn cut(mut line: Line<'static>, width: usize) -> Line<'static> {
-    if line.width() <= width {
-        return line;
-    }
-    let mut room = width;
-    let mut spans = Vec::new();
-    for span in line.spans.drain(..) {
-        let needed = cells::display_width(&span.content);
-        if needed < room {
-            room -= needed;
-            spans.push(span);
-        } else {
-            let text = cells::ellipsize(&format!("{}…", span.content), room);
-            spans.push(Span::styled(text, span.style));
-            break;
-        }
-    }
-    line.spans = spans;
-    line
 }
 
 fn seen(age: u64) -> String {

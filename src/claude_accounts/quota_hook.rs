@@ -216,11 +216,10 @@ fn pick_suggestion(
     states: &[ProfileState],
     current: &str,
 ) -> Option<Suggestion> {
-    let (index, state) = states
-        .iter()
-        .enumerate()
-        .find(|(_, state)| state.suggested)?;
-    let name = roster.name(index)?;
+    let mut states = states.to_vec();
+    profile_state::mark_suggestion(&roster.names(), &mut states, current);
+    let index = states.iter().position(|state| state.suggested)?;
+    let (name, state) = (roster.name(index)?, &states[index]);
     if state.status != "available"
         || name == current
         || !roster.has_identity(current)
@@ -707,7 +706,7 @@ mod tests {
             ("unchecked".into(), limits(0.05, 0.1, NOW)),
         ]);
         let unchecked_states = unchecked.states(&unchecked_usage, NOW);
-        assert!(unchecked_states[1].suggested);
+        assert!(marked(&unchecked, &unchecked_states, "default") == Some(1));
         assert_eq!(
             pick_suggestion(&unchecked, &unchecked_states, "default"),
             None
@@ -719,8 +718,29 @@ mod tests {
             ("work".into(), limits(0.9, 0.2, NOW - 60)),
         ]);
         let same_states = reversed_same.states(&same_usage, NOW);
-        assert!(same_states[0].suggested);
         assert_eq!(pick_suggestion(&reversed_same, &same_states, "work"), None);
+    }
+
+    fn marked(roster: &Roster, states: &[ProfileState], current: &str) -> Option<usize> {
+        let mut states = states.to_vec();
+        profile_state::mark_suggestion(&roster.names(), &mut states, current);
+        states.iter().position(|state| state.suggested)
+    }
+
+    #[test]
+    fn an_expired_twin_does_not_hide_the_usable_profile() {
+        let roster = Roster::from_status(&[
+            ("default", &signed("me@example.com", "org", Some(86_400))),
+            ("old", &signed("work@example.com", "org", Some(-10))),
+            ("work", &signed("work@example.com", "org", Some(86_400))),
+        ]);
+        let usage = BTreeMap::from([
+            ("default".into(), limits(0.9, 0.2, NOW)),
+            ("work".into(), limits(0.1, 0.3, NOW)),
+        ]);
+        let states = roster.states(&usage, NOW);
+        let suggestion = pick_suggestion(&roster, &states, "default");
+        assert!(suggestion.is_some_and(|suggestion| suggestion.name == "work"));
     }
 
     #[test]
@@ -738,7 +758,7 @@ mod tests {
             Roster::from_status(&[("default", &me), ("twin", r#"{"loggedIn":true}"#)]),
         ] {
             let states = roster.states(&usage, NOW);
-            assert!(states[1].suggested);
+            assert!(marked(&roster, &states, "default") == Some(1));
             assert_eq!(pick_suggestion(&roster, &states, "default"), None);
 
             let root = tempfile::tempdir().unwrap();

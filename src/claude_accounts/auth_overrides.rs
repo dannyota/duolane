@@ -17,6 +17,7 @@ pub(super) fn strip_child_env(command: &mut Command) {
     command
         .env_remove("DUOLANE_OPENAI_API_KEY")
         .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove(crate::account_store::HANDOFF)
         .env_remove(crate::intercept::LAUNCH_VARIABLE);
     for name in AUTH_OVERRIDES.into_iter().chain(AUTH_OVERRIDE_PAIR) {
         command.env_remove(name);
@@ -33,4 +34,17 @@ pub(super) fn reject_auth_overrides() -> Result<()> {
         "authentication overrides set: ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn claude_does_not_inherit_the_handoff_mark() {
+        let mut command = std::process::Command::new("claude");
+        super::strip_child_env(&mut command);
+        let removed = |(name, value): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| {
+            name == "DUOLANE_HANDOFF" && value.is_none()
+        };
+        assert!(command.get_envs().any(removed));
+    }
 }

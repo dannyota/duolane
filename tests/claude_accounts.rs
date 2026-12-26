@@ -347,6 +347,75 @@ fn claude_accounts_status_interrupt_cleans_up_child() {
 }
 
 #[test]
+fn a_killed_handoff_takes_its_status_check_along() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    let sandbox = Sandbox::new();
+    let ready = sandbox.root.path().join("status-ready");
+    let mut handoff = Command::new(env!("CARGO_BIN_EXE_duolane"))
+        .env_clear()
+        .env("HOME", sandbox.root.path())
+        .env("PATH", sandbox.root.path().join("bin"))
+        .env("DUOLANE_CONFIG_DIR", sandbox.config())
+        .env("DUOLANE_STATE_DIR", sandbox.root.path().join("state"))
+        .env("DUOLANE_HANDOFF", std::process::id().to_string())
+        .env("STATUS_READY", &ready)
+        .args(["accounts", "login", "backup"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let within = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + wall_time::TEST_WATCHDOG;
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done()
+    };
+    let started = within(&|| ready.exists());
+    let group = rustix::process::Pid::from_raw(handoff.id() as i32).unwrap();
+    let status = std::fs::read_to_string(&ready).ok();
+    let status = status.and_then(|id| rustix::process::Pid::from_raw(id.parse().ok()?));
+    let joined = status.is_some_and(|id| rustix::process::getpgid(Some(id)) == Ok(group));
+    rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
+    handoff.wait().unwrap();
+    assert!(started, "no status check started");
+    let status = status.unwrap();
+    if !joined {
+        let _ = rustix::process::kill_process(status, rustix::process::Signal::KILL);
+    }
+    assert!(joined, "the status check left the group of its handoff");
+    assert!(within(
+        &|| rustix::process::test_kill_process(status).is_err()
+    ));
+}
+
+#[test]
+fn status_checks_work_when_the_launcher_ignores_child_signals() {
+    use std::os::unix::process::CommandExt;
+    let sandbox = Sandbox::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_duolane"));
+    command
+        .env_clear()
+        .env("HOME", sandbox.root.path())
+        .env("PATH", sandbox.root.path().join("bin"))
+        .env("DUOLANE_CONFIG_DIR", sandbox.config())
+        .env("DUOLANE_STATE_DIR", sandbox.root.path().join("state"))
+        .args(["accounts", "list"])
+        .stdin(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    assert!(row(&text(&output.stdout), "default").contains("First@example.com"));
+}
+
+#[test]
 fn claude_accounts_status_rejects_timeout_after_json() {
     let sandbox = Sandbox::new();
     let started = std::time::Instant::now();

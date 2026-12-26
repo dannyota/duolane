@@ -164,3 +164,28 @@ fn a_dropped_group_is_stopped_and_forgotten() {
     assert!(!alive(id));
     assert!(children.state().groups.is_empty());
 }
+
+#[test]
+fn nothing_is_sent_to_a_leader_that_someone_else_reaped() {
+    let children = Arc::<Children>::default();
+    let mut group = sleeping_group(&children);
+    let id = group.id() as i32;
+    let reaped = unsafe {
+        libc::kill(id, libc::SIGKILL);
+        libc::waitpid(id, std::ptr::null_mut(), 0)
+    };
+    assert_eq!(reaped, id);
+    let sent = LateMembers::join(0);
+    children.kill();
+    assert!(group.stop().is_err());
+    drop(group);
+    assert!(!sent.signalled_reaped());
+}
+
+#[test]
+fn the_startup_call_keeps_exited_children_for_their_parent() {
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    keep_exited_children();
+    let status = Command::new("/bin/sh").args(["-c", "exit 3"]).status();
+    assert!(status.is_ok_and(|status| status.code() == Some(3)));
+}

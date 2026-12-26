@@ -182,10 +182,11 @@ after a stopped `codex login` once any surviving process has exited.
 - `codex login` uses the terminal, untimed; a signal sends it SIGTERM, then
   SIGKILL after 5 seconds. `codex debug models` and `codex logout`, with no I/O,
   are [group-killed](antigravity.md#sessions-and-tasks) at 30 seconds. In a
-  [monitor handoff](dashboard-exit.md) they stay in the command's process group,
-  so one kill of that group ends them and frees the locks. The monitor marks a
-  handoff with its process ID in `DUOLANE_HANDOFF`, which counts only for its
-  direct child.
+  [monitor handoff](dashboard-exit.md) they, and a `claude auth status` that a
+  Claude account command runs, stay in the command's process group, so one kill
+  of that group ends them and frees the locks. The monitor marks a handoff with
+  its process ID in `DUOLANE_HANDOFF`, which counts only for its direct child,
+  and no `codex` or `claude` run inherits it.
 
 ### Login
 
@@ -347,6 +348,10 @@ No signed-in check has run. Both answers work; codex-cli 0.177.4 says yes to all
 `remove` never says that tokens were revoked, because `codex logout` also
 succeeds when that fails. Also unverified: whether the ID token has the `email`
 claim, and whether members of one workspace share an account ID.
+
+When a [monitor handoff](dashboard-exit.md) ends, also with success, the monitor
+kills its process group. Unverified: on Linux, a browser that a Claude or
+ChatGPT sign-in itself started, because none was running, may close with it.
 
 ## Testing
 

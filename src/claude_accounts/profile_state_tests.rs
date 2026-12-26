@@ -107,7 +107,12 @@ fn a_fresh_window_at_eighty_percent_reads_near_limit() {
     assert_eq!(views[1], ("near limit", Tone::Warn));
     assert!(views[2].0.starts_with("limited") && views[2].1 == Tone::Bad);
     assert_eq!(views[3], ("available", Tone::Good));
-    assert!(states[0].suggested);
+    assert_eq!(marks(&roster, states, "full"), [true, false, false, false]);
+}
+
+fn marks(roster: &Roster, mut states: Vec<ProfileState>, used: &str) -> Vec<bool> {
+    mark_suggestion(&roster.names(), &mut states, used);
+    states.iter().map(|state| state.suggested).collect()
 }
 
 #[test]
@@ -120,11 +125,7 @@ fn suggestion_picks_the_available_profile_with_the_emptiest_fuller_window() {
         ("roomy".to_owned(), limits(0.3, 0.2, now)),
         ("tie".to_owned(), limits(0.2, 0.3, now)),
     ]);
-    let marks: Vec<bool> = roster
-        .states(&usage, now)
-        .iter()
-        .map(|state| state.suggested)
-        .collect();
+    let marks = marks(&roster, roster.states(&usage, now), "default");
     assert_eq!(marks, [false, false, true, false, false]);
 }
 
@@ -189,7 +190,7 @@ fn account_details_show_email_plan_login_and_shared_accounts() {
             ..Default::default()
         }
     );
-    let marks: Vec<bool> = states.iter().map(|state| state.suggested).collect();
+    let marks = marks(&roster, states, "default");
     assert_eq!(marks, [true, false, false, false, false]);
 }
 
@@ -204,24 +205,16 @@ fn suggestion_is_absent_without_a_choice_or_an_available_profile() {
     let now = 1_000_000;
     let alone = Roster::unknown(&names(&["default"]));
     let usage = BTreeMap::from([("default".to_owned(), limits(0.1, 0.1, now))]);
-    assert!(!alone.states(&usage, now)[0].suggested);
+    assert_eq!(marks(&alone, alone.states(&usage, now), "default"), [false]);
     let exhausted = Roster::unknown(&names(&["default", "backup"]));
     let usage = BTreeMap::from([("default".to_owned(), limits(1.0, 0.1, now))]);
-    assert!(
-        exhausted
-            .states(&usage, now)
-            .iter()
-            .all(|state| !state.suggested)
-    );
+    let states = exhausted.states(&usage, now);
+    assert_eq!(marks(&exhausted, states, "default"), [false, false]);
 }
 
 #[test]
 fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_account() {
     let now = 1_000_000;
-    let marks = |states: &[ProfileState]| -> Vec<bool> {
-        states.iter().map(|state| state.suggested).collect()
-    };
-
     let roster = Roster::from_status(&[
         ("near", r#"{"loggedIn":true,"email":"near","orgId":"org"}"#),
         (
@@ -239,7 +232,7 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
         ("avail".into(), (account("avail"), limits(0.4, 0.2, now))),
     ]);
     assert_eq!(
-        marks(&roster.verified_states(&all, now)),
+        marks(&roster, roster.verified_states(&all, now), "near"),
         [false, false, true]
     );
 
@@ -248,7 +241,7 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
         ("nolim".into(), (account("nolim"), empty_limits(now))),
     ]);
     assert_eq!(
-        marks(&roster.verified_states(&without_avail, now)),
+        marks(&roster, roster.verified_states(&without_avail, now), "near"),
         [false, true, false]
     );
 
@@ -263,7 +256,11 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
         ("near".into(), (account("near"), limits(0.85, 0.2, now))),
     ]);
     assert_eq!(
-        marks(&near_only_roster.verified_states(&near_only, now)),
+        marks(
+            &near_only_roster,
+            near_only_roster.verified_states(&near_only, now),
+            "full"
+        ),
         [false, false, true]
     );
 
@@ -279,7 +276,10 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
     let states = duplicate_roster.verified_states(&duplicate, now);
     assert_eq!(states[1].status, "no limits reported");
     assert_eq!(states[1].status_tone, Tone::Dim);
-    assert_eq!(marks(&states), [false, false, true]);
+    assert_eq!(
+        marks(&duplicate_roster, states, "first"),
+        [false, false, true]
+    );
 
     let stale = BTreeMap::from([
         (
@@ -290,7 +290,7 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
     ]);
     let stale_states = roster.verified_states(&stale, now);
     assert_eq!(stale_states[1].status, "unknown");
-    assert_eq!(marks(&stale_states), [true, false, false]);
+    assert_eq!(marks(&roster, stale_states, "near"), [true, false, false]);
 
     let raw_without_avail = BTreeMap::from([
         ("near".into(), limits(0.85, 0.2, now)),
@@ -299,7 +299,7 @@ fn suggestion_ranks_available_then_no_limits_then_near_limit_and_skips_same_acco
     let raw_states = roster.states(&raw_without_avail, now);
     assert_eq!(raw_states[1].status, "unknown");
     assert_eq!(raw_states[1].status_tone, Tone::Dim);
-    assert_eq!(marks(&raw_states), [true, false, false]);
+    assert_eq!(marks(&roster, raw_states, "near"), [true, false, false]);
 }
 
 #[test]

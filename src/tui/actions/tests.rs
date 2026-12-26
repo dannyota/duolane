@@ -62,12 +62,22 @@ fn foreground_errors_remain_identifiable_when_wrapped_in_io_error() {
         handoff_error(&error),
         Some(HandoffError::Terminal(_))
     ));
-    let signal = AtomicBool::new(false);
-    unless_stopped(&signal).unwrap();
-    signal.store(true, Ordering::Release);
-    let error = anyhow::Error::from(unless_stopped(&signal).unwrap_err());
+    let error = anyhow::Error::from(unless_stopped(|| true, || Ok(())).unwrap_err());
     assert!(matches!(handoff_error(&error), Some(HandoffError::Stopped)));
     assert!(handoff_error(&anyhow::anyhow!("other error")).is_none());
+}
+
+#[test]
+fn a_signal_right_after_the_check_does_not_end_the_handoff_in_raw_mode() {
+    let mut reads = [false, true].into_iter();
+    let result = unless_stopped(|| reads.next().unwrap(), || panic!("left raw mode"));
+    assert!(result.is_ok());
+    let mut left = false;
+    let leave = || {
+        left = true;
+        Ok(())
+    };
+    assert!(unless_stopped(|| true, leave).is_err() && left);
 }
 
 #[cfg(unix)]
@@ -245,7 +255,7 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         CAPTURE_TIMEOUT,
     );
     assert!(!failed.ok);
-    assert_eq!(failed.summary, "failed with exit status 3: Error: kept");
+    assert_eq!(failed.summary, "kept");
     let missing = capture(
         Path::new("/nonexistent/duolane"),
         &[],
@@ -253,6 +263,13 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         &AtomicBool::new(false),
     );
     assert!(!missing.ok && missing.summary.starts_with("could not start"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_captured_command_keeps_its_children_in_the_group_the_monitor_kills() {
+    let marked = shell("printf %s \"$DUOLANE_HANDOFF\"", CAPTURE_TIMEOUT);
+    assert!(marked.ok && marked.summary == std::process::id().to_string());
 }
 
 #[cfg(unix)]

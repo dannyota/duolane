@@ -622,6 +622,9 @@ mod picker_tests;
 mod event_tests;
 
 #[cfg(all(test, unix))]
+mod launch_support;
+
+#[cfg(all(test, unix))]
 mod live_view_tests;
 
 #[cfg(all(test, unix))]

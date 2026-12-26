@@ -91,11 +91,12 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
   launch matches. Read the launch's `profile` and reload the local roster. Apply
   the [control channel](switch-in-place.md#control-channel) checks to every
   file.
-- Candidates are the [targets](monitor-switcher.md#switcher) with the launch's
-  profile as the one in use: the suggested one if it is one, otherwise the next
-  after the launch's profile in table order. `s` has no list to pick from, so
-  without a target the candidates are the other signed-in profiles of another
-  account that are not `limited`, the one with the most room first. From the
+- Candidates are the [targets](monitor-switcher.md#targets-and-suggestion) with
+  the launch's profile as the one in use: the suggested one if it is one,
+  otherwise the next after the launch's profile in table order. `s` has no list
+  to pick from, so without a target the candidates are the other signed-in
+  profiles of another account that are not `limited`, the one with the most room
+  first. From the
   [previous-profile session reminder](monitor-notices.md#reminder-lifecycle-overlay-and-keys),
   verify the launch still uses that previous profile (refusing and re-probing if
   it moved), and prefer the newly saved selection, which the user chose by hand,
@@ -111,6 +112,9 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
   - `Other profiles need sign-in; press u, then l`, or `press l on one`;
   - `No other account configured; press u, then a to add one`, or
     `press a to add one`.
+- Such a refusal also moves the focus of Usage, from both views, so the keys it
+  names act on the right row: to the first other signed-out or expired profile
+  for the sign-in text, and to the Claude table for the other two.
 - During lookup, or on a refusal before confirmation, use a one-line banner at
   the bottom of Overview in place of the footer. A refusal opens no view or
   overlay. It stays until another session action or view change; a connection
@@ -168,20 +172,8 @@ The table shows the state of each Claude profile from its
   accounts seen by the proxy, and in percent used or left as `%` chose. An
   account whose fresh result reports no limits is left out of both percents and
   of the count with fresh usage, and still counts among all accounts.
-- One profile is marked `★` as suggested, taken from the first group that has
-  one, an earlier row winning a tie within a group:
-  1. An `available` profile that is not `near limit`, lowest fuller window
-     first.
-  2. A profile with a fresh `no limits reported` result.
-  3. A `near limit` profile, lowest fuller window first.
-
-  A profile is skipped when its status is `limited` or `unknown`, which covers
-  stale values, or when it is neither the saved one nor a
-  [target](monitor-switcher.md#switcher). A roster of one profile has no mark.
-  The [switcher](monitor-switcher.md#quick-switch) and the
-  [session switch](#switch-a-session-in-place) use this order, the latter over
-  its own candidates. The mark is advice only. It never changes the selection
-  and never starts a launch.
+- One profile can be marked `★` as suggested, by the rule in
+  [targets and suggestion](monitor-switcher.md#targets-and-suggestion).
 
 ## Account details
 
@@ -288,10 +280,13 @@ passes the profile name rule.
   60 seconds or 64 KiB the monitor [kills](antigravity.md#sessions-and-tasks)
   the process group and reports a failure; success needs exit status 0 within
   both limits. The message line shows the action while it runs, then the result
-  with the last line of output.
+  with the last line of output, without its `Error:` prefix. A failure too long
+  for the line drops the action's name, and any message still too long ends with
+  `…`. The command counts as [handed off](codex-accounts.md#running-codex-cli),
+  so its own children stay in the group the monitor kills.
 - When the monitor stops, it kills a running captured action's process group and
-  waits for it before the proxy exits. [Monitor](dashboard-exit.md) owns how it
-  stops, also during a handoff and for a forced quit.
+  waits for it before the proxy exits. [How a dashboard ends](dashboard-exit.md)
+  owns how it stops, also during a handoff and for a forced quit.
 - A handoff action needs the terminal for a browser sign-in or for Claude Code.
   It uses the controlling terminal, `/dev/tty`, and is refused with a message,
   leaving the dashboard as it is, when that terminal cannot be opened. The

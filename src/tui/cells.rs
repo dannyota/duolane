@@ -192,6 +192,27 @@ pub(super) fn display_width(value: &str) -> usize {
         .sum()
 }
 
+pub(super) fn cut(mut line: Line<'static>, width: usize) -> Line<'static> {
+    if line.width() <= width {
+        return line;
+    }
+    let mut room = width;
+    let mut spans = Vec::new();
+    for span in line.spans.drain(..) {
+        let needed = display_width(&span.content);
+        if needed < room {
+            room -= needed;
+            spans.push(span);
+        } else {
+            let text = ellipsize(&format!("{}…", span.content), room);
+            spans.push(Span::styled(text, span.style));
+            break;
+        }
+    }
+    line.spans = spans;
+    line
+}
+
 pub(super) fn ellipsize(value: &str, width: usize) -> String {
     let span = Span::raw(value);
     if display_width(value) <= width {

@@ -161,7 +161,11 @@ impl Accounts {
         let mut states = roster.verified_states(&self.usage_limits(time), now);
         #[cfg(not(unix))]
         let mut states = roster.states(&self.usage_limits(time), now);
-        super::quick::mark_suggestion(&self.names, &mut states, &self.selected);
+        crate::claude_accounts::profile_state::mark_suggestion(
+            &self.names,
+            &mut states,
+            &self.selected,
+        );
         states
     }
 

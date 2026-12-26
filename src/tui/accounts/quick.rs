@@ -1,6 +1,6 @@
 use super::Accounts;
 use crate::claude_accounts::profile_state::{
-    NEAR_LIMIT_PERCENT, NO_LIMITS_STATUS, ProfileState, Tone, suggestion_key,
+    ProfileState, Tone, fullest, is_candidate, is_target, signed_out,
 };
 use std::borrow::Cow;
 
@@ -32,110 +32,10 @@ pub(in crate::tui) struct Chip {
     pub(in crate::tui) tone: Tone,
 }
 
-pub(super) fn fullest(state: &ProfileState) -> Option<(Cow<'static, str>, u64)> {
-    let extra = state
-        .extra
-        .map(|(minutes, percent)| (Cow::from(format!("{minutes}m")), percent));
-    let named = [
-        ("5h", state.five_hour.as_ref()),
-        ("week", state.seven_day.as_ref()),
-    ]
-    .into_iter()
-    .filter_map(|(label, view)| view.map(|view| (Cow::from(label), view.percent)));
-    extra
-        .into_iter()
-        .chain(named)
-        .max_by_key(|(_, percent)| *percent)
-}
-
 fn now(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-fn signed_out(state: &ProfileState) -> bool {
-    state
-        .login
-        .as_ref()
-        .is_some_and(|(_, tone)| *tone == Tone::Bad)
-}
-
-pub(super) fn is_candidate(
-    names: &[String],
-    states: &[ProfileState],
-    current: &str,
-    candidate_name: &str,
-) -> bool {
-    if candidate_name == current {
-        return false;
-    }
-    let position = |name: &str| names.iter().position(|candidate| candidate == name);
-    let Some(index) = position(candidate_name) else {
-        return false;
-    };
-    let current_index = position(current);
-    let group = |idx: usize| {
-        states
-            .get(idx)
-            .and_then(|state| state.same_as.as_deref())
-            .and_then(position)
-            .unwrap_or(idx)
-    };
-    Some(index) != current_index
-        && current_index.is_none_or(|cur| group(cur) != group(index))
-        && !states.get(index).is_some_and(signed_out)
-}
-
-pub(super) fn has_room(candidate: &ProfileState, used: Option<&ProfileState>) -> bool {
-    if candidate.status_tone == Tone::Bad {
-        return false;
-    }
-    let Some((_, full)) = fullest(candidate) else {
-        return true;
-    };
-    full < NEAR_LIMIT_PERCENT
-        || used.is_none_or(|used| {
-            used.status_tone == Tone::Bad
-                || signed_out(used)
-                || fullest(used).is_none_or(|(_, used)| full < used)
-        })
-}
-
-pub(super) fn is_target(
-    names: &[String],
-    states: &[ProfileState],
-    used: &str,
-    index: usize,
-) -> bool {
-    let current = names.iter().position(|name| name == used);
-    let current = current.and_then(|index| states.get(index));
-    is_candidate(names, states, used, &names[index])
-        && states
-            .get(index)
-            .is_none_or(|state| has_room(state, current))
-}
-
-pub(super) fn mark_suggestion(names: &[String], states: &mut [ProfileState], used: &str) {
-    let in_use = names.iter().position(|name| name == used);
-    let marked = states
-        .iter()
-        .enumerate()
-        .filter(|(index, state)| {
-            let serves = Some(*index) == in_use && !signed_out(state);
-            !state.stale && (serves || is_target(names, states, used, *index))
-        })
-        .filter_map(|(index, state)| {
-            let full = fullest(state).map(|(_, percent)| percent);
-            let full = full.or((state.status == NO_LIMITS_STATUS).then_some(0))?;
-            suggestion_key(&state.status, full, index)
-        })
-        .min()
-        .map(|(_, _, index)| index)
-        .filter(|_| names.len() > 1);
-    for (index, state) in states.iter_mut().enumerate() {
-        state.suggested = Some(index) == marked;
-    }
 }
 
 pub(super) fn target(
@@ -181,7 +81,7 @@ pub(super) fn no_in_place_target(
     states: &[ProfileState],
     launch: &str,
     usage: bool,
-) -> &'static str {
+) -> (&'static str, Option<usize>) {
     let limited = names.iter().enumerate().any(|(index, name)| {
         is_candidate(names, states, launch, name)
             && states
@@ -191,15 +91,17 @@ pub(super) fn no_in_place_target(
     let out = names
         .iter()
         .zip(states)
-        .any(|(name, state)| name != launch && signed_out(state));
-    match (limited, out, usage) {
+        .position(|(name, state)| name != launch && signed_out(state))
+        .filter(|_| !limited);
+    let text = match (limited, out.is_some(), usage) {
         (true, _, false) => "Other profiles are at their limit; press u for Usage",
         (true, _, true) => "Other profiles are at their limit; press r to refresh",
         (false, true, false) => "Other profiles need sign-in; press u, then l",
         (false, true, true) => "Other profiles need sign-in; press l on one",
         (false, false, false) => "No other account configured; press u, then a to add one",
         (false, false, true) => "No other account configured; press a to add one",
-    }
+    };
+    (text, out)
 }
 
 fn next(
@@ -319,9 +221,10 @@ impl Accounts {
         launch: &str,
     ) {
         let usage = matches!(origin, super::SwitchOrigin::Usage);
-        let text = no_in_place_target(&self.names, states, launch, usage);
-        if usage {
-            self.focus_claude();
+        let (text, out) = no_in_place_target(&self.names, states, launch, usage);
+        match out {
+            Some(index) => self.focus = index,
+            None => self.focus_claude(),
         }
         self.report_switch_refusal(origin, Tone::Warn, text);
     }
@@ -508,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_login_that_cannot_serve_leaves_room_and_every_window_counts() {
-        use crate::claude_accounts::profile_state::WindowView;
+        use crate::claude_accounts::profile_state::{WindowView, has_room};
         let five = |percent| {
             Some(WindowView {
                 percent,

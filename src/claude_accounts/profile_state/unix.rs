@@ -15,12 +15,6 @@ fn timestamp(now: u64) -> jiff::Timestamp {
         .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
 }
 
-fn login_usable(entry: &Entry, now: jiff::Timestamp) -> bool {
-    entry.account.as_ref().is_none_or(|account| {
-        account.signed_in && account.expires.is_none_or(|expires| expires > now)
-    })
-}
-
 fn window_view(
     limits: Option<&Limits>,
     pick: fn(&Limits) -> Option<&super::super::limits::Window>,
@@ -71,38 +65,6 @@ fn verified_status_view(status: Status, limits: &Limits, now: u64) -> (String, T
     }
 }
 
-fn mark_suggested(entries: &[Entry], states: &mut [ProfileState], now: u64) {
-    for state in states.iter_mut() {
-        state.suggested = false;
-    }
-    if entries.len() < 2 {
-        return;
-    }
-    let time = timestamp(now);
-    let chosen = entries
-        .iter()
-        .zip(states.iter())
-        .enumerate()
-        .filter(|(_, (entry, state))| {
-            entry.same_as.is_none() && login_usable(entry, time) && !state.stale
-        })
-        .filter_map(|(index, (_, state))| {
-            let limits = state.limits.as_ref()?;
-            let fullest = fuller_window(limits, now);
-            let fullest = if state.status == NO_LIMITS_STATUS {
-                fullest.unwrap_or_default()
-            } else {
-                fullest?
-            };
-            suggestion_key(&state.status, fullest, index)
-        })
-        .min()
-        .map(|(_, _, index)| index);
-    if let Some(index) = chosen {
-        states[index].suggested = true;
-    }
-}
-
 fn fuller_window(limits: &Limits, now: u64) -> Option<u64> {
     [
         (limits.five_hour.as_ref(), 18_000),
@@ -137,6 +99,13 @@ pub(super) fn state_for_limits(limits: Option<&Limits>, now: u64) -> ProfileStat
 }
 
 impl Roster {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
     pub(crate) fn name(&self, index: usize) -> Option<&str> {
         self.entries.get(index).map(|entry| entry.name.as_str())
     }
@@ -380,8 +349,7 @@ impl Roster {
 
     pub(crate) fn states(&self, limits: &BTreeMap<String, Limits>, now: u64) -> Vec<ProfileState> {
         let time = timestamp(now);
-        let mut states: Vec<ProfileState> = self
-            .entries
+        self.entries
             .iter()
             .map(|entry| {
                 let usage = roster::usage(&self.entries, entry, limits);
@@ -433,9 +401,7 @@ impl Roster {
                 state.same_as = entry.same_as.clone();
                 state
             })
-            .collect();
-        mark_suggested(&self.entries, &mut states, now);
-        states
+            .collect()
     }
 
     pub(crate) fn live_accounts(&self) -> BTreeMap<String, Option<LiveAccount>> {
@@ -508,7 +474,6 @@ impl Roster {
             state.stale = now.saturating_sub(limits.observed_at) >= STALE_SECONDS;
             state.limits = Some(*limits);
         }
-        mark_suggested(&self.entries, &mut states, now);
         states
     }
 

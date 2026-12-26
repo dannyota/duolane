@@ -363,9 +363,9 @@ not install it.
    `states` with [profile state](monitor-accounts.md#profile-state) and rechecks
    the launch profile; if no longer near its limit it clears `warned` and saves
    `checked`, and if not yet due it keeps `warned` and saves `checked`, staying
-   silent. It suggests `suggested` only when `available`, not current, and both
-   profiles have known differing identities; else, including on timeout, it
-   points to `! duolane accounts list`.
+   silent. It names the [`★`](monitor-switcher.md#targets-and-suggestion)
+   profile only when `available`, not current, and both have known differing
+   identities; else, also on timeout, it points to `! duolane accounts list`.
 6. Output: only when the message text is ready to write, it saves `quota-notice`
    and prints `{"systemMessage": ...}`. For `UserPromptSubmit`,
    `hookSpecificOutput.additionalContext` repeats the notice for the model to
