@@ -72,7 +72,8 @@ When the terminal closes, the dashboard ends, also when no signal arrives.
 `duolane monitor` and `duolane demo` exit. `duolane serve` shuts down as on
 `SIGHUP`, gives open requests at most 30 seconds, then forces the quit with exit
 status 130, as a second `Ctrl-C` does. With or without a dashboard, a second
-`SIGTERM`, `SIGINT`, or `SIGHUP` during its shutdown does so at once. A `SIGHUP`
+`SIGTERM`, `SIGINT`, or `SIGHUP` during its shutdown does so at once. A terminal
+error after a hang-up is that hang-up, never a failure of its own. A `SIGHUP`
 within 1 second of another counts as the same one, because a shell and the
 kernel can both report one closed terminal. crossterm 0.29 never returns from a
 read of a closed terminal

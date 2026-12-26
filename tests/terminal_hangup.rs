@@ -107,7 +107,12 @@ fn close_terminal_of(
     controlling: bool,
     typed: &[u8],
 ) -> Option<ExitStatus> {
-    let (mut running, mut master, slave) = in_terminal(command(root, args), controlling);
+    let (mut running, master, slave) = in_terminal(command(root, args), controlling);
+    close_when_shown(master, slave, args[0] == "accounts", typed);
+    running.exited()
+}
+
+fn close_when_shown(mut master: File, slave: File, menu: bool, typed: &[u8]) {
     let mut output = master.try_clone().unwrap();
     let (stop, stopped) = channel::<()>();
     let (send, chunks) = channel();
@@ -125,7 +130,6 @@ fn close_terminal_of(
         }
     });
     let mut seen = Vec::new();
-    let menu = args[0] == "accounts";
     let shown = if menu { CURSOR_OFF } else { SCREEN_ON };
     while !seen.windows(shown.len()).any(|bytes| bytes == shown) {
         seen.extend(chunks.recv_timeout(TEST_WATCHDOG).unwrap());
@@ -142,7 +146,6 @@ fn close_terminal_of(
     stop.send(()).unwrap();
     reader.join().unwrap();
     drop(master);
-    running.exited()
 }
 
 fn root() -> tempfile::TempDir {
@@ -210,6 +213,38 @@ fn serve_shuts_down_when_its_terminal_closes() {
 }
 
 #[test]
+fn dashboards_end_when_the_shell_that_owns_the_terminal_dies() {
+    let root = root();
+    let url = snapshots();
+    let port = free_port();
+    let status = root.path().join("status");
+    let script = format!(
+        "exec 3<&0; (trap '' HUP; \"$@\" <&3; echo $? > '{0}.tmp'; /bin/mv '{0}.tmp' '{0}') & wait",
+        status.display()
+    );
+    for args in [
+        &["demo"][..],
+        &["monitor", "--url", &url],
+        &["serve", "--port", &port],
+    ] {
+        let plain = command(root.path(), args);
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &script, "sh"]).arg(plain.get_program());
+        shell.args(plain.get_args()).current_dir(root.path());
+        shell.env_clear();
+        for (name, value) in plain.get_envs() {
+            shell.env(name, value.unwrap());
+        }
+        let (mut running, master, slave) = in_terminal(shell, true);
+        close_when_shown(master, slave, false, b"");
+        assert!(running.exited().is_some());
+        let code = until(|| std::fs::read_to_string(&status).ok());
+        assert!(code == "0\n", "{} {code}", args[0]);
+        std::fs::remove_file(&status).unwrap();
+    }
+}
+
+#[test]
 fn agy_bridge_ends_when_its_terminal_closes() {
     let root = root();
     let agy = root.path().join("bin/agy");
@@ -246,6 +281,67 @@ fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+struct Held {
+    running: Running,
+    terminal: File,
+    client: TcpStream,
+    upstream: TcpStream,
+    address: String,
+}
+
+impl Held {
+    fn serve(root: &Path, dashboard: bool) -> Self {
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", upstream.local_addr().unwrap());
+        let port = free_port();
+        let address = format!("127.0.0.1:{port}");
+        let mut args = vec!["serve", "--port", &port];
+        if !dashboard {
+            args.push("--no-monitor");
+        }
+        let mut command = command(root, &args);
+        command.env("DUOLANE_ANTHROPIC_BASE_URL", base);
+        let (running, mut master, terminal) = in_terminal(command, false);
+        std::thread::spawn(move || {
+            let mut buffer = [0; 8192];
+            while matches!(master.read(&mut buffer), Ok(1..)) {}
+        });
+        let mut client = until(|| TcpStream::connect(&address).ok());
+        let body = r#"{"model":"claude-sonnet-5-6","max_tokens":1,"messages":[]}"#;
+        write!(
+            client,
+            "POST /v1/messages HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nx-api-key: toy\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        upstream.set_nonblocking(true).unwrap();
+        let (upstream, _) = until(|| upstream.accept().ok());
+        if dashboard {
+            until(|| (!canonical(&terminal)).then_some(()));
+        }
+        Self {
+            running,
+            terminal,
+            client,
+            upstream,
+            address,
+        }
+    }
+
+    fn signal(&mut self, signal: i32) {
+        assert!(self.running.0.try_wait().unwrap().is_none());
+        assert!(unsafe { libc::kill(self.running.0.id() as i32, signal) } == 0);
+    }
+
+    fn stops_accepting(&self) {
+        until(|| TcpStream::connect(&self.address).err());
+    }
+
+    fn code(&mut self) -> Option<i32> {
+        self.running.exited().and_then(|status| status.code())
+    }
+}
+
 #[test]
 fn serve_with_a_held_request_quits_at_once_on_a_second_signal() {
     let root = root();
@@ -255,43 +351,43 @@ fn serve_with_a_held_request_quits_at_once_on_a_second_signal() {
             (libc::SIGINT, libc::SIGHUP),
             (libc::SIGHUP, libc::SIGINT),
         ] {
-            let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", upstream.local_addr().unwrap());
-            let port = free_port();
-            let address = format!("127.0.0.1:{port}");
-            let mut args = vec!["serve", "--port", &port];
-            if !dashboard {
-                args.push("--no-monitor");
-            }
-            let mut command = command(root.path(), &args);
-            command.env("DUOLANE_ANTHROPIC_BASE_URL", base);
-            let (mut running, mut master, slave) = in_terminal(command, false);
-            std::thread::spawn(move || {
-                let mut buffer = [0; 8192];
-                while matches!(master.read(&mut buffer), Ok(1..)) {}
-            });
-            let mut client = until(|| TcpStream::connect(&address).ok());
-            let body = r#"{"model":"claude-sonnet-5-6","max_tokens":1,"messages":[]}"#;
-            write!(
-                client,
-                "POST /v1/messages HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nx-api-key: toy\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            upstream.set_nonblocking(true).unwrap();
-            let _held = until(|| upstream.accept().ok());
-            if dashboard {
-                until(|| (!canonical(&slave)).then_some(()));
-            }
-            let pid = running.0.id() as i32;
-            assert!(unsafe { libc::kill(pid, first) } == 0);
-            until(|| TcpStream::connect(&address).err());
-            assert!(running.0.try_wait().unwrap().is_none());
-            assert!(unsafe { libc::kill(pid, second) } == 0);
-            let code = running.exited().map(|status| status.code());
-            assert!(code == Some(Some(130)), "{dashboard} {first} {code:?}");
-            assert!(canonical(&slave), "{dashboard} {first}");
+            let mut held = Held::serve(root.path(), dashboard);
+            held.signal(first);
+            held.stops_accepting();
+            held.signal(second);
+            let code = held.code();
+            assert!(code == Some(130), "{dashboard} {first} {code:?}");
+            assert!(canonical(&held.terminal), "{dashboard} {first}");
         }
+    }
+}
+
+#[test]
+fn two_hangups_of_one_closed_terminal_let_a_held_request_finish() {
+    let root = root();
+    for dashboard in [true, false] {
+        until(|| {
+            let mut held = Held::serve(root.path(), dashboard);
+            let first = Instant::now();
+            held.signal(libc::SIGHUP);
+            held.stops_accepting();
+            held.signal(libc::SIGHUP);
+            if first.elapsed() > Duration::from_millis(700) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(held.running.0.try_wait().unwrap().is_none(), "{dashboard}");
+            held.upstream.set_nonblocking(false).unwrap();
+            held.upstream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+            let mut answer = String::new();
+            held.client.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{dashboard}");
+            let code = held.code();
+            assert!(code == Some(0), "{dashboard} {code:?}");
+            Some(())
+        });
     }
 }
 

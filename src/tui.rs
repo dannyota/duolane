@@ -188,19 +188,38 @@ struct UiSession {
 }
 
 fn run_monitor_loop(
-    mut snapshot: impl FnMut() -> SnapshotUpdate,
+    snapshot: impl FnMut() -> SnapshotUpdate,
     config: UiSession,
 ) -> Result<MonitorExit, anyhow::Error> {
+    run_monitor_within(snapshot, config, shutdown::CLOSED_LIMIT)
+}
+
+fn run_monitor_within(
+    mut snapshot: impl FnMut() -> SnapshotUpdate,
+    config: UiSession,
+    closed_limit: Duration,
+) -> Result<MonitorExit, anyhow::Error> {
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
-    let (mut guard, terminal) = setup_terminal(pointer_supported)?;
-    let mut terminal = std::mem::ManuallyDrop::new(terminal);
     let shutdown_signal = config.shutdown_signal.clone();
     let force_quit = config.force_quit.clone();
     let mut app = MonitorApp::from_session(config);
+    let (mut guard, terminal) = match setup_terminal(pointer_supported) {
+        Ok(ready) => ready,
+        Err(error) => {
+            return app.finish(
+                Err(error),
+                terminal_input::closed,
+                closed_limit,
+                &force_quit,
+                || Ok(()),
+            );
+        }
+    };
+    let mut terminal = std::mem::ManuallyDrop::new(terminal);
 
     app.accounts.enter();
     app.accounts.refresh_limits();
-    let run_result = run_monitor_events(
+    let ended = run_monitor_events(
         &mut terminal,
         &mut snapshot,
         &mut app,
@@ -209,39 +228,28 @@ fn run_monitor_loop(
         &force_quit,
     );
     app.accounts.shutdown();
-    let limit = shutdown::server_limit(run_result.is_err() && terminal_input::closed());
-    if run_result
-        .as_ref()
-        .is_err_and(actions::terminal_handoff_error)
-    {
-        guard.suspended = true;
-        app.begin_shutdown();
-        if !app.server_stops_within(limit, &force_quit) {
-            return Ok(MonitorExit::ForceQuit);
-        }
-        return run_result;
-    }
-    if run_result.is_err() {
+    guard.suspended = ended.as_ref().is_err_and(actions::terminal_handoff_error);
+    if ended.is_err() && !guard.suspended {
         app.begin_shutdown();
         let state = snapshot();
         let _ = terminal.draw(|frame| {
             render(frame, &mut app, state.snapshot());
         });
-        let _ = guard.pointer.reset(terminal.backend_mut());
-        if !app.server_stops_within(limit, &force_quit) {
-            return Ok(MonitorExit::ForceQuit);
-        }
     }
-    let _ = guard.pointer.reset(terminal.backend_mut());
-    let cursor_result = terminal.show_cursor();
-    let exit = run_result.and_then(|exit| {
-        cursor_result?;
-        Ok(exit)
-    });
-    if exit.is_err() && terminal_input::closed() {
-        return Ok(MonitorExit::ShutdownComplete);
-    }
-    exit
+    let suspended = guard.suspended;
+    app.finish(
+        ended,
+        terminal_input::closed,
+        closed_limit,
+        &force_quit,
+        || {
+            if !suspended {
+                guard.pointer.reset(terminal.backend_mut())?;
+                terminal.show_cursor()?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn run_monitor_events(
@@ -428,6 +436,7 @@ struct TerminalGuard {
 fn setup_terminal(
     pointer_supported: bool,
 ) -> Result<(TerminalGuard, Terminal<CrosstermBackend<Stdout>>), anyhow::Error> {
+    terminal_input::remember_terminal();
     enable_raw_mode()?;
     let mut guard = TerminalGuard {
         suspended: false,

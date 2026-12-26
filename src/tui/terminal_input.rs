@@ -8,9 +8,7 @@ const SLICE: Duration = Duration::from_millis(50);
 
 #[cfg(unix)]
 pub(crate) fn read_terminal(timeout: Duration) -> io::Result<Option<Event>> {
-    hangup::read(hangup::terminal().as_ref(), timeout, event::poll, || {
-        event::read()
-    })
+    hangup::read(hangup::terminal(), timeout, event::poll, event::read)
 }
 
 #[cfg(unix)]
@@ -19,6 +17,25 @@ pub(super) use hangup::closed;
 #[cfg(not(unix))]
 pub(super) fn closed() -> bool {
     false
+}
+
+pub(crate) fn remember_terminal() {
+    #[cfg(unix)]
+    let _ = hangup::terminal();
+}
+
+pub(super) fn lost_terminal(error: &anyhow::Error) -> bool {
+    #[cfg(unix)]
+    let hung_up = Some(libc::EIO);
+    #[cfg(not(unix))]
+    let hung_up = None;
+    let lost = |error: &io::Error| {
+        error.kind() == io::ErrorKind::BrokenPipe
+            || hung_up.is_some() && error.raw_os_error() == hung_up
+    };
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<io::Error>().is_some_and(lost))
 }
 
 #[cfg(unix)]
@@ -36,21 +53,28 @@ mod hangup {
         }
     }
 
-    pub(super) fn terminal() -> Option<OwnedFd> {
-        let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
-        [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()]
-            .into_iter()
-            .filter(|fd| rustix::termios::isatty(fd))
-            .find(|fd| !look(*fd, Duration::ZERO).contains(PollFlags::NVAL))
-            .and_then(|fd| fd.try_clone_to_owned().ok())
+    pub(super) fn terminal() -> Option<&'static OwnedFd> {
+        static TERMINAL: std::sync::OnceLock<Option<OwnedFd>> = std::sync::OnceLock::new();
+        let find = || {
+            let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+            [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()]
+                .into_iter()
+                .find(|fd| {
+                    rustix::termios::isatty(fd)
+                        && !look(*fd, Duration::ZERO).contains(PollFlags::NVAL)
+                })
+                .and_then(|fd| fd.try_clone_to_owned().ok())
+        };
+        TERMINAL.get_or_init(find).as_ref()
     }
 
-    fn hung_up(seen: PollFlags) -> bool {
-        seen.intersects(PollFlags::HUP | PollFlags::ERR)
+    pub(super) fn gone(terminal: &OwnedFd, seen: PollFlags) -> bool {
+        seen.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+            || rustix::termios::tcgetattr(terminal).is_err()
     }
 
     pub(in crate::tui) fn closed() -> bool {
-        terminal().is_some_and(|terminal| hung_up(look(terminal.as_fd(), Duration::ZERO)))
+        terminal().is_some_and(|terminal| gone(terminal, look(terminal.as_fd(), Duration::ZERO)))
     }
 
     pub(super) fn error() -> io::Error {
@@ -74,7 +98,7 @@ mod hangup {
         let mut pause = Duration::ZERO;
         loop {
             let seen = look(terminal.as_fd(), pause);
-            if hung_up(seen) {
+            if gone(terminal, seen) {
                 return Err(error());
             }
             if waiting(Duration::ZERO)? {
@@ -289,6 +313,20 @@ mod tests {
         assert!(looks.swap(0, Ordering::SeqCst) > 1);
         assert!(!reader.waiting(Duration::ZERO).unwrap());
         assert_eq!(looks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_remembered_terminal_that_is_no_terminal_any_more_is_closed() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let taken = OwnedFd::from(reader);
+        assert!(hangup::gone(&taken, rustix::event::PollFlags::empty()));
+        let read = hangup::read(
+            Some(&taken),
+            Duration::ZERO,
+            |_| panic!("asked for input of a lost terminal"),
+            || unreachable!(),
+        );
+        assert_eq!(read.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

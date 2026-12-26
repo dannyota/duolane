@@ -369,6 +369,7 @@ pub(super) fn run(
                 if stop.load(Ordering::Acquire) {
                     return Ok(());
                 }
+                crate::tui::terminal_input::remember_terminal();
                 enable_raw_mode()?;
                 entered.store(true, Ordering::Release);
                 execute!(

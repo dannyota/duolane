@@ -1,5 +1,6 @@
 use super::input::{Input, Settled, enable_modes, is_interrupt, set_bracketed_paste, settle};
 use super::terminal_input::TerminalInput;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -192,7 +193,11 @@ pub(super) fn capture(
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => {
-            eprintln!("could not reap account action child: {}", error.kind());
+            let kind = error.kind();
+            let _ = writeln!(
+                std::io::stderr(),
+                "could not reap account action child: {kind}"
+            );
             return Finished::failed(format!("could not reap child: {}", error.kind()));
         }
     };
@@ -478,7 +483,7 @@ fn run_handoff_ready(
     leave_dashboard(&mut stdout)?;
     disable_raw_mode()?;
     terminal.show_cursor()?;
-    println!("\n$ duolane {}\n", args.join(" "));
+    writeln!(stdout, "\n$ duolane {}\n", args.join(" "))?;
     let finished = match program() {
         Ok(program) => handoff(&program, args, &tty, mode)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
@@ -617,7 +622,10 @@ impl Runner {
         if let Some(job) = self.job.take() {
             job.cancel.store(true, Ordering::Release);
             if job.thread.join().is_err() {
-                eprintln!("account action thread failed during shutdown");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "account action thread failed during shutdown"
+                );
             }
         }
     }
