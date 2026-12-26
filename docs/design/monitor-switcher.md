@@ -1,10 +1,94 @@
 # Monitor account switcher
 
-The switcher that `n` opens in the in-process monitor, and the header chips,
-with the [ChatGPT views](monitor-codex-accounts.md#scope) on. Where it states no
-difference, the Claude [quick switch](monitor-accounts.md#quick-switch) holds.
+The switcher that `n` opens in the in-process monitor, and the header chips.
+[Quick switch](#quick-switch) owns them for Claude profiles alone, and
+[Switcher](#switcher) what changes with the
+[ChatGPT views](monitor-codex-accounts.md#scope) on.
 [Monitor Codex accounts](monitor-codex-accounts.md) owns the tables, the
 actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
+
+## Quick switch
+
+The in-process monitor shows the saved Claude profile in a chip in the header of
+both views, and `n` or a click on the chip opens a profile switcher over the
+open view. Like `Enter` in the table, the switcher only saves a selection for
+the next launch; it never starts a launch or changes a running session.
+
+- The chip follows the title, and `Usage` while Usage is open: `●`, `Claude`,
+  the saved profile, and its fuller fresh window as a label, a bar of 6 cells,
+  and the percent in the chosen [display](monitor-accounts.md#profile-table);
+  with no fresh window it shows the dot and the name only. The dot is red when
+  the profile is limited, yellow when it is near its limit, and teal otherwise.
+  The chip is hidden in the attached and demo monitors and when
+  `CLAUDE_CONFIG_DIR` overrides the selection; the server information on the
+  right gives way to it.
+- Opening the switcher reloads the profiles and the saved selection from disk,
+  so it never lists what another terminal already changed.
+- The switcher lists every profile on one row each under the headers `PROFILE`,
+  `ACCOUNT`, `5H`, and `WEEK`, which follow the table's header rule for the
+  chosen [display](monitor-accounts.md#profile-table): `✓` for the saved profile
+  or `★` for the suggested one, the name, the account in dim text, and the two
+  windows as bars with percents. The saved name is teal and bold, a limited one
+  red, and one near its limit yellow; colour never stands alone, because the
+  windows and marks carry the same meaning. A row shows the same usage labels as
+  the profile table: `not checked`, `stale`, `unknown`, and `-`, and
+  `no limits reported` in place of both windows. Signed-out profiles follow
+  under a `Signed out` heading and show `not signed in`; a profile whose login
+  expired keeps its account and stays in the main list with the table's
+  `expired` label.
+- When the switcher is narrow, the account column drops. The mark, the name, and
+  both windows always show. A usage label wider than the two windows, such as
+  `unknown · access disabled`, widens their slot only into room left after the
+  account column, and is cut with `…` otherwise, so a long label never drops the
+  account column. When the rows do not fit, they scroll to keep the focused row
+  in view. A terminal narrower than the footer or the single-profile notice with
+  its border, or too short for the border, the header, one row, and the footer,
+  closes the switcher, so every footer button and both windows are always whole.
+- The focus starts on the suggested profile, or on the next [target](#switcher)
+  after the saved one in table order. Arrows, `j`, and `k` move through the
+  rows; `n` moves to the next target.
+- The focus is a profile name, never a row number. When no target exists and the
+  saved profile is not listed, the focus starts on the first row. An action
+  result that arrives while the switcher closes is still reported. When the
+  profiles are reloaded while the switcher is open and the focused profile is
+  gone, the switcher closes and the message line says that profile no longer
+  exists. `Enter`, `L`, and a click act on the named profile or not at all.
+- `Enter` or a click on a row saves that profile through the checked selector,
+  closes the switcher, and reports the result on the Usage message line. On the
+  saved profile it writes nothing and says `<name> is already selected`. A
+  `not signed in` profile is refused with
+  `<name> is not signed in; press l on it`. The row is checked
+  [as drawn](#switcher), and a selector failure shows the fixed refusal text of
+  the table's `Enter`.
+- On Overview the footer shows the result too, also for a switcher that closes
+  by itself, on every platform and mode that opens it: a refusal until the
+  switcher opens again or the view changes, a success until the next key. A
+  refusal there ends in `press n, move to it, press L`, and a text too wide ends
+  with `…`.
+- Saving a different profile dismisses active
+  [limit notices](monitor-notices.md#limit-notice) for other accounts and
+  triggers the
+  [previous-profile session reminder](monitor-notices.md#sessions-on-the-previous-profile);
+  choosing the saved profile again dismisses its own limit notice. `Esc` or `q`
+  closes without saving and never asks to stop the monitor. A click outside the
+  switcher does nothing.
+- The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
+  and `A` open Usage and start [sign in](monitor-accounts.md#account-actions)
+  for the focused profile or [add](monitor-accounts.md#account-actions); `M`
+  opens Usage.
+- With one profile, the switcher says so and offers only `A` and `Esc`, in the
+  footer and as keys, instead of a list.
+- The switcher does not open in the attached and demo monitors, during an
+  account command's run or confirmation, or when `CLAUDE_CONFIG_DIR` overrides
+  the selection. `n` on the ordinary profile confirmation closes it and opens
+  the switcher; on `Switch session` it changes the target as
+  [session switching](monitor-accounts.md#switch-a-session-in-place) defines. In
+  Usage, `n` under that override shows the override text, keeps an unsaved `%`
+  notice, and cancels an open confirmation. In other blocked states `n` does
+  nothing. While help or setup is open over the switcher, keys and clicks go to
+  them and not to the switcher.
+- A result from the switcher stays on the Usage message line until Usage is next
+  shown, also when it was saved from Overview.
 
 ## Switcher
 
@@ -74,7 +158,7 @@ actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
   `press n, move to it, press L` instead of `press l on it`, and a rejected
   login reads `ChatGPT rejected <name>; press n, move to it, press L`.
 - The provider's table line shows the result. The
-  [Overview footer](monitor-accounts.md#quick-switch) shows it too.
+  [Overview footer](#quick-switch) shows it too.
 - Keys act as soon as the switcher opens, without the quiet period of a
   [confirmation](monitor-accounts.md#account-actions), so `n` then `Enter` typed
   quickly works. A marked paste presses nothing. No stream of keys closes it, so
@@ -96,8 +180,8 @@ actions, and [key precedence](monitor-codex-accounts.md#keys-and-precedence).
 - With these views on, the header has a Claude chip and then a ChatGPT chip, and
   each names its provider: `● Claude work  5h ███░░░  58%` and
   `● ChatGPT work  5h █████░  91%`. The window, bar, percent, and dot colors
-  follow the [Claude chip](monitor-accounts.md#quick-switch), and the ChatGPT
-  dot is red whenever the row's `STATUS` is red.
+  follow the [Claude chip](#quick-switch), and the ChatGPT dot is red whenever
+  the row's `STATUS` is red.
 - The Claude dot is also red when the saved profile is signed out or expired.
 - A selection failure shows a red dot and `ChatGPT not usable`. An override
   hides the chip of its own provider only.

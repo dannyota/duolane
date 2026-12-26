@@ -45,6 +45,22 @@ Slice 6a. macOS and Linux only. Elsewhere every accounts command fails with
 - **Command identity** of a home is its device, inode, and birth time, as in
   [profile identity](claude-accounts.md#profile-identity). `--expect` takes it.
 
+### Login digest
+
+`--expect-login` takes what the caller read as the login of a home. `--expect`
+and `--expect-login` need each other. The value is one of:
+
+- `absent`: no `auth.json`, or one without an access token.
+- `unreadable`: `auth.json` or the home fails a check or cannot be parsed. The
+  marker and the file lock do not count.
+- Otherwise the hexadecimal SHA-256 of the account ID and the
+  [user](#account-and-user): the lowercase email, or without one the `sub`
+  claim. Known and unknown values differ, and each has its length in front.
+
+So `ps` and the shell history show no email or account ID. Two logins without
+any of these claims have the same digest. The Claude profile commands use the
+same [digest](claude-accounts.md#profile-identity).
+
 ### Account and user
 
 The account ID is `tokens.account_id`, else a ChatGPT account claim of the ID
@@ -169,20 +185,21 @@ after a stopped `codex login` once any surviving process has exited.
 
 ### Login
 
-`duolane codex accounts login <name> [--expect <identity> | --expect-absent]`
+`duolane codex accounts login <name> [--expect <identity> --expect-login <digest> | --expect-absent]`
 
 `login default` fails with
 `the default login belongs to Codex CLI; run codex login`. The
-[monitor](#monitor) uses the two hidden options.
+[monitor](#monitor) uses the hidden options.
 
 1. Check the terminal and name, print any override warning, and find `codex`.
 2. Open or create the config directory and the store. Take the account lock.
 3. Open the home if it exists. `--expect` must equal its identity, which must
    include a birth time, and `--expect-absent` refuses a home with
-   `.duolane-ready`. A refusal fails with
+   `.duolane-ready` or `auth.json`. A refusal fails with
    `account changed or identity unknown; reload and retry`. Create a missing
-   home and a missing file lock, take the file lock, and run the
-   [entry check](#running-codex-cli) on every entry.
+   home and a missing file lock, and take the file lock. Holding both locks,
+   repeat these checks, compare `--expect-login` with the login now in the home,
+   and run the [entry check](#running-codex-cli) on every entry.
 4. Delete `.duolane-ready`. If `auth.json` exists, run `codex logout`, as
    `codex login` itself does first, and ignore its result. Running requests on
    that login may then get HTTP 401. Delete `models_cache.json`, `auth.json`,
@@ -251,7 +268,7 @@ unless a row line already gave it, and still exits 0.
 
 ### Remove
 
-`duolane codex accounts remove <name> [--yes] [--expect <identity>]`
+`duolane codex accounts remove <name> [--yes] [--expect <identity> --expect-login <digest>]`
 
 1. Check the terminal, also with `--yes`. Refuse `default` with
    `default (~/.codex) belongs to Codex CLI and cannot be removed`, and an
@@ -265,11 +282,13 @@ unless a row line already gave it, and still exits 0.
    `Sign out of ChatGPT account <name> (<email>) and delete everything duolane saved for it? ~/.codex stays in place. Type yes to confirm:`,
    without the parentheses when the email is unknown, and filtered and cut as in
    [`list`](#list). Any answer but `yes` prints `Kept <name>.` and exits 0. The
-   prompt holds no lock.
+   prompt holds no lock and records the [digest](#login-digest) of that login.
 4. Take the account lock, then the file lock. Skip a missing or unsafe file
    lock, because no refresh can take it either. Refuse if the path no longer
-   names the directory opened in step 2, and repeat the walk. Refuse if
-   `.selected` exists and is not a private file; an invalid name there is fine.
+   names the directory opened in step 2, if `--expect` or `--expect-login` no
+   longer matches, or if the login is not the one the prompt recorded, with the
+   text of [login step 3](#login), and repeat the walk. Refuse if `.selected`
+   exists and is not a private file; an invalid name there is fine.
 5. If `auth.json` exists, run `codex logout`; a failure or timeout stops with
    `Codex logout failed; account kept`. If the home, `auth.json`, or another
    entry fails its check, skip the run and print
@@ -303,9 +322,9 @@ selection failure and starts.
 Slice 6d. [Monitor Codex accounts](monitor-codex-accounts.md) owns the views and
 live usage. The monitor selects through the steps of [use](#use), and under
 `.selector.lock` also requires an unchanged `.selected`, home identity, account
-ID, and user. It refuses under an override. It runs `login` and `remove --yes`
-with `--expect` or `--expect-absent` as terminal handoffs. It opens unselected
-homes only to read, without a lock.
+ID, and user, and a usable login. It refuses under an override. It runs `login`
+and `remove --yes` with `--expect` and `--expect-login`, or `--expect-absent`,
+as terminal handoffs. It opens unselected homes only to read, without a lock.
 
 ## Unverified behavior
 

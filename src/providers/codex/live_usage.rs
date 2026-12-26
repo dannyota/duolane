@@ -8,6 +8,7 @@ use super::auth::jwt::token_exp_ms;
 use super::auth::manager::{AuthFailure, CodexAuthManager, classify_auth_failure, is_missing_auth};
 use super::auth::token_store::StoredAuth;
 use super::client_headers::build_codex_headers;
+#[cfg(test)]
 use super::client_proxy::{ProxyEnvironment, codex_http_client};
 use super::sources::CredentialId;
 use super::translate::reasoning_signature::ReasoningAccount;
@@ -131,12 +132,10 @@ struct Attempted {
 
 impl Attempted {
     fn at(home: Option<HomeIdentity>) -> Self {
-        let attempted = Self {
+        Self {
             home,
             ..Default::default()
-        };
-        attempted.keep(None, None);
-        attempted
+        }
     }
 
     fn keep(&self, login: Option<LoginBinding>, credential: Option<CredentialId>) {
@@ -386,7 +385,6 @@ impl super::CodexProvider {
         endpoint: Option<&str>,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> LiveReply {
-        let (client, endpoint) = usage_route(endpoint);
         let attempted = Attempted::default();
         if !configured(sources, &self.client.base_url) {
             return reply(Err(LiveChatGptFailure::NotConfigured.into()), attempted);
@@ -400,8 +398,8 @@ impl super::CodexProvider {
             manager,
             sources,
             &bound.client.base_url,
-            &client,
-            &endpoint,
+            &self.client.client,
+            endpoint.unwrap_or(ENDPOINT),
             TIMEOUT,
             cancel,
             &attempted,
@@ -418,7 +416,6 @@ impl super::CodexProvider {
         endpoint: Option<&str>,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> LiveReply {
-        let (client, endpoint) = usage_route(endpoint);
         let attempted = Attempted::default();
         if !configured(sources, &self.client.base_url) {
             return reply(Err(LiveChatGptFailure::NotConfigured.into()), attempted);
@@ -432,7 +429,8 @@ impl super::CodexProvider {
             Some(CredentialId::for_chatgpt_auth(&saved.auth)),
         );
         let task = async {
-            request_usage(&client, &endpoint, &saved.auth, attempted.tag()?)
+            let endpoint = endpoint.unwrap_or(ENDPOINT);
+            request_usage(&self.client.client, endpoint, &saved.auth, attempted.tag()?)
                 .await?
                 .ok_or(LiveChatGptFailure::LoginRejected)
         };
@@ -455,25 +453,19 @@ fn lapsed(login: &StoredAuth) -> bool {
         .is_some_and(|expires| i64::try_from(expires).is_ok_and(|expires| expires <= now))
 }
 
-fn usage_route(endpoint: Option<&str>) -> (reqwest::Client, String) {
-    #[cfg(test)]
-    if let Some(endpoint) = endpoint {
-        let client = crate::tls::client_builder().build().unwrap();
-        return (client, endpoint.to_owned());
-    }
-    let client = codex_http_client(&ProxyEnvironment::from_env());
-    (client, endpoint.unwrap_or(ENDPOINT).to_owned())
-}
-
 #[cfg(test)]
 impl super::CodexProvider {
     pub(crate) fn live_test_provider(path: std::path::PathBuf) -> Self {
+        Self::live_test_provider_with(codex_http_client(&ProxyEnvironment::from_env()), path)
+    }
+
+    fn live_test_provider_with(client: reqwest::Client, path: std::path::PathBuf) -> Self {
         let store = super::auth::token_store::CodexTokenStore::new(
             super::auth::token_store::CodexCliAuthStore::new(path),
         );
         let manager = CodexAuthManager::new(store);
         let client = super::client::CodexHttpClient::new_with_client(
-            crate::tls::client_builder().build().unwrap(),
+            client,
             manager,
             "https://chatgpt.com/backend-api".into(),
         );
@@ -486,7 +478,7 @@ impl super::CodexProvider {
             token_endpoint.into(),
         );
         let client = super::client::CodexHttpClient::new_with_client(
-            crate::tls::client_builder().build().unwrap(),
+            codex_http_client(&ProxyEnvironment::from_env()),
             manager,
             "https://chatgpt.com/backend-api".into(),
         );

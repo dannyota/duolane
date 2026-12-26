@@ -1,12 +1,13 @@
 use super::action_support::Rig;
 use super::test_support::*;
 use super::usage_mock::*;
-use crate::codex_accounts::test_support::{chmod, login, private_file};
+use crate::account_store::recorded_login::RecordedLogin;
+use crate::codex_accounts::test_support::{chmod, jwt, login, private_file};
 use crate::tui::MonitorPhase;
 use crate::tui::actions::Finished;
 use crate::tui::input::script::{Script, interrupt, key};
 use crossterm::event::{Event, KeyCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
@@ -197,6 +198,21 @@ fn input_that_never_stops_closes_the_confirmation() {
 }
 
 #[test]
+fn a_confirmation_uncovered_by_help_or_setup_counts_as_newly_shown() {
+    let [enter, escape] = [KeyCode::Enter, KeyCode::Esc].map(key);
+    for cover in ['?', 'b'] {
+        let mut rig = Rig::standard();
+        rig.focus("backup");
+        rig.play(&[(0, key(KeyCode::Char('d')))]);
+        rig.play(&[(0, key(KeyCode::Char(cover)))]);
+        rig.burst(&[escape.clone(), enter.clone()]);
+        assert!(rig.open() && runner_is_idle(&mut rig), "{cover}");
+        rig.burst(std::slice::from_ref(&enter));
+        assert!(!rig.open() && rig.handoff(true).is_some(), "{cover}");
+    }
+}
+
+#[test]
 fn quit_prompt_needs_a_key_after_a_quiet_moment() {
     let mut rig = Rig::standard();
     let [q, y] = ['q', 'y'].map(|code| key(KeyCode::Char(code)));
@@ -347,6 +363,38 @@ fn use_checks_account_and_user_of_default() {
 }
 
 #[test]
+fn confirmed_use_refuses_a_default_login_that_became_unusable() {
+    let unclaimed = |access: &str| json!({"tokens": {"access_token": access}}).to_string();
+    let lapsed = unclaimed(&jwt(&json!({"exp": 1})));
+    for (content, text) in [
+        (
+            Some(lapsed.as_str()),
+            "! default login expired; run codex login",
+        ),
+        (None, "! default is not signed in; run codex login"),
+        (
+            Some("{"),
+            "! default: file error; run duolane codex accounts list",
+        ),
+    ] {
+        let mut rig = Rig::standard();
+        let path = rig.fixture.root.join("home/.codex/auth.json");
+        private_file(&path, unclaimed("toy-default").as_bytes());
+        rig.poll();
+        rig.focus("default");
+        rig.press(KeyCode::Enter);
+        assert!(rig.open());
+        match content {
+            Some(content) => private_file(&path, content.as_bytes()),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        rig.confirm();
+        assert!(rig.message() == text);
+        assert!(rig.selected() == b"work\n");
+    }
+}
+
+#[test]
 fn use_reports_busy_lock_without_waiting() {
     let mut rig = Rig::standard();
     rig.focus("backup");
@@ -426,16 +474,21 @@ fn chatgpt_actions_pass_recorded_identity() {
         (shown, passed)
     };
     let identity = rig.identity("backup");
+    let recorded = RecordedLogin::Present(&[Some("acct-backup"), Some("lab@example.com"), None]);
+    let expected = format!(
+        "--expect\n{identity}\n--expect-login\n{}\n",
+        recorded.digest()
+    );
     for (key, label, args) in [
         (
             'l',
             "Sign in to ChatGPT backup",
-            format!("codex\naccounts\nlogin\nbackup\n--expect\n{identity}\n"),
+            format!("codex\naccounts\nlogin\nbackup\n{expected}"),
         ),
         (
             'd',
             "Remove ChatGPT backup",
-            format!("codex\naccounts\nremove\nbackup\n--yes\n--expect\n{identity}\n"),
+            format!("codex\naccounts\nremove\nbackup\n--yes\n{expected}"),
         ),
     ] {
         rig.focus("backup");

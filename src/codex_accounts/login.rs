@@ -1,12 +1,14 @@
 use super::codex_cli::{self, Codex};
 use super::commands::{self, Host, WAITS, interrupted};
-use super::store::{AUTH, READY, Store, unlink};
+use super::store::{AUTH, READY, Store, present, unlink};
 use super::view::{ACCOUNT_CHANGED, DEFAULT_LOGIN};
 use crate::account_store::process::run_bounded;
+use crate::account_store::recorded_login::Confirmed;
 use crate::account_store::signals::Signals;
 use crate::account_store::{clean, identity::identity, store};
 use crate::paths;
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -15,7 +17,7 @@ const CATALOG: &str = "models_cache.json";
 const CATALOG_LIMIT: u64 = 8 * 1024 * 1024;
 const STALE: [&str; 4] = [CATALOG, AUTH, "auth.json.lock", "auth.lock"];
 
-pub fn login(name: &str, expected: Option<&str>, absent: bool) -> Result<()> {
+pub fn login(name: &str, expected: Option<&Confirmed>, absent: bool) -> Result<()> {
     commands::require_terminal("login")?;
     ensure!(name != "default", DEFAULT_LOGIN);
     commands::warn_override();
@@ -35,7 +37,7 @@ pub(super) fn login_in(
     host: &mut Host,
     codex: &Path,
     name: &str,
-    expected: Option<&str>,
+    expected: Option<&Confirmed>,
     absent: bool,
 ) -> Result<()> {
     let homes = Store::create_in(host.config).map_err(|failure| anyhow!(failure))?;
@@ -46,10 +48,13 @@ pub(super) fn login_in(
         .map_err(|failure| anyhow!(failure))?;
     if let Some(expected) = expected {
         let current = existing.as_ref().map(identity).transpose()?.flatten();
-        ensure!(current.as_deref() == Some(expected), ACCOUNT_CHANGED);
+        ensure!(
+            current.as_ref() == Some(&expected.identity),
+            ACCOUNT_CHANGED
+        );
     }
     if absent && let Some(home) = &existing {
-        ensure!(!super::store::present(home, READY)?, ACCOUNT_CHANGED);
+        check_absent(home)?;
     }
     interrupted(host.cancelled)?;
     let home = match existing {
@@ -60,6 +65,12 @@ pub(super) fn login_in(
             .context("cannot create the account home")?,
     };
     let file = host.lock_file(&home, name)?;
+    if let Some(expected) = expected {
+        commands::check_confirmed(&homes, name, &home, expected)?;
+    }
+    if absent {
+        check_absent(&home)?;
+    }
     let locks = [&account, &file];
     let codex = Codex {
         program: codex,
@@ -74,7 +85,7 @@ pub(super) fn login_in(
     if matches!(homes.saved(), Ok(Some(saved)) if saved == name) {
         eprintln!("warning: {name} is selected, so Codex requests fail until the sign-in finishes");
     }
-    if super::store::present(&home, AUTH)? {
+    if present(&home, AUTH)? {
         let mut logout = codex.quiet(&["logout"])?;
         let _ = run_bounded(&mut logout, host.limit, host.cancelled);
         interrupted(host.cancelled)?;
@@ -122,7 +133,13 @@ pub(super) fn login_in(
     Ok(())
 }
 
-fn saved_login(homes: &Store, name: &str, home: &std::fs::File) -> Result<super::store::Auth> {
+fn check_absent(home: &File) -> Result<()> {
+    let empty = !present(home, READY)? && !present(home, AUTH)?;
+    ensure!(empty, ACCOUNT_CHANGED);
+    Ok(())
+}
+
+fn saved_login(homes: &Store, name: &str, home: &File) -> Result<super::store::Auth> {
     let current = homes
         .open_home(name, false)
         .map_err(|failure| anyhow!(failure))?

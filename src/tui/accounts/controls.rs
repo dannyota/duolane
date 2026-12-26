@@ -13,6 +13,8 @@ pub(super) use action::{Handoff, outcome};
 pub(super) use draw::{popup, result_line};
 pub(super) use name_entry::{Typed, name_refusal, type_name};
 
+const CHECKING: &str = "Checking account details; wait a moment and retry";
+
 #[derive(Default)]
 pub(super) struct Controls {
     input: Option<String>,
@@ -67,7 +69,7 @@ impl Controls {
             return None;
         }
         match self.chat.take() {
-            Some(Overlay::Confirm(action)) => Some(action),
+            Some(Overlay::Confirm(action)) => Some(*action),
             other => {
                 self.chat = other;
                 None
@@ -159,12 +161,17 @@ impl Accounts {
         self.controls.drawn = None;
     }
 
-    pub(in crate::tui) fn question_first_drawn(&mut self, quitting: bool) -> bool {
+    pub(in crate::tui) fn question_first_drawn(&mut self, quitting: bool, covered: bool) -> bool {
         let selection = self.pending.as_ref().filter(|_| self.confirmation_visible);
-        let shown = quitting.then(|| "Quit".to_owned());
-        let shown = shown
-            .or_else(|| selection.map(|(name, ..)| format!("Select {name}")))
-            .or_else(|| self.controls.confirmation());
+        let shown = if quitting {
+            Some("Quit".to_owned())
+        } else if covered {
+            None
+        } else {
+            selection
+                .map(|(name, ..)| format!("Select {name}"))
+                .or_else(|| self.controls.confirmation())
+        };
         let first = shown.is_some() && shown != self.controls.drawn;
         self.controls.drawn = shown;
         first
@@ -197,6 +204,7 @@ impl Accounts {
                         name,
                         account: None,
                         identity: None,
+                        recorded: String::new(),
                     });
                 }
             }
@@ -244,6 +252,24 @@ impl Accounts {
             self.say(Tone::Warn, refusal);
             return;
         }
+        let identity = self.identities.get(&name).cloned();
+        let recorded = self.details.recorded_login(&name, identity.as_ref());
+        if kind != Kind::Switch && recorded.is_none() {
+            let refusal = if identity.is_some() {
+                self.details.request(!self.details.checking());
+                CHECKING.to_owned()
+            } else {
+                let command = if kind == Kind::Remove {
+                    "remove"
+                } else {
+                    "login"
+                };
+                format!("{name}: identity unknown; run duolane accounts {command} {name}")
+            };
+            self.say(Tone::Warn, refusal);
+            return;
+        }
+        let (recorded, newest) = recorded.unwrap_or_default();
         self.controls.message.clear();
         let seconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -255,10 +281,15 @@ impl Accounts {
             .states(&self.limits, seconds)
             .into_iter()
             .nth(self.focus)
-            .and_then(|state| state.account);
+            .and_then(|state| state.account)
+            .map(|account| match kind {
+                Kind::Login | Kind::Remove if !newest => format!("last seen: {account}"),
+                _ => account,
+            });
         self.controls.pending = Some(Action {
             kind,
-            identity: self.identities.get(&name).cloned(),
+            identity,
+            recorded,
             name,
             account,
         });
@@ -483,11 +514,15 @@ impl Accounts {
     ) {
         let name = self.names.get(self.focus);
         let named = name.is_some_and(|name| name != "default");
+        let read = name.is_some_and(|name| {
+            let identity = self.identities.get(name);
+            self.details.recorded_login(name, identity).is_some()
+        });
         let other = name.is_some_and(|name| *name != self.selected) && !self.overridden;
         let buttons = [
             ("Enter", " Use", KeyCode::Enter, other),
-            ("L", " Sign in", KeyCode::Char('l'), name.is_some()),
-            ("D", " Remove", KeyCode::Char('d'), named),
+            ("L", " Sign in", KeyCode::Char('l'), read),
+            ("D", " Remove", KeyCode::Char('d'), named && read),
             ("S", " Switch", KeyCode::Char('s'), other),
             ("A", " Add", KeyCode::Char('a'), true),
             ("R", " Refresh", KeyCode::Char('r'), true),

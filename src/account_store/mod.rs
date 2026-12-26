@@ -4,6 +4,7 @@ pub(crate) mod access_hint;
 pub(crate) mod identity;
 #[cfg(unix)]
 pub(crate) mod process;
+pub(crate) mod recorded_login;
 #[cfg(unix)]
 pub(crate) mod signals;
 #[cfg(unix)]

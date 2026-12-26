@@ -2,6 +2,16 @@ use super::super::limits::Window;
 use super::super::live_usage::LiveAccount;
 use super::*;
 
+impl Roster {
+    pub(crate) fn unreadable(identities: &BTreeMap<String, String>) -> Self {
+        let profiles: Vec<(&str, &str)> = identities.keys().map(|name| (&**name, "{}")).collect();
+        Self {
+            identities: identities.clone(),
+            ..Self::from_status(&profiles)
+        }
+    }
+}
+
 fn limits(five: f64, week: f64, observed_at: u64) -> Limits {
     Limits {
         five_hour: Some(Window {

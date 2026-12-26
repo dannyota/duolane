@@ -33,6 +33,7 @@ mod usage_credentials;
 #[cfg(unix)]
 mod usage_http;
 
+pub use crate::account_store::recorded_login::Confirmed;
 use crate::account_store::valid_name;
 
 pub(crate) fn valid_profile_tag(name: &str) -> bool {
@@ -48,7 +49,9 @@ mod unix {
         switch_target::recheck_cwd,
         valid_name,
     };
-    use crate::account_store::{identity::identity, process::inherit_login_lock, store};
+    use crate::account_store::{
+        identity::identity, process::inherit_login_lock, recorded_login::Confirmed, store,
+    };
     use crate::paths;
     use anyhow::{Context, Result, bail, ensure};
     use std::fs::File;
@@ -178,7 +181,7 @@ mod unix {
                     .and_then(|(_, dir)| identity(dir).ok().flatten())
                     .as_deref()
                     == Some(expected),
-                "profile changed or identity unknown; reload and retry"
+                roster::PROFILE_CHANGED
             );
         }
         let Some((path, dir)) = (if existing.is_some() {
@@ -217,18 +220,26 @@ mod unix {
         }
         command
     }
-    pub fn login(name: Option<String>, expected: Option<String>, absent: bool) -> Result<String> {
+    pub fn login(
+        name: Option<String>,
+        expected: Option<Confirmed>,
+        absent: bool,
+    ) -> Result<String> {
         reject_auth_overrides()?;
         let name = match name {
             Some(name) => name,
             None => input("Profile name (default, or lowercase letters, digits, - or _): ")?,
         };
         if name == "default" {
-            super::default_login::login(expected.as_deref(), absent)?;
+            super::default_login::login(expected.as_ref(), absent)?;
             return Ok(name);
         }
-        let profile = profile_expected(&name, true, expected.as_deref(), absent, false)?
+        let expected_identity = expected.as_ref().map(|expected| expected.identity.as_str());
+        let profile = profile_expected(&name, true, expected_identity, absent, false)?
             .context("profile unavailable")?;
+        if let Some(expected) = &expected {
+            roster::check_login(Some(&profile.path), &expected.login)?;
+        }
         let mut command = claude_command(Some(&profile.path));
         command.args(["auth", "login", "--claudeai"]);
         inherit_login_lock(&mut command, &profile._lock)?;
@@ -325,7 +336,7 @@ mod unix {
         Ok(())
     }
 
-    pub fn remove(name: String, yes: bool, expected: Option<String>) -> Result<()> {
+    pub fn remove(name: String, yes: bool, expected: Option<Confirmed>) -> Result<()> {
         ensure!(valid_name(&name), "invalid profile name");
         let selector = selector_dir(false)?.context("unknown profile")?;
         let lock = store::lock_profile(&selector, &name, false)?;
@@ -334,9 +345,10 @@ mod unix {
         };
         if let Some(expected) = expected {
             ensure!(
-                identity(&dir)?.as_deref() == Some(expected.as_str()),
-                "profile changed or identity unknown; reload and retry"
+                identity(&dir)?.as_ref() == Some(&expected.identity),
+                roster::PROFILE_CHANGED
             );
+            roster::check_login(Some(&path), &expected.login)?;
         }
         read_selection()?;
         remove_preflight::check(&path, &dir, &paths::home_dir()?)?;

@@ -63,7 +63,7 @@ project values are ellipsized.
 
 The monitor has two views, Overview and [Usage](#usage), and no tabs. The header
 shows the title, `Usage` while Usage is open, the
-[profile chip](monitor-accounts.md#quick-switch) in the in-process monitor, with
+[profile chip](monitor-switcher.md#quick-switch) in the in-process monitor, with
 the [ChatGPT chip](monitor-switcher.md#header-chips) after it, and the server
 information. `u`, its footer hint, or a click on the body of the Claude or Codex
 card opens Usage, and `Esc` returns to Overview, as [bands](tui-layout.md#bands)

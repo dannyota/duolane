@@ -530,6 +530,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
             .is_some()
     );
 
+    app.accounts.read_details();
     app.accounts.action_key('l');
     assert!(app.accounts.controls.message().unwrap().contains("Busy:"));
     app.accounts.open_picker();

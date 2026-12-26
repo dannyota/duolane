@@ -121,17 +121,17 @@ entries.
 A profile's identity is the device, inode, and birth time of its directory, so a
 profile removed and created again under the same name gets a new one; for
 `default`, an absent `~/.claude` with a non-empty `HOME` has the explicit
-identity `absent` so first sign-in from the monitor succeeds. Reading it needs
-no credential. `accounts login`, `remove`, and `switch` take a hidden
-`--expect <identity>`, and `login` takes `--expect-absent`; each checks it under
-the profile's lock before changing anything and refuses on a mismatch or when
-the file system reports no birth time. `--expect-absent` accepts a profile
-directory that never became ready, such as one a failed sign-in left behind,
-because the monitor does not list it, and signs in to it again. `switch` checks
-the identity again when the launcher takes the lock before it prepares shared
-configuration or session data, so a profile recreated and selected meanwhile is
-refused. A refusal says the profile changed and asks to reload the list and
-choose again. Without these options the commands behave as before. The
+identity `absent` so first sign-in from the monitor succeeds. `accounts login`,
+`remove`, and `switch` take a hidden `--expect <identity>`, and `login` takes
+`--expect-absent`; each checks it under the profile's lock before changing
+anything and refuses on a mismatch or when the file system reports no birth
+time. In `login` and `remove` it needs `--expect-login`, the
+[digest](codex-accounts.md#login-digest) of the organization ID and email from
+`claude auth status`, `absent` when signed out or `unreadable` when it failed;
+the command asks again under the lock, so it never replaces or signs out another
+login. `--expect-absent` accepts a directory that never became ready and that
+the monitor does not list. `switch` checks the identity again when the launcher
+takes the lock before it prepares shared configuration or session data. The
 [monitor](monitor-accounts.md#account-actions) passes them.
 
 ## Account details

@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::Subcommand;
+use duolane::claude_accounts::Confirmed;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum AccountsCommand {
@@ -7,8 +8,15 @@ pub(super) enum AccountsCommand {
     Login {
         #[arg(value_name = "NAME")]
         name: Option<String>,
-        #[arg(long, hide = true, conflicts_with = "expect_absent")]
+        #[arg(
+            long,
+            hide = true,
+            requires = "expect_login",
+            conflicts_with = "expect_absent"
+        )]
         expect: Option<String>,
+        #[arg(long, hide = true, requires = "expect")]
+        expect_login: Option<String>,
         #[arg(long, hide = true)]
         expect_absent: bool,
     },
@@ -44,8 +52,10 @@ pub(super) enum AccountsCommand {
         name: String,
         #[arg(long, help = "Skip the confirmation prompt")]
         yes: bool,
-        #[arg(long, hide = true)]
+        #[arg(long, hide = true, requires = "expect_login")]
         expect: Option<String>,
+        #[arg(long, hide = true, requires = "expect")]
+        expect_login: Option<String>,
     },
 }
 
@@ -54,9 +64,11 @@ pub(super) fn run(command: AccountsCommand) -> Result<()> {
         AccountsCommand::Login {
             name,
             expect,
+            expect_login,
             expect_absent,
         } => {
-            let name = duolane::claude_accounts::login(name, expect, expect_absent)?;
+            let expected = Confirmed::from_args(expect, expect_login);
+            let name = duolane::claude_accounts::login(name, expected, expect_absent)?;
             duolane::claude_accounts::announce(&name)
         }
         AccountsCommand::Use { name } => duolane::claude_accounts::select(name),
@@ -75,8 +87,14 @@ pub(super) fn run(command: AccountsCommand) -> Result<()> {
         } => duolane::claude_accounts::switch(name, next, args, expect),
         AccountsCommand::List => duolane::claude_accounts::list(),
         AccountsCommand::QuotaHook => duolane::claude_accounts::quota_hook(),
-        AccountsCommand::Remove { name, yes, expect } => {
-            duolane::claude_accounts::remove(name, yes, expect)
+        AccountsCommand::Remove {
+            name,
+            yes,
+            expect,
+            expect_login,
+        } => {
+            let expected = Confirmed::from_args(expect, expect_login);
+            duolane::claude_accounts::remove(name, yes, expected)
         }
     }
 }

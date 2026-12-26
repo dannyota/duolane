@@ -17,9 +17,21 @@ pub(super) struct Rig {
 }
 
 impl Rig {
+    fn read_unread_details(&mut self) {
+        let accounts = &mut self.app.accounts;
+        let read = accounts.names.iter().any(|name| {
+            let identity = accounts.identities.get(name);
+            accounts.details.recorded_login(name, identity).is_some()
+        });
+        if !read {
+            accounts.read_details();
+        }
+    }
+
     pub(super) fn step(&mut self, input: &mut Script) -> bool {
         let state = crate::monitor::mock_state().into();
         self.screen(80);
+        self.read_unread_details();
         let event = self
             .app
             .next_input(input, Duration::from_millis(250))
@@ -59,6 +71,7 @@ impl Rig {
     }
 
     pub(super) fn press(&mut self, code: KeyCode) {
+        self.read_unread_details();
         let state = crate::monitor::mock_state().into();
         let exit = self
             .app

@@ -131,12 +131,12 @@ Roster and lifecycle rules:
   otherwise. Omit `, resets <time>` when `reset_at` is `None`.
 - Include `. n to switch to <target> (<pct>)` only when `CLAUDE_CONFIG_DIR` does
   not override selection and `ProfileState`'s `★` profile is an eligible
-  [Quick switch](monitor-accounts.md#quick-switch) target against the saved
+  [Quick switch](monitor-switcher.md#quick-switch) target against the saved
   selection. Format `<pct>` from the `★` profile's fuller fresh window in the
   chosen `%` [display](monitor-accounts.md#profile-table) (`(12%)` or
   `(88% left)`), omitting it for a fresh `no limits reported` result.
 - Pressing `n` while a notice shows runs the existing
-  [Quick switch](monitor-accounts.md#quick-switch) opener unchanged, focusing
+  [Quick switch](monitor-switcher.md#quick-switch) opener unchanged, focusing
   `★` when eligible and keeping all existing `n` rules and blocks.
 
 ## Sessions on the previous profile

@@ -109,6 +109,7 @@ fn account_action_and_session_switch_join_running_usage_before_locking() {
     assert!(store::lock_profile_for_test(&selector, "backup", false).is_err());
 
     app.accounts.focus = 1;
+    app.accounts.read_details();
     app.accounts.action_key('d');
     crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_action(frame, frame.area());
@@ -161,6 +162,7 @@ fn account_action_and_session_switch_join_running_usage_before_locking() {
     });
     assert!(store::lock_profile_for_test(&selector, "backup", false).is_err());
     app.accounts.focus = 1;
+    app.accounts.read_details();
     app.accounts.action_key('l');
     crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_action(frame, frame.area());
@@ -267,6 +269,7 @@ fn fake_claude_lock_probe() {
         .position(|name| name == "backup")
         .unwrap();
     accounts.focus = backup_index;
+    accounts.read_details();
     accounts.action_key('d');
     crate::tui::tests::draw(80, 24, |frame| {
         accounts.render_action(frame, frame.area());
@@ -397,6 +400,7 @@ fn handoff_cancels_all_workers_pauses_due_times_and_resumes_open_view() {
     assert!(app.accounts.live_active_workers() > 0);
 
     app.accounts.focus = 1;
+    app.accounts.read_details();
     app.accounts.action_key('l');
     crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_action(frame, frame.area());
@@ -453,6 +457,7 @@ fn handoff_cancels_all_workers_pauses_due_times_and_resumes_open_view() {
 
     app.accounts.live.as_mut().unwrap().expire_cooldowns();
     app.accounts.focus = 1;
+    app.accounts.read_details();
     app.accounts.action_key('l');
     crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_action(frame, frame.area());

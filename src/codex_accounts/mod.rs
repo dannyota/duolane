@@ -32,6 +32,8 @@ mod tests;
 
 pub(crate) mod view;
 
+pub use crate::account_store::recorded_login::Confirmed;
+
 pub const SIGN_OUT_SKIPPED: i32 = 3;
 
 pub(crate) use binding::{Binding, HomeIdentity};
@@ -206,11 +208,11 @@ pub fn select(_: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn login(_: &str, _: Option<&str>, _: bool) -> anyhow::Result<()> {
+pub fn login(_: &str, _: Option<&Confirmed>, _: bool) -> anyhow::Result<()> {
     anyhow::bail!("ChatGPT accounts are unavailable on this platform")
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn remove(_: &str, _: bool, _: Option<&str>) -> anyhow::Result<bool> {
+pub fn remove(_: &str, _: bool, _: Option<Confirmed>) -> anyhow::Result<bool> {
     anyhow::bail!("ChatGPT accounts are unavailable on this platform")
 }

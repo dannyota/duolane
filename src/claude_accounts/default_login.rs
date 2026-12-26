@@ -1,6 +1,7 @@
 use super::identity::default_identity;
+use super::roster::{PROFILE_CHANGED, check_login};
 use super::unix::{claude_command, read_selection, selector_dir};
-use crate::account_store::{process::inherit_login_lock, store};
+use crate::account_store::{process::inherit_login_lock, recorded_login::Confirmed, store};
 use anyhow::{Context, Result, ensure};
 use std::fs::File;
 use std::process::{Command, ExitStatus};
@@ -22,10 +23,7 @@ pub(super) fn lock_default_identity_with(
         .then(&mut read_identity)
         .flatten();
     if let Some(value) = expected {
-        ensure!(
-            id.as_deref() == Some(value),
-            "profile changed or identity unknown; reload and retry"
-        );
+        ensure!(id.as_deref() == Some(value), PROFILE_CHANGED);
     }
     Ok((lock, require_identity.then_some(id).flatten()))
 }
@@ -53,20 +51,21 @@ fn resolve_default_with(
     if let Some(expected_id) = expected_identity {
         ensure!(
             default_identity().as_deref() == Some(expected_id),
-            "profile changed or identity unknown; reload and retry"
+            PROFILE_CHANGED
         );
     }
     Ok(lock)
 }
 
-pub(super) fn login(expected: Option<&str>, absent: bool) -> Result<()> {
+pub(super) fn login(expected: Option<&Confirmed>, absent: bool) -> Result<()> {
     ensure!(!absent, "profile already exists; reload and retry");
     let lock = lock_default(true)?.context("profile unavailable")?;
     if let Some(expected) = expected {
         ensure!(
-            default_identity().as_deref() == Some(expected),
-            "profile changed or identity unknown; reload and retry"
+            default_identity().as_ref() == Some(&expected.identity),
+            PROFILE_CHANGED
         );
+        check_login(None, &expected.login)?;
     }
     let mut command = claude_command(None);
     command.args(["auth", "login", "--claudeai"]);
@@ -96,6 +95,13 @@ mod tests {
     };
     use std::os::unix::fs::PermissionsExt;
 
+    fn unread(identity: &str) -> Confirmed {
+        Confirmed {
+            identity: identity.into(),
+            login: "unreadable".into(),
+        }
+    }
+
     #[test]
     #[ignore]
     fn default_absent_and_empty_home_probe() {
@@ -123,16 +129,16 @@ mod tests {
                     Some(ABSENT_DEFAULT_IDENTITY)
                 );
                 assert_eq!(
-                    login(Some("unknown"), false)
+                    login(Some(&unread("unknown")), false)
                         .err()
                         .map(|e| e.to_string())
                         .as_deref(),
                     Some("profile changed or identity unknown; reload and retry")
                 );
-                login(Some(ABSENT_DEFAULT_IDENTITY), false).unwrap();
+                login(Some(&unread(ABSENT_DEFAULT_IDENTITY)), false).unwrap();
                 std::fs::create_dir(std::path::Path::new(&home).join(".claude")).unwrap();
                 assert_eq!(
-                    login(Some(ABSENT_DEFAULT_IDENTITY), false)
+                    login(Some(&unread(ABSENT_DEFAULT_IDENTITY)), false)
                         .err()
                         .map(|e| e.to_string())
                         .as_deref(),

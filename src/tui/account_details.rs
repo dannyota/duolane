@@ -247,6 +247,14 @@ impl Details {
         }
     }
 
+    pub(super) fn recorded_login(
+        &self,
+        name: &str,
+        identity: Option<&String>,
+    ) -> Option<(String, bool)> {
+        self.checked.as_ref()?.0.recorded_login(name, identity)
+    }
+
     #[cfg(unix)]
     pub(super) fn live_accounts(
         &self,
@@ -363,6 +371,32 @@ mod tests {
         wait(&mut details);
         assert_eq!(details.sequence("backup"), old);
         assert_eq!(details.live_accounts(&names, &ids), account);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_organization_is_kept_only_for_the_same_email() {
+        let mut details = Details::default();
+        let names = vec!["backup".to_owned()];
+        let ids = [("backup".to_owned(), "test".to_owned())].into();
+        for (status, matched) in [
+            (
+                r#"{"loggedIn":true,"email":"a@x.test","orgId":"org"}"#,
+                true,
+            ),
+            (r#"{"loggedIn":true,"email":"A@x.test"}"#, true),
+            ("{}", true),
+            (r#"{"loggedIn":true,"email":"a@x.test"}"#, true),
+            (r#"{"loggedIn":true,"email":"b@x.test"}"#, false),
+            (r#"{"loggedIn":true,"email":"a@x.test"}"#, false),
+        ] {
+            details.request_with(true, move |_| {
+                Some(Roster::from_status(&[("backup", status)]))
+            });
+            wait(&mut details);
+            let found = details.live_accounts(&names, &ids).unwrap();
+            assert!(found.contains_key("backup") == matched, "{status}");
+        }
     }
 
     #[test]

@@ -62,6 +62,7 @@ fn the_switcher_stays_closed_when_read_only_overridden_or_busy() {
     assert!(overridden.status.is_empty());
     let mut acting = accounts();
     acting.focus = 1;
+    acting.read_details();
     acting.action_key('d');
     acting.open_picker();
     assert!(!acting.picker_open());

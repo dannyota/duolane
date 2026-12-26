@@ -150,11 +150,20 @@ impl Fixture {
     }
 
     fn configured(&self, provider: Arc<CodexProvider>, endpoint: Option<String>) -> Accounts {
+        self.with_sources(provider, endpoint, AuthSource::ChatGpt)
+    }
+
+    pub(super) fn with_sources(
+        &self,
+        provider: Arc<CodexProvider>,
+        endpoint: Option<String>,
+        source: AuthSource,
+    ) -> Accounts {
         let mut accounts = Accounts::new(true);
         accounts.configure_chat(Some(ChatContext {
             runtime: self.runtime.handle().clone(),
             provider,
-            sources: vec![AuthSource::ChatGpt],
+            sources: vec![source],
             monitor: Default::default(),
             endpoint,
         }));

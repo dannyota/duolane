@@ -387,3 +387,67 @@ async fn cancelling_a_running_request_discards_the_result() {
     task.abort();
     let _ = task.await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usage_calls_reuse_the_proxy_client_and_follow_no_redirect() {
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let location = format!("http://{}/collect", target.local_addr().unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/wham/usage", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                assert!(socket.read_buf(&mut bytes).await.unwrap() > 0);
+            }
+            let request = String::from_utf8(bytes).unwrap().to_lowercase();
+            assert!(request.contains("x-toy-client: proxy\r\n"));
+            let response = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("auth.json");
+    let document = r#"{"tokens":{"access_token":"toy","account_id":"toy-account"}}"#;
+    std::fs::write(&path, document).unwrap();
+    let mark = http::HeaderValue::from_static("proxy");
+    let headers =
+        http::HeaderMap::from_iter([(http::HeaderName::from_static("x-toy-client"), mark)]);
+    let client = crate::tls::client_builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let provider = super::super::CodexProvider::live_test_provider_with(client, path);
+    let sources = [AuthSource::ChatGpt];
+    let saved = || {
+        Some(SavedLogin {
+            binding: LoginBinding {
+                account: Some("toy-account".into()),
+                ..Default::default()
+            },
+            auth: StoredAuth {
+                access: "toy".into(),
+                refresh: String::new(),
+                expires: u64::MAX,
+                account_id: Some("toy-account".into()),
+            },
+        })
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let calls = async {
+        let used = provider.read_live_usage(&sources, Some(&endpoint), cancel.clone());
+        let used = used.await.result;
+        let saved = provider.read_saved_usage(&sources, saved, Some(&endpoint), cancel.clone());
+        [used, saved.await.result]
+    };
+    let (results, ()) = against_mock(server, calls).await;
+    let unavailable = Err(LiveChatGptError::from(LiveChatGptFailure::NotAvailable));
+    assert!(results.iter().all(|result| *result == unavailable));
+    assert_no_queued_connection(&target);
+}

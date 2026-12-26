@@ -550,6 +550,8 @@ mod action_support;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod action_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod button_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod chips_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod filing_tests;

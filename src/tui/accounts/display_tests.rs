@@ -28,6 +28,7 @@ fn percent_key_toggles_and_is_blocked_by_confirmations() {
     assert_eq!(app.accounts.display(), UsageDisplay::Left);
     app.accounts.cancel();
 
+    app.accounts.read_details();
     app.accounts.action_key('d');
     assert!(app.accounts.confirming());
     press_percent(&mut app, &state);
@@ -290,6 +291,7 @@ fn cancelled_confirmations_keep_unsaved_notice() {
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &state);
     assert_eq!(app.accounts.display_notice, notice);
 
+    app.accounts.read_details();
     app.accounts.action_key('d');
     assert!(app.accounts.confirming());
     assert_eq!(app.accounts.display_notice, notice);
