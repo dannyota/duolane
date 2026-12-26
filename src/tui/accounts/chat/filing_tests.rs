@@ -323,7 +323,36 @@ fn expired_login_reads_expired_over_a_rejection() {
     assert!(!shows(&mut accounts, "backup", "login rejected"));
 }
 
-fn ask_beside_a_twin_in_flight(mock: &Mock, fixture: &Fixture) -> crate::tui::accounts::Accounts {
+#[test]
+fn success_filed_beside_a_twin_in_flight_keeps_its_value() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    let mock = Mock::serve();
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    quiet(&mut accounts);
+    later(&mut accounts);
+    mock.hold_as(Some("toy-work"));
+    fixture.default(&login(
+        "default",
+        Some("acct-work"),
+        Some("ops@example.com"),
+    ));
+    accounts.live.as_mut().unwrap().ask_by_key();
+    assert!(until(&mut accounts, |accounts| {
+        accounts.chat.as_mut().unwrap().checked = Some(std::time::Instant::now());
+        mock.sent_as("toy-default") == 2 && accounts.live_active_workers() == 1
+    }));
+    poll(&mut accounts);
+    assert!(shows(&mut accounts, "default", "available"));
+    assert!(shows(&mut accounts, "work", "refreshing"));
+    mock.hold_as(None);
+    quiet(&mut accounts);
+}
+
+#[test]
+fn one_press_asks_one_login_of_an_account() {
+    let fixture = Fixture::new();
     fixture.standard();
     fixture.default(&login(
         "default",
@@ -331,51 +360,52 @@ fn ask_beside_a_twin_in_flight(mock: &Mock, fixture: &Fixture) -> crate::tui::ac
         Some("ops@example.com"),
     ));
     fixture.select("backup");
+    let mock = Mock::serve();
     mock.refuse("toy-default");
-    let mut accounts = mock.production(fixture);
+    let mut accounts = mock.production(&fixture);
     accounts.open_live();
-    assert!(until(&mut accounts, |accounts| shows(
-        accounts,
-        "default",
-        "login rejected"
-    )));
     quiet(&mut accounts);
-    fixture.select("work");
-    poll(&mut accounts);
     later(&mut accounts);
     quiet(&mut accounts);
-    mock.hold_as(Some("toy-work"));
-    accounts
-}
+    assert!(shows(&mut accounts, "default", "login rejected"));
+    assert!(shows(&mut accounts, "work", "available"));
+    assert!(mock.sent_as("toy-default") == 1 && mock.sent_as("toy-work") == 1);
 
-fn answered_before_the_twin(mock: &Mock, accounts: &mut crate::tui::accounts::Accounts) {
-    accounts.live.as_mut().unwrap().expire_chat_floors();
-    accounts.refresh_by_key();
-    assert!(until(accounts, |accounts| {
-        mock.sent_as("toy-default") == 2 && accounts.live_active_workers() == 1
-    }));
+    let mut press = || {
+        accounts.live.as_mut().unwrap().expire_chat_floors();
+        accounts.refresh_by_key();
+        quiet(&mut accounts);
+        mock.count("acct-work")
+    };
+    assert!(press() == 3);
+    assert!(mock.sent_as("toy-default") == 1);
+    mock.refuse("toy-work");
+    assert!(press() == 4);
+    assert!(press() == 5);
 }
 
 #[test]
-fn rejection_beside_a_twin_in_flight_books_its_floor() {
+fn the_card_button_asks_the_login_in_use_beside_a_usable_twin() {
     let fixture = Fixture::new();
+    fixture.standard();
+    fixture.default(&login(
+        "default",
+        Some("acct-work"),
+        Some("ops@example.com"),
+    ));
     let mock = Mock::serve();
-    let mut accounts = ask_beside_a_twin_in_flight(&mock, &fixture);
-    answered_before_the_twin(&mock, &mut accounts);
-    accounts.refresh_by_key();
-    mock.hold_as(None);
+    mock.refuse("toy-work");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
     quiet(&mut accounts);
-    assert!(mock.sent_as("toy-default") == 2);
-}
-
-#[test]
-fn success_beside_a_twin_in_flight_keeps_its_value() {
-    let fixture = Fixture::new();
-    let mock = Mock::serve();
-    let mut accounts = ask_beside_a_twin_in_flight(&mock, &fixture);
+    poll(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+    accounts.close();
     mock.allow();
-    answered_before_the_twin(&mock, &mut accounts);
-    assert!(shows(&mut accounts, "default", "available"));
-    mock.hold_as(None);
+    accounts.live.as_mut().unwrap().expire_chat_floors();
+    accounts.refresh_codex_card();
     quiet(&mut accounts);
+    assert!(mock.sent_as("toy-default") == 0);
+    assert!(shows(&mut accounts, "work", "available"));
 }

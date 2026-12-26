@@ -3,7 +3,7 @@ use crate::codex_accounts::view::{LoginBinding, State};
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
 use crate::providers::codex::sources::CredentialId;
 use crate::tui::ASK_JOIN;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
@@ -50,6 +50,30 @@ struct Slot {
     tag: Option<String>,
     state: Option<ResultState<LiveChatGptUsage, String, LiveChatGptFailure>>,
     previous: Option<(LiveChatGptUsage, String, SystemTime)>,
+    kept: Option<Trigger>,
+}
+
+impl Slot {
+    fn begin(&mut self) {
+        self.previous = match self.state.replace(ResultState::Refreshing) {
+            Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
+            Some(ResultState::Refreshing) => self.previous.take(),
+            _ => None,
+        };
+        self.tag = None;
+    }
+
+    fn clear(&mut self) {
+        self.kept = None;
+        self.state = None;
+        self.previous = None;
+    }
+
+    fn drop_request(&mut self) {
+        if self.kept.is_some() {
+            self.clear();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -61,6 +85,7 @@ struct Member {
 struct Job {
     name: Option<String>,
     sender: Member,
+    rank: (bool, bool),
     shared: Option<FloorKey>,
     members: Vec<Member>,
 }
@@ -97,8 +122,6 @@ pub(super) struct Chats {
     targets: Option<Vec<ChatTarget>>,
     slots: HashMap<LoginBinding, Slot>,
     clocks: HashMap<FloorKey, Clock>,
-    by_key: HashSet<LoginBinding>,
-    by_user: HashSet<LoginBinding>,
     rejected: Vec<CredentialId>,
     held: Vec<Held>,
     complete: bool,
@@ -139,8 +162,6 @@ impl Chats {
             targets: None,
             slots: HashMap::new(),
             clocks: HashMap::new(),
-            by_key: HashSet::new(),
-            by_user: HashSet::new(),
             rejected: Vec::new(),
             held: Vec::new(),
             complete: true,
@@ -153,7 +174,11 @@ impl Chats {
         credential.is_some_and(|credential| self.rejected.contains(&credential))
     }
 
-    fn jobs(&self, rejected_too: bool) -> Vec<Job> {
+    fn kept(&self, login: &LoginBinding) -> Option<Trigger> {
+        self.slots.get(login).and_then(|slot| slot.kept)
+    }
+
+    fn jobs(&self, rejected_too: bool, usage_open: bool) -> Vec<Job> {
         let Some(targets) = &self.targets else {
             let sender = Member {
                 binding: Default::default(),
@@ -163,6 +188,7 @@ impl Chats {
                 name: None,
                 members: vec![sender.clone()],
                 sender,
+                rank: Default::default(),
                 shared: None,
             }];
         };
@@ -177,16 +203,22 @@ impl Chats {
             };
             let name = (!target.in_use).then(|| target.name.clone());
             let rejected = self.is_rejected(target.credential);
-            if rejected && !rejected_too && !self.by_key.contains(&member.binding) {
+            if rejected && !rejected_too && self.kept(&member.binding) != Some(Trigger::Key) {
                 continue;
             }
-            let shared = user_key(&target.binding).filter(|_| !rejected);
+            let shared = user_key(&target.binding);
+            let rank = if usage_open {
+                (rejected, !target.in_use)
+            } else {
+                (!target.in_use, rejected)
+            };
             let twin = jobs
                 .iter_mut()
                 .find(|job| shared.is_some() && job.shared == shared);
             match twin {
                 Some(job) => {
-                    if target.in_use {
+                    if rank < job.rank {
+                        job.rank = rank;
                         job.name = name;
                         job.sender = member.clone();
                     }
@@ -204,16 +236,26 @@ impl Chats {
                     name,
                     members: vec![member.clone()],
                     sender: member,
+                    rank,
                     shared,
                 }),
             }
         }
+        jobs.retain(|job| usage_open || job.in_use());
         jobs.sort_by_key(|job| !job.in_use());
         jobs
     }
 
     fn forget(&mut self, login: &LoginBinding) {
-        self.slots.remove(login);
+        if let Some(slot) = self.slots.remove(login)
+            && slot.kept.is_some()
+        {
+            let slot = Slot {
+                previous: None,
+                ..slot
+            };
+            self.slots.insert(login.clone(), slot);
+        }
         for target in self.targets.iter().flatten() {
             if target.binding == *login {
                 self.rejected
@@ -225,6 +267,32 @@ impl Chats {
                 clock.due = None;
             }
         }
+    }
+
+    fn ask_signed_in(&mut self, name: &str) {
+        let targets = self.targets.as_deref().unwrap_or_default();
+        let Some(target) = targets
+            .iter()
+            .find(|target| target.name == name && askable(target))
+        else {
+            return;
+        };
+        let login = &target.binding;
+        let user = user_key(login);
+        for twin in targets.iter().map(|target| &target.binding) {
+            if twin != login && (user.is_none() || user_key(twin) != user) {
+                continue;
+            }
+            self.held.retain(|held| held.binding != *twin);
+            for key in [Some(FloorKey::Slot(twin.clone())), user_key(twin)] {
+                if let Some(clock) = key.and_then(|key| self.clocks.get_mut(&key)) {
+                    clock.asked = None;
+                }
+            }
+        }
+        let slot = self.slots.entry(login.clone()).or_default();
+        slot.begin();
+        slot.kept = Some(Trigger::Key);
     }
 
     fn in_use(&self) -> Option<LoginBinding> {
@@ -245,15 +313,43 @@ impl Chats {
     }
 
     fn asked(&self, job: &Job) -> Option<Trigger> {
-        let holds = |set: &HashSet<LoginBinding>| {
+        let kept = || {
             job.members
                 .iter()
-                .any(|member| set.contains(&member.binding))
+                .filter_map(|member| self.kept(&member.binding))
         };
-        if holds(&self.by_key) {
-            Some(Trigger::Key)
-        } else {
-            holds(&self.by_user).then_some(Trigger::User)
+        kept()
+            .find(|trigger| *trigger == Trigger::Key)
+            .or_else(|| kept().next())
+    }
+
+    fn keep(&mut self, job: &Job, trigger: Trigger) {
+        for member in &job.members {
+            let slot = self.slots.entry(member.binding.clone()).or_default();
+            slot.begin();
+            if slot.kept != Some(Trigger::Key) {
+                slot.kept = Some(trigger);
+            }
+        }
+    }
+
+    fn drop_requests(&mut self, usage_open: bool) {
+        let Some(targets) = &self.targets else {
+            return;
+        };
+        for (login, slot) in &mut self.slots {
+            let asked = targets.iter().any(|target| {
+                let rejected = target
+                    .credential
+                    .is_some_and(|credential| self.rejected.contains(&credential));
+                target.binding == *login
+                    && askable(target)
+                    && (usage_open || target.in_use)
+                    && (!rejected || slot.kept == Some(Trigger::Key))
+            });
+            if !asked {
+                slot.drop_request();
+            }
         }
     }
 
@@ -297,7 +393,7 @@ impl Chats {
         }
     }
 
-    fn restore(&mut self, run: &RunningChat) {
+    fn restore(&mut self, run: &RunningChat, kept: Option<Trigger>) {
         for (key, clock) in &run.restore {
             match clock {
                 Some(clock) => self.clocks.insert(key.clone(), *clock),
@@ -308,14 +404,16 @@ impl Chats {
             if let Some(slot) = self.slots.get_mut(&member.binding)
                 && matches!(slot.state, Some(ResultState::Refreshing))
             {
-                slot.state = None;
-                slot.previous = None;
+                match kept {
+                    Some(trigger) => slot.kept = Some(trigger),
+                    None => slot.clear(),
+                }
             }
         }
     }
 
-    fn cancel(&mut self, keep_in_use: bool) {
-        let kept = self.in_use().filter(|_| keep_in_use);
+    fn close(&mut self) {
+        let kept = self.in_use();
         let mut i = 0;
         while i < self.running.len() {
             let keep = self.running[i]
@@ -328,24 +426,18 @@ impl Chats {
                 continue;
             }
             let run = self.running.remove(i);
-            self.restore(&run);
+            self.restore(&run, None);
             let _ = run.cancel.send(true);
             self.finishing.push(run.handle);
         }
+        self.drop_requests(false);
     }
 
     pub(super) fn stop(&mut self) -> Vec<std::thread::JoinHandle<()>> {
-        for run in &self.running {
-            let binding = run.job.sender.binding.clone();
-            match run.asked {
-                Some(Trigger::Key) => self.by_key.insert(binding),
-                Some(_) => self.by_user.insert(binding),
-                None => false,
-            };
-        }
-        self.cancel(false);
-        for slot in self.slots.values_mut() {
-            slot.previous = None;
+        for run in std::mem::take(&mut self.running) {
+            self.restore(&run, run.asked);
+            let _ = run.cancel.send(true);
+            self.finishing.push(run.handle);
         }
         std::mem::take(&mut self.finishing)
     }
@@ -377,9 +469,11 @@ impl LiveUsage {
         self.chats.targets = Some(targets);
         self.chats.complete = complete;
         self.chats.release();
+        self.chats.drop_requests(self.usage_open);
         self.chats.prune();
         if before.is_some_and(|before| before != self.chats.in_use()) {
-            for job in self.chats.jobs(false).iter().filter(|job| job.in_use()) {
+            let jobs = self.chats.jobs(false, self.usage_open);
+            for job in jobs.iter().filter(|job| job.in_use()) {
                 if floor_passed(&self.chats.clocks, job, super::COOLDOWN)
                     && let Some(clock) = self.chats.clocks.get_mut(&job.primary())
                 {
@@ -391,6 +485,10 @@ impl LiveUsage {
 
     pub(in crate::tui::accounts) fn forget_chat_login(&mut self, login: &LoginBinding) {
         self.chats.forget(login);
+    }
+
+    pub(in crate::tui::accounts) fn ask_signed_in_chat(&mut self, name: &str) {
+        self.chats.ask_signed_in(name);
     }
 
     pub(in crate::tui::accounts) fn chat_rejected(&self, credential: Option<CredentialId>) -> bool {
@@ -405,10 +503,8 @@ impl LiveUsage {
         if !self.chats.enabled || self.paused || !self.is_active() {
             return;
         }
-        for job in self.chats.jobs(trigger == Trigger::Key) {
-            if !(self.usage_open || job.in_use()) {
-                continue;
-            }
+        let jobs = self.chats.jobs(trigger == Trigger::Key, self.usage_open);
+        for job in jobs {
             if trigger == Trigger::Auto {
                 if floor_passed(&self.chats.clocks, &job, super::COOLDOWN)
                     && let Some(clock) = self.chats.clocks.get_mut(&job.primary())
@@ -419,17 +515,13 @@ impl LiveUsage {
                 && !self.chats.flying(&job)
                 && !self.chats.waits(&job, ASK_JOIN)
             {
-                let asked = if trigger == Trigger::Key {
-                    &mut self.chats.by_key
-                } else {
-                    &mut self.chats.by_user
-                };
-                asked.insert(job.sender.binding);
+                self.chats.keep(&job, trigger);
             }
         }
         self.pump_chats();
     }
 
+    #[cfg(test)]
     pub(in crate::tui::accounts) fn ask_by_key(&mut self) {
         self.ask_chat(Trigger::Key);
     }
@@ -440,7 +532,7 @@ impl LiveUsage {
         }
         self.chats.reap();
         let now = Instant::now();
-        for job in self.chats.jobs(false) {
+        for job in self.chats.jobs(false, self.usage_open) {
             if self.chats.running.len() + self.chats.finishing() >= CALLS {
                 break;
             }
@@ -453,8 +545,7 @@ impl LiveUsage {
                     .get(&job.primary())
                     .and_then(|clock| clock.due)
                     .is_none_or(|due| now >= due);
-            if (self.usage_open || job.in_use())
-                && wanted
+            if wanted
                 && !self.chats.flying(&job)
                 && floor_passed(&self.chats.clocks, &job, floor)
                 && !self.chats.waits(&job, floor)
@@ -466,10 +557,6 @@ impl LiveUsage {
 
     fn start_job(&mut self, job: Job, started_at: Instant) {
         let asked = self.chats.asked(&job);
-        for member in &job.members {
-            self.chats.by_key.remove(&member.binding);
-            self.chats.by_user.remove(&member.binding);
-        }
         let mut restore = Vec::new();
         for key in job.floors() {
             if restore.iter().any(|(known, _)| *known == key) {
@@ -482,11 +569,8 @@ impl LiveUsage {
         }
         for member in &job.members {
             let slot = self.chats.slots.entry(member.binding.clone()).or_default();
-            slot.previous = match slot.state.replace(ResultState::Refreshing) {
-                Some(ResultState::Value(value, tag, observed)) => Some((value, tag, observed)),
-                _ => None,
-            };
-            slot.tag = None;
+            slot.begin();
+            slot.kept = None;
         }
         let id = self.next_id();
         let (sender, receiver) = watch::channel(false);
@@ -514,14 +598,7 @@ impl LiveUsage {
     }
 
     pub(in crate::tui::accounts) fn close_chats(&mut self) {
-        let in_use = self.chats.in_use();
-        self.chats
-            .by_key
-            .retain(|login| Some(login) == in_use.as_ref());
-        self.chats
-            .by_user
-            .retain(|login| Some(login) == in_use.as_ref());
-        self.chats.cancel(true);
+        self.chats.close();
     }
 }
 

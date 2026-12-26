@@ -199,7 +199,9 @@ owns which login a call uses and which row shows the result.
 - **Same account:** rows that `list` calls the same account share one attempt
   and one [floor](live-usage.md#when-it-runs), each storing the result under its
   own binding. The sender is the login in use if among them, else the first
-  `signed in` row.
+  `signed in` row. When `r` in Usage asks an account with a rejected login, a
+  row whose login is not rejected sends instead, if there is one. On Overview
+  the login in use always sends.
 - **Timing:** the 5 minute due time, 15 minute freshness, handoff pause, and the
   [floors](live-usage.md#when-it-runs) apply. Opening Usage is a user's request
   for every `signed in` account. At most two ChatGPT calls run at once: the

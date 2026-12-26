@@ -58,6 +58,7 @@ fn shown(live: &LiveUsage, name: &str) -> Option<u8> {
 
 struct Claude {
     live: LiveUsage,
+    checks: Arc<AtomicUsize>,
     reads: Arc<AtomicUsize>,
     open: Arc<AtomicBool>,
     names: Vec<String>,
@@ -66,11 +67,15 @@ struct Claude {
 
 impl Claude {
     fn new(names: &[&str], failure: Option<LiveFailure>) -> Self {
+        let checks = Arc::new(AtomicUsize::new(0));
         let reads = Arc::new(AtomicUsize::new(0));
         let open = Arc::new(AtomicBool::new(true));
-        let (count, gate) = (reads.clone(), open.clone());
+        let (checked, count, gate) = (checks.clone(), reads.clone(), open.clone());
         let live = LiveUsage::new(
-            |_, _| Ok(account()),
+            move |_, _| {
+                checked.fetch_add(1, Ordering::SeqCst);
+                Ok(account())
+            },
             move |_, _, cancel| {
                 let call = count.fetch_add(1, Ordering::SeqCst) + 1;
                 while !gate.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
@@ -84,6 +89,7 @@ impl Claude {
         let (names, identities) = ids(names);
         Self {
             live,
+            checks,
             reads,
             open,
             names,
@@ -520,3 +526,6 @@ fn a_failed_chatgpt_source_is_asked_again_by_a_request() {
 
 #[path = "ask_wait_tests.rs"]
 mod waits;
+
+#[path = "ask_kept_tests.rs"]
+mod kept;

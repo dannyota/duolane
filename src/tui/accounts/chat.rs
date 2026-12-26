@@ -328,10 +328,6 @@ impl Accounts {
         } else {
             self.reload_overview();
         }
-        #[cfg(unix)]
-        if let Some(live) = &mut self.live {
-            live.ask_by_key();
-        }
     }
 
     #[cfg(unix)]
@@ -561,6 +557,8 @@ mod overlay_tests;
 mod privacy_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod readability_tests;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod sign_in_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod switcher_review_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

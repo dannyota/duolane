@@ -327,7 +327,11 @@ impl Bridge {
         if matches!(request, Request::Quota {}) {
             let models = hub.quota_models();
             let waiter = self
-                .quota_start(true, super::children::PROCESS_LIMIT)
+                .quota_start(
+                    std::time::Instant::now(),
+                    super::quota::Reuse::Snapshot,
+                    super::children::PROCESS_LIMIT,
+                )
                 .map_err(|error| anyhow!(error.reason()))?;
             let snapshot = waiter
                 .wait_async()
@@ -397,10 +401,11 @@ impl Bridge {
     }
     pub(crate) fn quota_start(
         &self,
-        cached: bool,
+        now: std::time::Instant,
+        reuse: super::quota::Reuse,
         limit: usize,
     ) -> Result<super::quota::QuotaWaiter, super::live_usage::LiveAgyFailure> {
-        self.inner.quota.start(self.clone(), cached, limit)
+        self.inner.quota.start(self.clone(), now, reuse, limit)
     }
     pub(crate) fn wait_for_quota_shutdown(&self) {
         if self.shutdown_begun() {

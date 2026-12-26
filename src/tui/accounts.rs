@@ -278,7 +278,7 @@ impl Accounts {
         self.reload_as(false);
     }
 
-    pub(super) fn reload_as(&mut self, by_user: bool) {
+    pub(super) fn reload_as(&mut self, by_key: bool) {
         self.controls.clear_message();
         self.load_roster(true, quick::StatusPolicy::Clear);
         self.refresh_limits();
@@ -286,8 +286,8 @@ impl Accounts {
         #[cfg(unix)]
         {
             let overview = self.summary_profile();
-            let trigger = if by_user {
-                live_usage::Trigger::User
+            let trigger = if by_key {
+                live_usage::Trigger::Key
             } else {
                 live_usage::Trigger::Auto
             };
@@ -416,7 +416,7 @@ impl Accounts {
         {
             let overview = self.summary_profile();
             if let Some(live) = &mut self.live {
-                let trigger = live_usage::Trigger::User;
+                let trigger = live_usage::Trigger::Key;
                 live.refresh_overview_as(trigger, overview.as_deref(), &self.identities, now);
             }
             if let Some(name) = overview.as_deref() {
@@ -444,10 +444,10 @@ impl Accounts {
         let _ = name;
     }
 
-    pub(super) fn discard_live_usage_after_login(&mut self, name: &str) {
+    pub(super) fn ask_signed_in_profile(&mut self, name: &str) {
         #[cfg(unix)]
         if let Some(live) = &mut self.live {
-            live.discard_after_login(name);
+            live.ask_signed_in(name);
         }
         #[cfg(not(unix))]
         let _ = name;

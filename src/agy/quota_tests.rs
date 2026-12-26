@@ -31,10 +31,16 @@ fn overlapping_reads_share_child_and_detached_waiter() {
     let dir = tempfile::tempdir().unwrap();
     let bridge = Bridge::new(program(dir.path()), false, true);
     assert!(!dir.path().join("calls").exists());
-    let first = bridge.quota_start(false, 50).unwrap();
+    let first = bridge
+        .quota_start(Instant::now(), Reuse::Running, 50)
+        .unwrap();
     wait_for(&dir.path().join("calls"));
-    let detached = bridge.quota_start(true, 50).unwrap();
-    let other = bridge.quota_start(false, 50).unwrap();
+    let detached = bridge
+        .quota_start(Instant::now(), Reuse::Snapshot, 50)
+        .unwrap();
+    let other = bridge
+        .quota_start(Instant::now(), Reuse::Running, 50)
+        .unwrap();
     assert_eq!(bridge.screen(None).processes_in_use, 1);
     drop(detached);
     std::fs::write(dir.path().join("release"), "").unwrap();
@@ -49,7 +55,7 @@ fn pool_exhaustion_returns_fixed_error() {
     let bridge = Bridge::new(program(dir.path()), false, true);
     let _permits: Vec<_> = (0..50).map(|_| bridge.usage_permit().unwrap()).collect();
     assert!(matches!(
-        bridge.quota_start(false, 50),
+        bridge.quota_start(Instant::now(), Reuse::Running, 50),
         Err(LiveAgyFailure::ProcessLimitReached)
     ));
     assert!(!dir.path().join("calls").exists());
@@ -61,24 +67,58 @@ fn cache_expires_live_bypasses_and_failure_discards_old_value() {
     let bridge = Bridge::new(program(dir.path()), false, true);
     let coordinator = Coordinator::default();
     std::fs::write(dir.path().join("release"), "").unwrap();
-    let initial = wait(coordinator.start(bridge.clone(), true, 50).unwrap()).unwrap();
+    let initial = wait(
+        coordinator
+            .start(bridge.clone(), Instant::now(), Reuse::Snapshot, 50)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        wait(coordinator.start(bridge.clone(), true, 50).unwrap()).unwrap(),
+        wait(
+            coordinator
+                .start(bridge.clone(), Instant::now(), Reuse::Snapshot, 50)
+                .unwrap()
+        )
+        .unwrap(),
         initial
     );
     assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"x");
-    wait(coordinator.start(bridge.clone(), false, 50).unwrap()).unwrap();
+    wait(
+        coordinator
+            .start(bridge.clone(), Instant::now(), Reuse::Running, 50)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"xx");
-    coordinator.state.lock().unwrap().cache.as_mut().unwrap().1 = Instant::now();
-    wait(coordinator.start(bridge.clone(), true, 50).unwrap()).unwrap();
+    let last = coordinator.last.lock().unwrap().clone().unwrap();
+    last.finished
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .snapshot_until = Instant::now();
+    wait(
+        coordinator
+            .start(bridge.clone(), Instant::now(), Reuse::Snapshot, 50)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"xxx");
     std::fs::write(dir.path().join("fail"), "").unwrap();
     assert_eq!(
-        wait(coordinator.start(bridge.clone(), false, 50).unwrap()),
+        wait(
+            coordinator
+                .start(bridge.clone(), Instant::now(), Reuse::Running, 50)
+                .unwrap()
+        ),
         Err(LiveAgyFailure::Failed)
     );
     assert_eq!(
-        wait(coordinator.start(bridge, true, 50).unwrap()),
+        wait(
+            coordinator
+                .start(bridge, Instant::now(), Reuse::Snapshot, 50)
+                .unwrap()
+        ),
         Err(LiveAgyFailure::Failed)
     );
     assert_eq!(std::fs::read(dir.path().join("calls")).unwrap(), b"xxxxx");
@@ -238,7 +278,9 @@ async fn confirmation_discards_flight_started_before_receipt() {
     let bridge = Bridge::new(program(dir.path()), false, true);
     let hub = super::super::hub::Hub::new("/unused".into(), workspace, false).unwrap();
     let task = Arc::new(hub.new_task("session".into()));
-    let first = bridge.quota_start(false, 50).unwrap();
+    let first = bridge
+        .quota_start(Instant::now(), Reuse::Running, 50)
+        .unwrap();
     wait_for(&dir.path().join("calls"));
     let confirming = tokio::spawn({
         let bridge = bridge.clone();

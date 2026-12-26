@@ -248,6 +248,11 @@ fn claude_extra_line_excludes_profiles_matching_live_card_account_before_details
     left.accounts.display = crate::tui::usage_limits::display::UsageDisplay::Left;
     let line = left.accounts.claude_card(now).extra_line;
     assert!(line.as_deref() == Some("2 more · lowest week 60% left other"));
+    let live = left.accounts.live.as_mut().unwrap();
+    live.expire_cooldowns();
+    live.open(&left.accounts.names, &left.accounts.identities, now);
+    let line = left.accounts.claude_card(now).extra_line;
+    assert!(line.as_deref() == Some("2 more profiles · none fresh"));
 
     let mut stale_alias_details = run_case(vec![
         (

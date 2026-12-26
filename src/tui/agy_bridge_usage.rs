@@ -1,5 +1,6 @@
 use super::*;
 use crate::agy::live_usage::{LiveAgyFailure, LiveAgyUsage};
+use crate::agy::quota::Reuse;
 use crate::tui::ASK_JOIN;
 use crate::tui::agy_usage::AgyPaneView;
 use std::path::PathBuf;
@@ -34,7 +35,6 @@ pub(super) struct Usage {
     program: Option<PathBuf>,
     bridge: Option<crate::agy::Bridge>,
     worker: Option<Worker>,
-    last: Option<Instant>,
     next: Option<Instant>,
     value: Option<Result<LiveAgyUsage, LiveAgyFailure>>,
     limit_reached: bool,
@@ -49,7 +49,6 @@ impl Default for Usage {
             program: None,
             bridge: None,
             worker: None,
-            last: None,
             next: None,
             value: None,
             limit_reached: false,
@@ -112,30 +111,30 @@ impl Usage {
         if self.next.is_none() {
             self.next = Some(now + REFRESH_INTERVAL);
         }
-        if self.worker.is_some()
-            || self
-                .last
-                .is_some_and(|last| now.saturating_duration_since(last) < floor)
-        {
+        if self.worker.is_some() {
             return;
         }
         let Some(bridge) = self.bridge.as_ref() else {
             return;
         };
-        let waiter = match bridge.quota_start(false, timed_limit.unwrap_or(50)) {
-            Ok(waiter) => waiter,
-            Err(_) => {
-                self.next = Some(now + REFRESH_INTERVAL);
-                if timed_limit.is_none() {
-                    self.limit_reached = true;
-                    self.value = None;
+        let waiter =
+            match bridge.quota_start(now, Reuse::StartedWithin(floor), timed_limit.unwrap_or(50)) {
+                Ok(waiter) => waiter,
+                Err(_) => {
+                    self.next = Some(now + REFRESH_INTERVAL);
+                    if timed_limit.is_none() {
+                        self.limit_reached = true;
+                        self.value = None;
+                    }
+                    return;
                 }
-                return;
-            }
-        };
+            };
         self.limit_reached = false;
-        self.last = Some(now);
-        self.next = Some(now + REFRESH_INTERVAL);
+        self.next = Some(waiter.asked() + REFRESH_INTERVAL);
+        if let Some(outcome) = waiter.outcome() {
+            self.value = Some(outcome.map(|snapshot| snapshot.display_usage()));
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let worker =
@@ -366,19 +365,59 @@ mod tests {
     }
 
     #[test]
-    fn automatic_refreshes_keep_the_thirty_second_limit_and_run_after_5m() {
+    fn a_request_counts_from_the_start_of_an_attempt_another_reader_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        let bridge = usage.bridge.clone().unwrap();
+        let t0 = Instant::now();
+        std::fs::write(dir.path().join("hold"), b"x").unwrap();
+        drop(bridge.quota_start(t0, Reuse::Running, 50).unwrap());
+        usage.refresh_at(t0 + Duration::from_secs(4));
+        assert!(usage.worker.is_some());
+        std::fs::remove_file(dir.path().join("hold")).unwrap();
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        assert_eq!(usage.next, Some(t0 + REFRESH_INTERVAL));
+
+        usage.refresh_at(t0 + Duration::from_secs(6));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+    }
+
+    #[test]
+    fn the_screen_shows_a_recent_attempt_another_reader_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = counting_usage(dir.path());
+        let bridge = usage.bridge.clone().unwrap();
+        let t0 = Instant::now();
+        let waiter = bridge.quota_start(t0, Reuse::Snapshot, 50).unwrap();
+        assert!(waiter.wait(&AtomicBool::new(false)).is_ok());
+
+        usage.refresh_at(t0 + Duration::from_secs(4));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.start_at(t0 + Duration::from_secs(29));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.start_at(t0 + Duration::from_secs(30));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+    }
+
+    #[test]
+    fn automatic_refreshes_run_every_five_minutes_and_keep_the_thirty_second_limit() {
         let dir = tempfile::tempdir().unwrap();
         let mut usage = counting_usage(dir.path());
         let t0 = Instant::now();
-        usage.last = Some(t0);
-        usage.start_at(t0 + Duration::from_secs(10));
+        usage.start_at(t0);
+        assert_eq!(finish(&mut usage).as_deref(), Some("g1"));
+        usage.tick_at(t0 + Duration::from_secs(299));
         assert!(usage.worker.is_none());
-        usage.next = Some(t0 + Duration::from_secs(10));
-        usage.tick_at(t0 + Duration::from_secs(10));
-        assert!(usage.worker.is_none());
-        usage.tick_at(t0 + Duration::from_secs(310));
-        assert!(usage.worker.is_some());
-        usage.shutdown();
+        let t5 = t0 + Duration::from_secs(300);
+        usage.tick_at(t5);
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+
+        usage.next = Some(t5);
+        usage.tick_at(t5 + Duration::from_secs(29));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g2"));
+        usage.next = Some(t5);
+        usage.tick_at(t5 + Duration::from_secs(30));
+        assert_eq!(finish(&mut usage).as_deref(), Some("g3"));
     }
 
     #[test]

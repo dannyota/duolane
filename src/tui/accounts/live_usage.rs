@@ -63,17 +63,23 @@ pub(super) enum CardRow<T, A, E> {
     Unknown,
 }
 
+struct Failed {
+    at: Instant,
+    due: Instant,
+}
+
 struct Profile {
     account: Option<LiveAccount>,
     identity: Option<String>,
     state: Option<ResultState<LiveClaudeUsage, LiveAccount, LiveFailure>>,
     previous: Option<(LiveClaudeUsage, LiveAccount, SystemTime, Option<String>)>,
-    signed_out_at: Option<Instant>,
-    due: Option<Instant>,
+    failed: Option<Failed>,
+    signed_in: Option<Instant>,
     version: u64,
     sequence: Arc<AtomicU64>,
     source: Option<(String, String)>,
     asked: u64,
+    kept: bool,
     answered: Option<Instant>,
 }
 
@@ -84,13 +90,63 @@ impl Profile {
             identity: None,
             state: None,
             previous: None,
-            signed_out_at: None,
-            due: None,
+            failed: None,
+            signed_in: None,
             version: 0,
             sequence: Arc::new(AtomicU64::new(0)),
             source: None,
             asked: 0,
+            kept: false,
             answered: None,
+        }
+    }
+
+    fn refreshing(&self) -> bool {
+        matches!(self.state, Some(ResultState::Refreshing))
+    }
+
+    fn begin(&mut self, asked: u64) {
+        self.asked = asked;
+        self.source = None;
+        self.previous = match self.state.replace(ResultState::Refreshing) {
+            Some(ResultState::Value(value, account, observed)) => {
+                Some((value, account, observed, self.identity.clone()))
+            }
+            Some(ResultState::Refreshing) => self.previous.take(),
+            _ => None,
+        };
+    }
+
+    fn fail(&mut self, at: Instant) {
+        self.failed = Some(Failed {
+            at,
+            due: at + PERIOD,
+        });
+    }
+
+    fn cut_off(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        if self.refreshing() {
+            if self.asked == 0 {
+                self.clear();
+            } else {
+                self.kept = true;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.kept = false;
+        self.state = None;
+        self.previous = None;
+    }
+
+    fn forget_value(&mut self) {
+        self.cut_off();
+        self.source = None;
+        self.previous = None;
+        if !self.kept {
+            self.state = None;
         }
     }
 }
@@ -190,7 +246,6 @@ pub(super) struct LiveUsage {
     paused: bool,
     paused_at: Option<Instant>,
     request: u64,
-    deferred: HashSet<String>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -297,7 +352,6 @@ impl LiveUsage {
             paused: false,
             paused_at: None,
             request: 0,
-            deferred: HashSet::new(),
             tx,
             rx,
         }
@@ -348,8 +402,8 @@ impl LiveUsage {
         if self.paused {
             return;
         }
-        self.poll(now);
         self.set_identities(identities);
+        self.poll(now);
         if let Some(name) = profile {
             self.refresh_profiles(&[name.to_owned()], identities, Trigger::Auto);
         }
@@ -367,8 +421,8 @@ impl LiveUsage {
         if self.paused || !self.is_active() || !changed {
             return;
         }
-        self.poll(now);
         self.set_identities(identities);
+        self.poll(now);
         if let Some(name) = profile {
             self.refresh_profiles(&[name.to_owned()], identities, Trigger::Auto);
         }
@@ -386,8 +440,8 @@ impl LiveUsage {
         if self.paused {
             return;
         }
-        self.poll(now);
         self.set_identities(identities);
+        self.poll(now);
         if let Some(name) = profile {
             self.refresh_profiles(&[name.to_owned()], identities, trigger);
         }
@@ -427,6 +481,7 @@ impl LiveUsage {
         if self.paused {
             return;
         }
+        self.set_identities(identities);
         self.poll(now);
         self.refresh_profiles(profiles, identities, Trigger::User);
         self.ask_chat(Trigger::User);
@@ -448,11 +503,11 @@ impl LiveUsage {
         identities: &BTreeMap<String, String>,
         now: SystemTime,
     ) {
+        self.set_profiles(profiles, identities);
         self.poll(now);
         if self.paused || !self.usage_open {
             return;
         }
-        self.selected = profiles.to_vec();
         self.refresh_profiles(profiles, identities, trigger);
         self.ask_chat(trigger);
     }
@@ -474,15 +529,10 @@ impl LiveUsage {
             self.request
         };
         for name in profiles {
-            if Some(name.as_str()) == self.blocked_profile.as_deref() {
-                if asked != 0 {
-                    self.deferred.insert(name.clone());
-                }
+            if !identities.contains_key(name) {
                 continue;
             }
-            let Some(identity) = identities.get(name) else {
-                continue;
-            };
+            let blocked = Some(name.as_str()) == self.blocked_profile.as_deref();
             if asked != 0 && self.join_refresh(name, asked) {
                 continue;
             }
@@ -490,30 +540,17 @@ impl LiveUsage {
                 .profiles
                 .entry(name.clone())
                 .or_insert_with(Profile::new);
-            if asked == 0 && matches!(profile.state, Some(ResultState::Refreshing)) {
+            if asked == 0 && (blocked || profile.refreshing()) {
                 continue;
             }
             if recently_asked(profile, &self.attempts, asked != 0) {
                 continue;
             }
-            profile.asked = asked;
-            profile.source = None;
-            profile.sequence = Arc::new(AtomicU64::new(0));
-            let sequence = profile.sequence.clone();
-            profile.previous = match profile.state.take() {
-                Some(ResultState::Value(value, account, observed)) => {
-                    Some((value, account, observed, profile.identity.clone()))
-                }
-                Some(ResultState::Refreshing) => profile.previous.take(),
-                _ => None,
-            };
-            profile.identity = Some(identity.clone());
-            profile.state = Some(ResultState::Refreshing);
-            self.check_queue.push_back(QueuedCheck {
-                name: name.clone(),
-                version: profile.version,
-                sequence,
-            });
+            profile.begin(asked);
+            profile.kept = blocked;
+            if !blocked {
+                self.queue_check(name);
+            }
         }
         self.start_queued_checks();
     }
@@ -536,7 +573,9 @@ impl LiveUsage {
         let now_mono = Instant::now();
         let due: Vec<String> = candidates
             .into_iter()
-            .filter(|name| self.is_profile_due(name, now_mono))
+            .filter(|name| {
+                self.identities.contains_key(name) && self.is_profile_due(name, now_mono)
+            })
             .collect();
         if !due.is_empty() {
             let identities = self.identities.clone();
@@ -622,9 +661,8 @@ impl LiveUsage {
             }
             if let Some(profile) = self.profiles.get_mut(&name) {
                 profile.version = profile.version.wrapping_add(1);
-                if matches!(profile.state, Some(ResultState::Refreshing)) {
-                    profile.state = None;
-                    profile.previous = None;
+                if profile.refreshing() {
+                    profile.clear();
                 }
             }
         }

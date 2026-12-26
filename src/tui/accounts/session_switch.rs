@@ -135,11 +135,7 @@ impl Accounts {
     fn replace_roster(&mut self, roster: LoadedRoster) {
         let previous_selected = self.selected.clone();
         if let Some(live) = &mut self.live {
-            for (name, identity) in &self.identities {
-                if roster.identities.get(name) != Some(identity) {
-                    live.discard(name);
-                }
-            }
+            live.set_profiles(&roster.names, &roster.identities);
         }
         self.identity_checked = Some(Instant::now());
         self.names = roster.names;

@@ -12,7 +12,7 @@ mod mcp;
 mod notify;
 pub(crate) mod permissions;
 mod printable;
-mod quota;
+pub(crate) mod quota;
 mod registry;
 mod review_launch;
 mod review_outcome;
