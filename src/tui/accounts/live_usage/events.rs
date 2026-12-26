@@ -150,6 +150,7 @@ impl LiveUsage {
         self.start_queued_checks();
         self.start_queued_reads();
         self.pump_chats();
+        self.run_deferred();
         self.reap_finishing();
     }
 
@@ -243,6 +244,7 @@ impl LiveUsage {
                 break;
             };
             if Some(queued.name.as_str()) == self.blocked_profile.as_deref() {
+                self.defer_if_asked(&queued.name);
                 if let Some(profile) = self.profiles.get_mut(&queued.name)
                     && matches!(profile.state, Some(ResultState::Refreshing))
                 {
@@ -375,6 +377,9 @@ impl LiveUsage {
         }
         let mut verifies = Vec::new();
         for (index, (name, version)) in group.profiles.into_iter().enumerate() {
+            if Some(name.as_str()) == self.blocked_profile.as_deref() {
+                self.defer_if_asked(&name);
+            }
             let Some(profile) = self
                 .profiles
                 .get_mut(&name)

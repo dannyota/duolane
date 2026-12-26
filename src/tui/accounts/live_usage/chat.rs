@@ -87,6 +87,7 @@ struct RunningChat {
     handle: std::thread::JoinHandle<()>,
     job: Job,
     started_at: Instant,
+    asked: Option<Trigger>,
     restore: Vec<(FloorKey, Option<Clock>)>,
 }
 
@@ -243,11 +244,24 @@ impl Chats {
             .any(|run| run.job.floors().iter().any(|key| floors.contains(key)))
     }
 
-    fn waits(&self, job: &Job) -> bool {
+    fn asked(&self, job: &Job) -> Option<Trigger> {
+        let holds = |set: &HashSet<LoginBinding>| {
+            job.members
+                .iter()
+                .any(|member| set.contains(&member.binding))
+        };
+        if holds(&self.by_key) {
+            Some(Trigger::Key)
+        } else {
+            holds(&self.by_user).then_some(Trigger::User)
+        }
+    }
+
+    fn waits(&self, job: &Job, floor: Duration) -> bool {
         self.held.iter().any(|held| {
             held.in_use == job.sender.in_use
                 && held.binding == job.sender.binding
-                && held.since.elapsed() < super::COOLDOWN
+                && held.since.elapsed() < floor
         })
     }
 
@@ -321,9 +335,15 @@ impl Chats {
     }
 
     pub(super) fn stop(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        for run in &self.running {
+            let binding = run.job.sender.binding.clone();
+            match run.asked {
+                Some(Trigger::Key) => self.by_key.insert(binding),
+                Some(_) => self.by_user.insert(binding),
+                None => false,
+            };
+        }
         self.cancel(false);
-        self.by_key.clear();
-        self.by_user.clear();
         for slot in self.slots.values_mut() {
             slot.previous = None;
         }
@@ -395,7 +415,10 @@ impl LiveUsage {
                 {
                     clock.due = None;
                 }
-            } else if floor_passed(&self.chats.clocks, &job, ASK_JOIN) && !self.chats.flying(&job) {
+            } else if floor_passed(&self.chats.clocks, &job, ASK_JOIN)
+                && !self.chats.flying(&job)
+                && !self.chats.waits(&job, ASK_JOIN)
+            {
                 let asked = if trigger == Trigger::Key {
                     &mut self.chats.by_key
                 } else {
@@ -421,8 +444,7 @@ impl LiveUsage {
             if self.chats.running.len() + self.chats.finishing() >= CALLS {
                 break;
             }
-            let asked = self.chats.by_key.contains(&job.sender.binding)
-                || self.chats.by_user.contains(&job.sender.binding);
+            let asked = self.chats.asked(&job).is_some();
             let floor = if asked { ASK_JOIN } else { super::COOLDOWN };
             let wanted = asked
                 || self
@@ -435,7 +457,7 @@ impl LiveUsage {
                 && wanted
                 && !self.chats.flying(&job)
                 && floor_passed(&self.chats.clocks, &job, floor)
-                && !self.chats.waits(&job)
+                && !self.chats.waits(&job, floor)
             {
                 self.start_job(job, now);
             }
@@ -443,8 +465,11 @@ impl LiveUsage {
     }
 
     fn start_job(&mut self, job: Job, started_at: Instant) {
-        self.chats.by_key.remove(&job.sender.binding);
-        self.chats.by_user.remove(&job.sender.binding);
+        let asked = self.chats.asked(&job);
+        for member in &job.members {
+            self.chats.by_key.remove(&member.binding);
+            self.chats.by_user.remove(&member.binding);
+        }
         let mut restore = Vec::new();
         for key in job.floors() {
             if restore.iter().any(|(known, _)| *known == key) {
@@ -483,6 +508,7 @@ impl LiveUsage {
             handle,
             job,
             started_at,
+            asked,
             restore,
         });
     }

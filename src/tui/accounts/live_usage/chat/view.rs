@@ -80,9 +80,13 @@ impl LiveUsage {
         };
         let value = self.chats.value(&login, now);
         let slot = self.chats.slot(&login);
+        let tag = slot.and_then(|slot| slot.tag.as_deref());
+        let unowned =
+            tag.is_none() && matches!(value, Row::Failed(error) if error.reason().is_some());
         if !matches!(value, Row::Refreshing)
+            && !unowned
             && current_tag.is_some()
-            && current_tag != slot.and_then(|slot| slot.tag.as_deref())
+            && current_tag != tag
         {
             return Row::Unknown;
         }

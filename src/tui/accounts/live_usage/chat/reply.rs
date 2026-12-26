@@ -107,6 +107,25 @@ impl Chats {
         }
     }
 
+    fn answer(&mut self, job: &Job, login: Option<&LoginBinding>, reply: &ChatReply) {
+        let credential = reply.login.as_ref().and_then(LoginRecord::credential);
+        let failure = match &reply.result {
+            _ if login.is_some_and(|login| *login != job.sender.binding) => {
+                LiveChatGptFailure::LoginChanged
+            }
+            Ok(_) => LiveChatGptFailure::LoginChanged,
+            Err(_) if rejected(reply) && self.is_rejected(credential) => return,
+            Err(error) => error.failure,
+        };
+        for member in &job.members {
+            let slot = self.slots.entry(member.binding.clone()).or_default();
+            if slot.state.is_none() {
+                slot.tag = None;
+                slot.state = Some(ResultState::Failed(failure));
+            }
+        }
+    }
+
     pub(super) fn prune(&mut self) {
         let Some(targets) = &self.targets else {
             return;
@@ -175,9 +194,10 @@ impl LiveUsage {
             if login.as_ref() != Some(&run.job.sender.binding) {
                 self.chats.hold(&run);
             }
-            if let Some(login) = login {
+            if let Some(login) = login.clone() {
                 self.chats.file(login, run.started_at, &reply);
             }
+            self.chats.answer(&run.job, login.as_ref(), &reply);
         }
         self.chats.finishing.push(run.handle);
     }

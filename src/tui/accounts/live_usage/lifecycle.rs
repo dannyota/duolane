@@ -125,6 +125,9 @@ impl LiveUsage {
                 i += 1;
             }
         }
+        let asked = self.profiles.get(name).is_some_and(|profile| {
+            profile.asked != 0 && matches!(profile.state, Some(ResultState::Refreshing))
+        });
         if let Some(profile) = self.profiles.get_mut(name) {
             profile.version = profile.version.wrapping_add(1);
             if matches!(profile.state, Some(ResultState::Refreshing)) {
@@ -142,6 +145,9 @@ impl LiveUsage {
             self.groups.push_back(group);
         }
         self.poll(SystemTime::now());
+        if asked {
+            self.deferred.insert(name.to_owned());
+        }
     }
 
     pub(in crate::tui::accounts) fn pause(&mut self) {
@@ -163,8 +169,11 @@ impl LiveUsage {
         }
         self.groups.clear();
         let chat_handles = self.chats.stop();
-        for profile in self.profiles.values_mut() {
+        for (name, profile) in &mut self.profiles {
             if matches!(profile.state, Some(ResultState::Refreshing)) {
+                if profile.asked != 0 {
+                    self.deferred.insert(name.clone());
+                }
                 profile.version = profile.version.wrapping_add(1);
                 profile.state = None;
                 profile.previous = None;

@@ -30,13 +30,6 @@ type ReadClaude = dyn Fn(
     + Send
     + Sync;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Trigger {
-    Auto,
-    User,
-    Key,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ResultState<T, A, E> {
     Refreshing,
@@ -197,6 +190,7 @@ pub(super) struct LiveUsage {
     paused: bool,
     paused_at: Option<Instant>,
     request: u64,
+    deferred: HashSet<String>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -303,6 +297,7 @@ impl LiveUsage {
             paused: false,
             paused_at: None,
             request: 0,
+            deferred: HashSet::new(),
             tx,
             rx,
         }
@@ -480,6 +475,9 @@ impl LiveUsage {
         };
         for name in profiles {
             if Some(name.as_str()) == self.blocked_profile.as_deref() {
+                if asked != 0 {
+                    self.deferred.insert(name.clone());
+                }
                 continue;
             }
             let Some(identity) = identities.get(name) else {
@@ -518,36 +516,6 @@ impl LiveUsage {
             });
         }
         self.start_queued_checks();
-    }
-
-    fn join_refresh(&mut self, name: &str, asked: u64) -> bool {
-        let Some(profile) = self
-            .profiles
-            .get_mut(name)
-            .filter(|profile| matches!(profile.state, Some(ResultState::Refreshing)))
-        else {
-            return false;
-        };
-        profile.asked = asked;
-        let answered_long_ago = profile.account.as_ref().is_some_and(|account| {
-            self.attempts
-                .iter()
-                .any(|a| a.account == *account && a.at.elapsed() >= ASK_JOIN)
-        });
-        if answered_long_ago
-            && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name)
-        {
-            let task = self.active_verifies.swap_remove(pos);
-            task.cancel.store(true, Ordering::Release);
-            self.finishing.push(task);
-            return false;
-        }
-        for group in &mut self.groups {
-            if group.profiles.iter().any(|(member, _)| member == name) {
-                group.request = asked;
-            }
-        }
-        true
     }
 
     pub(super) fn tick(&mut self, now: SystemTime) {
@@ -664,23 +632,11 @@ impl LiveUsage {
     }
 }
 
-fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> bool {
-    let floor = if by_user { ASK_JOIN } else { COOLDOWN };
-    if by_user && profile.state.is_none() {
-        return false;
-    }
-    profile.signed_out_at.is_some_and(|at| at.elapsed() < floor)
-        || profile.account.as_ref().is_some_and(|account| {
-            attempts.iter().any(|attempt| {
-                attempt.account == *account
-                    && attempt.at.elapsed() < floor
-                    && (!by_user || profile.answered.is_some_and(|at| at >= attempt.at))
-            })
-        })
-}
-
+mod ask;
 mod events;
 mod lifecycle;
+pub(super) use ask::Trigger;
+use ask::recently_asked;
 use lifecycle::timestamp_time;
 
 #[cfg(test)]

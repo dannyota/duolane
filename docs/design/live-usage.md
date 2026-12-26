@@ -289,9 +289,14 @@ is up, and asks for more only while its usage details are open.
   joins it: it shows that attempt's result and starts no second call, so a held
   key cannot flood a provider. An older result never answers a request. Profiles
   on one account share one call for one request. A failed or signed out source
-  is asked again under the same rule (owner, 2026-12-26). The
-  [wait after an unread login](monitor-codex-accounts.md#live-usage) still
-  applies.
+  is asked again under the same rule. The same limit replaces the
+  [wait after an unread login](monitor-codex-accounts.md#live-usage) for a
+  request (owner, 2026-12-26).
+- A request is never dropped without an effect. One that cannot run yet is kept
+  and runs once: for a profile that an account action or a session switch holds,
+  when the profile is free; for an attempt that a terminal handoff cut off, when
+  the monitor owns the terminal again; and for a ChatGPT call beyond the
+  two-call limit, when a slot frees (owner, 2026-12-26).
 - An automatic refresh does not ask a source (a Claude account, the ChatGPT
   subscription, or the Antigravity plan) again within 30 seconds of its last
   attempt's start, failed or not. It is one that starts from a due time, a

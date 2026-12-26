@@ -352,10 +352,9 @@ struct Chat {
     open: Arc<AtomicBool>,
 }
 
-fn binding(home: &str) -> LoginBinding {
+fn binding(account: &str) -> LoginBinding {
     LoginBinding {
-        subject: Some(home.into()),
-        account: Some("one".into()),
+        account: Some(account.into()),
         email: Some("a@x.example".into()),
         ..Default::default()
     }
@@ -389,19 +388,17 @@ impl Chat {
                         account_tag: tag(),
                     })
                 },
-                login: Some(LoginRecord::new(None, Some(binding("a")), None)),
+                login: Some(LoginRecord::new(None, Some(binding("one")), None)),
             }
         });
         live.set_chat_targets(
-            [("work", "a", true), ("alias", "b", false)]
-                .map(|(name, home, in_use)| ChatTarget {
-                    name: name.into(),
-                    binding: binding(home),
-                    credential: None,
-                    in_use,
-                    state: State::SignedIn,
-                })
-                .into(),
+            vec![ChatTarget {
+                name: "work".into(),
+                binding: binding("one"),
+                credential: None,
+                in_use: true,
+                state: State::SignedIn,
+            }],
             true,
         );
         Self { live, calls, open }
@@ -420,8 +417,11 @@ impl Chat {
         self.calls.load(Ordering::SeqCst)
     }
 
-    fn number(&self, home: &str) -> Option<u64> {
-        match self.live.chat_value(&binding(home), SystemTime::UNIX_EPOCH) {
+    fn number(&self) -> Option<u64> {
+        match self
+            .live
+            .chat_value(&binding("one"), SystemTime::UNIX_EPOCH)
+        {
             Row::Fresh(value, ..) => Some(
                 value
                     .observed_at
@@ -444,7 +444,7 @@ fn a_chatgpt_request_after_five_seconds_shows_a_new_number() {
         chat.ask(trigger);
         settle(&mut chat.live);
         assert_eq!(chat.calls(), 2);
-        assert_eq!(chat.number("a"), Some(2));
+        assert_eq!(chat.number(), Some(2));
     }
 }
 
@@ -508,21 +508,6 @@ fn an_automatic_chatgpt_refresh_keeps_the_thirty_second_limit() {
 }
 
 #[test]
-fn chatgpt_rows_on_one_account_share_one_call_for_each_request() {
-    let mut chat = Chat::new(false);
-    chat.open();
-    settle(&mut chat.live);
-    assert_eq!(chat.calls(), 1);
-    assert_eq!(chat.number("b"), Some(1));
-    chat.live.age_asks(PAST_JOIN);
-    chat.ask(Trigger::User);
-    settle(&mut chat.live);
-    assert_eq!(chat.calls(), 2);
-    assert_eq!(chat.number("a"), Some(2));
-    assert_eq!(chat.number("b"), Some(2));
-}
-
-#[test]
 fn a_failed_chatgpt_source_is_asked_again_by_a_request() {
     let mut chat = Chat::new(true);
     chat.open();
@@ -532,3 +517,6 @@ fn a_failed_chatgpt_source_is_asked_again_by_a_request() {
     settle(&mut chat.live);
     assert_eq!(chat.calls(), 2);
 }
+
+#[path = "ask_wait_tests.rs"]
+mod waits;

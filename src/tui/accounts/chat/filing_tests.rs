@@ -46,13 +46,13 @@ fn rejection_is_filed_under_the_login_that_was_sent() {
 }
 
 #[test]
-fn attempt_that_read_no_login_files_nothing() {
+fn attempt_that_read_no_login_shows_why_and_files_no_value() {
     let fixture = Fixture::new();
     fixture.standard();
     fixture.select("default");
     let path = fixture.root.join("home/.codex/auth.json");
     let kept = std::fs::read(&path).unwrap();
-    for unread in ["{", "{}"] {
+    for (unread, reason) in [("{", "not available"), ("{}", "signed out")] {
         let mock = Mock::serve();
         let mut accounts = mock.production(&fixture);
         private_file(&path, unread.as_bytes());
@@ -60,7 +60,11 @@ fn attempt_that_read_no_login_files_nothing() {
         drain(&mut accounts);
         private_file(&path, &kept);
         poll(&mut accounts);
-        assert!(shows(&mut accounts, "default", "not checked"));
+        assert!(shows(
+            &mut accounts,
+            "default",
+            &format!("unknown · {reason}")
+        ));
         assert!(mock.asked().is_empty());
         accounts.live.as_mut().unwrap().expire_chat_floors();
         quiet(&mut accounts);

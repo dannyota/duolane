@@ -272,7 +272,7 @@ fn pump(live: &mut LiveUsage) {
 }
 
 #[test]
-fn unread_login_files_nothing_and_waits_for_the_floor() {
+fn unread_login_shows_why_and_waits_for_the_floor() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let mut live = LiveUsage::new(
@@ -294,7 +294,7 @@ fn unread_login_files_nothing_and_waits_for_the_floor() {
     let row = binding("one", "a@x.example");
     assert!(matches!(
         live.chat_value(&row, SystemTime::now()),
-        Row::Unknown
+        Row::Failed(LiveChatGptFailure::NotAvailable)
     ));
 
     live.expire_chat_floors();

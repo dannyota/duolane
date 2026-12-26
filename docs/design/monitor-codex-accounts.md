@@ -183,8 +183,11 @@ owns which login a call uses and which row shows the result.
 - **Value:** a value has the binding of the login that was sent, the account tag
   standing for the account ID, and is filed under that login. A row shows it
   only while its binding is unchanged, and `unknown · not available` without an
-  account ID. An attempt that read no login files nothing. After it, or a reply
-  for another login, the asked row waits 30 seconds or for the roster.
+  account ID. An attempt that read no login files no value. After it, or a reply
+  for another login, the asked row shows `unknown` with the reason,
+  `login changed` for another login. An automatic refresh then waits 30 seconds
+  or for the roster; a user's request waits only as
+  [when it runs](live-usage.md#when-it-runs) says.
 - **Rejected login:** for the login in use a second 401, a rejected refresh, or
   a 401 without a refresh token, and for another account any 401, marks that
   credential rejected, in memory only. The mark belongs to the credential, not a
