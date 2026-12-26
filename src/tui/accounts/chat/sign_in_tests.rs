@@ -62,10 +62,11 @@ fn a_finished_sign_in_asks_its_account_once() {
     rig.write("lab-2");
     rig.press(KeyCode::Enter);
     rig.confirm();
-    rig.fixture.home("lab-2", &again);
+    let added = login("added", Some("acct-backup"), Some("lab@example.com"));
+    rig.fixture.home("lab-2", &added);
     rig.handoff(true);
     quiet(&mut rig.app.accounts);
-    assert!(rig.mock.count("acct-backup") == 3);
+    assert!(rig.mock.count("acct-backup") == 3 && rig.mock.sent_as("toy-added") == 1);
     assert!(rig.mock.count("acct-work") == 1 && rig.mock.count("acct-default") == 1);
     assert!(shows(&mut rig.app.accounts, "lab-2", "available"));
 }

@@ -487,74 +487,6 @@ impl LiveUsage {
         self.ask_chat(Trigger::User);
     }
 
-    pub(super) fn refresh(
-        &mut self,
-        profiles: &[String],
-        identities: &BTreeMap<String, String>,
-        now: SystemTime,
-    ) {
-        self.refresh_as(Trigger::Auto, profiles, identities, now);
-    }
-
-    pub(in crate::tui::accounts) fn refresh_as(
-        &mut self,
-        trigger: Trigger,
-        profiles: &[String],
-        identities: &BTreeMap<String, String>,
-        now: SystemTime,
-    ) {
-        self.set_profiles(profiles, identities);
-        self.poll(now);
-        if self.paused || !self.usage_open {
-            return;
-        }
-        self.refresh_profiles(profiles, identities, trigger);
-        self.ask_chat(trigger);
-    }
-
-    pub(super) fn refresh_profiles(
-        &mut self,
-        profiles: &[String],
-        identities: &BTreeMap<String, String>,
-        trigger: Trigger,
-    ) {
-        if self.paused || !self.is_active() {
-            return;
-        }
-        self.set_identities(identities);
-        let asked = if trigger == Trigger::Auto {
-            0
-        } else {
-            self.request = self.request.wrapping_add(1).max(1);
-            self.request
-        };
-        for name in profiles {
-            if !identities.contains_key(name) {
-                continue;
-            }
-            let blocked = Some(name.as_str()) == self.blocked_profile.as_deref();
-            if asked != 0 && self.join_refresh(name, asked) {
-                continue;
-            }
-            let profile = self
-                .profiles
-                .entry(name.clone())
-                .or_insert_with(Profile::new);
-            if asked == 0 && (blocked || profile.refreshing()) {
-                continue;
-            }
-            if recently_asked(profile, &self.attempts, asked != 0) {
-                continue;
-            }
-            profile.begin(asked);
-            profile.kept = blocked;
-            if !blocked {
-                self.queue_check(name);
-            }
-        }
-        self.start_queued_checks();
-    }
-
     pub(super) fn tick(&mut self, now: SystemTime) {
         self.poll(now);
         if self.paused || !self.is_active() {
@@ -674,7 +606,6 @@ mod ask;
 mod events;
 mod lifecycle;
 pub(super) use ask::Trigger;
-use ask::recently_asked;
 use lifecycle::timestamp_time;
 
 #[cfg(test)]
@@ -688,3 +619,7 @@ mod incomplete_tests;
 #[cfg(test)]
 #[path = "live_usage/ask_tests.rs"]
 mod ask_tests;
+
+#[cfg(test)]
+#[path = "live_usage/transition_tests.rs"]
+mod transition_tests;

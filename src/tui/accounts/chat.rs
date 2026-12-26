@@ -300,6 +300,15 @@ impl Accounts {
             .map(|used| used.floor() as u64)
     }
 
+    fn chat_refreshing(&self, row: &Row) -> bool {
+        #[cfg(unix)]
+        if let Some(live) = &self.live {
+            return live.chat_refreshing(&row.binding);
+        }
+        let _ = row;
+        false
+    }
+
     pub(super) fn login_rejected(&self, row: &Row) -> bool {
         #[cfg(unix)]
         if let Some(live) = &self.live {
@@ -307,6 +316,13 @@ impl Accounts {
         }
         let _ = row;
         false
+    }
+
+    #[cfg(unix)]
+    pub(super) fn focused_chat_login(&self) -> Option<LoginBinding> {
+        let chat = self.chat.as_ref().filter(|_| self.chat_focused())?;
+        let row = chat.view.rows.get(chat.focused_index())?;
+        Some(row.binding.clone())
     }
 
     pub(in crate::tui) fn refresh_by_key(&mut self) {

@@ -231,27 +231,27 @@ impl LiveUsage {
         account: Option<&LiveAccount>,
         sequence: u64,
     ) {
-        let discard = self.profiles.get(name).is_some_and(|profile| {
-            profile.sequence.load(Ordering::Relaxed) != 0
-                && sequence > profile.sequence.load(Ordering::Relaxed)
-                && (account.is_none()
-                    || profile
-                        .account
-                        .as_ref()
-                        .is_some_and(|verified| Some(verified) != account)
-                    || (account.is_some()
-                        && matches!(
-                            profile.state,
-                            Some(ResultState::Failed(LiveFailure::SignedOut))
-                        )))
-        });
-        if discard {
-            self.discard(name);
-            if let Some(profile) = self.profiles.get_mut(name)
-                && account.is_some()
-                && profile.account.as_ref() != account
-            {
-                profile.account = None;
+        let Some(profile) = self.profiles.get(name) else {
+            return;
+        };
+        let checked = profile.sequence.load(Ordering::Relaxed);
+        if checked == 0 || sequence <= checked || profile.refreshing() {
+            return;
+        }
+        let signed_out = matches!(
+            profile.state,
+            Some(ResultState::Failed(LiveFailure::SignedOut))
+        );
+        let changed = profile.account.is_some() && profile.account.as_ref() != account;
+        if !changed && !(signed_out && account.is_some()) {
+            return;
+        }
+        self.discard(name);
+        if let Some(profile) = self.profiles.get_mut(name) {
+            profile.account = None;
+            if account.is_none() {
+                profile.fail(Instant::now());
+                profile.state = Some(ResultState::Failed(LiveFailure::SignedOut));
             }
         }
     }

@@ -206,6 +206,9 @@ impl LiveUsage {
             let login = self.chats.destination(reply.login.as_ref());
             if login.as_ref() != Some(&run.job.sender.binding) {
                 self.chats.hold(&run);
+                if let Some(clock) = self.chats.clocks.get_mut(&run.job.primary()) {
+                    clock.due = None;
+                }
             }
             if let Some(login) = login.clone() {
                 self.chats.file(login, run.started_at, &reply);

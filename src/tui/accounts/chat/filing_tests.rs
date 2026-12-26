@@ -409,3 +409,95 @@ fn the_card_button_asks_the_login_in_use_beside_a_usable_twin() {
     assert!(mock.sent_as("toy-default") == 0);
     assert!(shows(&mut accounts, "work", "available"));
 }
+
+fn focus(accounts: &mut crate::tui::accounts::Accounts, name: Option<&str>) {
+    accounts.focus = name.map_or(0, |_| accounts.names.len());
+    accounts.chat.as_mut().unwrap().focus = name.map(str::to_owned);
+}
+
+fn press(accounts: &mut crate::tui::accounts::Accounts) {
+    accounts.live.as_mut().unwrap().expire_chat_floors();
+    accounts.refresh_by_key();
+}
+
+#[test]
+fn r_asks_the_focused_login_also_when_it_waits() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.home(
+        "zulu",
+        &login("zulu", Some("acct-work"), Some("ops@example.com")),
+    );
+    fixture.select("default");
+    let mock = Mock::serve();
+    mock.refuse("toy-zulu");
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    quiet(&mut accounts);
+    assert!(mock.sent_as("toy-work") == 1 && mock.sent_as("toy-zulu") == 0);
+
+    focus(&mut accounts, Some("zulu"));
+    press(&mut accounts);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 2 && mock.sent_as("toy-zulu") == 1);
+    assert!(shows(&mut accounts, "zulu", "login rejected"));
+    assert!(shows(&mut accounts, "work", "not checked"));
+    accounts.live.as_mut().unwrap().expire_chat_floors();
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 3 && shows(&mut accounts, "work", "available"));
+
+    mock.hold(true);
+    focus(&mut accounts, Some("work"));
+    press(&mut accounts);
+    assert!(shows(&mut accounts, "work", "refreshing"));
+    assert!(!shows(&mut accounts, "zulu", "refreshing"));
+    mock.hold(false);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 4 && mock.sent_as("toy-zulu") == 1);
+
+    mock.allow();
+    mock.hold(true);
+    focus(&mut accounts, Some("zulu"));
+    press(&mut accounts);
+    assert!(until(&mut accounts, |_| mock.most_flying() == 2));
+    focus(&mut accounts, None);
+    assert!(mock.count("acct-work") == 4);
+    assert!(shows(&mut accounts, "zulu", "refreshing"));
+    assert!(shows(&mut accounts, "work", "refreshing"));
+    mock.hold(false);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == 5 && mock.sent_as("toy-zulu") == 2);
+    assert!(shows(&mut accounts, "zulu", "available"));
+    assert!(shows(&mut accounts, "work", "available"));
+}
+
+#[test]
+fn r_in_usage_asks_a_rejected_login_in_use_without_its_focus() {
+    let fixture = Fixture::new();
+    fixture.standard();
+    fixture.default(&login(
+        "default",
+        Some("acct-work"),
+        Some("ops@example.com"),
+    ));
+    let mock = Mock::serve();
+    mock.refuse("toy-work");
+    mock.refuse("toy-renewed-*");
+    let mut accounts = mock.production(&fixture);
+    accounts.open_live();
+    quiet(&mut accounts);
+    poll(&mut accounts);
+    accounts.live.as_mut().unwrap().expire_chat_floors();
+    quiet(&mut accounts);
+    assert!(shows(&mut accounts, "work", "login rejected"));
+    assert!(shows(&mut accounts, "default", "available"));
+
+    mock.allow();
+    focus(&mut accounts, None);
+    let calls = mock.count("acct-work");
+    press(&mut accounts);
+    quiet(&mut accounts);
+    assert!(mock.count("acct-work") == calls + 1);
+    assert!(shows(&mut accounts, "work", "available"));
+    assert!(shows(&mut accounts, "default", "available"));
+}

@@ -80,12 +80,13 @@ impl Slot {
 struct Member {
     binding: LoginBinding,
     in_use: bool,
+    rejected: bool,
 }
 
 struct Job {
     name: Option<String>,
     sender: Member,
-    rank: (bool, bool),
+    rank: (bool, bool, bool),
     shared: Option<FloorKey>,
     members: Vec<Member>,
 }
@@ -99,6 +100,10 @@ impl Job {
 
     fn floors(&self) -> [FloorKey; 2] {
         [self.primary(), FloorKey::Slot(self.sender.binding.clone())]
+    }
+
+    fn sends(&self, member: &Member) -> bool {
+        member.binding == self.sender.binding
     }
 
     fn in_use(&self) -> bool {
@@ -174,78 +179,6 @@ impl Chats {
         credential.is_some_and(|credential| self.rejected.contains(&credential))
     }
 
-    fn kept(&self, login: &LoginBinding) -> Option<Trigger> {
-        self.slots.get(login).and_then(|slot| slot.kept)
-    }
-
-    fn jobs(&self, rejected_too: bool, usage_open: bool) -> Vec<Job> {
-        let Some(targets) = &self.targets else {
-            let sender = Member {
-                binding: Default::default(),
-                in_use: true,
-            };
-            return vec![Job {
-                name: None,
-                members: vec![sender.clone()],
-                sender,
-                rank: Default::default(),
-                shared: None,
-            }];
-        };
-        let mut jobs: Vec<Job> = Vec::new();
-        for target in targets {
-            if !askable(target) {
-                continue;
-            }
-            let member = Member {
-                binding: target.binding.clone(),
-                in_use: target.in_use,
-            };
-            let name = (!target.in_use).then(|| target.name.clone());
-            let rejected = self.is_rejected(target.credential);
-            if rejected && !rejected_too && self.kept(&member.binding) != Some(Trigger::Key) {
-                continue;
-            }
-            let shared = user_key(&target.binding);
-            let rank = if usage_open {
-                (rejected, !target.in_use)
-            } else {
-                (!target.in_use, rejected)
-            };
-            let twin = jobs
-                .iter_mut()
-                .find(|job| shared.is_some() && job.shared == shared);
-            match twin {
-                Some(job) => {
-                    if rank < job.rank {
-                        job.rank = rank;
-                        job.name = name;
-                        job.sender = member.clone();
-                    }
-                    match job
-                        .members
-                        .iter_mut()
-                        .find(|known| known.binding == member.binding)
-                    {
-                        Some(known) if member.in_use => *known = member,
-                        Some(_) => {}
-                        None => job.members.push(member),
-                    }
-                }
-                None => jobs.push(Job {
-                    name,
-                    members: vec![member.clone()],
-                    sender: member,
-                    rank,
-                    shared,
-                }),
-            }
-        }
-        jobs.retain(|job| usage_open || job.in_use());
-        jobs.sort_by_key(|job| !job.in_use());
-        jobs
-    }
-
     fn forget(&mut self, login: &LoginBinding) {
         if let Some(slot) = self.slots.remove(login)
             && slot.kept.is_some()
@@ -269,32 +202,6 @@ impl Chats {
         }
     }
 
-    fn ask_signed_in(&mut self, name: &str) {
-        let targets = self.targets.as_deref().unwrap_or_default();
-        let Some(target) = targets
-            .iter()
-            .find(|target| target.name == name && askable(target))
-        else {
-            return;
-        };
-        let login = &target.binding;
-        let user = user_key(login);
-        for twin in targets.iter().map(|target| &target.binding) {
-            if twin != login && (user.is_none() || user_key(twin) != user) {
-                continue;
-            }
-            self.held.retain(|held| held.binding != *twin);
-            for key in [Some(FloorKey::Slot(twin.clone())), user_key(twin)] {
-                if let Some(clock) = key.and_then(|key| self.clocks.get_mut(&key)) {
-                    clock.asked = None;
-                }
-            }
-        }
-        let slot = self.slots.entry(login.clone()).or_default();
-        slot.begin();
-        slot.kept = Some(Trigger::Key);
-    }
-
     fn in_use(&self) -> Option<LoginBinding> {
         match &self.targets {
             None => Some(Default::default()),
@@ -310,47 +217,6 @@ impl Chats {
         self.running
             .iter()
             .any(|run| run.job.floors().iter().any(|key| floors.contains(key)))
-    }
-
-    fn asked(&self, job: &Job) -> Option<Trigger> {
-        let kept = || {
-            job.members
-                .iter()
-                .filter_map(|member| self.kept(&member.binding))
-        };
-        kept()
-            .find(|trigger| *trigger == Trigger::Key)
-            .or_else(|| kept().next())
-    }
-
-    fn keep(&mut self, job: &Job, trigger: Trigger) {
-        for member in &job.members {
-            let slot = self.slots.entry(member.binding.clone()).or_default();
-            slot.begin();
-            if slot.kept != Some(Trigger::Key) {
-                slot.kept = Some(trigger);
-            }
-        }
-    }
-
-    fn drop_requests(&mut self, usage_open: bool) {
-        let Some(targets) = &self.targets else {
-            return;
-        };
-        for (login, slot) in &mut self.slots {
-            let asked = targets.iter().any(|target| {
-                let rejected = target
-                    .credential
-                    .is_some_and(|credential| self.rejected.contains(&credential));
-                target.binding == *login
-                    && askable(target)
-                    && (usage_open || target.in_use)
-                    && (!rejected || slot.kept == Some(Trigger::Key))
-            });
-            if !asked {
-                slot.drop_request();
-            }
-        }
     }
 
     fn waits(&self, job: &Job, floor: Duration) -> bool {
@@ -405,7 +271,8 @@ impl Chats {
                 && matches!(slot.state, Some(ResultState::Refreshing))
             {
                 match kept {
-                    Some(trigger) => slot.kept = Some(trigger),
+                    Some(trigger) if run.job.sends(member) => slot.kept = Some(trigger),
+                    Some(_) => slot.kept = Some(Trigger::User),
                     None => slot.clear(),
                 }
             }
@@ -472,7 +339,7 @@ impl LiveUsage {
         self.chats.drop_requests(self.usage_open);
         self.chats.prune();
         if before.is_some_and(|before| before != self.chats.in_use()) {
-            let jobs = self.chats.jobs(false, self.usage_open);
+            let jobs = self.chats.jobs(Sender::Kept, self.usage_open);
             for job in jobs.iter().filter(|job| job.in_use()) {
                 if floor_passed(&self.chats.clocks, job, super::COOLDOWN)
                     && let Some(clock) = self.chats.clocks.get_mut(&job.primary())
@@ -487,38 +354,12 @@ impl LiveUsage {
         self.chats.forget(login);
     }
 
-    pub(in crate::tui::accounts) fn ask_signed_in_chat(&mut self, name: &str) {
-        self.chats.ask_signed_in(name);
-    }
-
     pub(in crate::tui::accounts) fn chat_rejected(&self, credential: Option<CredentialId>) -> bool {
         self.chats.is_rejected(credential)
     }
 
     pub(super) fn start_chat(&mut self) {
         self.ask_chat(Trigger::Auto);
-    }
-
-    pub(super) fn ask_chat(&mut self, trigger: Trigger) {
-        if !self.chats.enabled || self.paused || !self.is_active() {
-            return;
-        }
-        let jobs = self.chats.jobs(trigger == Trigger::Key, self.usage_open);
-        for job in jobs {
-            if trigger == Trigger::Auto {
-                if floor_passed(&self.chats.clocks, &job, super::COOLDOWN)
-                    && let Some(clock) = self.chats.clocks.get_mut(&job.primary())
-                {
-                    clock.due = None;
-                }
-            } else if floor_passed(&self.chats.clocks, &job, ASK_JOIN)
-                && !self.chats.flying(&job)
-                && !self.chats.waits(&job, ASK_JOIN)
-            {
-                self.chats.keep(&job, trigger);
-            }
-        }
-        self.pump_chats();
     }
 
     #[cfg(test)]
@@ -532,13 +373,14 @@ impl LiveUsage {
         }
         self.chats.reap();
         let now = Instant::now();
-        for job in self.chats.jobs(false, self.usage_open) {
+        for job in self.chats.jobs(Sender::Kept, self.usage_open) {
             if self.chats.running.len() + self.chats.finishing() >= CALLS {
                 break;
             }
             let asked = self.chats.asked(&job).is_some();
             let floor = if asked { ASK_JOIN } else { super::COOLDOWN };
             let wanted = asked
+                || self.chats.lacks_result(&job, self.usage_open)
                 || self
                     .chats
                     .clocks
@@ -603,6 +445,19 @@ impl LiveUsage {
 }
 
 #[cfg(test)]
+impl Chats {
+    pub(super) fn age_value(&mut self, login: &LoginBinding, by: Duration) {
+        if let Some(Slot {
+            state: Some(ResultState::Value(.., observed)),
+            ..
+        }) = self.slots.get_mut(login)
+        {
+            *observed -= by;
+        }
+    }
+}
+
+#[cfg(test)]
 impl LiveUsage {
     pub(in crate::tui::accounts) fn set_chat_login(&mut self, login: Option<LoginBinding>) {
         let targets = login
@@ -651,7 +506,9 @@ impl LiveUsage {
 }
 
 mod reply;
+mod request;
 mod view;
+use request::Sender;
 
 #[cfg(test)]
 mod tests;

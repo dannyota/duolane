@@ -128,6 +128,11 @@ A live value belongs to the account, not the profile name.
 - When the first check reports the profile signed out, the refresh ends at once
   as `signed out`. Its cooldown is kept per profile, because no account is
   known. So is that of a refresh that fails before the account's attempt starts.
+- When newer account details report a profile signed out, its value and account
+  are dropped and it reads `unknown · signed out`, as after its own check. When
+  they report a login for a signed-out profile, or another account, it is
+  checked again. Details that arrive while its refresh waits or runs are
+  compared when that refresh ends, so one request makes one check.
 - After the first check, the account is marked as refreshing before a child is
   scheduled, so profiles that hold the same account start one attempt and share
   its value. A profile that joins the result is checked again before it shows
@@ -312,8 +317,9 @@ is up, and asks for more only while its usage details are open.
   subscription, or the Antigravity plan) again within 30 seconds of its last
   attempt's start, failed or not. It is one that starts from a due time, a
   screen start, a changed card profile, a roster change, or the end of a
-  terminal handoff. A source without a result, because it is new or its result
-  was cut off or discarded, is due as soon as this limit allows.
+  terminal handoff. A source without a result, because it is new, its attempt
+  gave none, or its result was cut off or discarded, is due as soon as this
+  limit allows.
 - Both times are measured on the monotonic clock. An attempt cancelled when the
   details closed does not count.
 - At most two Claude attempts cover lookup, HTTP, and fallback, separate from

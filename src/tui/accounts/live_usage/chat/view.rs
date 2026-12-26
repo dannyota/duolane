@@ -62,6 +62,12 @@ impl Chats {
 }
 
 impl LiveUsage {
+    pub(in crate::tui::accounts) fn chat_refreshing(&self, row: &LoginBinding) -> bool {
+        self.chats
+            .slot(row)
+            .is_some_and(|slot| matches!(slot.state, Some(ResultState::Refreshing)))
+    }
+
     pub(in crate::tui::accounts) fn chat_value(
         &self,
         row: &LoginBinding,

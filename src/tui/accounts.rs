@@ -291,11 +291,18 @@ impl Accounts {
             } else {
                 live_usage::Trigger::Auto
             };
+            let focused = self.focused_chat_login();
             if let Some(live) = &mut self.live {
                 let now = std::time::SystemTime::now();
                 if live.is_open() {
                     live.sync_overview_profile(overview.as_deref());
-                    live.refresh_as(trigger, &self.names, &self.identities, now);
+                    live.refresh_from(
+                        trigger,
+                        focused.as_ref(),
+                        &self.names,
+                        &self.identities,
+                        now,
+                    );
                 } else if live.is_active() {
                     live.refresh_overview_as(trigger, overview.as_deref(), &self.identities, now);
                 }

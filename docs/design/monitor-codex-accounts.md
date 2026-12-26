@@ -192,16 +192,18 @@ owns which login a call uses and which row shows the result.
   a 401 without a refresh token, and for another account any 401, marks that
   credential rejected, in memory only. The mark belongs to the credential, not a
   home. A rejected login counts as `not signed in` for the suggestion, switcher
-  targets, the same-account sender, and every call the monitor starts itself
-  (timer, opening Usage, selection change). Only `r` and the card's button ask
-  it again. Its success clears the mark, as does a failure-free roster read
-  where every row has a credential and none has it.
+  targets, and every call the monitor starts itself (timer, opening Usage,
+  selection change). Only `r`, the card's button, and a sign-in ask it again,
+  and its row shows `refreshing` while that request waits or runs. Its success
+  clears the mark, as does a failure-free roster read where every row has a
+  credential and none has it.
 - **Same account:** rows that `list` calls the same account share one attempt
   and one [floor](live-usage.md#when-it-runs), each storing the result under its
-  own binding. The sender is the login in use if among them, else the first
-  `signed in` row. When `r` in Usage asks an account with a rejected login, a
-  row whose login is not rejected sends instead, if there is one. On Overview
-  the login in use always sends.
+  own binding. The sender is the focused row, for `r` in Usage with the focus in
+  this table, else the login in use, else the first row whose login is not
+  rejected, else the first row. It stays the sender while its request waits.
+  When its login is rejected, the other rows of the account read `not checked`
+  and one of them is asked 30 seconds later.
 - **Timing:** the 5 minute due time, 15 minute freshness, handoff pause, and the
   [floors](live-usage.md#when-it-runs) apply. Opening Usage is a user's request
   for every `signed in` account. At most two ChatGPT calls run at once: the
