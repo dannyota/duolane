@@ -151,6 +151,7 @@ esac
         assert!(
             Command::new(std::env::current_exe().unwrap())
                 .env_clear()
+                .env("TEST_ENV_SCRUBBED", "1")
                 .env("HOME", root.path())
                 .env("PATH", root.path())
                 .env("TEST_FAKE_CLAUDE_DIR", root.path())

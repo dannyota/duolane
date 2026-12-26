@@ -33,6 +33,7 @@ fn claude_default_config_ignores_inherited_override() {
     assert!(
         Command::new(std::env::current_exe().unwrap())
             .env_clear()
+            .env("TEST_ENV_SCRUBBED", "1")
             .env("HOME", root.path())
             .env("PATH", root.path())
             .env("TEST_FAKE_CLAUDE_DIR", root.path())
@@ -245,6 +246,7 @@ fn claude_accounts_default_login_probe() {
         );
     }
     let expected = std::env::var("EXPECTED_IDENTITY").ok();
+    let expected = Confirmed::from_args(expected, Some("unreadable".into()));
     let absent = std::env::var_os("EXPECT_ABSENT").is_some();
     let result = login(Some("default".into()), expected, absent);
     match std::env::var("EXPECTED").unwrap().as_str() {
@@ -273,6 +275,7 @@ fn claude_accounts_default_login_runs_claude_without_a_profile() {
         let _ = std::fs::remove_file(&args_file);
         let status = Command::new(std::env::current_exe().unwrap())
             .env_clear()
+            .env("TEST_ENV_SCRUBBED", "1")
             .env("HOME", root.path())
             .env("TEST_HOME", root.path())
             .env("PATH", &bin)
@@ -387,6 +390,7 @@ fn claude_accounts_launch_precedence_and_rejections() {
     let run_in = |cwd: &Path, expected: &str, extra: &[(&str, &str)]| {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.env_clear()
+        .env("TEST_ENV_SCRUBBED", "1")
             .stdin(std::process::Stdio::null())
             .current_dir(cwd)
             .env("TEST_HOME", &root)
@@ -499,6 +503,7 @@ fn claude_accounts_resolution_precedence_and_lock() {
     let run = |config: &Path, expected: &str, explicit: bool| {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.env_clear()
+        .env("TEST_ENV_SCRUBBED", "1")
             .env("HOME", root.path())
             .env("TEST_CONFIG", config)
             .env("TEST_STATE", &state)
@@ -667,6 +672,7 @@ fn default_roster_identity_changes_after_directory_replacement() {
     std::fs::create_dir(root.path().join(".claude")).unwrap();
     assert!(Command::new(std::env::current_exe().unwrap())
         .env_clear()
+        .env("TEST_ENV_SCRUBBED", "1")
         .env("HOME", root.path())
         .env("TEST_HOME", root.path())
         .env("DUOLANE_CONFIG_DIR", root.path().join("config"))

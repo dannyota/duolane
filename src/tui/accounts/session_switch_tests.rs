@@ -233,14 +233,14 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
         app.accounts
             .overview_banner()
             .unwrap()
-            .contains("No other profile")
+            .contains("No other account")
     );
 
     let mut targets = MouseTargets::default();
     let screen = draw(120, 24, |frame| {
         targets = render_with_banner(frame, &mut app, &missing, None);
     });
-    assert!(buffer_text(&screen).contains("No other profile"));
+    assert!(buffer_text(&screen).contains("No other account"));
     assert!(!targets.keys.iter().any(|(rect, _)| rect.y == 23));
 
     let err_screen = draw(120, 24, |frame| {
@@ -248,7 +248,7 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
     });
     let err_text = buffer_text(&err_screen);
     assert!(err_text.contains("Reconnecting; showing last snapshot: proxy offline"));
-    assert!(!err_text.contains("No other profile"));
+    assert!(!err_text.contains("No other account"));
 
     app.handle_key(key(KeyCode::Char('u')), &missing);
     assert!(app.usage_open && app.accounts.overview_banner().is_none());
@@ -258,6 +258,53 @@ fn overview_banner_refusal_stays_in_overview_clears_on_view_change_and_yields_to
     assert_eq!(label(Some("/home/toy/duolane/"), "abc"), "duolane");
     assert_eq!(label(Some("toy\u{1b}[2J"), "abc"), "toy");
     assert_eq!(label(None, "0b9c2f7e-1d3a"), "0b9c2f7e");
+}
+
+#[test]
+fn new_target_after_n_needs_its_own_confirming_key() {
+    use crate::tui::input::script::{Script, key as event};
+    let (_root, state_dir) = temp_state();
+    let (_dir, _live) = live_launch(&state_dir, LAUNCH_A, "default", SESSION);
+    let roster = Arc::new(Mutex::new(roster_data(
+        &["default", "backup", "work"],
+        &[
+            ("default", "default"),
+            ("backup", "id-backup"),
+            ("work", "id-work"),
+        ],
+        "default",
+        false,
+    )));
+    let state = snapshot_with_session(Some(SESSION), Some("/home/toy/shop"));
+    let mut app = app();
+    configure_accounts(&mut app.accounts, &state_dir, roster);
+    app.handle_key(key(KeyCode::Char('s')), &state);
+    wait_worker(&mut app);
+    let target = |app: &MonitorApp| app.accounts.pending.as_ref().map(|(name, ..)| name.clone());
+    let first = target(&app);
+    let play = |app: &mut MonitorApp, events: &[(u64, KeyCode)]| {
+        let mut input = Script::new(events.iter().map(|(at, code)| (*at, event(*code))));
+        loop {
+            draw(120, 44, |frame| render(frame, app, &state));
+            let read = app.next_input(&mut input, Duration::from_millis(250));
+            match read.unwrap() {
+                Some(crossterm::event::Event::Key(key)) => {
+                    app.handle_key(key, &state);
+                }
+                _ if input.left() == 0 => return,
+                _ => {}
+            }
+        }
+    };
+    play(
+        &mut app,
+        &[(400, KeyCode::Char('n')), (400, KeyCode::Enter)],
+    );
+    let second = target(&app);
+    assert!(first.is_some() && second.is_some() && second != first);
+    assert!(app.accounts.confirming() && !app.accounts.action_busy());
+    play(&mut app, &[(400, KeyCode::Enter)]);
+    assert!(!app.accounts.confirming());
 }
 
 #[test]
@@ -300,7 +347,10 @@ fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identit
     assert!(app.usage_open);
     assert!(app.accounts.confirming());
     assert_eq!(
-        app.accounts.pending.as_ref().map(|(name, _)| name.as_str()),
+        app.accounts
+            .pending
+            .as_ref()
+            .map(|(name, ..)| name.as_str()),
         Some("backup")
     );
     assert_eq!(
@@ -322,7 +372,10 @@ fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identit
 
     app.handle_key(key(KeyCode::Char('n')), &state);
     assert_eq!(
-        app.accounts.pending.as_ref().map(|(name, _)| name.as_str()),
+        app.accounts
+            .pending
+            .as_ref()
+            .map(|(name, ..)| name.as_str()),
         Some("work")
     );
     assert_eq!(
@@ -336,7 +389,10 @@ fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identit
 
     app.handle_key(key(KeyCode::Char('n')), &state);
     assert_eq!(
-        app.accounts.pending.as_ref().map(|(name, _)| name.as_str()),
+        app.accounts
+            .pending
+            .as_ref()
+            .map(|(name, ..)| name.as_str()),
         Some("backup")
     );
     assert_eq!(
@@ -474,6 +530,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
             .is_some()
     );
 
+    app.accounts.read_details();
     app.accounts.action_key('l');
     assert!(app.accounts.controls.message().unwrap().contains("Busy:"));
     app.accounts.open_picker();
@@ -488,7 +545,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
     assert!(!app.accounts.confirming());
     assert_eq!(app.accounts.selected, "default");
 
-    app.accounts.pending = Some(("third".into(), "default".into()));
+    app.accounts.pending = Some(("third".into(), "default".into(), None));
     app.accounts.confirmation_visible = true;
     app.accounts
         .confirm_with(|_, _| panic!("selection save must not run while switch worker is busy"));

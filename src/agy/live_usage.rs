@@ -1,8 +1,6 @@
-use crate::process_group::{kill_group_after_exit, kill_groups};
 use serde_json::Value;
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,7 +208,7 @@ pub(crate) fn run_usage(
     program: &Path,
     cancel: &AtomicBool,
     shutdown: &AtomicBool,
-    children: &super::children::Children,
+    children: &std::sync::Arc<super::children::Children>,
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     run_usage_with(program, TIMEOUT, cancel, shutdown, children, Hooks::REAL)
 }
@@ -237,7 +235,7 @@ fn run_usage_with_timeout(
     cancel: &AtomicBool,
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     let shutdown = AtomicBool::new(false);
-    let children = super::children::Children::new();
+    let children = Default::default();
     run_usage_with(program, timeout, cancel, &shutdown, &children, Hooks::REAL)
 }
 
@@ -246,7 +244,7 @@ fn run_usage_with(
     timeout: Duration,
     cancel: &AtomicBool,
     shutdown: &AtomicBool,
-    children: &super::children::Children,
+    children: &std::sync::Arc<super::children::Children>,
     hooks: Hooks<'_>,
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     struct PrivateDir(PathBuf);
@@ -279,26 +277,18 @@ fn run_usage_with(
     (hooks.before_spawn)();
     let mut command = Command::new(program);
     super::apply_child_env(&mut command);
-    let mut child = command
+    command
         .args(["usage", "--json"])
         .current_dir(&dir.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = children
+        .spawn(&mut command)
         .map_err(|_| LiveAgyFailure::Failed)?;
-    let child_id = child.id();
-    let pid = rustix::process::Pid::from_raw(child_id as i32);
-    let Some(slot) = children.insert(child_id) else {
-        kill_groups(&[child_id]);
-        let _ = child.kill();
-        kill_group_after_exit(child_id);
-        let _ = child.wait();
-        return Err(LiveAgyFailure::Failed);
-    };
+    let pid = rustix::process::Pid::from_raw(child.id() as i32);
     let result = (|| {
-        let mut stdout = child.stdout.take().ok_or(LiveAgyFailure::Failed)?;
+        let mut stdout = child.stdout().ok_or(LiveAgyFailure::Failed)?;
         rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)
             .map_err(|_| LiveAgyFailure::Failed)?;
         let mut bytes = Vec::new();
@@ -351,16 +341,7 @@ fn run_usage_with(
             }
         }
     })();
-    kill_groups(&[child_id]);
-    let _ = child.kill();
-    kill_group_after_exit(child_id);
-    while !children.poll(slot, child_id, || match child.try_wait() {
-        Ok(Some(_)) => true,
-        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => true,
-        _ => false,
-    }) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    drop(child);
     result
 }
 

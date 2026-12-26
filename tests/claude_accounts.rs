@@ -2,6 +2,8 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic;
+#[path = "support/recorded_login.rs"]
+mod recorded_login;
 
 #[path = "support/watchdog.rs"]
 mod wall_time;
@@ -14,7 +16,10 @@ use tempfile::TempDir;
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 [ -n "$DUOLANE_OPENAI_API_KEY" ] && exit 4
 case "$*" in
-"auth login --claudeai") exit 0 ;;
+"auth login --claudeai")
+    [ -n "$LOGIN_FILE" ] && : >"$LOGIN_FILE"
+    exit 0
+    ;;
 "auth logout")
     [ "$LOGOUT_FAIL" = 1 ] && exit 1
     if [ -n "$WAIT_DIR" ]; then
@@ -37,7 +42,10 @@ case "$*" in
     [ -n "$ANTHROPIC_API_KEY" ] && exit 3
     case "$CLAUDE_CONFIG_DIR" in
     */zzz) printf '{"loggedIn":true,"email":"third@example.com"}' ;;
-    */backup) printf '{"loggedIn":true,"email":"second@example.com","orgId":"org-2","subscriptionType":"max","loginExpiresAt":"2999-01-01T00:00:00Z"}' ;;
+    */backup)
+        [ -n "$STATUS_FILE" ] && exec /bin/cat "$STATUS_FILE"
+        printf '{"loggedIn":true,"email":"second@example.com","orgId":"org-2","subscriptionType":"max","loginExpiresAt":"2999-01-01T00:00:00Z"}'
+        ;;
     */copy | "") printf '{"loggedIn":true,"email":"First@example.com","orgId":"org-1","subscriptionType":"team"}' ;;
     */evil) printf '{"loggedIn":true,"email":"evil\\u001b[31m@example.com","subscriptionType":"max","planTier":"max_20x\\u001b[31m\\u202e"}' ;;
     */big) /usr/bin/yes | /usr/bin/head -c 70000 ;;
@@ -102,29 +110,98 @@ impl Sandbox {
     }
 }
 
-#[test]
-fn guarded_profile_commands_reject_recreated_and_existing_profiles() {
+fn recorded_backup() -> String {
+    recorded_login::recorded(&[Some("org-2"), Some("second@example.com")])
+}
+
+fn identity(path: &Path) -> String {
     use std::os::unix::fs::MetadataExt;
-    let sandbox = Sandbox::new();
-    sandbox.login("backup");
-    let old = std::fs::metadata(sandbox.profile("backup")).unwrap();
-    let birth = old
-        .created()
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let identity = format!(
+    let stat = std::fs::metadata(path).unwrap();
+    let birth = stat.created().unwrap();
+    let birth = birth.duration_since(std::time::UNIX_EPOCH).unwrap();
+    format!(
         "{}:{}:{}:{}",
-        old.dev(),
-        old.ino(),
+        stat.dev(),
+        stat.ino(),
         birth.as_secs(),
         birth.subsec_nanos()
-    );
+    )
+}
+
+#[test]
+fn a_changed_login_in_the_same_profile_is_kept() {
+    let sandbox = Sandbox::new();
+    sandbox.login("backup");
+    let expected = identity(&sandbox.profile("backup"));
+    let status = sandbox.root.path().join("status");
+    std::fs::write(
+        &status,
+        r#"{"loggedIn":true,"email":"other@example.com","orgId":"org-2"}"#,
+    )
+    .unwrap();
+    let ran = sandbox.root.path().join("logins");
+    let changed = [
+        ("STATUS_FILE", status.to_str().unwrap()),
+        ("LOGIN_FILE", ran.to_str().unwrap()),
+    ];
+    let recorded = recorded_backup();
+    let guarded = ["--expect", &expected, "--expect-login", &recorded];
+    for command in [
+        &["accounts", "login", "backup"][..],
+        &["accounts", "remove", "backup", "--yes"],
+    ] {
+        let args = [command, &guarded].concat();
+        let refused = sandbox.run(&args, &changed);
+        assert!(!refused.status.success());
+        assert!(text(&refused.stderr).contains("profile changed or identity unknown"));
+        assert!(sandbox.profile("backup").exists());
+        assert!(!sandbox.logout_file().exists() && !ran.exists());
+        assert!(sandbox.run(&args, &changed[1..]).status.success());
+        assert!(ran.exists() || sandbox.logout_file().exists());
+        let _ = std::fs::remove_file(&ran);
+    }
+    assert!(!sandbox.profile("backup").exists());
+}
+
+#[test]
+fn a_changed_default_login_is_kept() {
+    let sandbox = Sandbox::new();
+    let ran = sandbox.root.path().join("logins");
+    let extra = [("LOGIN_FILE", ran.to_str().unwrap())];
+    let login = |recorded: &str| {
+        let args = [
+            "accounts",
+            "login",
+            "default",
+            "--expect",
+            "absent",
+            "--expect-login",
+            recorded,
+        ];
+        sandbox.run(&args, &extra).status.success()
+    };
+    assert!(!login(&recorded_backup()) && !ran.exists());
+    let recorded = recorded_login::recorded(&[Some("org-1"), Some("first@example.com")]);
+    assert!(login(&recorded) && ran.exists());
+}
+
+#[test]
+fn guarded_profile_commands_reject_recreated_and_existing_profiles() {
+    let sandbox = Sandbox::new();
+    sandbox.login("backup");
+    let stale_identity = identity(&sandbox.profile("backup"));
     std::fs::rename(sandbox.profile("backup"), sandbox.profile("old")).unwrap();
     sandbox.login("backup");
     let stale = sandbox.run(
         &[
-            "accounts", "remove", "backup", "--yes", "--expect", &identity,
+            "accounts",
+            "remove",
+            "backup",
+            "--yes",
+            "--expect",
+            &stale_identity,
+            "--expect-login",
+            &recorded_backup(),
         ],
         &[],
     );
@@ -133,22 +210,17 @@ fn guarded_profile_commands_reject_recreated_and_existing_profiles() {
     assert!(!sandbox.logout_file().exists());
     let absent = sandbox.run(&["accounts", "login", "backup", "--expect-absent"], &[]);
     assert!(!absent.status.success());
-    let current = std::fs::metadata(sandbox.profile("backup")).unwrap();
-    let birth = current
-        .created()
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let identity = format!(
-        "{}:{}:{}:{}",
-        current.dev(),
-        current.ino(),
-        birth.as_secs(),
-        birth.subsec_nanos()
-    );
+    let current_identity = identity(&sandbox.profile("backup"));
     let matching = sandbox.run(
         &[
-            "accounts", "remove", "backup", "--yes", "--expect", &identity,
+            "accounts",
+            "remove",
+            "backup",
+            "--yes",
+            "--expect",
+            &current_identity,
+            "--expect-login",
+            &recorded_backup(),
         ],
         &[],
     );
@@ -272,6 +344,75 @@ fn claude_accounts_status_interrupt_cleans_up_child() {
         }
         assert!(sent && !status.success() && cleaned);
     }
+}
+
+#[test]
+fn a_killed_handoff_takes_its_status_check_along() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    let sandbox = Sandbox::new();
+    let ready = sandbox.root.path().join("status-ready");
+    let mut handoff = Command::new(env!("CARGO_BIN_EXE_duolane"))
+        .env_clear()
+        .env("HOME", sandbox.root.path())
+        .env("PATH", sandbox.root.path().join("bin"))
+        .env("DUOLANE_CONFIG_DIR", sandbox.config())
+        .env("DUOLANE_STATE_DIR", sandbox.root.path().join("state"))
+        .env("DUOLANE_HANDOFF", std::process::id().to_string())
+        .env("STATUS_READY", &ready)
+        .args(["accounts", "login", "backup"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let within = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + wall_time::TEST_WATCHDOG;
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done()
+    };
+    let started = within(&|| ready.exists());
+    let group = rustix::process::Pid::from_raw(handoff.id() as i32).unwrap();
+    let status = std::fs::read_to_string(&ready).ok();
+    let status = status.and_then(|id| rustix::process::Pid::from_raw(id.parse().ok()?));
+    let joined = status.is_some_and(|id| rustix::process::getpgid(Some(id)) == Ok(group));
+    rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
+    handoff.wait().unwrap();
+    assert!(started, "no status check started");
+    let status = status.unwrap();
+    if !joined {
+        let _ = rustix::process::kill_process(status, rustix::process::Signal::KILL);
+    }
+    assert!(joined, "the status check left the group of its handoff");
+    assert!(within(
+        &|| rustix::process::test_kill_process(status).is_err()
+    ));
+}
+
+#[test]
+fn status_checks_work_when_the_launcher_ignores_child_signals() {
+    use std::os::unix::process::CommandExt;
+    let sandbox = Sandbox::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_duolane"));
+    command
+        .env_clear()
+        .env("HOME", sandbox.root.path())
+        .env("PATH", sandbox.root.path().join("bin"))
+        .env("DUOLANE_CONFIG_DIR", sandbox.config())
+        .env("DUOLANE_STATE_DIR", sandbox.root.path().join("state"))
+        .args(["accounts", "list"])
+        .stdin(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    assert!(row(&text(&output.stdout), "default").contains("First@example.com"));
 }
 
 #[test]

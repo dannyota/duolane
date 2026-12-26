@@ -1,17 +1,21 @@
 use super::super::Accounts;
+use super::super::controls::result_line;
+use super::actions::ChatKind;
 use crate::account_store::clean;
 use crate::claude_accounts::profile_state::{
-    NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, suggestion_key,
+    NEAR_LIMIT_PERCENT, ProfileState, Tone, WindowView, mark_suggestion,
 };
-use crate::codex_accounts::view::{Row, State, override_sentence};
+use crate::codex_accounts::view::{LIST_STEP, Row, State};
 use crate::text::terminal_text;
+use crate::tui::cells;
 use crate::tui::profile_table::{Columns, Row as TableRow, RowLabel};
 use crate::tui::usage_limits::display::UsageDisplay;
 use crate::tui::usage_limits::pace::{FIVE_HOUR_SECONDS, SEVEN_DAY_SECONDS};
 use crate::tui::usage_limits::relative_span;
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,10 +27,10 @@ struct Window {
 }
 
 #[derive(Default)]
-struct Usage {
+pub(super) struct Usage {
     windows: Vec<Window>,
-    label: Option<RowLabel>,
-    seen: Option<String>,
+    pub(super) label: Option<RowLabel>,
+    pub(super) seen: Option<String>,
 }
 
 impl Usage {
@@ -61,6 +65,14 @@ impl Usage {
         }
     }
 
+    fn extra(&self) -> Option<(u64, u64)> {
+        self.windows
+            .iter()
+            .filter(|w| ![FIVE_HOUR_SECONDS, SEVEN_DAY_SECONDS].contains(&w.seconds))
+            .map(|w| (w.seconds / 60, w.percent))
+            .max_by_key(|(_, percent)| *percent)
+    }
+
     fn others(&self, display: UsageDisplay) -> Vec<String> {
         self.windows
             .iter()
@@ -77,7 +89,7 @@ impl Usage {
     }
 }
 
-fn account(row: &Row) -> String {
+pub(super) fn account(row: &Row) -> String {
     row.email()
         .map(|email| terminal_text(&clean(email)))
         .filter(|email| !email.is_empty())
@@ -98,42 +110,35 @@ fn profile(row: &Row, usage: &Usage, now: u64) -> ProfileState {
         status_tone,
         five_hour: usage.view(FIVE_HOUR_SECONDS, now),
         seven_day: usage.view(SEVEN_DAY_SECONDS, now),
+        extra: usage.extra(),
         seen: usage.seen.clone(),
         same_as: row.same_as.clone(),
         ..Default::default()
     }
 }
 
-fn suggestion(
-    rows: &[Row],
-    usages: &[Usage],
-    states: &[ProfileState],
-    rejected: &[bool],
-) -> Option<usize> {
-    if rows.len() < 2 {
-        return None;
-    }
-    let candidates = rows
-        .iter()
-        .zip(usages)
-        .zip(states)
-        .enumerate()
-        .filter(|(index, ((row, _), _))| {
-            let covered = row.same_as.is_some()
-                && rows[..*index]
-                    .iter()
-                    .zip(rejected)
-                    .any(|(earlier, rejected)| !rejected && earlier.identity() == row.identity());
-            !covered && row.state == State::SignedIn
-        })
-        .filter_map(|(index, ((_, usage), state))| {
-            let fullest = usage.windows.iter().map(|window| window.percent).max()?;
-            suggestion_key(&state.status, fullest, index)
-        });
-    candidates.min().map(|(_, _, index)| index)
-}
-
 impl Accounts {
+    pub(super) fn chat_usage_detail(&self, index: usize, now: SystemTime) -> Option<String> {
+        let row = self.chat.as_ref()?.view.rows.get(index)?;
+        let usage = self.chat_usage(index, now);
+        if usage.windows.is_empty() {
+            return match usage.label {
+                Some(label) => Some(label.text),
+                None if row.state != State::SignedIn => Some(row.state.label().into()),
+                None => usage.seen.is_none().then(|| "not checked".into()),
+            };
+        }
+        let named = [("5h", FIVE_HOUR_SECONDS), ("week", SEVEN_DAY_SECONDS)]
+            .into_iter()
+            .filter_map(|(label, seconds)| {
+                let window = usage.windows.iter().find(|w| w.seconds == seconds)?;
+                let shown = self.display.shown(window.percent);
+                Some(format!("{label} {shown}% {}", self.display.word()))
+            });
+        let parts: Vec<String> = named.chain(usage.others(self.display)).collect();
+        Some(parts.join(" · "))
+    }
+
     fn chat_usage(&self, index: usize, now: SystemTime) -> Usage {
         let not_asked = || Usage {
             seen: Some("-".into()),
@@ -216,15 +221,11 @@ impl Accounts {
         }
     }
 
-    pub(in crate::tui::accounts) fn render_chat(
-        &mut self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        now: SystemTime,
-    ) {
-        let focused = self.chat_focused();
+    pub(super) fn chat_states(&self, now: SystemTime) -> (Vec<Usage>, Vec<ProfileState>) {
         let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let Some(chat) = &self.chat else { return };
+        let Some(chat) = &self.chat else {
+            return Default::default();
+        };
         let usages: Vec<Usage> = (0..chat.view.rows.len())
             .map(|index| self.chat_usage(index, now))
             .collect();
@@ -249,11 +250,24 @@ impl Accounts {
                 state
             })
             .collect();
-        if chat.view.overridden.is_none()
-            && let Some(index) = suggestion(&chat.view.rows, &usages, &states, &rejected)
-        {
-            states[index].suggested = true;
+        if chat.view.overridden.is_none() {
+            let names: Vec<String> = chat.view.rows.iter().map(|row| row.name.clone()).collect();
+            let selected = chat.view.selected.as_deref().unwrap_or_default();
+            mark_suggestion(&names, &mut states, selected);
         }
+        (usages, states)
+    }
+
+    pub(in crate::tui::accounts) fn render_chat(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        now: SystemTime,
+    ) {
+        let focused = self.chat_focused();
+        let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let (usages, states) = self.chat_states(now);
+        let Some(chat) = &self.chat else { return };
         let names: Vec<String> = chat
             .view
             .rows
@@ -262,6 +276,8 @@ impl Accounts {
             .collect();
         let target = if focused {
             chat.focused_index()
+        } else if chat.view.overridden.is_some() {
+            chat.view.login.unwrap_or(0)
         } else {
             let selected = chat.view.selected.as_deref();
             chat.view
@@ -277,7 +293,11 @@ impl Accounts {
             .enumerate()
             .map(|(index, row)| TableRow {
                 name: &names[index],
-                saved: chat.view.selected.as_ref() == Some(&row.name),
+                saved: match chat.view.overridden {
+                    Some(_) => chat.view.login == Some(index),
+                    None => chat.is_selected(row),
+                },
+                ignored: chat.view.overridden.is_some() && chat.is_selected(row),
                 focused: focused && index == target,
                 state: states.get(index),
                 label: usages[index].label.as_ref(),
@@ -288,13 +308,18 @@ impl Accounts {
             .selected
             .as_deref()
             .map_or_else(|| "none".into(), terminal_text);
-        let top = if chat.view.overridden.is_some() && chat.view.selected.is_some() {
-            format!(" ● Selected: {selected}, ignored ")
-        } else if chat.view.overridden.is_some() || chat.view.selected.is_none() {
-            format!(" ● Selected: {selected} ")
+        let ignored = if chat.view.overridden.is_some() && chat.view.selected.is_some() {
+            ", ignored"
         } else {
-            format!(" ● Selected: {selected}  ★ Suggested ")
+            ""
         };
+        let legend = if states.iter().any(|state| state.suggested) {
+            "  ★ Suggested"
+        } else {
+            ""
+        };
+        let mark = if ignored.is_empty() { "●" } else { "○" };
+        let top = format!(" {mark} Selected: {selected}{ignored}{legend} ");
         let block = Block::default()
             .title(" ChatGPT accounts ")
             .borders(Borders::ALL)
@@ -331,7 +356,16 @@ impl Accounts {
             .map(|row| columns.line(row, self.display))
             .collect();
         frame.render_widget(Paragraph::new(lines), body);
-        let note = self.chat_note(target, &usages);
+        let note = self.chat_note(
+            target,
+            &usages,
+            Shown {
+                columns,
+                suggested: states.get(target).is_some_and(|state| state.suggested),
+                width: usize::from(inner.width),
+                now: seconds,
+            },
+        );
         let message_area = if message {
             line(inner.bottom() - 1)
         } else {
@@ -351,59 +385,200 @@ impl Accounts {
         }
     }
 
-    fn chat_note(&self, target: usize, usages: &[Usage]) -> Line<'static> {
+    fn chat_note(&self, target: usize, usages: &[Usage], shown: Shown) -> Line<'static> {
         let Some(chat) = &self.chat else {
             return Line::default();
         };
-        if let Some(failure) = &chat.view.failure {
-            return Line::from(format!(" {}", terminal_text(failure)))
-                .style(Style::default().fg(crate::tui::RED));
+        if let Some((tone, text)) = &chat.result
+            && (*tone != Tone::Good || chat.view.failure.is_none())
+        {
+            return cells::cut(result_line(*tone, text), shown.width);
         }
-        if let Some(variable) = chat.view.overridden {
-            return Line::from(format!(" ! {}", override_sentence(variable)))
-                .style(Style::default().fg(crate::tui::YELLOW));
+        if let Some(failure) = &chat.view.failure {
+            let failure = terminal_text(failure);
+            let whole = Line::from(format!(" {failure}"));
+            let line = if whole.width() <= shown.width {
+                whole
+            } else {
+                short_failure(&failure, shown.width)
+            };
+            return line.style(Style::default().fg(crate::tui::RED));
         }
         let Some(row) = chat.view.rows.get(target) else {
             return Line::default();
         };
-        let mut parts = vec![terminal_text(&row.name), account(row)];
-        if row.state == State::Unsafe
-            && let Some(failure) = &row.failure
-        {
-            parts.push(terminal_text(failure));
+        let who = vec![terminal_text(&row.name), account(row)];
+        if let Some(variable) = chat.view.overridden {
+            return fitted(who, vec![override_warning(variable)], shown.width);
         }
+        if row.state == State::Unsafe {
+            let failure = row.failure.as_deref().map(terminal_text);
+            return failed(&who, &failure.unwrap_or_default(), shown.width);
+        }
+        let mut parts = Vec::new();
         if let Some(usage) = usages.get(target) {
             parts.extend(usage.others(self.display));
+            parts.extend(hidden_times(usage, shown));
         }
         if let Some(other) = &row.same_as {
             parts.push(format!("same account as {}", terminal_text(other)));
         }
-        Line::from(format!(" {}", parts.join(" · ")))
-            .style(Style::default().fg(crate::tui::DIM_WHITE))
+        let mut rest: Vec<Span<'static>> = parts.into_iter().map(Span::raw).collect();
+        if shown.suggested {
+            rest.push(suggestion_note());
+        }
+        rest.extend(
+            self.next_step(row, chat.view.login == Some(target))
+                .map(Span::raw),
+        );
+        fitted(who, rest, shown.width)
+    }
+
+    fn next_step(&self, row: &Row, in_use: bool) -> Option<String> {
+        let step = match row.state {
+            State::Busy | State::Unsafe => return None,
+            State::RefreshesOnUse | State::SignedIn if self.login_rejected(row) => {
+                "press l to sign in again"
+            }
+            State::RefreshesOnUse if !in_use => {
+                return Some("select it to refresh the login and see its limits".into());
+            }
+            State::RefreshesOnUse | State::SignedIn => return None,
+            State::NotSignedIn => "press l to sign in",
+            State::Expired => "press l to sign in again",
+        };
+        let step = if row.name == "default" {
+            "run codex login in a terminal"
+        } else {
+            step
+        };
+        Some(step.into())
     }
 
     fn render_chat_buttons(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let label = "[R Refresh]";
-        let x = area.x.saturating_add(1);
-        let width = label.len() as u16;
-        if x.saturating_add(width) > area.right() {
-            return;
-        }
-        let edge = Style::default().fg(crate::tui::WHITE);
-        let hot = Style::default()
-            .fg(crate::tui::TEAL)
-            .add_modifier(Modifier::BOLD);
-        let spans = vec![
-            Span::raw(" "),
-            Span::styled("[", edge),
-            Span::styled("R", hot),
-            Span::styled(" Refresh]", edge),
+        let Some(chat) = &self.chat else { return };
+        let row = chat.view.rows.get(chat.focused_index());
+        let allowed = |kind| row.is_some_and(|row| self.chat_refusal(kind, row).is_none());
+        let other = row.is_some_and(|row| !chat.is_selected(row));
+        let key = KeyCode::Char;
+        let buttons = [
+            (
+                "Enter",
+                " Use",
+                KeyCode::Enter,
+                other && allowed(ChatKind::Use),
+            ),
+            ("L", " Sign in", key('l'), allowed(ChatKind::Login)),
+            ("D", " Remove", key('d'), allowed(ChatKind::Remove)),
+            ("A", " Add", key('a'), true),
+            ("R", " Refresh", key('r'), true),
         ];
-        self.controls.add_button(
-            Rect::new(x, area.y, width, 1),
-            crossterm::event::KeyCode::Char('r'),
-        );
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        self.controls.draw_buttons(frame, area, &buttons);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Shown {
+    columns: Columns,
+    suggested: bool,
+    width: usize,
+    now: u64,
+}
+
+fn hidden_times(usage: &Usage, shown: Shown) -> Vec<String> {
+    let resets: Vec<String> = [("5H", FIVE_HOUR_SECONDS), ("WEEK", SEVEN_DAY_SECONDS)]
+        .into_iter()
+        .filter(|_| shown.columns.drops_resets())
+        .filter_map(|(name, seconds)| {
+            let reset = usage.view(seconds, shown.now)?.reset?;
+            Some((name, reset))
+        })
+        .enumerate()
+        .map(|(index, (name, reset))| {
+            let words = if index == 0 { " resets in" } else { "" };
+            format!("{name}{words} {reset}")
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !resets.is_empty() {
+        parts.push(resets.join(", "));
+    }
+    let seen = usage.seen.as_deref().filter(|seen| *seen != "-");
+    if let Some(seen) = seen.filter(|_| shown.columns.drops_seen()) {
+        parts.push(format!("seen {seen}"));
+    }
+    parts
+}
+
+fn suggestion_note() -> Span<'static> {
+    Span::styled(
+        "★ suggested: most room",
+        Style::default().fg(crate::tui::TEAL),
+    )
+}
+
+fn override_warning(variable: &str) -> Span<'static> {
+    Span::styled(
+        format!("! unset {variable} and restart duolane serve"),
+        Style::default().fg(crate::tui::YELLOW),
+    )
+}
+
+fn joined(who: &[String], rest: &[Span<'static>]) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    let parts = who
+        .iter()
+        .cloned()
+        .map(Span::raw)
+        .chain(rest.iter().cloned());
+    for (index, part) in parts.enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" · "));
+        }
+        spans.push(part);
+    }
+    Line::from(spans).style(Style::default().fg(crate::tui::DIM_WHITE))
+}
+
+fn failed(who: &[String], failure: &str, width: usize) -> Line<'static> {
+    let rest = [Span::raw(failure.to_owned()), Span::raw(LIST_STEP)];
+    (0..=who.len())
+        .map(|dropped| joined(&who[dropped..], &rest))
+        .find(|line| line.width() <= width)
+        .unwrap_or_else(|| short_failure(failure, width))
+}
+
+fn short_failure(failure: &str, width: usize) -> Line<'static> {
+    let named = failure.split_once('"').and_then(|(_, rest)| {
+        let (path, reason) = rest.split_once("\": ").or_else(|| rest.split_once("\" "))?;
+        Some((path, reason))
+    });
+    let (path, reason) = named.map_or((None, failure), |(path, reason)| (Some(path), reason));
+    let reason = reason.split("; ").next().unwrap_or(reason);
+    let text = path.map_or_else(|| reason.to_owned(), |path| format!("{reason}: {path}"));
+    let room = width.saturating_sub(cells::display_width(LIST_STEP) + 4);
+    let text = cells::ellipsize(&text, room);
+    cells::cut(joined(&[text], &[Span::raw(LIST_STEP)]), width)
+}
+
+fn fitted(mut who: Vec<String>, mut rest: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    loop {
+        let line = joined(&who, &rest);
+        if line.width() <= width {
+            return line;
+        }
+        let age = rest
+            .iter()
+            .position(|part| part.content.starts_with("seen "));
+        if who.len() > 1 {
+            who.remove(0);
+        } else if let Some(age) = age {
+            rest.remove(age);
+        } else if !rest.is_empty() && !who.is_empty() {
+            who.remove(0);
+        } else {
+            return cells::cut(line, width);
+        }
     }
 }
 

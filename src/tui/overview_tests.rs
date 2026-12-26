@@ -472,7 +472,7 @@ fn compact_overview_shows_readable_lane_and_connection_values() {
         );
     }));
     #[cfg(unix)]
-    assert!(text.contains("Claude · a-very… not checked"), "{text}");
+    assert!(text.contains("Claude · a-very-l… not checked"), "{text}");
     assert!(text.contains("Codex Unknown"), "{text}");
     assert!(
         text.contains("queue 2 reuse 75% fallback 7 403 8"),

@@ -63,16 +63,21 @@ project values are ellipsized.
 
 The monitor has two views, Overview and [Usage](#usage), and no tabs. The header
 shows the title, `Usage` while Usage is open, the
-[profile chip](monitor-accounts.md#quick-switch) in the in-process monitor, and
-the server information. `u`, its footer hint, or a click on the body of the
-Claude or Codex card opens Usage, and `Esc` returns to Overview, as
-[bands](tui-layout.md#bands) defines.
+[profile chip](monitor-switcher.md#quick-switch) in the in-process monitor, with
+the [ChatGPT chip](monitor-switcher.md#header-chips) after it, and the server
+information. `u`, its footer hint, or a click on the body of the Claude or Codex
+card opens Usage, and `Esc` returns to Overview, as [bands](tui-layout.md#bands)
+defines.
 
-The footer shows the hints that apply to the open view:
+The footer shows the hints that apply to the open view, and drops whole hints
+until the line fits:
 
 - Overview: `q`, `?`, `b`, `Tab`, `Enter`, `u`, `f`, and `l`.
 - Usage: `q`, `?`, `b`, `Enter`, `r`, and `Esc`.
-- Both views add `n` in the in-process monitor.
+- Both views add `n` in the in-process monitor, unless
+  [every provider](monitor-switcher.md#switcher) is under an override.
+- Overview drops `b`, the move hint, `l`, `f`, `Tab`, then `s`; Usage drops `b`,
+  the move hint, `r`, then `Enter`. Dropped keys still work and stay in `?`.
 
 The hints for `q`, `?`, `b`, `Tab`, `u`, `f`, `l`, `r`, `n`, and `Esc` are click
 targets that act as their keys. `Enter` and navigation hints are not targets,
@@ -124,20 +129,6 @@ requests, and the [drawer](#drawer).
   lines and leaves Recent requests at least 4; a smaller terminal shrinks it to
   fit without forgetting the chosen height. Any other click on that border does
   nothing.
-- In Ghostty, Kitty, and foot the pointer shows `ns-resize` while it is over
-  that border or dragging it, through
-  [OSC 22](https://ghostty.org/docs/vt/osc/22), and `default` otherwise. The
-  monitor tracks the last mouse position and recomputes the shape after each
-  frame, so an overlay, another view, or a moved border also restores it. It
-  resets the shape when it stops drawing, on every exit path including a panic,
-  before the terminal is restored. Writing the sequence is best effort: a failed
-  write neither stops the monitor nor changes how it exits.
-- The terminal is recognized from `TERM_PROGRAM` `ghostty` or `TERM`
-  `xterm-ghostty`, `xterm-kitty`, `foot`, or `foot-extra`. Inside tmux or
-  screen, seen from `TMUX`, `STY`, `TERM_PROGRAM` `tmux`, or a `TERM` starting
-  with `tmux` or `screen`, and in any other terminal, no sequence is sent,
-  because terminals disagree on shape names and some print what they do not
-  parse. WezTerm does not handle OSC 22.
 - Sessions shows a Queue count after the active count. The row for requests
   without a session counts them too.
 - Below the expanded width the tables omit Queue, the timeline, Wait, First, and
@@ -171,13 +162,13 @@ other card.
   floor of [when it runs](live-usage.md#when-it-runs). When there is neither a
   use time nor a saved profile, such as when the roster cannot be read, the
   title names none and the card shows `not checked` with no refresh button.
-- The Claude card's last line reads
-  `N more profiles · fullest week P% <profile>`. N counts the other profiles.
-  The named profile is the other profile with the highest fresh `WEEK` percent
-  used, an earlier row winning a tie, leaving out profiles known to hold the
-  card profile's account. P follows the `%` display. With no such fresh value
-  the line reads `N more profiles · none fresh`, and with no other profile it is
-  empty.
+- The Claude card's last line reads `N more · fullest week P% <profile>`. N
+  counts the other profiles. The named profile is the other profile with the
+  highest fresh `WEEK` percent used, an earlier row winning a tie, leaving out
+  profiles known to hold the card profile's account. P follows the `%` display,
+  and in percent left the line reads `N more · lowest week P% left <profile>`.
+  With no such fresh value the line reads `N more profiles · none fresh`, and
+  with no other profile it is empty.
 - The Codex card shows the windows of the ChatGPT subscription. A window is
   labeled `5h` or `week` only when its length is 300 or 10,080 minutes, and
   `Primary` or `Secondary` otherwise. The in-process monitor on Unix shows the
@@ -331,9 +322,9 @@ selects text, as the [gesture contract](tui-selection.md#gesture-and-click)
 defines. `Enter` opens a confirmation for a different Claude profile; `Enter`
 confirms it and `Esc` cancels. With no confirmation open, `Esc` returns to
 Overview. Display both the focused row and the profile selected for the next
-launch. Keep the existing shutdown and help controls in both views. The
-in-process monitor stacks the Claude profiles above the ChatGPT accounts or pane
-at every width, as
+launch. Keep the existing [shutdown](dashboard-exit.md) and help controls in
+both views. The in-process monitor stacks the Claude profiles above the ChatGPT
+accounts or pane at every width, as
 [layout and focus](monitor-codex-accounts.md#layout-and-focus) defines. The
 read-only monitors stack them below 90 cells and put them side by side from
 there.

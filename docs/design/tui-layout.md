@@ -150,7 +150,7 @@ the values, not the bar.
 
 In the usage details nothing else changes. The profile table's window columns
 reserve the tick cell and the cells of both marks on every row, so their width
-does not move as values change. The header chip and the profile switcher keep
+does not move as values change. The header chips and the account switcher keep
 plain bars, without a tick or marks.
 
 ## Filter chips
@@ -203,7 +203,7 @@ same width. These two numbers live here only.
 
 The line holds, in order:
 
-- For each plan card, its name cut to 16 cells and each window as a short label
+- For each plan card, its name cut to 18 cells and each window as a short label
   and its percent with its marks, such as `Claude 5h 42% wk 61% ▲`, or
   `wk 39% left ▲` in percent left. The short labels are `5h` and `wk`, and the
   screen's label otherwise. A plan card without numbers shows its state instead,
@@ -249,6 +249,20 @@ Every target here also follows its screen's mouse rules
   pending.
 - Pointer motion alone never acts. A refresh, a chip change, or opening the
   details never approves, rejects, cancels, or stops anything.
+- On the monitor in Ghostty, Kitty, and foot, the pointer shows `ns-resize`
+  while it is over the bottom border of Active requests or dragging it, through
+  [OSC 22](https://ghostty.org/docs/vt/osc/22), and `default` otherwise. The
+  monitor tracks the last mouse position and recomputes the shape after each
+  frame, so an overlay, another view, or a moved border also restores it. It
+  resets the shape when it stops drawing, on every exit path including a panic,
+  before the terminal is restored. Writing the sequence is best effort: a failed
+  write neither stops the monitor nor changes how it exits.
+- The terminal is recognized from `TERM_PROGRAM` `ghostty` or `TERM`
+  `xterm-ghostty`, `xterm-kitty`, `foot`, or `foot-extra`. Inside tmux or
+  screen, seen from `TMUX`, `STY`, `TERM_PROGRAM` `tmux`, or a `TERM` starting
+  with `tmux` or `screen`, and in any other terminal, no sequence is sent,
+  because terminals disagree on shape names and some print what they do not
+  parse. WezTerm does not handle OSC 22.
 
 ## Tests
 

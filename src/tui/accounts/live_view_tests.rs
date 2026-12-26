@@ -383,7 +383,7 @@ fn failed_details_check_keeps_verified_usage_and_rejects_mismatch() {
 fn confirmation_excludes_mismatched_fresh_usage() {
     let now = SystemTime::now();
     let (mut accounts, gate) = fixture(now, 20, true);
-    accounts.pending = Some(("fresh".into(), "failed".into()));
+    accounts.pending = Some(("fresh".into(), "failed".into(), None));
     assert!(accounts.pending_detail().unwrap().contains("20%"));
     set_details(
         &mut accounts,
@@ -428,8 +428,6 @@ fn verified_duplicate_accounts_count_once_and_skip_suggestion() {
     .into();
     let states = roster.verified_states(&values, 100);
     assert_eq!(states[1].same_as.as_deref(), Some("first"));
-    assert!(!states[1].suggested);
-    assert!(states[2].suggested);
     assert!(roster.verified_total(&values, 100).contains("5H 35% used"));
     assert!(roster.verified_total(&values, 100).contains("2 of 2"));
 }
@@ -591,6 +589,7 @@ fn replaced_profile_directory_discards_live_value(name: &str) {
         std::fs::create_dir(&bin).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .env_clear()
+            .env("TEST_ENV_SCRUBBED", "1")
             .env("HOME", home.path())
             .env("PATH", &bin)
             .env("TEST_HOME", home.path())

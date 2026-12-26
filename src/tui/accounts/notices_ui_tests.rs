@@ -261,6 +261,7 @@ fn limit_notice_renders_on_overview_footer_and_usage_message_line_with_priority(
         "Remove old",
         &Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         },
     );

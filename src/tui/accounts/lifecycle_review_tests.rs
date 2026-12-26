@@ -45,6 +45,7 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
 
     *backup_mode.lock().unwrap() = Some("signed-in@example.test".into());
     app.accounts.focus = 1;
+    app.accounts.read_details();
     app.accounts.action_key('l');
     crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_action(frame, frame.area());
@@ -57,6 +58,7 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
         .run_handoff_with(|_, _| {
             Ok(Finished {
                 ok: true,
+                warned: false,
                 summary: "signed in".into(),
             })
         })
@@ -92,6 +94,7 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
 
     *backup_mode.lock().unwrap() = Some("replaced@example.test".into());
     app.accounts.focus = 1;
+    app.accounts.read_details();
     app.accounts.action_key('l');
     crate::tui::tests::draw(80, 24, |frame| {
         app.accounts.render_action(frame, frame.area());
@@ -104,6 +107,7 @@ fn login_handoff_within_cooldown_refreshes_and_reconcile_clears_signed_out() {
         .run_handoff_with(|_, _| {
             Ok(Finished {
                 ok: true,
+                warned: false,
                 summary: "signed in again".into(),
             })
         })

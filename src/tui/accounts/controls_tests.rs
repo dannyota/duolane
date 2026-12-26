@@ -1,6 +1,7 @@
 #[cfg(unix)]
 mod local {
     use super::super::*;
+    use crate::claude_accounts::profile_state::Roster;
     use std::sync::{Arc, Mutex};
 
     fn accounts() -> Accounts {
@@ -14,7 +15,19 @@ mod local {
         accounts
             .identities
             .insert("default".into(), "1:2:3:4".into());
+        accounts.read_details();
         accounts
+    }
+
+    impl Accounts {
+        pub(in crate::tui) fn read_details(&mut self) {
+            for name in &self.names {
+                let identity = || format!("identity-{name}");
+                self.identities.entry(name.clone()).or_insert_with(identity);
+            }
+            self.details
+                .set_checked(Roster::unreadable(&self.identities));
+        }
     }
 
     fn show(accounts: &mut Accounts) -> String {
@@ -75,7 +88,7 @@ mod local {
     }
 
     #[test]
-    fn clicking_a_button_acts_as_its_key_and_a_disabled_button_does_nothing() {
+    fn clicking_a_button_acts_as_its_key_also_when_it_is_dim() {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let state: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
         let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts());
@@ -119,6 +132,10 @@ mod local {
         app.accounts.focus = 0;
         click(&mut app, "[D Remove]");
         assert!(!app.accounts.confirming());
+        assert_eq!(
+            app.accounts.controls.message().as_deref(),
+            Some("default is managed by Claude Code")
+        );
         click(&mut app, "[L Sign in]");
         assert!(app.accounts.confirming());
         assert_eq!(
@@ -137,6 +154,8 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "1:2:3:4".into(),
+                "--expect-login".into(),
+                "unreadable".into(),
             ])
         );
         app.accounts.cancel();
@@ -164,12 +183,15 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "1:2:3:4".into(),
+                "--expect-login".into(),
+                "unreadable".into(),
             ])
         );
         accounts.controls.cancel();
         accounts
             .identities
             .insert("default".into(), "absent".into());
+        accounts.read_details();
         accounts.action_key('l');
         assert_eq!(
             accounts.controls.pending.as_ref().map(Action::args),
@@ -179,20 +201,17 @@ mod local {
                 "default".into(),
                 "--expect".into(),
                 "absent".into(),
+                "--expect-login".into(),
+                "unreadable".into(),
             ])
         );
         accounts.controls.cancel();
         accounts.identities.remove("default");
         accounts.action_key('l');
+        assert!(!accounts.confirming());
         assert_eq!(
-            accounts.controls.pending.as_ref().map(Action::args),
-            Some(vec![
-                "accounts".to_owned(),
-                "login".into(),
-                "default".into(),
-                "--expect".into(),
-                "unknown".into(),
-            ])
+            accounts.controls.message().as_deref(),
+            Some("default: identity unknown; run duolane accounts login default")
         );
         accounts.controls.cancel();
         accounts.focus = 2;
@@ -213,6 +232,109 @@ mod local {
             assert!(!accounts.confirming());
             assert_eq!(accounts.controls.message(), None);
         }
+    }
+
+    #[test]
+    fn sign_in_and_remove_pass_the_newest_answer() {
+        use crate::account_store::recorded_login::RecordedLogin::{Absent, Present, Unreadable};
+        let full = r#"{"loggedIn":true,"email":"Lab@example.com","orgId":"org-1"}"#;
+        let (lab, bob) = (Some("lab@example.com"), Some("bob@example.com"));
+        for (first, newest, recorded, shown) in [
+            (
+                None,
+                full,
+                Present(&[Some("org-1"), lab]),
+                Some("Lab@example.com"),
+            ),
+            (Some(full), r#"{"loggedIn":false}"#, Absent, None),
+            (
+                Some(full),
+                "{}",
+                Unreadable,
+                Some("last seen: Lab@example.com"),
+            ),
+            (
+                Some(full),
+                r#"{"loggedIn":true,"email":"Lab@example.com"}"#,
+                Present(&[None, lab]),
+                Some("Lab@example.com"),
+            ),
+            (
+                Some(full),
+                r#"{"loggedIn":true,"email":"bob@example.com"}"#,
+                Present(&[None, bob]),
+                Some("bob@example.com"),
+            ),
+        ] {
+            let mut accounts = accounts();
+            accounts.identities.insert("backup".into(), "test".into());
+            for status in first.into_iter().chain([newest]) {
+                accounts.details.request_with(true, move |_| {
+                    Some(Roster::from_status(&[("backup", status)]))
+                });
+                while accounts.details.checking() {
+                    accounts.details.poll();
+                    std::thread::yield_now();
+                }
+            }
+            for key in ['l', 'd'] {
+                accounts.action_key(key);
+                let action = accounts.controls.pending.take().unwrap();
+                assert!(
+                    action
+                        .args()
+                        .ends_with(&["--expect-login".into(), recorded.digest()])
+                );
+                assert!(action.account.as_deref() == shown);
+            }
+        }
+    }
+
+    #[test]
+    fn sign_in_and_remove_wait_for_the_account_details() {
+        let mut accounts = accounts();
+        accounts.details = Default::default();
+        let buttons = |accounts: &mut Accounts| {
+            let screen = crate::tui::tests::draw(80, 1, |frame| {
+                accounts.render_buttons(frame, frame.area());
+            });
+            ["[L Sign in]", "[D Remove]"].map(|label| {
+                let at = crate::tui::tests::placeholder_position(&screen, label).unwrap();
+                screen[at].fg == crate::tui::WHITE
+            })
+        };
+        assert!(buttons(&mut accounts) == [false, false]);
+        for key in ['l', 'd'] {
+            accounts.action_key(key);
+            assert!(!accounts.confirming());
+            let text = "Checking account details; wait a moment and retry";
+            assert!(accounts.controls.message().as_deref() == Some(text));
+            accounts.controls.clear_message();
+        }
+        let failed = Roster::unreadable(&accounts.identities);
+        accounts.details.request_with(true, move |_| Some(failed));
+        while accounts.details.checking() {
+            accounts.details.poll();
+            std::thread::yield_now();
+        }
+        assert!(buttons(&mut accounts) == [true, true]);
+        for key in ['l', 'd'] {
+            accounts.action_key(key);
+            assert!(accounts.confirming());
+            accounts.cancel();
+        }
+    }
+
+    #[test]
+    fn a_key_on_unread_details_starts_a_check() {
+        let bin = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("PATH", bin.path()) };
+        let mut accounts = accounts();
+        let read = [("default".to_owned(), "1:2:3:4".to_owned())].into();
+        accounts.details.set_checked(Roster::unreadable(&read));
+        accounts.details.use_real_runner();
+        accounts.action_key('l');
+        assert!(!accounts.confirming() && accounts.details.checking());
     }
 
     #[test]
@@ -313,10 +435,21 @@ mod local {
     #[test]
     fn terminal_actions_queue_fixed_arguments_and_removal_runs_captured() {
         for (key, args) in [
-            ('l', ["accounts", "login", "backup", "--expect", "captured"]),
+            (
+                'l',
+                &[
+                    "accounts",
+                    "login",
+                    "backup",
+                    "--expect",
+                    "captured",
+                    "--expect-login",
+                    "unreadable",
+                ][..],
+            ),
             (
                 's',
-                ["accounts", "switch", "backup", "--expect", "captured"],
+                &["accounts", "switch", "backup", "--expect", "captured"],
             ),
         ] {
             let mut accounts = accounts();
@@ -338,8 +471,8 @@ mod local {
                 *record.lock().unwrap() = args;
                 Finished {
                     ok: false,
-                    summary: "failed with exit status 1: Error: Claude logout failed; profile kept"
-                        .into(),
+                    warned: false,
+                    summary: "Claude logout failed; profile kept".into(),
                 }
             },
         );
@@ -358,14 +491,74 @@ mod local {
         assert_eq!(
             *seen.lock().unwrap(),
             [
-                "accounts", "remove", "backup", "--yes", "--expect", "captured"
+                "accounts",
+                "remove",
+                "backup",
+                "--yes",
+                "--expect",
+                "captured",
+                "--expect-login",
+                "unreadable"
             ]
         );
         assert_eq!(
             accounts.controls.message().as_deref(),
-            Some(
-                "Remove backup: failed, failed with exit status 1: Error: Claude logout failed; profile kept"
-            )
+            Some("Remove backup: failed, Claude logout failed; profile kept")
         );
+    }
+
+    fn failed_remove(name: &str) -> Accounts {
+        let mut accounts = accounts();
+        accounts.names[1] = name.into();
+        accounts.read_details();
+        accounts.action_key('d');
+        show(&mut accounts);
+        accounts.confirm_action_with(roster(&["default", name], "default"), |_, cancel| {
+            let script = "echo 'Error: profile changed or identity unknown; reload and retry' >&2";
+            let args = ["-c".to_owned(), format!("{script}; exit 1")];
+            let shell = std::path::Path::new("/bin/sh");
+            crate::tui::actions::capture(
+                shell,
+                &args,
+                crate::tui::actions::CAPTURE_TIMEOUT,
+                &cancel,
+            )
+        });
+        let deadline = std::time::Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
+        while accounts.controls.busy() && std::time::Instant::now() < deadline {
+            accounts.test_roster = crate::tui::accounts::quick::TestRoster::InMemory;
+            accounts.poll_action();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        accounts
+    }
+
+    fn message_line(accounts: &mut Accounts, width: u16) -> String {
+        let snapshot = crate::monitor::mock_state().into();
+        let buffer = crate::tui::tests::draw(width, 24, |frame| {
+            accounts.render_at(
+                frame,
+                frame.area(),
+                &snapshot,
+                std::time::SystemTime::now(),
+                jiff::tz::TimeZone::UTC,
+            )
+        });
+        let text = crate::tui::tests::buffer_text(&buffer);
+        let line = text.lines().find(|line| line.contains('✗'));
+        line.unwrap_or_default().trim_matches(['│', ' ']).to_owned()
+    }
+
+    #[test]
+    fn a_failed_action_shows_its_whole_advice_at_80_columns() {
+        let advice = "profile changed or identity unknown; reload and retry";
+        for name in ["backup", "a-profile-name-of-32-characters-"] {
+            let mut accounts = failed_remove(name);
+            let wide = message_line(&mut accounts, 130);
+            assert!(wide == format!("✗ Remove {name}: failed, {advice}"));
+            assert!(message_line(&mut accounts, 80) == format!("✗ failed, {advice}"));
+            let narrow = message_line(&mut accounts, 60);
+            assert!(narrow.starts_with("✗ failed, profile") && narrow.ends_with('…'));
+        }
     }
 }

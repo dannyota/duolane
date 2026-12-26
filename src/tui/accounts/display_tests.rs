@@ -23,11 +23,12 @@ fn percent_key_toggles_and_is_blocked_by_confirmations() {
     press_percent(&mut app, &state);
     assert_eq!(app.accounts.display(), UsageDisplay::Left);
 
-    app.accounts.pending = Some(("work".into(), "default".into()));
+    app.accounts.pending = Some(("work".into(), "default".into(), None));
     press_percent(&mut app, &state);
     assert_eq!(app.accounts.display(), UsageDisplay::Left);
     app.accounts.cancel();
 
+    app.accounts.read_details();
     app.accounts.action_key('d');
     assert!(app.accounts.confirming());
     press_percent(&mut app, &state);
@@ -177,7 +178,7 @@ pub(super) fn accounts_with_live_names(
 fn confirmation_and_bottom_total_follow_display_mode() {
     let now = std::time::SystemTime::now();
     let mut accounts = accounts_with_live_usage(now, |_| (20, 40));
-    accounts.pending = Some(("work".into(), "default".into()));
+    accounts.pending = Some(("work".into(), "default".into(), None));
     let snapshot: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
     let render_both = |accounts: &mut Accounts| {
         let pane = crate::tui::tests::buffer_text(&crate::tui::tests::draw(160, 16, |frame| {
@@ -228,6 +229,7 @@ fn unsaved_display_notice_is_visible_in_read_only_and_survives_roster_reload() {
             "Remove old",
             &crate::tui::actions::Finished {
                 ok: true,
+                warned: false,
                 summary: "done".into(),
             },
         );
@@ -289,6 +291,7 @@ fn cancelled_confirmations_keep_unsaved_notice() {
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &state);
     assert_eq!(app.accounts.display_notice, notice);
 
+    app.accounts.read_details();
     app.accounts.action_key('d');
     assert!(app.accounts.confirming());
     assert_eq!(app.accounts.display_notice, notice);

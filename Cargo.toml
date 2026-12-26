@@ -54,7 +54,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 hickory-resolver = { version = "=0.26.4", default-features = false, features = ["system-config", "tokio"] }
 zeroize = "=1.9.2"
 libc = "=0.2.191"
-rustix = { version = "1", default-features = false, features = ["fs", "process", "termios"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "process", "termios"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

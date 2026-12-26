@@ -2,7 +2,9 @@ use super::Accounts;
 
 impl Accounts {
     pub(in crate::tui) fn suppress_copy_notice(&self) -> bool {
-        !self.status.is_empty() || self.controls.has_message()
+        !self.status.is_empty()
+            || self.controls.has_message()
+            || self.chat.as_ref().is_some_and(|chat| chat.has_result())
     }
 
     pub(in crate::tui) fn selection_regions(
@@ -121,14 +123,25 @@ impl Accounts {
         if self.controls.active() {
             return self.confirm_action();
         }
+        if self.pending.is_none() && self.chat_focused() {
+            return self.open_chat_confirmation(super::chat::actions::ChatKind::Use);
+        }
+        let identity = self.pending.as_ref().and_then(|(_, _, id)| id.clone());
         self.confirm_with(|name, expected| {
             #[cfg(unix)]
             {
-                crate::claude_accounts::save_selection(name, Some(expected)).map_err(|_| ())
+                crate::claude_accounts::save_selection_identity(
+                    name,
+                    Some(expected),
+                    identity.as_deref(),
+                    false,
+                )
+                .map(|_| ())
+                .map_err(|_| ())
             }
             #[cfg(not(unix))]
             {
-                let _ = (name, expected);
+                let _ = (name, expected, identity);
                 Err(())
             }
         });
@@ -138,7 +151,7 @@ impl Accounts {
         if self.pending.is_some() && !self.confirmation_visible {
             return;
         }
-        if let Some((name, expected)) = self.pending.take() {
+        if let Some((name, expected, identity)) = self.pending.take() {
             self.display_notice = None;
             self.controls.clear_message();
             self.keep_status = false;
@@ -155,6 +168,8 @@ impl Accounts {
                 self.status = "Saved for next launch".into();
                 self.plain_selection_status = true;
                 self.on_selection_saved(&previous);
+            } else if let Some(text) = self.replaced_since_asked(&name, identity) {
+                self.say_stale(super::picker::Provider::Claude, &text);
             } else {
                 self.status = super::SELECTION_REFUSED.into();
                 self.plain_selection_status = false;
@@ -172,7 +187,8 @@ impl Accounts {
                 .filter(|name| **name != self.selected)
         {
             self.confirmation_visible = false;
-            self.pending = Some((name.clone(), self.selected.clone()));
+            let identity = self.identities.get(name).cloned();
+            self.pending = Some((name.clone(), self.selected.clone(), identity));
         }
     }
 }

@@ -1,11 +1,8 @@
+use crate::process_group::Children;
 use anyhow::Result;
 use std::fs::File;
-use std::process::Command;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::process::{Child, ExitStatus, Stdio};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::time::{Duration, Instant};
 
 pub(crate) fn inherit_login_lock(command: &mut Command, lock: &File) -> Result<()> {
@@ -19,45 +16,41 @@ pub(crate) fn inherit_login_lock(command: &mut Command, lock: &File) -> Result<(
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
+
 pub(crate) fn run_bounded(
     command: &mut Command,
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Option<ExitStatus>> {
-    use std::os::unix::process::CommandExt;
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
     let deadline = Instant::now() + timeout;
-    let mut child = command.stdin(Stdio::null()).process_group(0).spawn()?;
-    let status = poll(&mut child, || {
-        cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline
-    });
-    if !matches!(status, Ok(Some(_))) {
-        crate::process_group::stop_group(child.id());
-        child.wait()?;
-    }
-    status
+    let stop = || cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline;
+    command.stdin(Stdio::null());
+    let mut group = Children::of_process().spawn_bounded(command)?;
+    poll(|| group.try_reap(), stop)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn run_in_terminal(
     command: &mut Command,
     cancelled: &AtomicBool,
     grace: Duration,
 ) -> Result<Option<ExitStatus>> {
-    if cancelled.load(Ordering::Relaxed) {
+    let stop = || cancelled.load(Ordering::Relaxed);
+    if stop() {
         return Ok(None);
     }
     let mut child = command.spawn()?;
-    let status = poll(&mut child, || cancelled.load(Ordering::Relaxed));
+    let status = poll(|| child.try_wait(), stop);
     if !matches!(status, Ok(Some(_))) {
         if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
         }
         let deadline = Instant::now() + grace;
-        if !matches!(poll(&mut child, || Instant::now() >= deadline), Ok(Some(_))) {
+        let late = || Instant::now() >= deadline;
+        if !matches!(poll(|| child.try_wait(), late), Ok(Some(_))) {
             child.kill()?;
             child.wait()?;
         }
@@ -65,10 +58,12 @@ pub(crate) fn run_in_terminal(
     status
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn poll(child: &mut Child, stop: impl Fn() -> bool) -> Result<Option<ExitStatus>> {
+fn poll(
+    mut exited: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
+    stop: impl Fn() -> bool,
+) -> Result<Option<ExitStatus>> {
     loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = exited()? {
             return Ok(Some(status));
         }
         if stop() {

@@ -324,3 +324,109 @@ async fn incompatible_protocol_and_disabled_collection_report_attach_errors() {
         .unwrap();
     assert!(format!("{error:#}").contains("404"));
 }
+
+#[cfg(unix)]
+fn set_size(terminal: &std::fs::File) {
+    let size = rustix::termios::Winsize {
+        ws_row: 40,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    rustix::termios::tcsetwinsize(terminal, size).unwrap();
+}
+
+#[cfg(unix)]
+fn modes(terminal: &std::fs::File) -> (libc::tcflag_t, libc::tcflag_t, libc::tcflag_t) {
+    use std::os::fd::AsRawFd;
+    unsafe {
+        let mut modes: libc::termios = std::mem::zeroed();
+        assert!(libc::tcgetattr(terminal.as_raw_fd(), &mut modes) == 0);
+        (modes.c_iflag, modes.c_oflag, modes.c_lflag)
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_signal_restores_the_terminal_of_monitor_and_demo() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    const WATCHDOG: Duration = Duration::from_secs(60);
+    let server = serve(app(Some(MonitorHandle::default()))).await;
+    let root = tempfile::tempdir().unwrap();
+    for args in [&["demo"][..], &["monitor", "--url", server.url.as_str()]] {
+        for signal in [libc::SIGTERM, libc::SIGHUP] {
+            let (mut master, mut slave) = (-1, -1);
+            let opened = unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(opened == 0);
+            let (mut master, slave) = unsafe {
+                assert!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) == 0);
+                assert!(libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC) == 0);
+                (
+                    std::fs::File::from_raw_fd(master),
+                    std::fs::File::from_raw_fd(slave),
+                )
+            };
+            set_size(&slave);
+            let before = modes(&slave);
+            let end = || Stdio::from(slave.try_clone().unwrap());
+            let mut child = Command::new(env!("CARGO_BIN_EXE_duolane"))
+                .args(args)
+                .env_clear()
+                .env("HOME", root.path())
+                .env("DUOLANE_CONFIG_DIR", root.path().join("config"))
+                .env("DUOLANE_STATE_DIR", root.path().join("state"))
+                .env("TERM", "xterm-256color")
+                .stdin(end())
+                .stdout(end())
+                .stderr(end())
+                .spawn()
+                .unwrap();
+            let (send, chunks) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut buffer = [0; 8192];
+                while let Ok(count @ 1..) = master.read(&mut buffer) {
+                    if send.send(buffer[..count].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut seen = Vec::new();
+            let has = |seen: &[u8], text: &str| {
+                seen.windows(text.len())
+                    .any(|window| window == text.as_bytes())
+            };
+            while !(has(&seen, "\x1b[?2004h") && has(&seen, "duolane")) {
+                seen.extend(chunks.recv_timeout(WATCHDOG).unwrap());
+            }
+            assert!(modes(&slave) != before);
+            assert!(unsafe { libc::kill(child.id() as i32, signal) } == 0);
+            let started = std::time::Instant::now();
+            while child.try_wait().unwrap().is_none() && started.elapsed() < WATCHDOG {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
+            let status = child.wait().unwrap();
+            let after = modes(&slave);
+            while !has(&seen, "\x1b[?1049l") {
+                match chunks.recv_timeout(Duration::from_secs(5)) {
+                    Ok(chunk) => seen.extend(chunk),
+                    Err(_) => break,
+                }
+            }
+            assert!(status.success(), "{} {signal}", args[0]);
+            assert!(after == before, "{} {signal}", args[0]);
+            for off in ["\x1b[?2004l", "\x1b[?1000l", "\x1b[?1049l"] {
+                assert!(has(&seen, off), "{} {signal}", args[0]);
+            }
+        }
+    }
+}

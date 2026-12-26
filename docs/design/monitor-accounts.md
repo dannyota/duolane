@@ -3,11 +3,11 @@
 The Claude profiles in the [Usage view](monitor.md#usage) of the in-process
 monitor: their table, state, account details, and actions.
 [Monitor notices](monitor-notices.md) owns the limit notice and the
-previous-profile session reminder. Slice 6d adds the ChatGPT accounts, which
-[Monitor Codex accounts](monitor-codex-accounts.md) owns: their table, their
-actions, and the changes to the [switcher](monitor-codex-accounts.md#switcher)
-and the [header chip](monitor-codex-accounts.md#header-chips) described here,
-and to this table's button and message lines while it has no focus.
+previous-profile session reminder, and
+[Monitor account switcher](monitor-switcher.md) the switcher and the header
+chips. [Monitor Codex accounts](monitor-codex-accounts.md) owns the ChatGPT
+accounts: their table, their actions, and the change to this table's button and
+message lines while it has no focus.
 
 ## Profile table
 
@@ -52,15 +52,21 @@ revalidates their profile identity on release.
   cell, which is distinct from `stale`, from `unknown` after a failed refresh,
   and from `-` for a window the provider did not report.
 - `●` marks the profile saved for the next launch and `★` the suggested one. The
-  top border names both marks and the saved profile.
+  top border names the saved profile, and `★ Suggested` only when a row has the
+  mark.
 - When the pane is too narrow, columns give way in this order: the note, the
-  account beyond 16 cells, `SEEN`, `LOGIN`, the bars, `PLAN`, `ACCOUNT`, and the
-  profile name beyond 8 cells. The name, both windows, and the status always
-  show.
+  account beyond 16 cells, `LOGIN`, the bars, `PLAN`, `ACCOUNT`, `SEEN`, and the
+  profile name beyond 8 cells, so a column never leaves as the pane widens. When
+  a row reads `unknown · <reason>`, `SEEN` gives way first. The name, both
+  windows, and the status always show.
 - Below the rows, a button line shows every action for the focused profile:
   `[Enter Use]`, `[L Sign in]`, `[D Remove]`, `[S Switch]`, `[A Add]`, and
   `[R Refresh]`. A button that does not apply to the focused profile is dim. A
-  left click on a button acts as its key, and the keys work in either case.
+  left click on a button, dim or not, acts as its key and shows its refusal.
+- `Enter` on another profile asks `Select profile?`. Confirming saves it only
+  while the profile keeps the [identity](claude-accounts.md#profile-identity)
+  the question was asked for, and otherwise says
+  `<name> changed; check it and try again`, or `<name> no longer exists`.
 - The last line is the message line. It shows, first of those that apply: the
   running action, the notice that the `%` choice was not saved, the result of
   the last action in green or red, the result of a selection, any active
@@ -72,76 +78,6 @@ revalidates their profile identity on release.
   its account, login time, and the age of the details.
 - When the pane is too short, the header goes first, then the message line. The
   rows scroll to keep the focused profile in view above the buttons.
-
-## Quick switch
-
-The in-process monitor shows the saved Claude profile in a chip in the header of
-both views, and `n` or a click on the chip opens a profile switcher over the
-open view. Like `Enter` in the table, the switcher only saves a selection for
-the next launch; it never starts a launch or changes a running session.
-
-- The chip follows the title, and `Usage` while Usage is open: `●`, the saved
-  profile, and its fuller fresh window as a label, a bar of 6 cells, and the
-  percent in the chosen [display](#profile-table); with no fresh window it shows
-  the dot and the name only. The dot is red when the profile is limited, yellow
-  when it is near its limit, and teal otherwise. The chip is hidden in the
-  attached and demo monitors and when `CLAUDE_CONFIG_DIR` overrides the
-  selection; the server information on the right gives way to it.
-- Opening the switcher reloads the profiles and the saved selection from disk,
-  so it never lists what another terminal already changed.
-- The switcher lists every profile on one row each under the headers `PROFILE`,
-  `ACCOUNT`, `5H`, and `WEEK`, which follow the table's header rule for the
-  chosen [display](#profile-table): `✓` for the saved profile or `★` for the
-  suggested one, the name, the account in dim text, and the two windows as bars
-  with percents. The saved name is teal and bold, a limited one red, and one
-  near its limit yellow; colour never stands alone, because the windows and
-  marks carry the same meaning. A row shows the same usage labels as the profile
-  table: `not checked`, `stale`, `unknown`, and `-`, and `no limits reported` in
-  place of both windows. Signed-out profiles follow under a `Signed out` heading
-  and show `not signed in`; a profile whose login expired keeps its account and
-  stays in the main list with the table's `expired` label.
-- When the switcher is narrow, the account column drops. The mark, the name, and
-  both windows always show. A usage label wider than the two windows, such as
-  `unknown · access disabled`, widens their slot only into room left after the
-  account column, and is cut with `…` otherwise, so a long label never drops the
-  account column. When the rows do not fit, they scroll to keep the focused row
-  in view. A terminal narrower than the footer or the single-profile notice with
-  its border, or too short for the border, the header, one row, and the footer,
-  closes the switcher, so every footer button and both windows are always whole.
-- The focus starts on the suggested profile, or on the profile after the saved
-  one in table order, skipping the saved profile, profiles with the same
-  account, and signed-out or expired ones. Arrows, `j`, and `k` move through the
-  rows; `n` moves to the next such target.
-- The focus is a profile name, never a row number. When no target exists and the
-  saved profile is not listed, the focus starts on the first row. An action
-  result that arrives while the switcher closes is still reported. When the
-  profiles are reloaded while the switcher is open and the focused profile is
-  gone, the switcher closes and the message line says that profile no longer
-  exists. `Enter`, `L`, and a click act on the named profile or not at all.
-- `Enter` or a click on a row saves that profile through the checked selector,
-  also when it is the one shown as saved, closes the switcher, and reports the
-  result on the Usage message line, or the same fixed refusal text the table's
-  `Enter` uses. Saving a different profile dismisses active
-  [limit notices](monitor-notices.md#limit-notice) for other accounts and
-  triggers the
-  [previous-profile session reminder](monitor-notices.md#sessions-on-the-previous-profile);
-  saving the same profile again dismisses its own limit notice. `Esc` or `q`
-  closes without saving and never asks to stop the monitor. A click outside the
-  switcher does nothing.
-- The footer buttons `Enter`, `L`, `A`, `M`, and `Esc` act as their keys. `L`
-  and `A` open Usage and start [sign in](#account-actions) for the focused
-  profile or [add](#account-actions); `M` opens Usage.
-- With one profile, the switcher says so and offers only `A` and `Esc`, in the
-  footer and as keys, instead of a list.
-- The switcher does not open in the attached and demo monitors, during an
-  account command's run or confirmation, or when `CLAUDE_CONFIG_DIR` overrides
-  the selection. `n` on the ordinary profile confirmation closes it and opens
-  the switcher; on `Switch session` it changes the target as
-  [session switching](#switch-a-session-in-place) defines. In other blocked
-  states `n` does nothing. While help or setup is open over the switcher, keys
-  and clicks go to them and not to the switcher.
-- A result from the switcher stays on the Usage message line until Usage is next
-  shown, also when it was saved from Overview.
 
 ## Switch a session in place
 
@@ -155,18 +91,30 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
   launch matches. Read the launch's `profile` and reload the local roster. Apply
   the [control channel](switch-in-place.md#control-channel) checks to every
   file.
-- Candidates are registered profiles or `default`, excluding the launch's
-  profile in use, a profile known to hold the same account, and signed-out or
-  expired profiles. Use the suggested profile only if it qualifies; otherwise
-  start after the launch's profile in table order and wrap. When opened from the
+- Candidates are the [targets](monitor-switcher.md#targets-and-suggestion) with
+  the launch's profile as the one in use: the suggested one if it is one,
+  otherwise the next after the launch's profile in table order. `s` has no list
+  to pick from, so without a target the candidates are the other signed-in
+  profiles of another account that are not `limited`, the one with the most room
+  first. From the
   [previous-profile session reminder](monitor-notices.md#reminder-lifecycle-overlay-and-keys),
   verify the launch still uses that previous profile (refusing and re-probing if
-  it moved), and prefer the newly saved selection first if it qualifies before
-  falling back to that order. `n` advances through these candidates from the
-  current target, updating both the displayed target and its recorded name and
-  identity for the Enter check. The saved next-launch selection never determines
-  which profile is skipped. With no candidate, refuse before opening a
-  confirmation.
+  it moved), and prefer the newly saved selection, which the user chose by hand,
+  even at its limit.
+- `n` advances through the candidates, updating the shown target and its
+  recorded name and identity for the Enter check, which accepts any registered,
+  signed-in profile of another account. The saved next-launch selection never
+  determines which profile is skipped.
+- With no candidate, refuse before opening a confirmation, or close it, with the
+  first that applies, from Overview and from Usage:
+  - `Other profiles are at their limit; press u for Usage`, or
+    `press r to refresh`;
+  - `Other profiles need sign-in; press u, then l`, or `press l on one`;
+  - `No other account configured; press u, then a to add one`, or
+    `press a to add one`.
+- Such a refusal also moves the focus of Usage, from both views, so the keys it
+  names act on the right row: to the first other signed-out or expired profile
+  for the sign-in text, and to the Claude table for the other two.
 - During lookup, or on a refusal before confirmation, use a one-line banner at
   the bottom of Overview in place of the footer. A refusal opens no view or
   overlay. It stays until another session action or view change; a connection
@@ -224,19 +172,8 @@ The table shows the state of each Claude profile from its
   accounts seen by the proxy, and in percent used or left as `%` chose. An
   account whose fresh result reports no limits is left out of both percents and
   of the count with fresh usage, and still counts among all accounts.
-- One profile is marked `★` as suggested, taken from the first group that has
-  one, an earlier row winning a tie within a group:
-  1. An `available` profile that is not `near limit`, lowest fuller window
-     first.
-  2. A profile with a fresh `no limits reported` result.
-  3. A `near limit` profile, lowest fuller window first.
-
-  A profile is skipped when its status is `limited` or `unknown`, which covers
-  stale values, when it holds the same account as an earlier row, or when its
-  login is known to be signed out or expired. A roster of one profile has no
-  mark. The [switcher](#quick-switch) and the
-  [session switch](#switch-a-session-in-place) use this suggestion. The mark is
-  advice only. It never changes the selection and never starts a launch.
+- One profile can be marked `★` as suggested, by the rule in
+  [targets and suggestion](monitor-switcher.md#targets-and-suggestion).
 
 ## Account details
 
@@ -268,7 +205,10 @@ the same account share the newest plan usage, as in `accounts list`.
 - The message line states the age of the details, such as
   `Accounts checked 2m05s ago`, or `Accounts checking`, apart from the
   [live usage](live-usage.md#when-it-runs), which refreshes on its own schedule.
-  A profile with no details shows `-`.
+  A profile with no details shows `-`. When the newest answer fails or names no
+  account, the last one read from that directory stays on screen. An answer
+  without an organization shows its own email and, for the same email, keeps the
+  last organization, only to match live usage and same accounts.
 - The login time is yellow under 3 days and red when the login expired. A
   signed-out profile shows `not signed in` as its account.
 - The check installs no signal handler. Leaving the monitor cancels it, stops
@@ -294,16 +234,37 @@ passes the profile name rule.
 | `s` | Switch and resume | `accounts switch <name>`       | handoff  |
 
 - Every action asks for confirmation in an overlay that names the action, the
-  profile, and the account last seen for it. `Enter` confirms under the size
-  rule of the profile confirmation and `Esc` cancels. `a` first asks for the new
-  name and refuses a name that is already registered.
+  profile, and the account last seen for it, marked `last seen:` for `l` and `d`
+  when the newest answer names none. `Enter` confirms under the size rule of the
+  profile confirmation and `Esc` cancels. `a` first asks for the new name and
+  refuses a name that is already registered.
+- A key answers only a confirmation that was on screen when it was pressed.
+  After the frame that first shows a confirmation, or shows it again once help
+  or setup no longer covers it, the monitor drops keys and pastes until none has
+  come for 150 ms, so a burst in parts cannot confirm. `Esc` and `Ctrl-C` act at
+  once. Input that does not stop within 1 second closes the confirmation with
+  `Confirmation closed: keys kept arriving; nothing ran` on the message line of
+  its table, and no key acts until the input was quiet once. The quit prompt
+  closes without a message. The rule holds for it and for every profile,
+  account, and session confirmation, also when its name changes. Every action
+  that signs out or deletes has one, so keys typed ahead can at most open it.
+- The monitor turns bracketed paste on while it owns the terminal, and off for
+  each handoff and on exit. A marked paste only fills an open name entry, with
+  the characters a key could type there, and never submits it.
 - On confirmation the monitor reads the roster again. It runs the action only
   when the profile is still registered, or still absent for `a`. The overlay
-  records the profile's [identity](claude-accounts.md#profile-identity) when it
-  opens and passes it to the command, which refuses under its profile lock if a
-  profile of that name was removed and created again meanwhile. Account details
+  records the profile's [identity](claude-accounts.md#profile-identity) and, for
+  `l` and `d`, the digest of the login its details show when it opens, and
+  passes them to the command, which refuses under its profile lock if the
+  profile was created again or holds another login meanwhile. Account details
   are cached by name and identity, so a recreated profile never shows the old
   account.
+- `l` and `d` always record the newest answer about the login, also a failed
+  one. While the details of the profile's directory were not read, both buttons
+  are dim, and the key starts a check if none runs and shows
+  `Checking account details; wait a moment and retry`. Without a known identity
+  the text is `<name>: identity unknown; run duolane accounts login <name>`, or
+  `remove`, which needs none.
 - `d` is refused for `default`, which Claude Code manages. `l` on `default` runs
   `accounts login default` with its recorded identity (`absent` when `~/.claude`
   does not exist yet), signing in to the default login in `~/.claude` without
@@ -319,11 +280,13 @@ passes the profile name rule.
   60 seconds or 64 KiB the monitor [kills](antigravity.md#sessions-and-tasks)
   the process group and reports a failure; success needs exit status 0 within
   both limits. The message line shows the action while it runs, then the result
-  with the last line of output.
-- When the monitor stops, by a key, a shutdown, or `SIGTERM`, `SIGINT`, or
-  `SIGHUP`, it kills a running captured action's process group and waits for it
-  before the proxy exits. A signal that arrives during a handoff is handled when
-  the handoff returns, because the child owns the terminal until then.
+  with the last line of output, without its `Error:` prefix. A failure too long
+  for the line drops the action's name, and any message still too long ends with
+  `…`. The command counts as [handed off](codex-accounts.md#running-codex-cli),
+  so its own children stay in the group the monitor kills.
+- When the monitor stops, it kills a running captured action's process group and
+  waits for it before the proxy exits. [How a dashboard ends](dashboard-exit.md)
+  owns how it stops, also during a handoff and for a forced quit.
 - A handoff action needs the terminal for a browser sign-in or for Claude Code.
   It uses the controlling terminal, `/dev/tty`, and is refused with a message,
   leaving the dashboard as it is, when that terminal cannot be opened. The
@@ -337,9 +300,11 @@ passes the profile name rule.
   in its own process group as the foreground group of the terminal. `Ctrl-C`
   therefore reaches only the child, never the proxy. A child stopped with
   `Ctrl-Z` is continued at once. When the child exits, the monitor takes the
-  terminal back, restores the saved attributes, waits for `Enter`, and redraws.
-  If it cannot take the terminal back, it restores the attributes and stops
-  without drawing. The proxy serves throughout.
+  terminal back, restores the saved attributes, drops input until it was quiet
+  for 150 ms, shows the result, waits for a new `Enter`, and redraws. A `Ctrl-C`
+  or a shutdown signal there stops the proxy instead. If it cannot take the
+  terminal back, it restores the attributes and stops without drawing. The proxy
+  serves throughout.
 - Before an action takes the profile's lock, the monitor stops its live usage
   attempt on that profile, and during a handoff it pauses live usage, as
   [when it runs](live-usage.md#when-it-runs) defines. The

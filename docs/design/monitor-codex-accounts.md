@@ -1,14 +1,12 @@
 # Monitor Codex accounts
 
-How the in-process monitor shows the [ChatGPT accounts](codex-accounts.md),
-reads their live usage, and selects, signs in to, and removes them.
-[ADR 0008](../adr/0008-codex-accounts.md) fixes the contract.
-
-Slice 6d adds this page; actions, the switcher section, and chips are missing.
-Where this page states no difference, the rules of the Claude views hold:
+How the in-process monitor shows, selects, signs in to, and removes the
+[ChatGPT accounts](codex-accounts.md) of
+[ADR 0008](../adr/0008-codex-accounts.md). Slice 6d adds this page. Where it
+states no difference, the Claude rules hold:
 [profile table](monitor-accounts.md#profile-table),
-[quick switch](monitor-accounts.md#quick-switch),
-[account actions](monitor-accounts.md#account-actions), and
+[quick switch](monitor-switcher.md#quick-switch),
+[account actions](monitor-accounts.md#account-actions),
 [live usage](live-usage.md#when-it-runs).
 
 ## Scope
@@ -36,13 +34,12 @@ monitor, so both show the same rows, order, states, and same accounts.
 - It reads at start, when Usage or the switcher opens, on `r`, and after an
   action. At most once per second it also checks `.selected`, the account names,
   and the metadata of each marker and `auth.json`. It parses an `auth.json`
-  again only when its device, inode, size, or change time differs. A `use` in
-  another terminal therefore shows without a key. This check runs with the
-  Claude roster reads and never closes or rewrites a confirmation or name entry.
+  again only when its device, inode, size, or change time differs. This check
+  runs with the Claude roster reads and never closes or rewrites a confirmation
+  or name entry.
 - The **binding** of a login is its home identity, account ID, and
   [user](codex-accounts.md#account-and-user). It is unchanged when all three are
-  equal. An account ID or user that is unknown on both sides counts as equal,
-  and one that is unknown on one side only does not.
+  equal, counting unknown on both sides as equal and on one side as not.
 - `signed in` becomes `signed in (idle)` or `expired` at the token's expiry.
 - Every shown text passes the
   [terminal text filter](security.md#terminal-output). Emails also have the
@@ -50,9 +47,8 @@ monitor, so both show the same rows, order, states, and same accounts.
 
 ## Accounts table
 
-The table replaces the ChatGPT pane in Usage. Below it is drawn at 120 and 60
-columns. At 80 columns it looks as at 60 but keeps the reset times and
-`[R Refresh]`, such as `42% 1h54m`.
+The table replaces the ChatGPT pane in Usage. It is drawn at 120 and 60 columns;
+80 adds the reset times and `[R Refresh]` to 60.
 
 ```text
 ╭ ChatGPT accounts ───────────────────────────────────────────────────────────────────── ● Selected: work  ★ Suggested ╮
@@ -62,7 +58,7 @@ columns. At 80 columns it looks as at 60 but keeps the reset times and
 │ ★ backup   lab@example.com   ░┃░░░░░   8% 4h10m       ┃░░░░░░  12% 6d1h        available         2m ago              │
 │   team     dev@team.example  -                        -                        signed in (idle)  -                   │
 │ [Enter Use]  [L Sign in]  [D Remove]  [A Add]  [R Refresh]                                                           │
-│ team · dev@team.example                                                                                              │
+│ team · dev@team.example · select it to refresh the login and see its limits                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ ChatGPT accounts ───────── ● Selected: work  ★ Suggested ╮
 │   NAME     5H         WEEK       STATUS                  │
@@ -71,7 +67,7 @@ columns. At 80 columns it looks as at 60 but keeps the reset times and
 │ ★ backup     8%        12%       available               │
 │   team     -          -          signed in (idle)        │
 │ [Enter Use]  [L Sign in]  [D Remove]  [A Add]            │
-│ team · dev@team.example                                  │
+│ select it to refresh the login and see its limits        │
 ╰──────────────────────────────────────────────────────────╯
 ```
 
@@ -79,17 +75,18 @@ columns. At 80 columns it looks as at 60 but keeps the reset times and
   and the note `same as <name>`. `STATUS` carries the login state. The reader
   knows no plan, so there is no `PLAN` column and no total on the bottom border.
 - Rows keep the order of `list`: `default`, then the names.
-- `●` marks the account `.selected` names, also when that account cannot be
-  used, and `★` the suggested one.
+- `●` marks the account `.selected` names, even unusable
+  ([override](#override-and-selection-failure) apart); `★` the suggested one.
 - Percents are whole numbers rounded down, and bars use the teal of the Codex
   card with the [pace tick and marks](tui-layout.md#pace-tick-and-marks).
 - A window of 5 hours goes under `5H` and one of 7 days under `WEEK`. A window
   of another length has no column: the message line of the focused row names it,
   such as `120m 12% used`, and `STATUS` still counts it.
-- Columns give way in this order: the note, the account beyond 16 cells, `SEEN`,
-  the bars, `ACCOUNT`, the name beyond 8 cells, and the reset times. Without
-  reset times a window takes 9 cells, or 11 when a row reads `not checked` and
-  it fits; the name takes the free room. Marks, name, percents, `STATUS` stay.
+- Columns give way in this order: the note, the account beyond 16 cells, the
+  bars, `ACCOUNT`, `SEEN`, the name beyond 8 cells, and the reset times; none
+  leaves as the table widens, so `SEEN` stays gone. Without reset times a window
+  takes 9 cells, or 11 when a row reads `not checked` and it fits; the name
+  takes the free room. Marks, name, percents, `STATUS` stay.
 
 `STATUS` is the first match:
 
@@ -105,34 +102,40 @@ an account the monitor does not ask, and for every account under a custom Codex
 base URL, which has no live usage, both windows and `SEEN` show `-`. The
 `refreshing`, `stale`, and `unknown · <reason>` labels follow the profile table.
 
-`★` follows the [profile state](monitor-accounts.md#profile-state) suggestion
-rules without `no limits reported`: a `signed in` account, a fresh value, and no
-override. A row may carry it under a selection failure, without a border legend.
+`★` follows [targets and suggestion](monitor-switcher.md#targets-and-suggestion)
+and never shows under an override. The top border shows `★ Suggested` only with
+such a row.
 
 ### Message line
 
-The last line of the pane shows the first of these that applies. The `%` notice
-stays on the Claude message line.
-
-1. The refusal or failure of the last ChatGPT action or selection.
-2. The text of a selection failure, in red.
-3. The success of the last ChatGPT action or selection.
-4. The override sentence of [`list`](codex-accounts.md#commands), in yellow.
-5. The focused row in full: the name, the account, a check error for a
-   `file error` account, a window of another length, `same account as <name>`,
-   and `★ suggested: most room`.
+The last line shows the first that applies: the last ChatGPT refusal or failure;
+a selection failure's text, in red; the last success; under an override, name,
+account, and in yellow `! unset <variable> and restart duolane serve`; otherwise
+the focused row (the `%` notice stays on Claude's), which reads: name, account,
+other windows, the reset times the columns lack
+(`5H resets in <time>, WEEK <time>`, or `WEEK resets in <time>` alone),
+`seen <age>` without that column, `same account as <name>`,
+`★ suggested: most room`, and the next step: `press l to sign in` when
+`not signed in`, `press l to sign in again` when `expired` or `login rejected`,
+for `default` in these `run codex login in a terminal`, and
+`select it to refresh the login and see its limits` when idle and not in use. A
+line too long drops the name, `seen <age>`, the account, then ends with `…`. A
+`file error` row reads name, account, the error, and always ends with
+`run duolane codex accounts list`. When it does not fit without name and
+account, or a selection failure does not fit, the line is the reason, the path,
+cut with `…`, and that whole command.
 
 ### Override and selection failure
 
-- Under an override, the first row is `(override)`, a name no account can have.
-  It shows the account and usage of the login in use, never its path. `Enter`,
-  `l`, and `d` on it only show the override sentence.
-- The other rows stay, and none is the login in use. `●` stays on the selected
-  account, and the top border reads `● Selected: <name>, ignored`. An account
-  that is the same as the override's shows `same as (override)`.
+- Under an override, the first row is `(override)`, a name no account can have,
+  with the account and usage of the login in use, never its path; `Enter`, `l`,
+  and `d` on it only show the [override sentence](codex-accounts.md#commands).
+- The other rows stay, none the login in use. The green `●` is on `(override)`,
+  a dim `○` on the selected account, and the top border reads
+  `○ Selected: <name>, ignored`. The override's twin shows `same as (override)`.
 - `.selected` has **no usable name** when it cannot be read as a valid name, or
-  when it names an account that is not listed. Then no row has `●` and the top
-  border reads `● Selected: none`. `Enter` on a valid account repairs it.
+  names an unlisted account. Then no listed account has `●` and the top border
+  reads `● Selected: none`. `Enter` on a valid account repairs it.
 - When the store cannot be opened, only `default` and the failure text show.
 
 ### Layout and focus
@@ -141,7 +144,8 @@ stays on the Claude message line.
   plain ChatGPT pane, at every width. Each table wants its rows plus 5 lines.
 - Only the table with the focus highlights a row and draws its buttons. The
   other keeps the button line empty, so no row moves with the focus, and its
-  message line describes its selected row in place of the focused one.
+  message line describes its selected row, or under an override the login in
+  use.
 - When the space for both is too short, the table without the focus gives up
   lines first, down to 4 with its borders, then the table with the focus. Below
   8 lines only the table with the focus shows. Inside a table an empty button
@@ -151,9 +155,10 @@ stays on the Claude message line.
   the Claude rows, then the ChatGPT rows, and stop at both ends. When the
   focused row is gone, the focus moves to the selected row of its table, or to
   the first row when none is selected.
+- With the focus in a table, the footer and `?` show only its keys, and the
+  footer reads `n switch`.
 - A row click moves the focus and refreshes nothing. Any other click in the
-  table without the focus moves it to that table's selected row by the same
-  rule.
+  table without the focus moves it to that table's selected row likewise.
 - The rows and the message line are separate
   [selectable regions](tui-selection.md#selectable-panes), as in the profile
   table. A release checks the row's binding again.
@@ -173,15 +178,13 @@ owns which login a call uses and which row shows the result.
   more, as a request does, within the same 10 seconds. A login that changed
   meanwhile ends the attempt without a result.
 - **Read-only accounts:** the attempt uses the access token only before its
-  expiry and drops it when the call ends. It never calls the auth manager, which
-  refreshes a token close to its expiry, and never retries. Which row of the
-  table applies is settled when the attempt starts.
+  expiry, drops it when the call ends, and never retries or calls the auth
+  manager. Which row of the table applies is settled when the attempt starts.
 - **Value:** a value has the binding of the login that was sent, the account tag
   standing for the account ID, and is filed under that login. A row shows it
   only while its binding is unchanged, and `unknown · not available` without an
-  account ID. After a reply for another login, the asked row waits for the
-  roster change, or 30 seconds. An attempt that could not read a login files
-  nothing and waits as long.
+  account ID. An attempt that read no login files nothing. After it, or a reply
+  for another login, the asked row waits 30 seconds or for the roster.
 - **Rejected login:** for the login in use a second 401, a rejected refresh, or
   a 401 without a refresh token, and for another account any 401, marks that
   credential rejected, in memory only. The mark belongs to the credential, not a
@@ -204,36 +207,40 @@ owns which login a call uses and which row shows the result.
 
 ## Actions
 
-| Key     | Action        | Runs                                                         | Mode       |
-| ------- | ------------- | ------------------------------------------------------------ | ---------- |
-| `Enter` | Use           | The steps of [`use`](codex-accounts.md#use)                  | In process |
-| `a`     | Add           | `codex accounts login <name> --expect-absent`                | Handoff    |
-| `l`     | Sign in again | `codex accounts login <name> --expect <identity>`            | Handoff    |
-| `d`     | Remove        | `codex accounts remove <name> --yes --expect <identity>`     | Handoff    |
-| `r`     | Refresh       | Reads both rosters and asks every source, for both providers | In process |
+| Key     | Action        | Runs                                                                    | Mode       |
+| ------- | ------------- | ----------------------------------------------------------------------- | ---------- |
+| `Enter` | Use           | The steps of [`use`](codex-accounts.md#use)                             | In process |
+| `a`     | Add           | `codex accounts login <name> --expect-absent`                           | Handoff    |
+| `l`     | Sign in again | `codex accounts login <name>` with the [recorded login](#account-check) | Handoff    |
+| `d`     | Remove        | `codex accounts remove <name> --yes` with the recorded login            | Handoff    |
+| `r`     | Refresh       | Reads both rosters and asks every source, for both providers            | In process |
 
-The keys act on the pane with the focus, so `a` adds a ChatGPT account only from
-the ChatGPT table. `s` does nothing there and has no button, because `use`
-already applies to running sessions. Both providers share one running action.
+The keys act on the focused table only. Both providers share one running action.
+`s` runs nothing and has no button: it shows the refusal of `Enter`,
+`<name> is already selected`, or
+`Enter uses <name> from the next Codex request, open sessions too`, with the
+name cut at 16 cells.
 
 ### Use
 
 1. `Enter` on an account that is not selected opens a confirmation. It records
-   the content of `.selected`, or its absence.
+   the content of `.selected`, or its absence. On the selected account it only
+   shows a [refusal](#refusals), if one applies.
 2. `Enter` in the confirmation runs the steps of `use` without waiting for a
-   lock. Under `.selector.lock`, `.selected` must equal the recorded content.
+   lock. Under `.selector.lock`, `.selected` must equal the recorded content,
+   and `Enter` must not refuse the login state, also for `default`.
 3. On success the message line shows `Codex requests now use <name>.` Running
    requests finish on the previous account.
 
 ### Account check
 
-- Every overlay for a listed account records the binding of its row when it
-  opens. Before the action runs, and for `use` under `.selector.lock`, the
-  monitor reads the accounts again and refuses when the binding changed or the
-  home identity is unknown.
-- `--expect` carries the recorded home identity, never one from the second read.
-- `default` has no home identity to expect. `use`, the only action it allows,
-  compares its account ID and user alone.
+- Every overlay for a listed account records the binding and the
+  [login digest](codex-accounts.md#login-digest) of its row when it opens.
+  Before the action runs, for `use` under `.selector.lock`, the monitor reads
+  them again and refuses a change or an unknown home identity. `use` on
+  `default`, its only action, compares the account ID and user alone.
+- `--expect` and `--expect-login` carry the recorded values, never those of the
+  second read, and the command compares them again once it holds its locks.
 
 ### Sign in, add, and remove
 
@@ -242,141 +249,93 @@ already applies to running sessions. Both providers share one running action.
 - `l` and `d` also run on a `file error` account whose home identity is known.
   The command names the path and the fix in the terminal.
 - `codex accounts login` and `remove` need a terminal as standard input and
-  standard error. When the monitor's own standard error is not a terminal, the
-  handoff passes them its terminal for both.
-- The message line shows the result as for a Claude handoff. The labels are
-  `Add ChatGPT <name>`, `Sign in to ChatGPT <name>`, and
-  `Remove ChatGPT <name>`.
-- Under an override `a`, `l`, and `d` still run, as the commands do.
+  standard error. The handoff passes its own when the monitor's is not one.
+- The message line shows the result as for a Claude handoff, labeled
+  `Add ChatGPT <name>`, `Sign in to ChatGPT <name>`, or `Remove ChatGPT <name>`.
+  The monitor waits for `Enter` after a failure, every `login`, whose warnings
+  only the terminal shows, and a `remove` that
+  [skipped its sign-out](codex-accounts.md#remove), which reads
+  `removed, but its sign-out was skipped`. Any other `remove` returns at once.
 
 ### Confirmations
 
 Each uses the overlay of the matching Claude confirmation, with its size rule,
-and shows the name and the account under its title. `r` in a confirmation
-cancels it and reads the accounts again, as in a Claude confirmation.
+and shows the name and the account under its title. `r` cancels it and reloads.
+Under an override, `Add`, `Login`, and `Remove` run and show its sentence.
 
-| Action | Title                               | Other lines                                                                                                                                       |
-| ------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Use    | `Use this ChatGPT account?`         | Its usage; `Running requests finish on <selected>`                                                                                                |
-| Name   | `New ChatGPT account name`          | The typed name and any refusal, with the Claude texts                                                                                             |
-| Add    | `Add ChatGPT account and sign in?`  | `Opens the Codex sign-in in this terminal`                                                                                                        |
-| Login  | `Sign in to ChatGPT again?`         | `Signs this account out first, even if you cancel later`; when this home holds the login in use, `Codex requests fail until the sign-in finishes` |
-| Remove | `Sign out and delete this account?` | `Deletes its Codex home`; for the selected account without an override, `Codex requests then use default`                                         |
-
-Under an override, `Add`, `Login`, and `Remove` also show the override sentence.
-With [no usable name](#override-and-selection-failure), `Use` has no
-`Running requests` line.
+| Action                 | Title                               | Other lines                                                                                                                                       |
+| ---------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Use                    | `Use this ChatGPT account?`         | Its usage; `Running requests finish on <selected>`, if a name is selected                                                                         |
+| Name                   | `New ChatGPT account name`          | The typed name and any refusal, with the Claude texts                                                                                             |
+| Add                    | `Add ChatGPT account and sign in?`  | `Opens the Codex sign-in in this terminal`                                                                                                        |
+| Login, `not signed in` | `Sign in to ChatGPT account?`       | `Opens the Codex sign-in in this terminal`, and the `Codex requests fail` line below                                                              |
+| Login                  | `Sign in to ChatGPT again?`         | `Signs this account out first, even if you cancel later`; when this home holds the login in use, `Codex requests fail until the sign-in finishes` |
+| Remove                 | `Sign out and delete this account?` | `~/.codex stays in place`; for the selected account without an override, `Codex requests then use default`                                        |
 
 ### Refusals
 
-A refusal changes nothing and shows its text on the message line.
+A refusal changes nothing and shows its text on the message line. A button is
+dim when its key is refused, and `Enter` also on the selected row.
 
-| Key                     | When                                      | Text                                                         |
-| ----------------------- | ----------------------------------------- | ------------------------------------------------------------ |
-| `Enter`                 | An override is set                        | `<variable> is set, so duolane ignores the selected account` |
-| `Enter`                 | `not signed in` or `expired`              | `<name> is not signed in; press l on it`                     |
-| `Enter`                 | `login rejected`                          | `ChatGPT rejected the login of <name>; press l on it`        |
-| `Enter`                 | Either of these two for `default`         | The same text, ending in `; run codex login`                 |
-| `Enter`                 | `file error`                              | `<name>: file error; run duolane codex accounts list`        |
-| Confirmed use           | `.selected` changed                       | `Selection not saved; reload and retry`                      |
-| Confirmed use           | A lock is busy, or a check fails          | The text of [`use`](codex-accounts.md#locks)                 |
-| `l`                     | `default`                                 | `the default login belongs to Codex CLI; run codex login`    |
-| `d`                     | `default`                                 | `the default login cannot be removed`                        |
-| Any confirmed action    | The [account check](#account-check) fails | `account changed or identity unknown; reload and retry`      |
-| Confirmed `a`           | The name is now listed                    | `<name> already exists; nothing ran`                         |
-| Confirmed `l`, `d`      | The name is no longer listed              | `<name> is no longer registered; nothing ran`                |
-| Confirmed `a`, `l`, `d` | The accounts cannot be read               | `Could not read the accounts; nothing ran`                   |
-| Any action              | Another action runs                       | `Busy: <label>`                                              |
-
-A button is dim when its key would be refused for the focused row, and `Enter`
-also on the selected row, where the key does nothing.
+| Key                     | When                                      | Text                                                             |
+| ----------------------- | ----------------------------------------- | ---------------------------------------------------------------- |
+| `Enter`                 | An override is set                        | `<variable> is set, so duolane ignores the selected account`     |
+| `Enter`                 | `not signed in`                           | `<name> is not signed in; press l on it`                         |
+| `Enter`                 | `expired`                                 | `<name> login expired; press l on it`                            |
+| `Enter`                 | `login rejected`                          | `ChatGPT rejected the login of <name>; press l on it`            |
+| `Enter`                 | Any of these three for `default`          | The same text, ending in `; run codex login`                     |
+| `Enter`                 | `file error`                              | `<name>: file error; run duolane codex accounts list`            |
+| `Enter`, `l`, `d`       | The home identity is unknown              | `<name>: home identity unknown; run duolane codex accounts list` |
+| Confirmed use           | `.selected` changed                       | `Selection not saved; reload and retry`                          |
+| Confirmed use           | A lock is busy, or a check fails          | The text of [`use`](codex-accounts.md#locks)                     |
+| `l`                     | `default`                                 | `the default login belongs to Codex CLI; run codex login`        |
+| `d`                     | `default`                                 | `default (~/.codex) belongs to Codex CLI and cannot be removed`  |
+| Any confirmed action    | The [account check](#account-check) fails | `account changed or identity unknown; reload and retry`          |
+| Confirmed `a`           | The name is now listed                    | `<name> already exists; nothing ran`                             |
+| Confirmed `l`, `d`      | The name is no longer listed              | `<name> is no longer registered; nothing ran`                    |
+| Confirmed `a`, `l`, `d` | The accounts cannot be read               | `Could not read the accounts; nothing ran`                       |
+| Any action              | Another action runs                       | `Busy: <label>`                                                  |
 
 ## Switcher
 
-`n` opens one switcher with a section per provider:
-
-```text
-╭ Switch account ────────────────────────────────────────────╮
-│   NAME      ACCOUNT           5H           WEEK            │
-│ Claude: next launch                                        │
-│ ✓ default   dev@example.com   ███░░░  58%  ██░░░░  33%     │
-│ ★ work      ops@example.com   █░░░░░  12%  ██░░░░  25%     │
-│ ChatGPT: new Codex requests                                │
-│   default   dev@example.com   ███░░░  42%  ████░░  61%     │
-│ ✓ work      ops@example.com   █████░  91%  ███░░░  55%     │
-│ ★ backup    lab@example.com   ░░░░░░   8%  █░░░░░  12%     │
-│   team      dev@team.example  signed in (idle)             │
-├────────────────────────────────────────────────────────────┤
-│ Enter use  L sign in  A add  M manage  Esc close           │
-╰────────────────────────────────────────────────────────────╯
-```
-
-- Both sections share the columns, and the account column drops for both. The
-  section lines scroll with the rows. A row without fresh numbers shows its
-  `STATUS` or label in place of both windows. ChatGPT accounts that are
-  `not signed in` come last in their section, without a `Signed out` line.
-- A **target** in the ChatGPT section is an account that is not selected, is not
-  the same account as the selected one, and is `signed in` or
-  `signed in (idle)`. The first target is the suggested account, otherwise the
-  next target after the selected one in table order.
-- `n` opens the switcher with the focus on the first Claude target, on the saved
-  profile without one, or in the ChatGPT section when `CLAUDE_CONFIG_DIR`
-  overrides the Claude one. A click on a chip opens it in that chip's section.
-- `Enter` or a click on a row uses that account without a confirmation, with the
-  checks of [use](#use), the [account check](#account-check) against the row as
-  last drawn, and the [refusals](#refusals). The result shows on the ChatGPT
-  message line.
-- When the binding of the focused ChatGPT row changes, the switcher closes and
-  the message line shows `<name> changed; check it and try again`.
-- `L` and `M` from the ChatGPT section open Usage with the focus on the row the
-  switcher had, and `A` with the focus by the rule of
-  [layout](#layout-and-focus).
-- Under an override of one provider, its section holds only the override text of
-  its table and takes no focus. Under both, the switcher does not open.
-- The single-profile notice never shows next to a ChatGPT section, also under a
-  Codex override with one Claude profile.
+[Monitor account switcher](monitor-switcher.md#switcher) owns the switcher that
+`n` opens, with a section per provider.
 
 ## Keys and precedence
 
 The first open item in this list takes the key. Keys it does not name do
 nothing, and `Ctrl-C` keeps its meaning everywhere.
 
-| Open                              | Keys                                                                                                                                                                                                                                                                                                                                                             |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Held text selection               | `Esc` clears it. Any other key clears it and then acts below                                                                                                                                                                                                                                                                                                     |
-| Shutdown prompt, help, or setup   | As today. No account key acts under them                                                                                                                                                                                                                                                                                                                         |
-| Switcher                          | `Up`, `Down`, `j`, `k`: every row of both sections, wrapping. `Tab`: the first target of the other section, or its selected row; nothing when that section takes no focus. Only help lists `Tab`, because the footer has no room at 60 columns. `n`: the next target in this section. `Enter`: use. `L`, `A`, `M`, `Esc`, `q`: as today, for the focused section |
-| Session reminder                  | Its own keys, for Claude only                                                                                                                                                                                                                                                                                                                                    |
-| Name entry                        | Name characters, `Backspace`, `Enter`, `Esc`                                                                                                                                                                                                                                                                                                                     |
-| Confirmation                      | `Enter` confirms, `Esc` and `r` cancel, `q`, `?`, and `b` as today. On `Use this ChatGPT account?`, `n` closes it and opens the switcher in the ChatGPT section                                                                                                                                                                                                  |
-| Usage, focus in the ChatGPT table | `Up`, `Down`, `Enter`, `a`, `l`, `d`, `r`, `%`, `n`, `Esc`, and the global keys                                                                                                                                                                                                                                                                                  |
+| Open                              | Keys                                                                                                                                                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Held text selection               | `Esc` clears it. Any other key clears it and then acts below                                                                                                                                                                   |
+| Shutdown prompt, help, or setup   | As today. No account key acts under them                                                                                                                                                                                       |
+| Switcher                          | `Up`, `Down`, `j`, `k`: every row of both sections, wrapping. `Tab`: the other section; nothing when it takes no focus. `n`: the next target in this section. `Enter`: use. `L`, `A`, `M`, `Esc`, `q`: for the focused section |
+| Session reminder                  | Its own keys, for Claude only                                                                                                                                                                                                  |
+| Name entry                        | Name characters, `Backspace`, `Enter`, `Esc`                                                                                                                                                                                   |
+| Confirmation                      | `Enter` confirms, `Esc` and `r` cancel, `q`, `?`, and `b` as today. On `Use this ChatGPT account?`, `n` closes it and opens the switcher                                                                                       |
+| Usage, focus in the ChatGPT table | `Up`, `Down`, `Enter`, `a`, `l`, `d`, `r`, `%`, `n`, `Esc`, and the global keys                                                                                                                                                |
 
 ## Header chips
 
-- With these views on, the header has a Claude chip and then a ChatGPT chip, and
-  each names its provider: `● Claude work  5h ███░░░  58%` and
-  `● ChatGPT work  5h █████░  91%`. The window, bar, percent, and dot colors
-  follow the [Claude chip](monitor-accounts.md#quick-switch), and the ChatGPT
-  dot is red whenever the row's `STATUS` is red.
-- A selection failure shows a red dot and `ChatGPT not usable`. An override
-  hides the chip of its own provider only.
-- When the header is too narrow, parts give way in this order: the server
-  information, both bars, the ChatGPT window and percent, and the ChatGPT chip.
-  Names are cut at 16 cells.
+[Monitor account switcher](monitor-switcher.md#header-chips) owns the Claude and
+ChatGPT chips.
 
 ## Codex card
 
 - The title is `Codex · <name>` for the selected account and
-  `Codex · (override)` under an override. The card shows the live usage of the
+  `Codex · <variable>` under an override. The card shows the live usage of the
   login in use, with the refresh button. `file error`, `not signed in`,
   `expired`, or `login rejected` shows in place of the numbers.
 - On a selection failure the card reads `account not usable` in red, without
   numbers or a button. With no usable name the title is `Codex`.
-- The last line follows the Claude card:
-  `N more accounts · fullest week P% <name>`, or `N more accounts · none fresh`.
-  N leaves out the login in use, and `<name>` is never the same account as it.
-- While the snapshot counts API key requests, the line reads
-  `N more accounts · API key requests M`. With no other account it stays
+- The last line follows the Claude card: `N more · fullest week P% <name>`
+  (`lowest week P% left`). N leaves out the login in use, and `<name>` is never
+  the same account as it. Without a fresh value it reads
+  `N more accounts · press u to check` while Usage would ask any such account,
+  else `N more accounts · none fresh`; a custom Codex base URL asks none.
+- While the snapshot counts API key requests, the line is
+  `N more accounts · API key requests M`; with no other account,
   `API key requests M · outside the plan`.
 
 ## Other monitors and the snapshot
@@ -388,13 +347,8 @@ field and the protocol version stays. Their Codex card and ChatGPT pane keep the
 
 ## Testing
 
-Tests use a temporary config directory and `HOME`, toy tokens, a mock usage
-endpoint, and a fake `duolane` for handoffs. The table, switcher, and header
-render at 120, 80, and 60 columns; the override table and confirmations at 80. A
-hostile email with control and bidirectional characters goes through the table,
-a confirmation, and the switcher. No assertion message holds a token or a
-response body. `monitor_snapshot_json_names_no_chatgpt_account` proves the
-anonymity rule. It selects a named toy account, sends a mocked Codex request,
-reads its usage, sends a request whose login the mock rejects, then breaks the
-selection and sends another. `/monitor` must hold no name, email, account ID,
-account tag, home path, or home identity, and its keys must equal a fixed list.
+Table, switcher, and header render at 120, 80, and 60 columns, the override
+table and confirmations at 80. A hostile email goes through table, confirmation,
+and switcher. `monitor_snapshot_json_names_no_chatgpt_account` proves anonymity
+after a mocked request, a rejected login, and a broken selection: no name,
+email, account ID, account tag, home path, or home identity, and fixed keys.

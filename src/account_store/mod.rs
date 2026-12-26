@@ -4,6 +4,7 @@ pub(crate) mod access_hint;
 pub(crate) mod identity;
 #[cfg(unix)]
 pub(crate) mod process;
+pub(crate) mod recorded_login;
 #[cfg(unix)]
 pub(crate) mod signals;
 #[cfg(unix)]
@@ -11,6 +12,7 @@ pub(crate) mod store;
 #[cfg(unix)]
 pub(crate) mod tree;
 
+pub(crate) const HANDOFF: &str = "DUOLANE_HANDOFF";
 const FIELD_CHARS: usize = 64;
 
 pub(crate) fn valid_name(name: &str) -> bool {

@@ -1,5 +1,8 @@
 use super::Accounts;
-use crate::claude_accounts::profile_state::{ProfileState, Tone};
+use crate::claude_accounts::profile_state::{
+    ProfileState, Tone, fullest, is_candidate, is_target, signed_out,
+};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub(super) enum StatusPolicy {
@@ -25,18 +28,8 @@ pub(super) enum TestRoster {
 
 pub(in crate::tui) struct Chip {
     pub(in crate::tui) name: String,
-    pub(in crate::tui) window: Option<(&'static str, u64)>,
+    pub(in crate::tui) window: Option<(Cow<'static, str>, u64)>,
     pub(in crate::tui) tone: Tone,
-}
-
-pub(super) fn fullest(state: &ProfileState) -> Option<(&'static str, u64)> {
-    [
-        ("5h", state.five_hour.as_ref()),
-        ("week", state.seven_day.as_ref()),
-    ]
-    .into_iter()
-    .filter_map(|(label, view)| view.map(|view| (label, view.percent)))
-    .max_by_key(|(_, percent)| *percent)
 }
 
 fn now(time: std::time::SystemTime) -> u64 {
@@ -45,48 +38,81 @@ fn now(time: std::time::SystemTime) -> u64 {
         .as_secs()
 }
 
-fn signed_out(state: &ProfileState) -> bool {
-    state
-        .login
-        .as_ref()
-        .is_some_and(|(_, tone)| *tone == Tone::Bad)
-}
-
-pub(super) fn is_candidate(
-    names: &[String],
-    states: &[ProfileState],
-    current: &str,
-    candidate_name: &str,
-) -> bool {
-    if candidate_name == current {
-        return false;
-    }
-    let position = |name: &str| names.iter().position(|candidate| candidate == name);
-    let Some(index) = position(candidate_name) else {
-        return false;
-    };
-    let current_index = position(current);
-    let group = |idx: usize| {
-        states
-            .get(idx)
-            .and_then(|state| state.same_as.as_deref())
-            .and_then(position)
-            .unwrap_or(idx)
-    };
-    Some(index) != current_index
-        && current_index.is_none_or(|cur| group(cur) != group(index))
-        && !states.get(index).is_some_and(signed_out)
-}
-
 pub(super) fn target(
     names: &[String],
     states: &[ProfileState],
     saved: &str,
     after: Option<&str>,
 ) -> Option<usize> {
+    next(names, states, saved, after, |index| {
+        is_target(names, states, saved, index)
+    })
+}
+
+pub(super) fn in_place_target(
+    names: &[String],
+    states: &[ProfileState],
+    launch: &str,
+    after: Option<&str>,
+) -> Option<usize> {
+    if target(names, states, launch, None).is_some() {
+        return target(names, states, launch, after);
+    }
+    let start = names.iter().position(|name| name == launch).unwrap_or(0);
+    let mut rest: Vec<usize> = (1..=names.len())
+        .map(|step| (start + step) % names.len())
+        .filter(|&index| is_candidate(names, states, launch, &names[index]))
+        .filter(|&index| {
+            states
+                .get(index)
+                .is_none_or(|state| state.status_tone != Tone::Bad)
+        })
+        .collect();
+    rest.sort_by_key(|&index| states.get(index).and_then(fullest).map(|(_, full)| full));
+    let at = rest
+        .iter()
+        .position(|&index| Some(names[index].as_str()) == after);
+    rest.get(at.map_or(0, |at| (at + 1) % rest.len())).copied()
+}
+
+#[cfg(unix)]
+pub(super) fn no_in_place_target(
+    names: &[String],
+    states: &[ProfileState],
+    launch: &str,
+    usage: bool,
+) -> (&'static str, Option<usize>) {
+    let limited = names.iter().enumerate().any(|(index, name)| {
+        is_candidate(names, states, launch, name)
+            && states
+                .get(index)
+                .is_some_and(|state| state.status_tone == Tone::Bad)
+    });
+    let out = names
+        .iter()
+        .zip(states)
+        .position(|(name, state)| name != launch && signed_out(state))
+        .filter(|_| !limited);
+    let text = match (limited, out.is_some(), usage) {
+        (true, _, false) => "Other profiles are at their limit; press u for Usage",
+        (true, _, true) => "Other profiles are at their limit; press r to refresh",
+        (false, true, false) => "Other profiles need sign-in; press u, then l",
+        (false, true, true) => "Other profiles need sign-in; press l on one",
+        (false, false, false) => "No other account configured; press u, then a to add one",
+        (false, false, true) => "No other account configured; press a to add one",
+    };
+    (text, out)
+}
+
+fn next(
+    names: &[String],
+    states: &[ProfileState],
+    saved: &str,
+    after: Option<&str>,
+    candidate: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let position = |name: &str| names.iter().position(|candidate| candidate == name);
     let saved_index = position(saved);
-    let candidate = |index: usize| is_candidate(names, states, saved, &names[index]);
     if after.is_none()
         && let Some(index) = states.iter().position(|state| state.suggested)
         && candidate(index)
@@ -124,6 +150,48 @@ pub(super) fn detail(
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+pub(super) fn confirmation_area(
+    area: ratatui::layout::Rect,
+    required_height: u16,
+) -> ratatui::layout::Rect {
+    let width = 60.min(area.width);
+    let height = required_height.min(area.height);
+    ratatui::layout::Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+pub(super) fn draw_confirmation(
+    frame: &mut ratatui::Frame<'_>,
+    popup: ratatui::layout::Rect,
+    title: Option<&'static str>,
+    lines: Vec<ratatui::text::Line<'_>>,
+) {
+    use ratatui::layout::Alignment;
+    use ratatui::style::Style;
+    use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+    let key = Style::default().fg(crate::tui::TEAL);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(key)
+        .style(Style::default().bg(crate::tui::BG));
+    let block = match title {
+        Some(title) => block.title(ratatui::text::Span::styled(title, key)),
+        None => block,
+    };
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .block(block),
+        popup,
+    );
+}
+
 impl Accounts {
     pub(in crate::tui) fn chip(&self) -> Option<Chip> {
         if !self.local || self.overridden {
@@ -135,8 +203,30 @@ impl Accounts {
         Some(Chip {
             name: self.selected.clone(),
             window: state.and_then(fullest),
-            tone: state.map_or(Tone::Dim, |state| state.status_tone),
+            tone: state.map_or(Tone::Dim, |state| {
+                if signed_out(state) {
+                    Tone::Bad
+                } else {
+                    state.status_tone
+                }
+            }),
         })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn refuse_without_target(
+        &mut self,
+        origin: super::SwitchOrigin,
+        states: &[ProfileState],
+        launch: &str,
+    ) {
+        let usage = matches!(origin, super::SwitchOrigin::Usage);
+        let (text, out) = no_in_place_target(&self.names, states, launch, usage);
+        match out {
+            Some(index) => self.focus = index,
+            None => self.focus_claude(),
+        }
+        self.report_switch_refusal(origin, Tone::Warn, text);
     }
 
     #[cfg(test)]
@@ -159,13 +249,11 @@ impl Accounts {
         area: ratatui::layout::Rect,
     ) {
         use ratatui::{
-            layout::{Alignment, Rect},
             style::{Modifier, Style},
             text::{Line, Span},
-            widgets::{Block, BorderType, Borders, Clear, Paragraph},
         };
         self.confirmation_visible = false;
-        let Some((name, _)) = &self.pending else {
+        let Some((name, ..)) = &self.pending else {
             return;
         };
         let switching = self
@@ -175,22 +263,15 @@ impl Accounts {
             .map(|value| (value.label.clone(), value.session.clone()));
         let base_height = 5 + u16::from(switching.is_some());
         let detail = self.pending_detail().filter(|_| area.height > base_height);
-        let width = 60.min(area.width);
         let required_height = base_height + u16::from(detail.is_some());
-        let height = required_height.min(area.height);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(width) / 2,
-            area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height,
-        );
-        let inner = usize::from(width.saturating_sub(2));
+        let popup = confirmation_area(area, required_height);
+        let inner = usize::from(popup.width.saturating_sub(2));
         let min_inner = match &switching {
             Some((_, session)) => name.len().max(session.len()).max(22),
             None => name.len().max(22),
         };
         self.confirmation_visible =
-            name.is_ascii() && inner >= min_inner && height >= required_height;
+            name.is_ascii() && inner >= min_inner && popup.height >= required_height;
         let dim = Style::default().fg(crate::tui::DIM_WHITE);
         let key = Style::default().fg(crate::tui::TEAL);
         let (question, title, verb, session_line) = match switching {
@@ -244,22 +325,11 @@ impl Accounts {
             line.spans.push(Span::styled("n", key));
             line.spans.push(Span::styled(" next", dim));
         }
-        frame.render_widget(Clear, popup);
-        frame.render_widget(
-            Paragraph::new(lines).alignment(Alignment::Center).block(
-                Block::default()
-                    .title(Span::styled(title, key))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(key)
-                    .style(Style::default().bg(crate::tui::BG)),
-            ),
-            popup,
-        );
+        draw_confirmation(frame, popup, Some(title), lines);
     }
 
     pub(super) fn pending_detail(&self) -> Option<String> {
-        let (name, _) = self.pending.as_ref()?;
+        let (name, ..) = self.pending.as_ref()?;
         let index = self.names.iter().position(|candidate| candidate == name)?;
         let time = std::time::SystemTime::now();
         #[cfg(unix)]
@@ -337,6 +407,31 @@ mod tests {
         let states = roster.verified_states(&Default::default(), 100);
         assert_eq!(target(&names, &states, "default", None), Some(2));
         assert_eq!(target(&names, &states, "default", Some("other")), None);
+    }
+
+    #[test]
+    fn a_login_that_cannot_serve_leaves_room_and_every_window_counts() {
+        use crate::claude_accounts::profile_state::{WindowView, has_room};
+        let five = |percent| {
+            Some(WindowView {
+                percent,
+                reset: None,
+                reset_in: None,
+            })
+        };
+        let state = |percent, extra, status_tone| ProfileState {
+            five_hour: five(percent),
+            extra,
+            status_tone,
+            ..Default::default()
+        };
+        let candidate = state(85, None, Tone::Warn);
+        assert!(!has_room(&candidate, Some(&state(80, None, Tone::Warn))));
+        assert!(has_room(&candidate, Some(&state(80, None, Tone::Bad))));
+        let other = state(10, Some((120, 95)), Tone::Warn);
+        assert!(!has_room(&other, Some(&state(50, None, Tone::Good))));
+        let shown = fullest(&other).map(|(label, percent)| (label.into_owned(), percent));
+        assert_eq!(shown, Some(("120m".to_owned(), 95)));
     }
 
     #[test]

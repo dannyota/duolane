@@ -113,13 +113,18 @@ impl Accounts {
         #[cfg(unix)]
         let usage = self.usage_limits(now);
         #[cfg(unix)]
-        let states = if self.local {
+        let mut states = if self.local {
             roster.verified_states(&usage, seconds)
         } else {
             roster.states(&self.limits, seconds)
         };
         #[cfg(not(unix))]
-        let states = roster.states(&self.limits, seconds);
+        let mut states = roster.states(&self.limits, seconds);
+        crate::claude_accounts::profile_state::mark_suggestion(
+            &self.names,
+            &mut states,
+            &self.selected,
+        );
         #[cfg(unix)]
         let totals = if self.local {
             roster.verified_totals(&usage, seconds)
@@ -135,9 +140,14 @@ impl Accounts {
             .border_type(ratatui::widgets::BorderType::Rounded)
             .style(Style::default().fg(crate::tui::SEPARATOR));
         if self.local {
+            let legend = if states.iter().any(|state| state.suggested) {
+                "  ★ Suggested"
+            } else {
+                ""
+            };
             block = block.title_top(
                 Line::from(format!(
-                    " ● Saved: {}  ★ Suggested ",
+                    " ● Saved: {}{legend} ",
                     if self.selected.is_empty() {
                         "Unknown"
                     } else {
@@ -191,6 +201,7 @@ impl Accounts {
                 .map(|(index, name)| crate::tui::profile_table::Row {
                     name,
                     saved: *name == self.selected,
+                    ignored: false,
                     focused: !chat_focused && index == self.focus,
                     state: states.get(index),
                     label: labels.get(name),
@@ -234,6 +245,7 @@ impl Accounts {
             if message {
                 self.keep_status = false;
                 self.selection_message = line(inner.bottom() - 1);
+                let note = crate::tui::cells::cut(note, usize::from(inner.width));
                 frame.render_widget(Paragraph::new(note), line(inner.bottom() - 1));
             }
             if buttons && !chat_focused {

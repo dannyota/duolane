@@ -446,10 +446,15 @@ impl Accounts {
                 let states = self.current_states_at(now);
                 let index = states.iter().position(|state| state.suggested)?;
                 let name = self.names.get(index)?;
-                if !super::quick::is_candidate(&self.names, &states, &self.selected, name) {
+                if !crate::claude_accounts::profile_state::is_candidate(
+                    &self.names,
+                    &states,
+                    &self.selected,
+                    name,
+                ) {
                     return None;
                 }
-                let pct = match super::quick::fullest(&states[index]) {
+                let pct = match crate::claude_accounts::profile_state::fullest(&states[index]) {
                     Some((_, used)) if self.display.is_left() => {
                         format!(" ({}% left)", self.display.shown(used))
                     }

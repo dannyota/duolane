@@ -368,7 +368,7 @@ fn one_line_band_segment_click_slot_button_and_frozen_selection_mark() {
 
     let line_before = row_text(&buf, 1);
     let text_before: String = line_before.chars().take(usize::from(slot_start)).collect();
-    let (cl_x, cl_y) = placeholder_position(&buf, "Claude").unwrap();
+    let (cl_x, cl_y) = placeholder_position(&buf, "Claude ·").unwrap();
     assert_eq!(cl_y, 1);
     press(&mut app, &state, &targets, cl_x, cl_y);
     drag(&mut app, &state, &targets, 98, cl_y);
@@ -476,7 +476,7 @@ fn blocking_layers_ignore_card_button_body_and_hint_clicks() {
     assert!(!app.usage_open && claude_calls.lock().unwrap().is_empty());
     app.phase = MonitorPhase::Running;
 
-    app.accounts.pending = Some(("work".into(), "default".into()));
+    app.accounts.pending = Some(("work".into(), "default".into(), None));
     try_clicks(&mut app, (120, 36), &targets);
     assert!(!app.usage_open && claude_calls.lock().unwrap().is_empty());
     app.accounts.cancel();

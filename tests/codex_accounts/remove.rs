@@ -1,4 +1,5 @@
 use super::hold::{hold, read_line};
+use super::recorded_login::recorded;
 use super::support::{Gate, busy, identity, wait_free};
 use super::{FUTURE, Fixture, SECRET, chmod, login, private_dir, private_file};
 use std::os::unix::fs::symlink;
@@ -6,6 +7,22 @@ use std::path::PathBuf;
 
 fn auth() -> Vec<u8> {
     login("a@x.test", "one", FUTURE, SECRET)
+}
+
+fn alone() -> String {
+    recorded(&[Some("one"), Some("a@x.test"), None])
+}
+
+fn confirmed<'a>(identity: &'a str, login: &'a str) -> [&'a str; 7] {
+    [
+        "remove",
+        "work",
+        "--yes",
+        "--expect",
+        identity,
+        "--expect-login",
+        login,
+    ]
 }
 
 fn account(name: &str) -> (Fixture, PathBuf) {
@@ -149,12 +166,12 @@ fn remove_resets_only_its_own_selection() {
 #[test]
 fn remove_checks_the_expected_identity() {
     let (fixture, home) = account("work");
-    let run = fixture.run_tty(&["remove", "work", "--yes", "--expect", "1:2:3:4"]);
+    let run = fixture.run_tty(&confirmed("1:2:3:4", &alone()));
     assert!(run.code == Some(1));
     assert!(run.err == "account changed or identity unknown; reload and retry\n");
     assert!(home.join("auth.json").exists() && fixture.calls().is_empty());
     let current = identity(&home);
-    let run = fixture.run_tty(&["remove", "work", "--yes", "--expect", &current]);
+    let run = fixture.run_tty(&confirmed(&current, &alone()));
     assert!(run.code == Some(0) && !home.exists());
 }
 
@@ -259,6 +276,35 @@ fn a_public_login_file_skips_the_logout() {
 }
 
 #[test]
+fn a_skipped_logout_has_its_own_exit_status_only_with_an_expected_identity() {
+    for (entry, skipped) in [("auth.json", true), ("stray", true), ("none", false)] {
+        for expected in [false, true] {
+            let (fixture, home) = account("work");
+            match entry {
+                "auth.json" => chmod(&home.join(entry), 0o644),
+                "stray" => std::os::unix::fs::symlink("/", home.join(entry)).unwrap(),
+                _ => {}
+            }
+            let current = identity(&home);
+            let recorded = if entry == "auth.json" {
+                "unreadable".to_owned()
+            } else {
+                alone()
+            };
+            let run = if expected {
+                fixture.run_tty(&confirmed(&current, &recorded))
+            } else {
+                fixture.run_tty(&["remove", "work", "--yes"])
+            };
+            let status = if skipped && expected { 3 } else { 0 };
+            assert!(run.code == Some(status), "{entry} {expected}");
+            assert!(!home.exists() && run.out == "Removed work.\n");
+            assert!(run.err.contains("skipped codex logout") == skipped);
+        }
+    }
+}
+
+#[test]
 fn the_remove_prompt_holds_no_lock() {
     let (fixture, home) = account("work");
     let mut tty = fixture.tty(&["remove", "work"], &[]);
@@ -294,6 +340,31 @@ fn a_killed_remove_leaves_both_locks_with_codex_logout() {
     go.open();
     for lock in &locks {
         wait_free(lock);
+    }
+}
+
+#[test]
+fn a_killed_handoff_takes_every_codex_run_and_its_locks_along() {
+    for (command, args) in [
+        ("logout", &["remove", "work", "--yes"][..]),
+        ("debug", &["login", "work"]),
+    ] {
+        let (fixture, home) = account("work");
+        fixture.next_login(&auth());
+        let started = Gate::new(fixture.fake().join("ready"));
+        fixture.on(
+            command,
+            &format!("echo > \"$dir/ready\"; {}", read_line("$dir/hold")),
+        );
+        let tty = fixture.handed_off(args);
+        started.wait();
+        tty.kill_group();
+        for lock in [
+            fixture.store().join(".account-work.lock"),
+            home.join("auth.json.duolane.lock"),
+        ] {
+            wait_free(&lock);
+        }
     }
 }
 

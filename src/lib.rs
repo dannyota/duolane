@@ -38,5 +38,7 @@ pub mod upstream_url;
 
 pub use crate::anthropic::error::{ErrorDetail, ErrorEnvelope, json_error};
 pub use crate::anthropic::schema::MessagesRequest;
+#[cfg(unix)]
+pub use crate::process_group::keep_exited_children;
 pub use crate::provider::{AuthCommand, CliHandlers, Provider, RequestContext};
 pub use crate::registry::Registry;

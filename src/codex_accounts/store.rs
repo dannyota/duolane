@@ -128,6 +128,16 @@ pub(super) fn read_default_login(path: &Path) -> anyhow::Result<Option<Auth>> {
     Ok(parse_login(&bytes)?)
 }
 
+pub(super) fn selected_name(content: &[u8]) -> Checked<String> {
+    std::str::from_utf8(content)
+        .ok()
+        .filter(|_| content.len() as u64 <= SELECTED_LIMIT)
+        .and_then(|value| value.strip_suffix('\n'))
+        .filter(|name| super::valid_account(name))
+        .map(str::to_owned)
+        .ok_or_else(|| INVALID_SELECTION.to_owned())
+}
+
 impl Store {
     pub(super) fn open() -> Checked<Option<Self>> {
         Self::open_in(&paths::config_dir())
@@ -189,7 +199,7 @@ impl Store {
         Ok(names)
     }
 
-    pub(super) fn saved(&self) -> Checked<Option<String>> {
+    pub(super) fn selection(&self) -> Checked<Option<Vec<u8>>> {
         let path = self.path.join(SELECTED);
         let file = store::open_existing_private_readonly(&self.dir, SELECTED)
             .map_err(|error| explain_file(error, &path))?;
@@ -200,13 +210,11 @@ impl Store {
         file.take(SELECTED_LIMIT + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| format!("cannot read {path:?}: {error}"))?;
-        std::str::from_utf8(&bytes)
-            .ok()
-            .filter(|_| bytes.len() as u64 <= SELECTED_LIMIT)
-            .and_then(|value| value.strip_suffix('\n'))
-            .filter(|name| super::valid_account(name))
-            .map(|name| Some(name.to_owned()))
-            .ok_or_else(|| INVALID_SELECTION.to_owned())
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn saved(&self) -> Checked<Option<String>> {
+        self.selection()?.as_deref().map(selected_name).transpose()
     }
 
     pub(super) fn home(&self, name: &str) -> Checked<Option<Home>> {

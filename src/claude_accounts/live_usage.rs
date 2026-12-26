@@ -192,7 +192,6 @@ fn run_usage_with_clock(
 ) -> Result<LiveClaudeUsage, LiveFailure> {
     use std::io::Read;
     use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -214,7 +213,8 @@ fn run_usage_with_clock(
     let mut dir = PrivateDir(path);
     dir.0 = std::fs::canonicalize(&dir.0).map_err(|_| LiveFailure::NotAvailable)?;
     let deadline = now() + Duration::from_secs(60);
-    let mut child = super::claude_command(config)
+    let mut command = super::claude_command(config);
+    command
         .args([
             "-p",
             "/usage",
@@ -231,14 +231,14 @@ fn run_usage_with_clock(
         .current_dir(&dir.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = crate::process_group::Children::of_process()
+        .spawn(&mut command)
         .map_err(|_| LiveFailure::NotAvailable)?;
     started();
     let pid = rustix::process::Pid::from_raw(child.id() as i32);
     let result = (|| {
-        let mut stdout = child.stdout.take().ok_or(LiveFailure::NotAvailable)?;
+        let mut stdout = child.stdout().ok_or(LiveFailure::NotAvailable)?;
         rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)
             .map_err(|_| LiveFailure::NotAvailable)?;
         let mut bytes = Vec::new();
@@ -290,8 +290,7 @@ fn run_usage_with_clock(
             }
         }
     })();
-    crate::process_group::stop_group(child.id());
-    let _ = child.wait();
+    drop(child);
     if let Some(home) = std::env::var_os("HOME") {
         cleanup::remove_probe_project(std::path::Path::new(&home), config, &dir.0);
     }

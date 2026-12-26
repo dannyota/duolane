@@ -90,6 +90,7 @@ pub(super) struct MouseTargets {
     pub(super) filter_chips: Vec<super::request_filter::FilterChipTarget>,
     pub(super) one_line_band: Option<(Rect, Rect)>,
     pub(super) keys: Vec<(Rect, crossterm::event::KeyCode)>,
+    pub(super) chips: Vec<(Rect, super::accounts::Provider)>,
     pub(super) selection: Vec<super::monitor_selection::Target>,
     pub(super) buffer: Option<ratatui::buffer::Buffer>,
 }
@@ -148,6 +149,13 @@ impl MouseTargets {
             .iter()
             .find(|(rect, _)| rect.contains(Position::new(column, row)))
             .map(|(_, key)| *key)
+    }
+
+    fn chip(&self, column: u16, row: u16) -> Option<super::accounts::Provider> {
+        self.chips
+            .iter()
+            .find(|(rect, _)| rect.contains(Position::new(column, row)))
+            .map(|(_, provider)| *provider)
     }
 
     pub(super) fn hit(&self, column: u16, row: u16) -> Option<MouseTarget> {
@@ -508,6 +516,12 @@ impl super::MonitorApp {
         }
         if !self.usage_open && targets.active_border(mouse.column, mouse.row) {
             self.active_resize.dragging = true;
+            return None;
+        }
+        if let Some(provider) = targets.chip(mouse.column, mouse.row) {
+            if !self.show_help && !self.show_setup {
+                self.accounts.open_picker_in(provider);
+            }
             return None;
         }
         if let Some(code) = targets.key(mouse.column, mouse.row) {

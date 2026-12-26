@@ -4,6 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::Accounts;
+use super::picker::Outcome;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
@@ -150,7 +151,7 @@ impl Accounts {
     }
 
     #[cfg(unix)]
-    fn report_switch_refusal(
+    pub(super) fn report_switch_refusal(
         &mut self,
         origin: SwitchOrigin,
         tone: crate::claude_accounts::profile_state::Tone,
@@ -164,6 +165,24 @@ impl Accounts {
                 self.session_switch.overview_banner = None;
                 self.say(tone, clean_field(message));
             }
+        }
+    }
+
+    pub(super) fn show_overview_message(&mut self, text: &str) {
+        self.session_switch.overview_banner = Some(text.to_owned());
+    }
+
+    pub(in crate::tui) fn show_outcome(&mut self, outcome: Option<Outcome>) {
+        let Some(outcome) = outcome else { return };
+        self.show_overview_message(&outcome.text);
+        self.controls.passing = outcome.done.then_some(outcome.text);
+    }
+
+    pub(in crate::tui) fn expire_overview_message(&mut self) {
+        if let Some(passing) = self.controls.passing.take()
+            && self.session_switch.overview_banner.as_ref() == Some(&passing)
+        {
+            self.session_switch.overview_banner = None;
         }
     }
 
@@ -291,6 +310,15 @@ impl Accounts {
         let _ = (session, project, origin, expected_profile, prefer_selected);
     }
 
+    fn states_from(
+        &self,
+        launch: &str,
+    ) -> Vec<crate::claude_accounts::profile_state::ProfileState> {
+        let mut states = self.current_states();
+        crate::claude_accounts::profile_state::mark_suggestion(&self.names, &mut states, launch);
+        states
+    }
+
     pub(in crate::tui) fn next_in_place(&mut self) {
         let Some(launch_profile) = self
             .session_switch
@@ -300,27 +328,32 @@ impl Accounts {
         else {
             return;
         };
-        let after = self.pending.as_ref().map(|(name, _)| name.clone());
-        let states = self.current_states();
-        let index = super::quick::target(&self.names, &states, &launch_profile, after.as_deref())
-            .or_else(|| {
-                after
-                    .as_ref()
-                    .and_then(|name| self.names.iter().position(|item| item == name))
-            });
+        let after = self.pending.as_ref().map(|(name, ..)| name.clone());
+        let states = self.states_from(&launch_profile);
+        let after_name = after.as_deref();
+        let index =
+            super::quick::in_place_target(&self.names, &states, &launch_profile, after_name)
+                .or_else(|| {
+                    after
+                        .as_ref()
+                        .and_then(|name| self.names.iter().position(|item| item == name))
+                });
         if let Some(index) = index {
             let target_name = self.names[index].clone();
             let target_identity = self.identities.get(&target_name).cloned();
             self.confirmation_visible = false;
-            self.pending = Some((target_name, launch_profile));
+            self.pending = Some((target_name, launch_profile, None));
             if let Some(in_place) = &mut self.session_switch.in_place {
                 in_place.target_identity = target_identity;
             }
             self.status.clear();
             self.plain_selection_status = false;
         } else {
-            self.status = "No other profile to switch to".into();
-            self.plain_selection_status = false;
+            #[cfg(unix)]
+            {
+                self.cancel();
+                self.refuse_without_target(SwitchOrigin::Usage, &states, &launch_profile);
+            }
         }
     }
 
@@ -436,7 +469,7 @@ impl Accounts {
                             ),
                         };
                         let states = aligned.verified_states(&usage, now_secs);
-                        let eligible = super::quick::is_candidate(
+                        let eligible = crate::claude_accounts::profile_state::is_candidate(
                             &roster.names,
                             &states,
                             &launch_profile,
@@ -553,10 +586,10 @@ impl Accounts {
                         );
                         return None;
                     }
-                    let states = self.current_states();
+                    let states = self.states_from(&launch_profile);
                     let preferred = prefer_selected
                         .then(|| {
-                            super::quick::is_candidate(
+                            crate::claude_accounts::profile_state::is_candidate(
                                 &self.names,
                                 &states,
                                 &launch_profile,
@@ -567,13 +600,9 @@ impl Accounts {
                         })
                         .flatten();
                     let Some(index) = preferred.or_else(|| {
-                        super::quick::target(&self.names, &states, &launch_profile, None)
+                        super::quick::in_place_target(&self.names, &states, &launch_profile, None)
                     }) else {
-                        self.report_switch_refusal(
-                            origin,
-                            Tone::Warn,
-                            "No other profile to switch to",
-                        );
+                        self.refuse_without_target(origin, &states, &launch_profile);
                         return None;
                     };
                     let target_name = self.names[index].clone();
@@ -593,7 +622,7 @@ impl Accounts {
                         label,
                         target_identity,
                     });
-                    self.pending = Some((target_name, launch_profile));
+                    self.pending = Some((target_name, launch_profile, None));
                     Some(origin)
                 }
                 WorkerResult::Lookup {

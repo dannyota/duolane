@@ -158,8 +158,10 @@ fn focus_by_name_survives_roster_changes_and_closes_when_removed() {
     accounts.selected = "default".into();
     accounts.test_roster = quick::TestRoster::Custom(Box::new(move || {
         let (names, selected) = reader.lock().unwrap().clone();
-        Ok((names, Default::default(), selected, false))
+        let identities = [("work".to_owned(), "identity-work".to_owned())];
+        Ok((names, identities.into(), selected, false))
     }));
+    accounts.read_details();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     app.usage_open = false;
     press(&mut app, KeyCode::Char('n'));
@@ -383,6 +385,7 @@ fn action_results_stay_visible_when_reload_closes_switcher() {
             "Remove backup",
             &crate::tui::actions::Finished {
                 ok,
+                warned: false,
                 summary: summary.into(),
             },
         );
@@ -473,28 +476,29 @@ fn keys_under_help_or_setup_do_not_reach_switcher() {
 }
 
 #[test]
-fn n_under_override_changes_nothing() {
+fn n_under_override_says_so_and_saves_nothing() {
     let mut accounts = accounts();
     accounts.finish(
         "Remove old",
         &crate::tui::actions::Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         },
     );
     accounts.status = "prior status".into();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     press(&mut app, KeyCode::Char('%'));
-    let notice = app.accounts.display_notice.clone();
-    let action_msg = app.accounts.controls.message();
     let status = app.accounts.status.clone();
-    assert!(notice.is_some() && action_msg.is_some());
+    assert!(app.accounts.display_notice.is_some());
 
     app.accounts.overridden = true;
     press(&mut app, KeyCode::Char('n'));
     assert!(!app.accounts.picker_open());
-    assert_eq!(app.accounts.display_notice, notice);
-    assert_eq!(app.accounts.controls.message(), action_msg);
+    assert_eq!(
+        app.accounts.controls.message().as_deref(),
+        Some("CLAUDE_CONFIG_DIR overrides selection")
+    );
     assert_eq!(app.accounts.status, status);
 }
 
@@ -607,7 +611,7 @@ fn chip_visibility_click_no_fresh_window_q_and_outside_click() {
     let header_line: String = (0..buffer.area.width)
         .map(|x| buffer[(x, 0)].symbol())
         .collect();
-    assert!(header_line.contains("● work"));
+    assert!(header_line.contains("● Claude work"));
     assert!(
         !header_line.contains("5h")
             && !header_line.contains("week")
@@ -615,12 +619,7 @@ fn chip_visibility_click_no_fresh_window_q_and_outside_click() {
             && !header_line.contains("Unknown")
     );
 
-    let chip_rect = targets
-        .keys
-        .iter()
-        .find(|(rect, code)| rect.y == 0 && *code == KeyCode::Char('n'))
-        .unwrap()
-        .0;
+    let chip_rect = targets.chips.first().unwrap().0;
     app.handle_mouse(
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

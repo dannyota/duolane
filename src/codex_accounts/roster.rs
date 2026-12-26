@@ -2,8 +2,9 @@ use super::binding::HomeIdentity;
 use super::commands::home_lock;
 use super::store::{
     AUTH, Auth, Checked, Store, explain_file, not_signed_in, present, read_default_login,
+    selected_name,
 };
-use super::view::{LoginBinding, OVERRIDE_ROW, Row, SavedLogin, State, View};
+use super::view::{LoginBinding, OVERRIDE_ROW, Row, SavedLogin, SavedSelection, State, View};
 use super::{default_login, override_login};
 use crate::account_store::store;
 use crate::providers::codex::auth::identity::TokenSet;
@@ -99,6 +100,8 @@ pub(crate) struct Reader {
 pub(super) struct Listing {
     pub(super) rows: Vec<Row>,
     pub(super) selected: Option<String>,
+    pub(super) selection: SavedSelection,
+    pub(super) unreadable: bool,
     pub(super) failures: Vec<String>,
 }
 
@@ -134,6 +137,7 @@ fn row(name: &str, home: Option<HomeIdentity>, login: Option<&Parsed>, state: St
         credential: login.map(|login| login.credential),
         state,
         failure: None,
+        unreadable: state == State::Busy,
         same_as: None,
     }
 }
@@ -231,15 +235,16 @@ impl Reader {
                 .checked_login(&dir, name)
                 .map(|found| found.map(Parsed::from))
         });
-        let (login, ready) = match login.and_then(|login| Ok((login, homes.marker(&dir, name)?))) {
-            Ok(found) => found,
+        let login = match login {
+            Ok(login) => login,
             Err(failure) => return unsafe_row(name, home, failure),
         };
-        let shown = login.as_ref().filter(|_| ready);
+        let ready = homes.marker(&dir, name);
+        let shown = login.as_ref().filter(|_| ready == Ok(true));
         let mut row = row(name, home, login.as_ref(), state(shown));
-        if !ready {
+        if ready == Ok(false) {
             row.failure = Some(not_signed_in(name));
-        } else if let Err(failure) = homes.check_file_lock(&dir, name) {
+        } else if let Err(failure) = ready.and_then(|_| homes.check_file_lock(&dir, name)) {
             row.state = State::Unsafe;
             row.failure = Some(failure);
         }
@@ -251,10 +256,14 @@ impl Reader {
         let mut rows = vec![self.default_row()];
         let mut failures = Vec::new();
         let mut selected = Some("default".to_owned());
+        let mut selection = SavedSelection::Absent;
+        let mut unreadable = false;
         match Store::open() {
             Ok(None) => {}
             Err(failure) => {
                 selected = None;
+                selection = SavedSelection::Unreadable;
+                unreadable = true;
                 failures.push(failure);
             }
             Ok(Some(homes)) => {
@@ -268,7 +277,11 @@ impl Reader {
                         false
                     }
                 };
-                match homes.saved() {
+                unreadable = !listed;
+                let content = homes.selection();
+                selection = content.clone().into();
+                match content.and_then(|content| content.as_deref().map(selected_name).transpose())
+                {
                     Ok(saved) => {
                         let saved = saved.unwrap_or_else(|| "default".into());
                         if !overridden && saved != "default" {
@@ -292,6 +305,8 @@ impl Reader {
         Listing {
             rows,
             selected,
+            selection,
+            unreadable,
             failures,
         }
     }
@@ -300,6 +315,8 @@ impl Reader {
         let Listing {
             mut rows,
             selected,
+            selection,
+            unreadable,
             failures,
         } = self.listing(Locks::None);
         let partial = !failures.is_empty();
@@ -327,6 +344,8 @@ impl Reader {
         View {
             rows,
             selected,
+            selection,
+            unreadable,
             overridden: overridden.map(|(variable, _)| variable),
             failure,
             login,
@@ -346,6 +365,7 @@ pub(crate) fn saved_login(name: &str) -> Option<SavedLogin> {
         let home = HomeIdentity::new(homes.home_path(name), &dir.metadata().ok()?);
         let found = homes.checked_login(&dir, name).ok()??;
         homes.marker(&dir, name).ok().filter(|ready| *ready)?;
+        homes.check_file_lock(&dir, name).ok()?;
         (Some(home), found)
     };
     let auth = found.stored.clone();
@@ -356,6 +376,7 @@ pub(crate) fn saved_login(name: &str) -> Option<SavedLogin> {
 fn unsafe_row(name: &str, home: Option<HomeIdentity>, failure: String) -> Row {
     let mut row = row(name, home, None, State::Unsafe);
     row.failure = Some(failure);
+    row.unreadable = true;
     row
 }
 

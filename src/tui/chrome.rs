@@ -47,46 +47,14 @@ pub(super) fn render_chrome_header(
             x += width;
         }
     }
-    if let Some(chip) = app.accounts.chip() {
-        let tone = match chip.tone {
-            crate::claude_accounts::profile_state::Tone::Bad => RED,
-            crate::claude_accounts::profile_state::Tone::Warn => YELLOW,
-            _ => TEAL,
-        };
-        let mut spans = vec![
-            Span::styled("  ● ", Style::default().fg(tone).bg(PANEL_BG)),
-            Span::styled(
-                cells::ellipsize(&chip.name, 16),
-                Style::default()
-                    .fg(WHITE)
-                    .bg(PANEL_BG)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ];
-        if let Some((label, percent)) = chip.window {
-            spans.push(Span::styled(
-                format!("  {label} "),
-                Style::default().fg(DIM_WHITE).bg(PANEL_BG),
-            ));
-            spans.extend(accounts::picker_bar(percent, app.accounts.display()));
-        }
-        let line = Line::from(spans);
-        let width = (line.width() as u16).min(right.saturating_sub(x));
-        let rect = Rect::new(x, area.y, width, area.height);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
-            rect,
-        );
-        targets.keys.push((rect, KeyCode::Char('n')));
-        x += width;
-    }
+    let fits = render_chips(frame, area, app, &mut x, targets);
     let info = [
         format!("  {}", app.listen_url),
         format!("  uptime {}", format_duration(state.uptime)),
         format!("  sessions {}", state.sessions.len()),
         format!("  active {}", state.active.len()),
     ];
-    let mut end = info.len();
+    let mut end = if fits { info.len() } else { 0 };
     while end > 0
         && info[..end].iter().map(String::len).sum::<usize>() > usize::from(right.saturating_sub(x))
     {
@@ -100,6 +68,115 @@ pub(super) fn render_chrome_header(
             Rect::new(right - width, area.y, width, area.height),
         );
     }
+}
+
+fn chip_line(
+    provider: accounts::Provider,
+    chip: Option<(&str, Option<(&str, u64)>)>,
+    tone: Color,
+    bars: bool,
+    display: usage_limits::display::UsageDisplay,
+) -> Line<'static> {
+    let dim = Style::default().fg(DIM_WHITE).bg(PANEL_BG);
+    let label = match provider {
+        accounts::Provider::Claude => "Claude ",
+        accounts::Provider::ChatGpt => "ChatGPT ",
+    };
+    let mut spans = vec![
+        Span::styled("  ● ", Style::default().fg(tone).bg(PANEL_BG)),
+        Span::styled(label, dim),
+    ];
+    let Some((name, window)) = chip else {
+        spans.push(Span::styled("not usable", dim));
+        return Line::from(spans);
+    };
+    spans.push(Span::styled(
+        cells::ellipsize(name, 16),
+        Style::default()
+            .fg(WHITE)
+            .bg(PANEL_BG)
+            .add_modifier(Modifier::BOLD),
+    ));
+    if let Some((label, percent)) = window {
+        spans.push(Span::styled(format!("  {label} "), dim));
+        if bars {
+            spans.extend(accounts::picker_bar(percent, display));
+        } else {
+            let word = if display.is_left() { " left" } else { "" };
+            spans.push(Span::raw(format!("{}%{word}", display.shown(percent))));
+        }
+    }
+    Line::from(spans)
+}
+
+fn render_chips(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    app: &MonitorApp,
+    x: &mut u16,
+    targets: &mut MouseTargets,
+) -> bool {
+    use crate::claude_accounts::profile_state::Tone;
+    use accounts::{ChatChip, Provider};
+    let color = |tone| match tone {
+        Tone::Bad => RED,
+        Tone::Warn => YELLOW,
+        _ => TEAL,
+    };
+    let display = app.accounts.display();
+    let claude = app.accounts.chip();
+    let chat = app.accounts.chat_chip();
+    let line_up = |bars: bool, chat_window: bool, with_chat: bool| {
+        let mut lines = Vec::new();
+        if let Some(chip) = &claude {
+            let window = chip.window.as_ref();
+            let window = window.map(|(label, percent)| (label.as_ref(), *percent));
+            let shown = Some((chip.name.as_str(), window));
+            let line = chip_line(Provider::Claude, shown, color(chip.tone), bars, display);
+            lines.push((Provider::Claude, line));
+        }
+        if let Some(chip) = chat.as_ref().filter(|_| with_chat) {
+            let (shown, tone) = match chip {
+                ChatChip::NotUsable => (None, RED),
+                ChatChip::Account(chip) => {
+                    let window = chip.window.as_ref().filter(|_| chat_window);
+                    let window = window.map(|(label, percent)| (label.as_ref(), *percent));
+                    (Some((chip.name.as_str(), window)), color(chip.tone))
+                }
+            };
+            let line = chip_line(Provider::ChatGpt, shown, tone, bars, display);
+            lines.push((Provider::ChatGpt, line));
+        }
+        lines
+    };
+    let room = usize::from(area.right().saturating_sub(*x));
+    let width = |lines: &[(Provider, Line<'_>)]| -> usize {
+        lines.iter().map(|(_, line)| line.width()).sum()
+    };
+    let mut lines = line_up(true, true, true);
+    let fits = width(&lines) <= room;
+    for (bars, chat_window, with_chat) in [
+        (false, true, true),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        if width(&lines) <= room {
+            break;
+        }
+        lines = line_up(bars, chat_window, with_chat);
+    }
+    while width(&lines) > room && lines.pop().is_some() {}
+    for (provider, line) in lines {
+        let width = (line.width() as u16).min(area.right().saturating_sub(*x));
+        let rect = Rect::new(*x, area.y, width, area.height);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(PANEL_BG)),
+            rect,
+        );
+        targets.chips.push((rect, provider));
+        *x += width;
+    }
+    fits
 }
 
 pub(super) fn render_connection_error(
@@ -125,6 +202,39 @@ pub(super) fn render_connection_error(
     );
 }
 
+enum FooterItem {
+    Key(&'static str, &'static str, KeyCode),
+    Text(&'static str),
+}
+
+impl FooterItem {
+    fn width(&self) -> usize {
+        match self {
+            Self::Key(label, description, _) => label.len() + description.len(),
+            Self::Text(text) => text.chars().count(),
+        }
+    }
+}
+
+fn fit_footer(mut items: Vec<(Option<u8>, FooterItem)>, width: u16) -> (Vec<FooterItem>, u16) {
+    let needed = |items: &[(Option<u8>, FooterItem)], gap: usize| {
+        let content: usize = items.iter().map(|(_, item)| item.width()).sum();
+        1 + content + items.len().saturating_sub(1) * gap
+    };
+    for dropped in 0..=5 {
+        if needed(&items, 1) <= usize::from(width) {
+            break;
+        }
+        items.retain(|(rank, _)| *rank != Some(dropped));
+    }
+    let gap = if needed(&items, 2) <= usize::from(width) {
+        2
+    } else {
+        1
+    };
+    (items.into_iter().map(|(_, item)| item).collect(), gap)
+}
+
 pub(super) fn render_chrome_footer(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -143,7 +253,8 @@ pub(super) fn render_chrome_footer(
         && let Some(banner) = app.accounts.overview_banner()
     {
         frame.render_widget(
-            Paragraph::new(banner).style(Style::default().fg(YELLOW).bg(PANEL_BG)),
+            Paragraph::new(cells::ellipsize(banner, usize::from(area.width)))
+                .style(Style::default().fg(YELLOW).bg(PANEL_BG)),
             area,
         );
         return;
@@ -193,62 +304,56 @@ pub(super) fn render_chrome_footer(
     }
     #[cfg(not(unix))]
     let _ = (now, zone);
-    enum FooterItem<'a> {
-        Key(&'a str, &'a str, KeyCode),
-        Text(&'a str),
-    }
-
     let usage = app.usage_open;
     let switch_hint = app.can_switch_session(state) && !app.accounts.overridden();
-    let items: Vec<FooterItem<'_>> = [
-        Some(FooterItem::Key(
-            "q",
-            if app.is_attached() {
-                " detach"
+    let items = [
+        Some((
+            None,
+            FooterItem::Key(
+                "q",
+                if app.is_attached() {
+                    " detach"
+                } else {
+                    " quit"
+                },
+                KeyCode::Char('q'),
+            ),
+        )),
+        Some((None, FooterItem::Key("?", " help", KeyCode::Char('?')))),
+        Some((Some(0), FooterItem::Key("b", " setup", KeyCode::Char('b')))),
+        Some((
+            Some(1),
+            FooterItem::Text(if usage {
+                "↑↓ move"
             } else {
-                " quit"
-            },
-            KeyCode::Char('q'),
+                "↑↓/j/k move"
+            }),
         )),
-        Some(FooterItem::Key("?", " help", KeyCode::Char('?'))),
-        Some(FooterItem::Key("b", " setup", KeyCode::Char('b'))),
-        Some(FooterItem::Text(if usage {
-            "↑↓ move"
-        } else {
-            "↑↓/j/k move"
-        })),
-        (!usage).then_some(FooterItem::Key("Tab", " pane", KeyCode::Tab)),
-        Some(FooterItem::Key(
-            "Enter",
-            if usage { " use" } else { " open" },
-            KeyCode::Enter,
+        (!usage).then_some((Some(4), FooterItem::Key("Tab", " pane", KeyCode::Tab))),
+        Some((
+            usage.then_some(3),
+            FooterItem::Key(
+                "Enter",
+                if usage { " use" } else { " open" },
+                KeyCode::Enter,
+            ),
         )),
-        (!usage).then_some(FooterItem::Key("u", " usage", KeyCode::Char('u'))),
-        (!usage).then_some(FooterItem::Key("f", " filter", KeyCode::Char('f'))),
-        (!usage).then_some(FooterItem::Key("l", " detail", KeyCode::Char('l'))),
-        usage.then_some(FooterItem::Key("r", " refresh", KeyCode::Char('r'))),
-        usage.then_some(FooterItem::Key("Esc", " back", KeyCode::Esc)),
-        app.accounts
-            .local
-            .then_some(FooterItem::Key("n", " profile", KeyCode::Char('n'))),
-        switch_hint.then_some(FooterItem::Key("s", " session", KeyCode::Char('s'))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let content_width: usize = items
-        .iter()
-        .map(|item| match item {
-            FooterItem::Key(label, desc, _) => label.len() + desc.len(),
-            FooterItem::Text(text) => text.chars().count(),
-        })
-        .sum();
-    let gaps = items.len().saturating_sub(1);
-    let gap: u16 = if 1 + content_width + gaps * 2 <= usize::from(area.width) {
-        2
-    } else {
-        1
-    };
+        (!usage).then_some((None, FooterItem::Key("u", " usage", KeyCode::Char('u')))),
+        (!usage).then_some((Some(3), FooterItem::Key("f", " filter", KeyCode::Char('f')))),
+        (!usage).then_some((Some(2), FooterItem::Key("l", " detail", KeyCode::Char('l')))),
+        usage.then_some((
+            Some(2),
+            FooterItem::Key("r", " refresh", KeyCode::Char('r')),
+        )),
+        usage.then_some((None, FooterItem::Key("Esc", " back", KeyCode::Esc))),
+        (app.accounts.local && app.accounts.switch_help().n.is_some())
+            .then_some((None, FooterItem::Key("n", " switch", KeyCode::Char('n')))),
+        switch_hint.then_some((
+            Some(5),
+            FooterItem::Key("s", " session", KeyCode::Char('s')),
+        )),
+    ];
+    let (items, gap) = fit_footer(items.into_iter().flatten().collect(), area.width);
     let mut x = area.x.saturating_add(1);
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {

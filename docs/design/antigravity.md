@@ -174,27 +174,28 @@ an agent knows which project's Antigravity sessions it is using.
   approval dialog displays a pending request's tool arguments and permission
   details, and only while the decision is pending. The proxy's HTTP surface and
   monitor carry no collaboration data or controls.
-- A bridge stops on its quit key or on an interrupt, terminate, or hangup
-  signal. It first stops accepting requests and signals cancellation to every
-  project, including operations that are still setting up, and only then waits;
-  it exits only after every `agy` process it started is reaped. Cancellation
-  starts before the bridge restores its terminal and does not wait for it: a
-  signal starts it directly, and a bridge whose terminal stops accepting output
-  still reaps its processes and then exits. Every exit after a successful bind
-  waits for that cleanup, including a terminal error on the review screen and a
-  repeated signal. If a process cannot be confirmed dead, the bridge stops
-  accepting work for that project and keeps the project's slot, and its own
-  socket and lock, until the process is reaped. A failed `accept` is retried
-  after a pause and never ends the bridge. Shutdown has a hard bound: if the
-  bridge is still running 30 seconds after shutdown began, for example because a
-  filesystem call never returns, it sends a kill signal to every `agy` process
-  group it started and exits with a failure status without waiting further. The
-  bound and a completed shutdown are decided once, so a bridge that finished in
-  time never exits with a failure. The kill pass excludes reaping and registers
-  no new process, so the signal never reaches a reused process group ID. Every
-  duolane group kill, of `agy` or of a Codex or Claude CLI run, keeps the leader
-  unreaped and repeats until two kills in a row find no live member or 100 ms
-  pass, always at least two (Linux stops at two), because macOS
+- A bridge stops on its quit key, on an interrupt, terminate, or hangup signal,
+  or when the terminal of its screen closes, and then exits with 0. It first
+  stops accepting requests and signals cancellation to every project, including
+  operations that are still setting up, and only then waits; it exits only after
+  every `agy` process it started is reaped. Cancellation starts before the
+  bridge restores its terminal and does not wait for it: a signal starts it
+  directly, and a bridge whose terminal stops accepting output still reaps its
+  processes and then exits. Every exit after a successful bind waits for that
+  cleanup, including a terminal error on the review screen and a repeated
+  signal. If a process cannot be confirmed dead, the bridge stops accepting work
+  for that project and keeps the project's slot, and its own socket and lock,
+  until the process is reaped. A failed `accept` is retried after a pause and
+  never ends the bridge. Shutdown has a hard bound: if the bridge is still
+  running 30 seconds after shutdown began, for example because a filesystem call
+  never returns, it sends a kill signal to every `agy` process group it started
+  and exits with a failure status without waiting further. The bound and a
+  completed shutdown are decided once, so a bridge that finished in time never
+  exits with a failure. The kill pass excludes reaping, so it never reaches a
+  reused process group ID, and waits at most 1 second for a process being
+  started. Every duolane group kill, of `agy` or of a Codex or Claude CLI run,
+  keeps the leader unreaped and repeats until two kills in a row find no live
+  member or 100 ms pass, always at least two (Linux stops at two), because macOS
   [signals a snapshot of the group](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_proc.c#L4442-L4526)
   that misses a child still being forked. The forced exit tries to restore the
   terminal for at most half a second and never waits for it. Every terminal

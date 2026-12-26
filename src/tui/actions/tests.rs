@@ -1,15 +1,20 @@
 use super::*;
+use crate::tui::input::script::{Script, interrupt, key};
 
 #[test]
-fn handoff_disables_focus_reporting_and_reentry_enables_it() {
+fn handoff_and_exit_turn_off_the_modes_that_reentry_turns_on() {
     let mut output = Vec::new();
     leave_dashboard(&mut output).unwrap();
-    assert!(output.starts_with(b"\x1b[?1004l"));
+    assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
     assert!(output.ends_with(b"\x1b[?1049l"));
     output.clear();
     enter_dashboard(&mut output).unwrap();
     assert!(output.starts_with(b"\x1b[?1049h"));
-    assert!(output.ends_with(b"\x1b[?1004h"));
+    assert!(output.ends_with(b"\x1b[?1004h\x1b[?2004h"));
+    output.clear();
+    crate::tui::input::restore_screen(&mut output, true);
+    assert!(output.ends_with(b"\x1b[?25h\x1b[?1049l"));
+    assert!(output.starts_with(b"\x1b[?2004l\x1b[?1004l"));
 }
 
 #[test]
@@ -51,11 +56,28 @@ fn copy_failure_closes_sequence_requests_redraw_and_is_not_retried() {
 
 #[test]
 fn foreground_errors_remain_identifiable_when_wrapped_in_io_error() {
-    let error = anyhow::Error::from(std::io::Error::other(TerminalHandoffError(
-        std::io::Error::other("foreground unavailable"),
-    )));
-    assert!(terminal_handoff_error(&error));
-    assert!(!terminal_handoff_error(&anyhow::anyhow!("other error")));
+    let error = std::io::Error::other("foreground unavailable");
+    let error = anyhow::Error::from(std::io::Error::other(HandoffError::Terminal(error)));
+    assert!(matches!(
+        handoff_error(&error),
+        Some(HandoffError::Terminal(_))
+    ));
+    let error = anyhow::Error::from(unless_stopped(|| true, || Ok(())).unwrap_err());
+    assert!(matches!(handoff_error(&error), Some(HandoffError::Stopped)));
+    assert!(handoff_error(&anyhow::anyhow!("other error")).is_none());
+}
+
+#[test]
+fn a_signal_right_after_the_check_does_not_end_the_handoff_in_raw_mode() {
+    let mut reads = [false, true].into_iter();
+    let result = unless_stopped(|| reads.next().unwrap(), || panic!("left raw mode"));
+    assert!(result.is_ok());
+    let mut left = false;
+    let leave = || {
+        left = true;
+        Ok(())
+    };
+    assert!(unless_stopped(|| true, leave).is_err() && left);
 }
 
 #[cfg(unix)]
@@ -103,6 +125,103 @@ fn handoff_restores_attributes_before_returning_or_reporting_foreground_failure(
     }
 }
 
+fn done(ok: bool, warned: bool) -> Finished {
+    Finished {
+        ok,
+        warned,
+        summary: "done".into(),
+    }
+}
+
+fn shown(finished: &Finished, returns_on_success: bool, input: &mut Script) -> (bool, bool) {
+    shown_until(finished, returns_on_success, input, false)
+}
+
+fn shown_until(
+    finished: &Finished,
+    returns_on_success: bool,
+    input: &mut Script,
+    signalled: bool,
+) -> (bool, bool) {
+    let signal = AtomicBool::new(signalled);
+    let mode = HandoffMode {
+        returns_on_success,
+        ..Default::default()
+    };
+    let mut output = Vec::new();
+    let interrupted = show_result(&mut output, "Remove", finished, mode, &signal, input).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.starts_with("\u{1b}[?2004h") && text.contains("Remove: "));
+    (text.contains("Press Enter"), interrupted)
+}
+
+#[test]
+fn handoff_result_needs_a_new_key_unless_a_success_returns() {
+    use crossterm::event::KeyCode::{Char, Enter};
+    for (finished, returns, asks) in [
+        (done(true, false), true, false),
+        (done(true, true), true, true),
+        (done(false, false), true, true),
+        (done(true, false), false, true),
+    ] {
+        let early = [0, 0, 100].map(|at| (at, key(Enter)));
+        let later = [(400, key(Char('x'))), (500, key(Enter))];
+        let mut input = Script::new(early.into_iter().chain(later));
+        assert_eq!(shown(&finished, returns, &mut input), (asks, false));
+        assert_eq!(input.left(), if asks { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn interrupt_at_the_end_of_a_handoff_is_kept() {
+    use crossterm::event::KeyCode::Enter;
+    for (finished, at) in [
+        (done(true, false), 0),
+        (done(false, false), 0),
+        (done(false, false), 900),
+    ] {
+        let mut input = Script::new([(0, key(Enter)), (at, interrupt())]);
+        assert!(shown(&finished, true, &mut input).1);
+    }
+}
+
+#[test]
+fn flood_at_the_end_of_a_handoff_cannot_dismiss_its_result() {
+    use crossterm::event::KeyCode::Enter;
+    let flood = || (0..2500).map(|at| (at, key(Enter)));
+    let later = [(2600, key(Enter)), (3000, key(Enter)), (3100, key(Enter))];
+    let mut input = Script::new(flood().chain(later));
+    assert_eq!(shown(&done(false, false), true, &mut input), (true, false));
+    assert_eq!(input.left(), 1);
+
+    let mut input = Script::new(flood().take(1500).chain([(1500, interrupt())]));
+    assert_eq!(shown(&done(false, false), true, &mut input), (false, true));
+
+    let mut input = Script::new(flood());
+    let stopped = shown_until(&done(false, false), true, &mut input, true);
+    assert_eq!(stopped, (false, true));
+    assert!(input.elapsed() <= Duration::from_millis(1010));
+    let stopped = shown_until(&done(false, false), true, &mut Script::new([]), true);
+    assert_eq!(stopped, (true, true));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_named_exit_status_is_a_warning() {
+    let mode = HandoffMode {
+        warning: Some((3, "skipped")),
+        ..Default::default()
+    };
+    let read = |mode: HandoffMode, code| {
+        let finished = mode.finish(Some(code));
+        (finished.ok, finished.warned)
+    };
+    assert_eq!(read(mode, 3), (true, true));
+    assert_eq!(read(mode, 0), (true, false));
+    assert_eq!(read(mode, 1), (false, false));
+    assert_eq!(read(HandoffMode::default(), 3), (false, false));
+}
+
 #[test]
 fn output_loses_escape_sequences_and_control_characters() {
     let text = clean(b"\x1b[32mgreen\x1b[0m\r\nnext\x07\tok\xe2\x80\xae\n\xff");
@@ -127,6 +246,7 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         ok,
         Finished {
             ok: true,
+            warned: false,
             summary: "Removed backup.".into()
         }
     );
@@ -135,7 +255,7 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         CAPTURE_TIMEOUT,
     );
     assert!(!failed.ok);
-    assert_eq!(failed.summary, "failed with exit status 3: Error: kept");
+    assert_eq!(failed.summary, "kept");
     let missing = capture(
         Path::new("/nonexistent/duolane"),
         &[],
@@ -143,6 +263,13 @@ fn capture_reports_success_and_failure_with_the_last_line() {
         &AtomicBool::new(false),
     );
     assert!(!missing.ok && missing.summary.starts_with("could not start"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_captured_command_keeps_its_children_in_the_group_the_monitor_kills() {
+    let marked = shell("printf %s \"$DUOLANE_HANDOFF\"", CAPTURE_TIMEOUT);
+    assert!(marked.ok && marked.summary == std::process::id().to_string());
 }
 
 #[cfg(unix)]
@@ -202,26 +329,63 @@ fn capture_reaches_a_member_that_joins_after_the_first_kill() {
 }
 
 #[cfg(unix)]
-#[test]
-fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
-    use crate::process_group::{Leader, leader, stop_group};
-    use std::os::unix::process::CommandExt;
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "kill -STOP $$; exit 3"])
-        .process_group(0)
-        .spawn()
+const NEVER: Duration = Duration::from_secs(3600);
+
+#[cfg(unix)]
+fn wait_for(script: &str, closed: bool, signals: usize, grace: Duration) -> String {
+    use crate::tui::{Stop, StopSignals};
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", script]);
+    let mut child = crate::process_group::Children::of_process()
+        .spawn(command.stdout(std::process::Stdio::piped()))
         .unwrap();
+    let mut stdout = child.stdout().unwrap();
+    std::io::Read::read_exact(&mut stdout, &mut [0; 6]).unwrap();
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     let (send, done) = mpsc::channel();
-    std::thread::spawn(move || send.send(continue_until_exit(pid)));
-    let finished = done.recv_timeout(Duration::from_secs(60));
-    if finished.is_err() {
-        child.kill().unwrap();
+    std::thread::spawn(move || {
+        let received = StopSignals::new();
+        for _ in 0..signals {
+            received.signal(Stop::Asked);
+        }
+        let watch = Watch {
+            closed: &|| closed,
+            signals: &received,
+            grace,
+        };
+        let finished = continue_until_exit(pid, HandoffMode::default(), &watch);
+        send.send((finished.summary, received.requested.into_inner()))
+    });
+    let (summary, requested) = done
+        .recv_timeout(crate::test_watchdog::TEST_WATCHDOG)
+        .unwrap();
+    assert_eq!(requested, closed || signals > 0);
+    summary
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_wait_continues_a_stopped_child() {
+    let summary = wait_for("echo ready; kill -STOP $$; exit 3", false, 0, NEVER);
+    assert_eq!(summary, "failed with exit status 3");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_signal_asks_the_child_and_anything_more_ends_the_wait() {
+    let obeys = "trap 'exit 4' TERM; echo ready; while :; do sleep 0.01; done";
+    let ignores = "trap '' TERM; echo ready; exec sleep 90";
+    assert_eq!(
+        wait_for(obeys, false, 1, NEVER),
+        "failed with exit status 4"
+    );
+    let brief = Duration::from_millis(1);
+    for (closed, signals, grace) in [(false, 1, brief), (false, 2, NEVER), (true, 0, NEVER)] {
+        assert_eq!(
+            wait_for(ignores, closed, signals, grace),
+            "stopped with the proxy"
+        );
     }
-    assert_eq!(finished.unwrap().summary, "failed with exit status 3");
-    assert_eq!(leader(child.id()), Leader::Exited);
-    stop_group(child.id());
-    child.wait().unwrap();
 }
 
 #[cfg(unix)]
@@ -264,6 +428,7 @@ fn runner_runs_one_action_at_a_time_and_returns_its_result() {
         let _ = gate.recv();
         Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         }
     }));
@@ -287,7 +452,8 @@ fn unavailable_terminal_refuses_before_leaving_dashboard() {
         || Err::<(), _>(std::io::Error::other("no terminal")),
         |_| panic!("dashboard left"),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(!result.ok && result.summary.contains("terminal unavailable"));
 }
 
@@ -307,39 +473,99 @@ fn handoff_terminal_probe() {
 #[test]
 #[ignore]
 fn handoff_kill_probe() {
-    let late = crate::process_group::probe::LateMembers::join_after_exit(2);
+    let late = crate::process_group::probe::LateMembers::join_after_exit(1);
     let terminal = open_terminal().unwrap();
     let finished = handoff(
         Path::new("/bin/sh"),
         &["-c".into(), "exit 0".into()],
         &terminal,
+        HandoffMode::default(),
     )
     .unwrap();
     assert!(finished.ok);
-    assert_eq!(late.count(), 2);
+    assert_eq!(late.count(), 1);
     late.assert_killed();
 }
 
 #[cfg(unix)]
 #[test]
-fn handoff_kills_the_group_when_taking_the_terminal_back_and_before_reaping() {
-    run_handoff_terminal_probe("handoff_kill_probe", false);
+#[ignore]
+fn handoff_stderr_probe() {
+    use std::io::IsTerminal;
+    let terminal = open_terminal().unwrap();
+    let on_terminal = |terminal_stderr| {
+        let mode = HandoffMode {
+            terminal_stderr,
+            ..Default::default()
+        };
+        let args = ["-c".into(), "test -t 0 && test -t 2".into()];
+        let finished = handoff(Path::new("/bin/sh"), &args, &terminal, mode);
+        finished.unwrap().ok
+    };
+    assert!(!std::io::stderr().is_terminal());
+    assert!(on_terminal(true) && !on_terminal(false));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn background_restore_probe() {
+    use rustix::termios::{LocalModes, tcgetattr, tcsetpgrp};
+    let terminal = std::io::stdin();
+    let canonical = || {
+        let modes = tcgetattr(&terminal).unwrap();
+        modes.local_modes.contains(LocalModes::ICANON)
+    };
+    crossterm::terminal::enable_raw_mode().unwrap();
+    assert!(!canonical());
+    let other = crate::process_group::Children::of_process()
+        .spawn(std::process::Command::new("/bin/sleep").arg("90"))
+        .unwrap();
+    let foreground = |id: u32| {
+        let _blocked = SigttouGuard::new();
+        tcsetpgrp(
+            &terminal,
+            rustix::process::Pid::from_raw(id as i32).unwrap(),
+        )
+        .unwrap();
+    };
+    foreground(other.id());
+    crate::tui::input::restore_terminal(&mut Vec::new(), true);
+    let restored = canonical();
+    foreground(std::process::id());
+    assert!(restored);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dashboard_in_the_background_restores_the_terminal() {
+    run_handoff_terminal_probe("background_restore_probe", false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_kills_the_group_before_reaping() {
+    run_handoff_terminal_probe("handoff_kill_probe", false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_gives_the_terminal_device_instead_of_the_dev_tty_alias() {
-    run_handoff_terminal_probe("handoff_terminal_probe", false);
+    run_handoff_terminal_probe("handoff_terminal_probe", false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn handoff_skips_stdin_opened_through_dev_tty() {
-    run_handoff_terminal_probe("handoff_terminal_probe", true);
+    run_handoff_terminal_probe("handoff_terminal_probe", true, false);
 }
 
 #[cfg(unix)]
-fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
+pub(in crate::tui) fn run_handoff_terminal_probe(
+    probe: &str,
+    alias_stdin: bool,
+    stderr_elsewhere: bool,
+) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
@@ -390,6 +616,12 @@ fn run_handoff_terminal_probe(probe: &str, alias_stdin: bool) {
             if alias_stdin {
                 let alias = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR);
                 if alias < 0 || libc::dup2(alias, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if stderr_elsewhere {
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+                if null < 0 || libc::dup2(null, 2) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }

@@ -4,16 +4,16 @@ mod status;
 pub(super) use status::{Account, parse};
 
 use super::limits::{Limits, Window};
-use crate::account_store::{clean, signals::Signals};
+use crate::account_store::{clean, recorded_login::RecordedLogin, signals::Signals};
 use crossterm::style::Stylize;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub(super) const PROFILE_CHANGED: &str = "profile changed or identity unknown; reload and retry";
 const STATUS_LIMIT: u64 = 64 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const PARALLEL_QUERIES: usize = 8;
@@ -42,18 +42,19 @@ pub(super) fn query_timed(
     if cancelled.load(Ordering::Relaxed) {
         return None;
     }
-    let mut child = super::claude_command(config)
+    let mut command = super::claude_command(config);
+    command
         .args(["auth", "status", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = crate::process_group::Children::of_process()
+        .spawn_bounded(&mut command)
         .ok()?;
     let deadline = Instant::now() + STATUS_TIMEOUT;
     let pid = rustix::process::Pid::from_raw(child.id() as i32);
     let result = (|| {
-        let mut stdout = child.stdout.take()?;
+        let mut stdout = child.stdout()?;
         rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK).ok()?;
         let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
@@ -104,8 +105,7 @@ pub(super) fn query_timed(
             }
         }
     })();
-    crate::process_group::stop_group(child.id());
-    let _ = child.wait();
+    drop(child);
     result
 }
 
@@ -115,6 +115,30 @@ pub(super) fn identity(account: &Account) -> Option<(String, Option<&str>)> {
         .then_some(account.email.as_ref())
         .flatten()
         .map(|email| (email.to_lowercase(), account.org.as_deref()))
+}
+
+pub(super) fn recorded_login(account: Option<&Account>) -> String {
+    let Some(account) = account else {
+        return RecordedLogin::Unreadable.digest();
+    };
+    if !account.signed_in {
+        return RecordedLogin::Absent.digest();
+    }
+    let email = account.email.as_ref().map(|email| email.to_lowercase());
+    RecordedLogin::Present(&[account.org.as_deref(), email.as_deref()]).digest()
+}
+
+pub(super) fn check_login(config: Option<&Path>, recorded: &str) -> anyhow::Result<()> {
+    let mut signals = Signals::install()?;
+    let account = query(config, signals.cancel_flag());
+    let signalled = signals.signalled();
+    signals.restore();
+    anyhow::ensure!(!signalled, "account status interrupted");
+    anyhow::ensure!(
+        recorded_login(account.as_ref()) == recorded,
+        PROFILE_CHANGED
+    );
+    Ok(())
 }
 
 pub(super) fn mark_duplicates(entries: &mut [Entry]) {

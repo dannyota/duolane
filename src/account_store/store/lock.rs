@@ -80,6 +80,10 @@ pub(crate) fn try_lock_shared(dir: &File, name: &str) -> Result<Option<File>> {
     }
 }
 
+#[cfg(test)]
+pub(crate) static LOCK_POLLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 pub(crate) fn lock_until(
     dir: &File,
     name: &str,
@@ -87,6 +91,8 @@ pub(crate) fn lock_until(
     cancelled: &AtomicBool,
 ) -> Result<Option<File>> {
     lock_until_with(dir, name, deadline, cancelled, || {
+        #[cfg(test)]
+        LOCK_POLLS.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(10))
     })
 }

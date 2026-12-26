@@ -17,7 +17,7 @@ fn plan_segment<K, R>(
     display: UsageDisplay,
     now_secs: u64,
 ) -> Vec<Span<'static>> {
-    let name = cells::ellipsize(card.title, 16);
+    let name = cells::ellipsize(card.title, 18);
     let mut spans = vec![Span::styled(
         name,
         Style::default().fg(TEAL).add_modifier(Modifier::BOLD),

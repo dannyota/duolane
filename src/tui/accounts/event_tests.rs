@@ -413,6 +413,8 @@ fn environment_override_prevents_confirmation() {
     std::fs::create_dir(&bin).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env_clear()
+        .env("TEST_ENV_SCRUBBED", "1")
+        .env("DUOLANE_CONFIG_DIR", root.path().join("config"))
         .env("HOME", root.path())
         .env("TMPDIR", root.path())
         .env("PATH", &bin)

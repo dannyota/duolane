@@ -12,6 +12,7 @@ const UNCHECKED: &str = "not checked";
 pub(super) struct Row<'a> {
     pub(super) name: &'a str,
     pub(super) saved: bool,
+    pub(super) ignored: bool,
     pub(super) focused: bool,
     pub(super) state: Option<&'a ProfileState>,
     pub(super) label: Option<&'a RowLabel>,
@@ -31,6 +32,7 @@ pub(super) struct Columns {
     bars: bool,
     login: usize,
     status: usize,
+    labelled: usize,
     seen: usize,
     note: usize,
     window: usize,
@@ -43,6 +45,17 @@ fn unchecked(row: &Row<'_>) -> bool {
         && row.state.is_some_and(|state| {
             state.seen.is_none() && state.five_hour.is_none() && state.seven_day.is_none()
         })
+}
+
+fn unavailable(row: &Row<'_>) -> bool {
+    row.label
+        .is_some_and(|label| label.text.starts_with("unknown · "))
+}
+
+fn status(row: &Row<'_>) -> String {
+    row.state
+        .map(|state| state.status.clone())
+        .unwrap_or_default()
 }
 
 fn tone(tone: Tone) -> Color {
@@ -136,15 +149,10 @@ impl Columns {
             }),
             bars: true,
             login: longest(rows, "LOGIN", |row| login(row.state).0),
-            status: longest(rows, "STATUS", |row| {
-                row.label.as_ref().map_or_else(
-                    || {
-                        row.state
-                            .map(|state| state.status.clone())
-                            .unwrap_or_default()
-                    },
-                    |label| label.text.clone(),
-                )
+            status: longest(rows, "STATUS", |row| status(row)),
+            labelled: longest(rows, "STATUS", |row| {
+                row.label
+                    .map_or_else(|| status(row), |label| label.text.clone())
             }),
             seen: longest(rows, "SEEN", |row| {
                 row.label
@@ -155,7 +163,12 @@ impl Columns {
             title: "PROFILE",
             lane: PURPLE,
         };
+        if rows.iter().any(unavailable) {
+            columns.drop_seen(width);
+        }
         columns.give_way(width);
+        columns.drop_seen(width);
+        columns.shrink_name(width);
         columns
     }
 
@@ -166,9 +179,11 @@ impl Columns {
         columns.name = longest(rows, columns.title, |row| row.name.to_owned()).min(20);
         (columns.plan, columns.login) = (0, 0);
         columns.give_way(width);
+        columns.drop_seen(width);
+        columns.shrink_name(width);
         if columns.width() > width {
-            let name = columns.name;
             columns.window = BARE_WINDOW;
+            let name = columns.name;
             columns.name = longest(rows, columns.title, |row| row.name.to_owned())
                 .min(20)
                 .min(name + width.saturating_sub(columns.width()))
@@ -186,16 +201,22 @@ impl Columns {
         columns
     }
 
+    pub(super) fn drops_resets(&self) -> bool {
+        self.window != WINDOW
+    }
+
+    pub(super) fn drops_seen(&self) -> bool {
+        self.seen == 0
+    }
+
     fn give_way(&mut self, width: usize) {
-        let steps: [fn(&mut Self, usize); 8] = [
+        let steps: [fn(&mut Self, usize); 6] = [
             |c, _| c.note = 0,
             |c, over| c.account = c.account.saturating_sub(over).max(16.min(c.account)),
-            |c, _| c.seen = 0,
             |c, _| c.login = 0,
             |c, _| c.bars = false,
             |c, _| c.plan = 0,
             |c, _| c.account = 0,
-            |c, over| c.name = c.name.saturating_sub(over).max(8.min(c.name)),
         ];
         for step in steps {
             let over = self.width().saturating_sub(width);
@@ -204,6 +225,18 @@ impl Columns {
             }
             step(self, over);
         }
+    }
+
+    fn drop_seen(&mut self, width: usize) {
+        if self.width() > width {
+            self.seen = 0;
+            self.status = self.labelled;
+        }
+    }
+
+    fn shrink_name(&mut self, width: usize) {
+        let over = self.width().saturating_sub(width);
+        self.name = self.name.saturating_sub(over).max(8.min(self.name));
     }
 
     fn cell(spans: &mut Vec<Span<'static>>, text: &str, width: usize, style: Style) {
@@ -322,7 +355,14 @@ impl Columns {
         let name = cells::ellipsize(row.name, self.name);
         let pad = self.name.saturating_sub(cells::display_width(&name));
         let mut spans = vec![
-            Span::styled(if row.saved { "●" } else { " " }, base.fg(GREEN)),
+            Span::styled(
+                match (row.saved, row.ignored) {
+                    (true, _) => "●",
+                    (false, true) => "○",
+                    (false, false) => " ",
+                },
+                base.fg(if row.ignored { DIM } else { GREEN }),
+            ),
             Span::styled(
                 if state.is_some_and(|state| state.suggested) {
                     "★"

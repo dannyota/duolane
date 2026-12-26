@@ -120,7 +120,7 @@ fn incomplete_details_preserve_value_and_inflight_refresh() {
 }
 
 #[test]
-fn first_incomplete_identities_are_unknown_and_never_confirm_live_values() {
+fn first_incomplete_accounts_show_their_email_and_never_confirm_live_values() {
     let names = vec!["one".to_owned(), "two".to_owned()];
     let identities = [
         ("one".to_owned(), "test".to_owned()),
@@ -141,7 +141,7 @@ fn first_incomplete_identities_are_unknown_and_never_confirm_live_values() {
     let roster = details.roster(&names, &identities);
     let states = roster.states(&Default::default(), 0);
     for state in states {
-        assert!(state.account.is_none());
+        assert!(state.account.as_deref() == Some("a@example.test"));
         assert!(state.same_as.is_none());
     }
     assert!(

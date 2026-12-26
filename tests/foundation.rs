@@ -229,6 +229,46 @@ fn hermetic_root_is_private() {
     assert_eq!(mode & 0o777, 0o700);
 }
 
+const CALLER_VARS: [&str; 9] = [
+    "CLAUDECODE",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_SANDBOX",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "DUOLANE_CODEX_AUTH_FILE",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+#[test]
+#[ignore]
+fn caller_variable_probe() {
+    let kept = CALLER_VARS
+        .iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .count();
+    let expected: usize = std::env::var("TEST_KEPT").unwrap().parse().unwrap();
+    assert_eq!(kept, expected);
+}
+
+#[test]
+fn only_a_test_that_sets_a_caller_variable_sees_it() {
+    let probe = |first_process: bool, kept: usize| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "caller_variable_probe", "--ignored"]);
+        command.envs(CALLER_VARS.map(|name| (name, "nonsense")));
+        command.env("TEST_KEPT", kept.to_string());
+        if first_process {
+            command.env_remove("TEST_ENV_SCRUBBED");
+            command.env_remove("CARGO_MANIFEST_DIR");
+        }
+        assert!(command.output().unwrap().status.success(), "{kept}");
+    };
+    probe(true, 0);
+    probe(false, CALLER_VARS.len());
+}
+
 #[test]
 fn every_test_binary_includes_the_hermetic_environment() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

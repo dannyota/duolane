@@ -62,6 +62,7 @@ fn the_switcher_stays_closed_when_read_only_overridden_or_busy() {
     assert!(overridden.status.is_empty());
     let mut acting = accounts();
     acting.focus = 1;
+    acting.read_details();
     acting.action_key('d');
     acting.open_picker();
     assert!(!acting.picker_open());
@@ -108,6 +109,7 @@ fn switcher_keeps_notice_on_cancel_ignores_percent_and_replaces_on_save() {
         "Remove old",
         &crate::tui::actions::Finished {
             ok: true,
+            warned: false,
             summary: "done".into(),
         },
     );
@@ -168,7 +170,7 @@ fn chip_and_switcher_render_percent_left_with_used_bar_color() {
         crate::tui::render_header(frame, frame.area(), &app, &state);
     });
     let header_text = crate::tui::tests::buffer_text(&header);
-    assert!(header_text.contains("● default  5h █░░░░░  15% left"));
+    assert!(header_text.contains("● Claude default  5h █░░░░░  15% left"));
     let chip_bar_x = (0..header.area.width)
         .find(|&x| header[(x, 0)].symbol() == "█")
         .unwrap();
@@ -549,7 +551,10 @@ fn chip_and_switcher_keep_plain_bars_without_tick_or_marks() {
     let header = crate::tui::tests::buffer_text(&crate::tui::tests::draw(140, 1, |frame| {
         crate::tui::render_header(frame, frame.area(), &app, &state);
     }));
-    assert!(header.contains("● default  week █████░  85%"), "{header}");
+    assert!(
+        header.contains("● Claude default  week █████░  85%"),
+        "{header}"
+    );
     assert!(
         !header.contains('┃') && !header.contains('!') && !header.contains('▲'),
         "{header}"
