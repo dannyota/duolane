@@ -101,6 +101,7 @@ pub(crate) struct Row {
     pub(crate) credential: Option<CredentialId>,
     pub(crate) state: State,
     pub(crate) failure: Option<String>,
+    pub(crate) unreadable: bool,
     pub(crate) same_as: Option<String>,
 }
 
@@ -117,12 +118,11 @@ impl Row {
     }
 
     pub(crate) fn recorded_login(&self) -> String {
+        if self.unreadable {
+            return RecordedLogin::Unreadable.digest();
+        }
         if self.credential.is_none() {
-            return match self.state {
-                State::Busy | State::Unsafe => RecordedLogin::Unreadable,
-                _ => RecordedLogin::Absent,
-            }
-            .digest();
+            return RecordedLogin::Absent.digest();
         }
         let email = self.email().map(str::to_lowercase);
         let subject = self.binding.subject.as_deref().filter(|_| email.is_none());
@@ -139,6 +139,7 @@ impl PartialEq for Row {
             && self.credential == other.credential
             && self.state == other.state
             && self.failure == other.failure
+            && self.unreadable == other.unreadable
             && self.same_as == other.same_as
     }
 }

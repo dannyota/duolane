@@ -216,6 +216,7 @@ fn account_reader_keeps_no_token() {
             credential: _,
             state: _,
             failure,
+            unreadable: _,
             same_as,
         } = row;
         let LoginBinding {
@@ -328,4 +329,37 @@ fn a_saved_login_needs_a_safe_file_lock() {
     assert!(saved_login("work").is_none());
     std::fs::remove_file(&lock).unwrap();
     assert!(saved_login("work").is_none());
+}
+
+#[test]
+fn the_recorded_login_does_not_depend_on_the_marker_or_the_file_lock() {
+    let signed_in = login("work", Some("one"), Some("a@x.test"));
+    for saved in [Some(signed_in.to_string()), None, Some("{".to_owned())] {
+        let store = Store::new();
+        let home = store.home("work", &signed_in);
+        match &saved {
+            Some(saved) => private_file(&home.join("auth.json"), saved.as_bytes()),
+            None => std::fs::remove_file(home.join("auth.json")).unwrap(),
+        }
+        let recorded = || {
+            let row = Reader::default().read().row("work").cloned().unwrap();
+            (row.state, row.recorded_login())
+        };
+        let (_, before) = recorded();
+        assert!((before == "absent") == saved.is_none());
+        for file in ["auth.json.duolane.lock", ".duolane-ready"] {
+            for removed in [false, true] {
+                chmod(&home.join(file), 0o644);
+                if removed {
+                    std::fs::remove_file(home.join(file)).unwrap();
+                }
+                let (state, now) = recorded();
+                assert!(
+                    now == before && state != State::SignedIn,
+                    "{file} {removed}"
+                );
+                private_file(&home.join(file), b"ready\n");
+            }
+        }
+    }
 }

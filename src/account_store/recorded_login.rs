@@ -15,7 +15,6 @@ impl Confirmed {
 }
 
 pub(crate) enum RecordedLogin<'a> {
-    Unchecked,
     Unreadable,
     Absent,
     Present(&'a [Option<&'a str>]),
@@ -24,7 +23,6 @@ pub(crate) enum RecordedLogin<'a> {
 impl RecordedLogin<'_> {
     pub(crate) fn digest(&self) -> String {
         let claims = match self {
-            Self::Unchecked => return "unchecked".into(),
             Self::Unreadable => return "unreadable".into(),
             Self::Absent => return "absent".into(),
             Self::Present(claims) => *claims,
@@ -48,12 +46,11 @@ impl RecordedLogin<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::RecordedLogin::{Absent, Present, Unchecked, Unreadable};
+    use super::RecordedLogin::{Absent, Present, Unreadable};
 
     #[test]
     fn every_recorded_login_has_its_own_digest() {
         let values = [
-            Unchecked,
             Unreadable,
             Absent,
             Present(&[]),

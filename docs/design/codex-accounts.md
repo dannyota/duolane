@@ -52,7 +52,8 @@ Slice 6a. macOS and Linux only. Elsewhere every accounts command fails with
 and `--expect-login` need each other. The value is one of:
 
 - `absent`: no `auth.json`, or one without an access token.
-- `unreadable`: `auth.json` or the home fails a check or cannot be parsed.
+- `unreadable`: `auth.json` or the home fails a check or cannot be parsed. The
+  marker and the file lock do not count.
 - Otherwise the hexadecimal SHA-256 of the account ID and the
   [user](#account-and-user): the lowercase email, or without one the `sub`
   claim. Known and unknown values differ, and each has its length in front.

@@ -158,8 +158,10 @@ fn focus_by_name_survives_roster_changes_and_closes_when_removed() {
     accounts.selected = "default".into();
     accounts.test_roster = quick::TestRoster::Custom(Box::new(move || {
         let (names, selected) = reader.lock().unwrap().clone();
-        Ok((names, Default::default(), selected, false))
+        let identities = [("work".to_owned(), "identity-work".to_owned())];
+        Ok((names, identities.into(), selected, false))
     }));
+    accounts.read_details();
     let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
     app.usage_open = false;
     press(&mut app, KeyCode::Char('n'));

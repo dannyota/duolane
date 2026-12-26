@@ -270,7 +270,10 @@ the same account share the newest plan usage, as in `accounts list`.
 - The message line states the age of the details, such as
   `Accounts checked 2m05s ago`, or `Accounts checking`, apart from the
   [live usage](live-usage.md#when-it-runs), which refreshes on its own schedule.
-  A profile with no details shows `-`.
+  A profile with no details shows `-`. When the newest answer fails or names no
+  account, the last one read from that directory stays on screen. An answer
+  without an organization shows its own email and, for the same email, keeps the
+  last organization, only to match live usage and same accounts.
 - The login time is yellow under 3 days and red when the login expired. A
   signed-out profile shows `not signed in` as its account.
 - The check installs no signal handler. Leaving the monitor cancels it, stops
@@ -296,9 +299,10 @@ passes the profile name rule.
 | `s` | Switch and resume | `accounts switch <name>`       | handoff  |
 
 - Every action asks for confirmation in an overlay that names the action, the
-  profile, and the account last seen for it. `Enter` confirms under the size
-  rule of the profile confirmation and `Esc` cancels. `a` first asks for the new
-  name and refuses a name that is already registered.
+  profile, and the account last seen for it, marked `last seen:` for `l` and `d`
+  when the newest answer names none. `Enter` confirms under the size rule of the
+  profile confirmation and `Esc` cancels. `a` first asks for the new name and
+  refuses a name that is already registered.
 - A key answers only a confirmation that was on screen when it was pressed.
   After the frame that first shows a confirmation, or shows it again once help
   or setup no longer covers it, the monitor drops keys and pastes until none has
@@ -317,10 +321,15 @@ passes the profile name rule.
   records the profile's [identity](claude-accounts.md#profile-identity) and, for
   `l` and `d`, the digest of the login its details show when it opens, and
   passes them to the command, which refuses under its profile lock if the
-  profile was created again or holds another login meanwhile. Without details
-  read for that directory, the command refuses `l` and `d`. Account details are
-  cached by name and identity, so a recreated profile never shows the old
+  profile was created again or holds another login meanwhile. Account details
+  are cached by name and identity, so a recreated profile never shows the old
   account.
+- `l` and `d` always record the newest answer about the login, also a failed
+  one. While the details of the profile's directory were not read, both buttons
+  are dim, and the key starts a check if none runs and shows
+  `Checking account details; wait a moment and retry`. Without a known identity
+  the text is `<name>: identity unknown; run duolane accounts login <name>`, or
+  `remove`, which needs none.
 - `d` is refused for `default`, which Claude Code manages. `l` on `default` runs
   `accounts login default` with its recorded identity (`absent` when `~/.claude`
   does not exist yet), signing in to the default login in `~/.claude` without

@@ -78,6 +78,8 @@ pub(crate) struct Roster {
     identities: BTreeMap<String, String>,
     #[cfg(unix)]
     recorded: BTreeMap<String, String>,
+    #[cfg(unix)]
+    verified: BTreeMap<String, super::live_usage::LiveAccount>,
 }
 
 #[cfg(not(unix))]
@@ -98,8 +100,8 @@ impl Roster {
         Vec::new()
     }
 
-    pub(crate) fn recorded_login(&self, _: &str, _: Option<&String>) -> String {
-        crate::account_store::recorded_login::RecordedLogin::Unchecked.digest()
+    pub(crate) fn recorded_login(&self, _: &str, _: Option<&String>) -> Option<(String, bool)> {
+        None
     }
 
     pub(crate) fn totals(&self, _: &BTreeMap<String, Limits>, _: u64) -> Totals {
@@ -109,16 +111,14 @@ impl Roster {
 
 #[cfg(unix)]
 mod unix {
+    use super::super::live_usage::LiveAccount;
     use super::super::roster::{self, Entry, Status};
     use super::*;
-    use crate::account_store::recorded_login::RecordedLogin;
 
     fn record(entries: &[Entry]) -> BTreeMap<String, String> {
         let digest = |entry: &Entry| roster::recorded_login(entry.account.as_ref());
-        let recorded = entries.iter();
-        recorded
-            .map(|entry| (entry.name.clone(), digest(entry)))
-            .collect()
+        let pairs = entries.iter().map(|e| (e.name.clone(), digest(e)));
+        pairs.collect()
     }
 
     fn timestamp(now: u64) -> jiff::Timestamp {
@@ -268,10 +268,28 @@ mod unix {
                 .is_some()
         }
 
-        pub(crate) fn recorded_login(&self, name: &str, identity: Option<&String>) -> String {
+        pub(crate) fn recorded_login(
+            &self,
+            name: &str,
+            identity: Option<&String>,
+        ) -> Option<(String, bool)> {
             let checked = identity.is_some() && self.identities.get(name) == identity;
-            let recorded = self.recorded.get(name).filter(|_| checked).cloned();
-            recorded.unwrap_or_else(|| RecordedLogin::Unchecked.digest())
+            let recorded = self.recorded.get(name).filter(|_| checked)?;
+            let entry = self.entries.iter().find(|entry| entry.name == name)?;
+            let shown = roster::recorded_login(entry.account.as_ref());
+            Some((recorded.clone(), shown == *recorded))
+        }
+
+        fn link_accounts(&mut self) {
+            let accounts = self.live_accounts();
+            let known = |name: &str| accounts.get(name).and_then(Option::as_ref);
+            for index in 0..self.entries.len() {
+                let (earlier, rest) = self.entries.split_at_mut(index);
+                rest[0].same_as = known(&rest[0].name).and_then(|account| {
+                    let twin = earlier.iter().find(|e| known(&e.name) == Some(account))?;
+                    Some(twin.name.clone())
+                });
+            }
         }
 
         pub(crate) fn unknown(names: &[String]) -> Self {
@@ -284,8 +302,7 @@ mod unix {
                         same_as: None,
                     })
                     .collect(),
-                identities: BTreeMap::new(),
-                recorded: BTreeMap::new(),
+                ..Default::default()
             }
         }
 
@@ -315,6 +332,7 @@ mod unix {
                 recorded: record(&entries),
                 entries,
                 identities,
+                ..Default::default()
             })
         }
 
@@ -345,6 +363,7 @@ mod unix {
                 recorded: record(std::slice::from_ref(&entry)),
                 entries: vec![entry],
                 identities,
+                ..Default::default()
             })
         }
 
@@ -373,32 +392,35 @@ mod unix {
             } else {
                 self.recorded.remove(name);
             }
-            roster::mark_duplicates(&mut self.entries);
+            self.verified.remove(name);
+            self.verified.extend(update.verified);
+            self.link_accounts();
         }
 
         pub(crate) fn retain_failed(&mut self, previous: &Self) {
+            let mut accounts = previous.live_accounts();
             for entry in &mut self.entries {
-                if entry.account.as_ref().is_none_or(|account| {
-                    account.signed_in
-                        && roster::identity(account).is_none_or(|(_, org)| org.is_none())
-                }) {
-                    entry.account = self
-                        .identities
-                        .get(&entry.name)
-                        .filter(|id| previous.identities.get(&entry.name) == Some(*id))
-                        .and_then(|_| previous.entries.iter().find(|old| old.name == entry.name))
-                        .and_then(|old| old.account.clone());
-                    if entry.account.is_some() {
-                        let shown = roster::recorded_login(entry.account.as_ref());
-                        self.recorded.insert(entry.name.clone(), shown);
-                    }
+                let identity = self.identities.get(&entry.name);
+                if identity.is_none() || previous.identities.get(&entry.name) != identity {
+                    continue;
+                }
+                let unnamed =
+                    |account: &roster::Account| account.signed_in && account.email.is_none();
+                let old = previous.entries.iter().find(|old| old.name == entry.name);
+                if let Some(old) = old.filter(|old| old.account.is_some())
+                    && entry.account.as_ref().is_none_or(unnamed)
+                {
+                    entry.account = old.account.clone();
+                }
+                if let Some(account) = accounts.remove(&entry.name).flatten() {
+                    self.verified.insert(entry.name.clone(), account);
                 }
             }
-            roster::mark_duplicates(&mut self.entries);
+            self.link_accounts();
         }
 
         pub(crate) fn aligned(&self, names: &[String]) -> Self {
-            let mut entries: Vec<Entry> = names
+            let entries = names
                 .iter()
                 .map(|name| Entry {
                     name: name.clone(),
@@ -410,12 +432,14 @@ mod unix {
                     same_as: None,
                 })
                 .collect();
-            roster::mark_duplicates(&mut entries);
-            Self {
+            let mut result = Self {
                 entries,
                 identities: self.identities.clone(),
                 recorded: self.recorded.clone(),
-            }
+                verified: self.verified.clone(),
+            };
+            result.link_accounts();
+            result
         }
 
         pub(crate) fn aligned_identities(
@@ -433,7 +457,7 @@ mod unix {
                     entry.account = None;
                 }
             }
-            roster::mark_duplicates(&mut result.entries);
+            result.link_accounts();
             result
         }
 
@@ -465,6 +489,7 @@ mod unix {
                 recorded: record(&entries),
                 entries,
                 identities,
+                ..Default::default()
             }
         }
 
@@ -532,18 +557,20 @@ mod unix {
             states
         }
 
-        pub(crate) fn live_accounts(
-            &self,
-        ) -> BTreeMap<String, Option<super::super::live_usage::LiveAccount>> {
+        pub(crate) fn live_accounts(&self) -> BTreeMap<String, Option<LiveAccount>> {
             self.entries
                 .iter()
                 .filter_map(|entry| {
                     let account = entry.account.as_ref()?;
                     let identity = if account.signed_in {
                         let (email, organization) = roster::identity(account)?;
-                        Some(super::super::live_usage::LiveAccount {
+                        let known = self.verified.get(&entry.name);
+                        let known = known.filter(|account| account.email == email);
+                        let known = known.map(|account| account.organization.as_str());
+                        let organization = organization.or(known)?.to_owned();
+                        Some(LiveAccount {
                             email,
-                            organization: organization?.to_owned(),
+                            organization,
                         })
                     } else {
                         None
@@ -555,13 +582,9 @@ mod unix {
 
         pub(crate) fn collapsed_verified<'a>(
             &self,
-            values: &'a BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
-        ) -> (
-            Vec<(&'a super::super::live_usage::LiveAccount, usize, &'a Limits)>,
-            usize,
-        ) {
-            let mut distinct: Vec<(&super::super::live_usage::LiveAccount, usize, &Limits)> =
-                Vec::new();
+            values: &'a BTreeMap<String, (LiveAccount, Limits)>,
+        ) -> (Vec<(&'a LiveAccount, usize, &'a Limits)>, usize) {
+            let mut distinct: Vec<(&LiveAccount, usize, &Limits)> = Vec::new();
             let mut matched = 0usize;
             for (index, entry) in self.entries.iter().enumerate() {
                 if let Some((account, limits)) = values.get(&entry.name) {
@@ -583,7 +606,7 @@ mod unix {
 
         pub(crate) fn verified_states(
             &self,
-            values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+            values: &BTreeMap<String, (LiveAccount, Limits)>,
             now: u64,
         ) -> Vec<ProfileState> {
             let mut states = self.states(&BTreeMap::new(), now);
@@ -610,7 +633,7 @@ mod unix {
 
         pub(crate) fn verified_totals(
             &self,
-            values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+            values: &BTreeMap<String, (LiveAccount, Limits)>,
             now: u64,
         ) -> Totals {
             let (distinct, matched) = self.collapsed_verified(values);
@@ -640,7 +663,7 @@ mod unix {
         #[cfg(test)]
         pub(crate) fn verified_total(
             &self,
-            values: &BTreeMap<String, (super::super::live_usage::LiveAccount, Limits)>,
+            values: &BTreeMap<String, (LiveAccount, Limits)>,
             now: u64,
         ) -> String {
             let t = self.verified_totals(values, now);

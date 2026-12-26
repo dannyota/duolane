@@ -1,6 +1,7 @@
 #[cfg(unix)]
 mod local {
     use super::super::*;
+    use crate::claude_accounts::profile_state::Roster;
     use std::sync::{Arc, Mutex};
 
     fn accounts() -> Accounts {
@@ -14,7 +15,19 @@ mod local {
         accounts
             .identities
             .insert("default".into(), "1:2:3:4".into());
+        accounts.read_details();
         accounts
+    }
+
+    impl Accounts {
+        pub(in crate::tui) fn read_details(&mut self) {
+            for name in &self.names {
+                let identity = || format!("identity-{name}");
+                self.identities.entry(name.clone()).or_insert_with(identity);
+            }
+            self.details
+                .set_checked(Roster::unreadable(&self.identities));
+        }
     }
 
     fn show(accounts: &mut Accounts) -> String {
@@ -142,7 +155,7 @@ mod local {
                 "--expect".into(),
                 "1:2:3:4".into(),
                 "--expect-login".into(),
-                "unchecked".into(),
+                "unreadable".into(),
             ])
         );
         app.accounts.cancel();
@@ -171,13 +184,14 @@ mod local {
                 "--expect".into(),
                 "1:2:3:4".into(),
                 "--expect-login".into(),
-                "unchecked".into(),
+                "unreadable".into(),
             ])
         );
         accounts.controls.cancel();
         accounts
             .identities
             .insert("default".into(), "absent".into());
+        accounts.read_details();
         accounts.action_key('l');
         assert_eq!(
             accounts.controls.pending.as_ref().map(Action::args),
@@ -188,23 +202,16 @@ mod local {
                 "--expect".into(),
                 "absent".into(),
                 "--expect-login".into(),
-                "unchecked".into(),
+                "unreadable".into(),
             ])
         );
         accounts.controls.cancel();
         accounts.identities.remove("default");
         accounts.action_key('l');
+        assert!(!accounts.confirming());
         assert_eq!(
-            accounts.controls.pending.as_ref().map(Action::args),
-            Some(vec![
-                "accounts".to_owned(),
-                "login".into(),
-                "default".into(),
-                "--expect".into(),
-                "unknown".into(),
-                "--expect-login".into(),
-                "unchecked".into(),
-            ])
+            accounts.controls.message().as_deref(),
+            Some("default: identity unknown; run duolane accounts login default")
         );
         accounts.controls.cancel();
         accounts.focus = 2;
@@ -228,31 +235,106 @@ mod local {
     }
 
     #[test]
-    fn sign_in_and_remove_pass_the_login_the_confirmation_showed() {
-        use crate::account_store::recorded_login::RecordedLogin::{Absent, Present, Unchecked};
-        use crate::claude_accounts::profile_state::Roster;
-        let roster = |status: &str| Roster::from_status(&[("backup", status)]);
-        let shown = r#"{"loggedIn":true,"email":"Lab@example.com","orgId":"org-1"}"#;
-        let present = Present(&[Some("org-1"), Some("lab@example.com")]).digest();
-        for (status, identity, recorded) in [
-            (shown, "test", present.clone()),
-            (r#"{"loggedIn":false}"#, "test", Absent.digest()),
-            (shown, "other", Unchecked.digest()),
+    fn sign_in_and_remove_pass_the_newest_answer() {
+        use crate::account_store::recorded_login::RecordedLogin::{Absent, Present, Unreadable};
+        let full = r#"{"loggedIn":true,"email":"Lab@example.com","orgId":"org-1"}"#;
+        let (lab, bob) = (Some("lab@example.com"), Some("bob@example.com"));
+        for (first, newest, recorded, shown) in [
+            (
+                None,
+                full,
+                Present(&[Some("org-1"), lab]),
+                Some("Lab@example.com"),
+            ),
+            (Some(full), r#"{"loggedIn":false}"#, Absent, None),
+            (
+                Some(full),
+                "{}",
+                Unreadable,
+                Some("last seen: Lab@example.com"),
+            ),
+            (
+                Some(full),
+                r#"{"loggedIn":true,"email":"Lab@example.com"}"#,
+                Present(&[None, lab]),
+                Some("Lab@example.com"),
+            ),
+            (
+                Some(full),
+                r#"{"loggedIn":true,"email":"bob@example.com"}"#,
+                Present(&[None, bob]),
+                Some("bob@example.com"),
+            ),
         ] {
             let mut accounts = accounts();
-            accounts.identities.insert("backup".into(), identity.into());
-            accounts.details.set_checked(roster(status));
+            accounts.identities.insert("backup".into(), "test".into());
+            for status in first.into_iter().chain([newest]) {
+                accounts.details.request_with(true, move |_| {
+                    Some(Roster::from_status(&[("backup", status)]))
+                });
+                while accounts.details.checking() {
+                    accounts.details.poll();
+                    std::thread::yield_now();
+                }
+            }
             for key in ['l', 'd'] {
                 accounts.action_key(key);
-                let args = accounts.controls.pending.as_ref().map(Action::args);
-                let args = args.unwrap_or_default();
-                assert!(args.ends_with(&["--expect-login".into(), recorded.clone()]));
-                accounts.cancel();
+                let action = accounts.controls.pending.take().unwrap();
+                assert!(
+                    action
+                        .args()
+                        .ends_with(&["--expect-login".into(), recorded.digest()])
+                );
+                assert!(action.account.as_deref() == shown);
             }
         }
-        let mut retained = roster("{}");
-        retained.retain_failed(&roster(shown));
-        assert!(retained.recorded_login("backup", Some(&"test".into())) == present);
+    }
+
+    #[test]
+    fn sign_in_and_remove_wait_for_the_account_details() {
+        let mut accounts = accounts();
+        accounts.details = Default::default();
+        let buttons = |accounts: &mut Accounts| {
+            let screen = crate::tui::tests::draw(80, 1, |frame| {
+                accounts.render_buttons(frame, frame.area());
+            });
+            ["[L Sign in]", "[D Remove]"].map(|label| {
+                let at = crate::tui::tests::placeholder_position(&screen, label).unwrap();
+                screen[at].fg == crate::tui::WHITE
+            })
+        };
+        assert!(buttons(&mut accounts) == [false, false]);
+        for key in ['l', 'd'] {
+            accounts.action_key(key);
+            assert!(!accounts.confirming());
+            let text = "Checking account details; wait a moment and retry";
+            assert!(accounts.controls.message().as_deref() == Some(text));
+            accounts.controls.clear_message();
+        }
+        let failed = Roster::unreadable(&accounts.identities);
+        accounts.details.request_with(true, move |_| Some(failed));
+        while accounts.details.checking() {
+            accounts.details.poll();
+            std::thread::yield_now();
+        }
+        assert!(buttons(&mut accounts) == [true, true]);
+        for key in ['l', 'd'] {
+            accounts.action_key(key);
+            assert!(accounts.confirming());
+            accounts.cancel();
+        }
+    }
+
+    #[test]
+    fn a_key_on_unread_details_starts_a_check() {
+        let bin = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("PATH", bin.path()) };
+        let mut accounts = accounts();
+        let read = [("default".to_owned(), "1:2:3:4".to_owned())].into();
+        accounts.details.set_checked(Roster::unreadable(&read));
+        accounts.details.use_real_runner();
+        accounts.action_key('l');
+        assert!(!accounts.confirming() && accounts.details.checking());
     }
 
     #[test]
@@ -362,7 +444,7 @@ mod local {
                     "--expect",
                     "captured",
                     "--expect-login",
-                    "unchecked",
+                    "unreadable",
                 ][..],
             ),
             (
@@ -417,7 +499,7 @@ mod local {
                 "--expect",
                 "captured",
                 "--expect-login",
-                "unchecked"
+                "unreadable"
             ]
         );
         assert_eq!(

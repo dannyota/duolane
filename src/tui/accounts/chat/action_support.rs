@@ -20,6 +20,7 @@ impl Rig {
     pub(super) fn step(&mut self, input: &mut Script) -> bool {
         let state = crate::monitor::mock_state().into();
         self.screen(80);
+        self.app.accounts.read_details();
         let event = self
             .app
             .next_input(input, Duration::from_millis(250))
@@ -59,6 +60,7 @@ impl Rig {
     }
 
     pub(super) fn press(&mut self, code: KeyCode) {
+        self.app.accounts.read_details();
         let state = crate::monitor::mock_state().into();
         let exit = self
             .app
