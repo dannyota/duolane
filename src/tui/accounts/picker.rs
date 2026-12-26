@@ -256,7 +256,7 @@ impl Accounts {
         match provider {
             Provider::Claude => {
                 let states = self.current_states();
-                super::quick::switcher_target(&self.names, &states, &self.selected, None)
+                super::quick::target(&self.names, &states, &self.selected, None)
                     .or_else(|| self.names.iter().position(|name| *name == self.selected))
                     .and_then(|index| self.names.get(index))
                     .or_else(|| self.names.first())
@@ -359,7 +359,7 @@ impl Accounts {
                 let next = match provider {
                     Provider::Claude => {
                         let states = self.current_states();
-                        super::quick::switcher_target(&self.names, &states, &self.selected, after)
+                        super::quick::target(&self.names, &states, &self.selected, after)
                             .map(|index| self.names[index].clone())
                     }
                     Provider::ChatGpt => self.chat_target(after),

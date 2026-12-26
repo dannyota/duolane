@@ -63,6 +63,10 @@ revalidates their profile identity on release.
   `[Enter Use]`, `[L Sign in]`, `[D Remove]`, `[S Switch]`, `[A Add]`, and
   `[R Refresh]`. A button that does not apply to the focused profile is dim. A
   left click on a button acts as its key, and the keys work in either case.
+- `Enter` on another profile asks `Select profile?`. Confirming saves it only
+  while the profile keeps the [identity](claude-accounts.md#profile-identity)
+  the question was asked for, and otherwise says
+  `<name> changed; check it and try again`, or `<name> no longer exists`.
 - The last line is the message line. It shows, first of those that apply: the
   running action, the notice that the `%` choice was not saved, the result of
   the last action in green or red, the result of a selection, any active
@@ -167,18 +171,18 @@ The [Overview shortcut](monitor.md#views) asks the selected session's launch to
   launch matches. Read the launch's `profile` and reload the local roster. Apply
   the [control channel](switch-in-place.md#control-channel) checks to every
   file.
-- Candidates are registered profiles or `default`, excluding the launch's
-  profile in use, a profile known to hold the same account, and signed-out or
-  expired profiles. Use the suggested profile only if it qualifies; otherwise
-  start after the launch's profile in table order and wrap. When opened from the
+- Candidates are the [targets](monitor-switcher.md#switcher) with the launch's
+  profile as the one in use. Use the suggested profile only if it is one;
+  otherwise start after the launch's profile in table order and wrap. When
+  opened from the
   [previous-profile session reminder](monitor-notices.md#reminder-lifecycle-overlay-and-keys),
   verify the launch still uses that previous profile (refusing and re-probing if
-  it moved), and prefer the newly saved selection first if it qualifies before
-  falling back to that order. `n` advances through these candidates from the
-  current target, updating both the displayed target and its recorded name and
-  identity for the Enter check. The saved next-launch selection never determines
-  which profile is skipped. With no candidate, refuse before opening a
-  confirmation.
+  it moved), and prefer the newly saved selection, which the user chose by hand,
+  even at its limit. `n` advances through the candidates from the current
+  target, updating both the displayed target and its recorded name and identity
+  for the Enter check, which accepts any registered, signed-in profile of
+  another account. The saved next-launch selection never determines which
+  profile is skipped. With no candidate, refuse before opening a confirmation.
 - During lookup, or on a refusal before confirmation, use a one-line banner at
   the bottom of Overview in place of the footer. A refusal opens no view or
   overlay. It stays until another session action or view change; a connection

@@ -280,7 +280,7 @@ fn new_target_after_n_needs_its_own_confirming_key() {
     configure_accounts(&mut app.accounts, &state_dir, roster);
     app.handle_key(key(KeyCode::Char('s')), &state);
     wait_worker(&mut app);
-    let target = |app: &MonitorApp| app.accounts.pending.as_ref().map(|(name, _)| name.clone());
+    let target = |app: &MonitorApp| app.accounts.pending.as_ref().map(|(name, ..)| name.clone());
     let first = target(&app);
     let play = |app: &mut MonitorApp, events: &[(u64, KeyCode)]| {
         let mut input = Script::new(events.iter().map(|(at, code)| (*at, event(*code))));
@@ -347,7 +347,10 @@ fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identit
     assert!(app.usage_open);
     assert!(app.accounts.confirming());
     assert_eq!(
-        app.accounts.pending.as_ref().map(|(name, _)| name.as_str()),
+        app.accounts
+            .pending
+            .as_ref()
+            .map(|(name, ..)| name.as_str()),
         Some("backup")
     );
     assert_eq!(
@@ -369,7 +372,10 @@ fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identit
 
     app.handle_key(key(KeyCode::Char('n')), &state);
     assert_eq!(
-        app.accounts.pending.as_ref().map(|(name, _)| name.as_str()),
+        app.accounts
+            .pending
+            .as_ref()
+            .map(|(name, ..)| name.as_str()),
         Some("work")
     );
     assert_eq!(
@@ -383,7 +389,10 @@ fn targets_and_n_cycle_use_launch_profile_not_saved_selection_and_update_identit
 
     app.handle_key(key(KeyCode::Char('n')), &state);
     assert_eq!(
-        app.accounts.pending.as_ref().map(|(name, _)| name.as_str()),
+        app.accounts
+            .pending
+            .as_ref()
+            .map(|(name, ..)| name.as_str()),
         Some("backup")
     );
     assert_eq!(
@@ -535,7 +544,7 @@ fn worker_is_single_active_action_and_cancelled_and_joined_on_monitor_exit() {
     assert!(!app.accounts.confirming());
     assert_eq!(app.accounts.selected, "default");
 
-    app.accounts.pending = Some(("third".into(), "default".into()));
+    app.accounts.pending = Some(("third".into(), "default".into(), None));
     app.accounts.confirmation_visible = true;
     app.accounts
         .confirm_with(|_, _| panic!("selection save must not run while switch worker is busy"));

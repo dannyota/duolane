@@ -433,7 +433,7 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
         app.accounts
             .pending
             .as_ref()
-            .map(|(target, _)| target.as_str()),
+            .map(|(target, ..)| target.as_str()),
         Some("personal")
     );
     app.handle_key(key(KeyCode::Esc), &snap);
@@ -469,7 +469,7 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
         app.accounts
             .pending
             .as_ref()
-            .map(|(target, _)| target.as_str()),
+            .map(|(target, ..)| target.as_str()),
         Some("personal")
     );
 
@@ -522,7 +522,7 @@ fn o_opens_overlay_and_s_switches_from_overview_and_usage_preferring_saved_selec
         app.accounts
             .pending
             .as_ref()
-            .map(|(target, _)| target.as_str()),
+            .map(|(target, ..)| target.as_str()),
         Some("backup")
     );
     app.handle_key(key(KeyCode::Esc), &snap);

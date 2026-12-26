@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "notices_room_tests.rs"]
+mod room;
 #[path = "notices_ui_tests.rs"]
 mod ui;
 

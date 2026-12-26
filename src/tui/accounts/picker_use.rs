@@ -93,6 +93,16 @@ impl Accounts {
         }
     }
 
+    pub(in crate::tui::accounts) fn replaced_since_asked(
+        &mut self,
+        name: &str,
+        identity: Option<String>,
+    ) -> Option<String> {
+        self.load_roster(false, super::super::quick::StatusPolicy::PreserveUnread);
+        let asked = identity.map(|identity| Stamp::Claude(Some(identity)));
+        self.stale_row(Provider::Claude, name, asked.as_ref())
+    }
+
     pub(in crate::tui::accounts) fn stale_row(
         &self,
         provider: Provider,

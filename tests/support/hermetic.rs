@@ -6,12 +6,18 @@ static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new(
 
 const SCRUBBED: &str = "TEST_ENV_SCRUBBED";
 
-fn belongs_to_the_caller(name: &[u8], first_process: bool) -> bool {
+fn belongs_to_the_caller(name: &[u8]) -> bool {
     let name = name.to_ascii_uppercase();
-    let tool = [&b"CLAUDE"[..], b"CODEX", b"OPENAI", b"ANTHROPIC"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix));
-    name.starts_with(b"DUOLANE_") || first_process && (tool || name.ends_with(b"_PROXY"))
+    let tool = [
+        &b"CLAUDE"[..],
+        b"CODEX",
+        b"OPENAI",
+        b"ANTHROPIC",
+        b"DUOLANE_",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix));
+    tool || name.ends_with(b"_PROXY") || name == b"NODE_EXTRA_CA_CERTS"
 }
 
 extern "C" fn remove_root() {
@@ -26,6 +32,9 @@ fn fail(message: &str) -> ! {
 }
 
 extern "C" fn isolate_process_environment() {
+    if std::env::var_os(SCRUBBED).is_some() {
+        return;
+    }
     let mut builder = tempfile::Builder::new();
     builder.prefix("duolane-hermetic-");
     #[cfg(unix)]
@@ -38,11 +47,9 @@ extern "C" fn isolate_process_environment() {
         .unwrap_or_else(|err| fail(&format!("cannot create private root: {err}")));
     let root = dir.path().to_path_buf();
     std::mem::forget(dir);
-    let first_process =
-        std::env::var_os("CARGO_MANIFEST_DIR").is_some() && std::env::var_os(SCRUBBED).is_none();
     let inherited: Vec<_> = std::env::vars_os()
         .map(|(name, _)| name)
-        .filter(|name| belongs_to_the_caller(name.as_encoded_bytes(), first_process))
+        .filter(|name| belongs_to_the_caller(name.as_encoded_bytes()))
         .collect();
     for name in inherited {
         unsafe { std::env::remove_var(name) };

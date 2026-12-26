@@ -1,6 +1,6 @@
 use super::super::Accounts;
 use super::super::picker::{Cells, Outcome, Provider, Section, Stamp, SwitchRow, from_overview};
-use super::super::quick::{Chip, fullest, switcher_target};
+use super::super::quick::{Chip, fullest, target};
 use super::actions::{ChatKind, Overlay};
 use super::table::account;
 use crate::claude_accounts::profile_state::Tone;
@@ -114,7 +114,7 @@ impl Accounts {
         let (_, states) = self.chat_states(self.clock_now());
         let names: Vec<String> = chat.view.rows.iter().map(|row| row.name.clone()).collect();
         let selected = chat.view.selected.as_deref().unwrap_or_default();
-        switcher_target(&names, &states, selected, after).map(|index| names[index].clone())
+        target(&names, &states, selected, after).map(|index| names[index].clone())
     }
 
     pub(in crate::tui::accounts) fn chat_first_focus(&self) -> String {
@@ -145,7 +145,7 @@ impl Accounts {
         });
         let claude_target = || {
             let states = self.current_states();
-            switcher_target(&self.names, &states, &self.selected, None).is_some()
+            target(&self.names, &states, &self.selected, None).is_some()
         };
         match chat.cmp(&claude) {
             std::cmp::Ordering::Greater => Provider::ChatGpt,

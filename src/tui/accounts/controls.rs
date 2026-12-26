@@ -163,7 +163,7 @@ impl Accounts {
         let selection = self.pending.as_ref().filter(|_| self.confirmation_visible);
         let shown = quitting.then(|| "Quit".to_owned());
         let shown = shown
-            .or_else(|| selection.map(|(name, _)| format!("Select {name}")))
+            .or_else(|| selection.map(|(name, ..)| format!("Select {name}")))
             .or_else(|| self.controls.confirmation());
         let first = shown.is_some() && shown != self.controls.drawn;
         self.controls.drawn = shown;

@@ -23,7 +23,7 @@ fn percent_key_toggles_and_is_blocked_by_confirmations() {
     press_percent(&mut app, &state);
     assert_eq!(app.accounts.display(), UsageDisplay::Left);
 
-    app.accounts.pending = Some(("work".into(), "default".into()));
+    app.accounts.pending = Some(("work".into(), "default".into(), None));
     press_percent(&mut app, &state);
     assert_eq!(app.accounts.display(), UsageDisplay::Left);
     app.accounts.cancel();
@@ -177,7 +177,7 @@ pub(super) fn accounts_with_live_names(
 fn confirmation_and_bottom_total_follow_display_mode() {
     let now = std::time::SystemTime::now();
     let mut accounts = accounts_with_live_usage(now, |_| (20, 40));
-    accounts.pending = Some(("work".into(), "default".into()));
+    accounts.pending = Some(("work".into(), "default".into(), None));
     let snapshot: crate::monitor::snapshot::MonitorSnapshot = crate::monitor::mock_state().into();
     let render_both = |accounts: &mut Accounts| {
         let pane = crate::tui::tests::buffer_text(&crate::tui::tests::draw(160, 16, |frame| {

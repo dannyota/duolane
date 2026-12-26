@@ -1,4 +1,7 @@
 use super::Accounts;
+
+#[cfg(unix)]
+const UNLOADED: &str = "Unable to load local profiles";
 use crate::claude_accounts::limits::Limits;
 #[cfg(unix)]
 use crate::claude_accounts::limits::Window;
@@ -137,46 +140,110 @@ impl Accounts {
 
     #[cfg(unix)]
     fn adopt_polled_roster(&mut self) {
-        let (names, identities, selected, overridden) = self.polled_roster().unwrap_or_else(|_| {
-            let names = self.names.clone();
-            (
-                names,
-                Default::default(),
-                self.selected.clone(),
-                self.overridden,
-            )
-        });
-        let changed = names != self.names || identities != self.identities;
-        if let Some(live) = &mut self.live {
-            for name in &self.names {
-                if self.identities.get(name) != identities.get(name) {
-                    live.discard(name);
-                }
-            }
-        }
+        let loaded = self.polled_roster();
+        let before = (self.names.clone(), self.identities.clone());
         let held = self.names.get(self.focus).cloned();
-        let previous = std::mem::take(&mut self.selected);
         self.keeping_focus(|accounts| {
-            accounts.names = names;
-            accounts.identities = identities;
-            accounts.selected = selected;
-            accounts.overridden = overridden;
+            accounts.apply_roster(loaded, false, super::quick::StatusPolicy::PreserveUnread)
         });
         if !self.chat_views()
             && let Some(index) = held.and_then(|held| self.names.iter().position(|n| *n == held))
         {
             self.focus = index;
         }
+        let changed = before.0 != self.names || before.1 != self.identities;
         if let Some(live) = &mut self.live {
             live.set_identities(&self.identities);
             if changed && live.is_open() {
                 self.details.request(true);
             }
         }
-        if previous != self.selected {
-            self.on_roster_selection_changed(&previous);
+    }
+
+    #[cfg(unix)]
+    pub(super) fn apply_roster(
+        &mut self,
+        loaded: super::LoadedProfiles,
+        clamp_panes: bool,
+        policy: super::quick::StatusPolicy,
+    ) -> bool {
+        use super::quick;
+        let pane_offset = if self.entered || !self.names.is_empty() {
+            self.focus.checked_sub(self.names.len())
+        } else {
+            None
+        };
+        self.entered = true;
+        match loaded {
+            Ok((names, identities, selected, overridden)) => {
+                let previous_selected = self.selected.clone();
+                if let Some(live) = &mut self.live {
+                    for (name, identity) in &self.identities {
+                        if identities.get(name) != Some(identity) {
+                            live.discard(name);
+                        }
+                    }
+                }
+                self.identity_checked = Some(std::time::Instant::now());
+                self.names = names;
+                self.identities = identities;
+                self.selected = selected;
+                self.overridden = overridden;
+                self.focus = match pane_offset {
+                    Some(offset) => self.names.len().saturating_add(offset),
+                    None => self.focus.min(self.names.len().saturating_sub(1)),
+                };
+                if clamp_panes {
+                    self.focus = self.focus.min(self.max_focus());
+                }
+                match policy {
+                    quick::StatusPolicy::Clear => {
+                        self.status.clear();
+                        self.plain_selection_status = false;
+                        self.keep_status = false;
+                    }
+                    quick::StatusPolicy::ConsumeUnread => {
+                        if self.keep_status {
+                            self.keep_status = false;
+                        } else {
+                            self.status.clear();
+                            self.plain_selection_status = false;
+                        }
+                    }
+                    quick::StatusPolicy::PreserveUnread => {}
+                }
+                if self.status == UNLOADED {
+                    self.status.clear();
+                }
+                self.on_roster_selection_changed(&previous_selected);
+                self.reconcile_picker();
+                true
+            }
+            Err(_) => {
+                let previous_selected = self.selected.clone();
+                self.remember_selected(&previous_selected);
+                if let Some(live) = &mut self.live {
+                    for name in self.identities.keys() {
+                        live.discard(name);
+                    }
+                }
+                self.names.clear();
+                self.identities.clear();
+                self.selected.clear();
+                self.focus = pane_offset.unwrap_or(0);
+                if clamp_panes {
+                    self.focus = self.focus.min(self.max_focus());
+                }
+                self.drop_switcher();
+                if self.overridden {
+                    self.clear_session_reminder();
+                }
+                self.status = UNLOADED.into();
+                self.plain_selection_status = false;
+                self.keep_status = false;
+                false
+            }
         }
-        self.reconcile_picker();
     }
 
     pub(super) fn request_open_view_details(&mut self) {

@@ -76,7 +76,7 @@ pub(super) struct Accounts {
     #[cfg(unix)]
     seen_unknown_used: std::collections::BTreeMap<String, crate::claude_accounts::limits::UseStamp>,
     overridden: bool,
-    pending: Option<(String, String)>,
+    pending: Option<(String, String, Option<String>)>,
     picker: Option<picker::Picker>,
     session_reminder: session_reminder::SessionReminder,
     session_switch: session_switch::SessionSwitch,
@@ -558,79 +558,8 @@ impl Accounts {
         }
         self.overridden =
             std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|value| !value.is_empty());
-        let pane_offset = if self.entered || !self.names.is_empty() {
-            self.focus.checked_sub(self.names.len())
-        } else {
-            None
-        };
-        self.entered = true;
-        match load() {
-            Ok((names, identities, selected, overridden)) => {
-                let previous_selected = self.selected.clone();
-                if let Some(live) = &mut self.live {
-                    for (name, identity) in &self.identities {
-                        if identities.get(name) != Some(identity) {
-                            live.discard(name);
-                        }
-                    }
-                }
-                self.identity_checked = Some(std::time::Instant::now());
-                self.names = names;
-                self.identities = identities;
-                self.selected = selected;
-                self.overridden = overridden;
-                self.focus = match pane_offset {
-                    Some(offset) => self.names.len().saturating_add(offset),
-                    None => self.focus.min(self.names.len().saturating_sub(1)),
-                };
-                if clamp_panes {
-                    self.focus = self.focus.min(self.max_focus());
-                }
-                match policy {
-                    quick::StatusPolicy::Clear => {
-                        self.status.clear();
-                        self.plain_selection_status = false;
-                        self.keep_status = false;
-                    }
-                    quick::StatusPolicy::ConsumeUnread => {
-                        if self.keep_status {
-                            self.keep_status = false;
-                        } else {
-                            self.status.clear();
-                            self.plain_selection_status = false;
-                        }
-                    }
-                    quick::StatusPolicy::PreserveUnread => {}
-                }
-                self.on_roster_selection_changed(&previous_selected);
-                self.reconcile_picker();
-                true
-            }
-            Err(_) => {
-                let previous_selected = self.selected.clone();
-                self.remember_selected(&previous_selected);
-                if let Some(live) = &mut self.live {
-                    for name in self.identities.keys() {
-                        live.discard(name);
-                    }
-                }
-                self.names.clear();
-                self.identities.clear();
-                self.selected.clear();
-                self.focus = pane_offset.unwrap_or(0);
-                if clamp_panes {
-                    self.focus = self.focus.min(self.max_focus());
-                }
-                self.drop_switcher();
-                if self.overridden {
-                    self.clear_session_reminder();
-                }
-                self.status = "Unable to load local profiles".into();
-                self.plain_selection_status = false;
-                self.keep_status = false;
-                false
-            }
-        }
+        let loaded = load();
+        self.apply_roster(loaded, clamp_panes, policy)
     }
 
     #[cfg(test)]

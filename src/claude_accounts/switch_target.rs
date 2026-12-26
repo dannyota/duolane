@@ -470,6 +470,7 @@ mod tests {
         assert!(
             Command::new(std::env::current_exe().unwrap())
                 .env_clear()
+                .env("TEST_ENV_SCRUBBED", "1")
                 .env("DUOLANE_CONFIG_DIR", &config)
                 .env("HOME", &home)
                 .env("TEST_PROJECT", &project)

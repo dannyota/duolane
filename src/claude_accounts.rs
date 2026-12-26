@@ -652,7 +652,7 @@ pub(crate) use switch_target::PreparedTarget;
 #[cfg(unix)]
 use unix::claude_command;
 #[cfg(unix)]
-pub(crate) use unix::{Profile, prepare_launch, save_selection, save_selection_identity};
+pub(crate) use unix::{Profile, prepare_launch, save_selection_identity};
 #[cfg(unix)]
 pub use unix::{announce, list, login, remove, select};
 

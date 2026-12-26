@@ -476,7 +476,7 @@ fn blocking_layers_ignore_card_button_body_and_hint_clicks() {
     assert!(!app.usage_open && claude_calls.lock().unwrap().is_empty());
     app.phase = MonitorPhase::Running;
 
-    app.accounts.pending = Some(("work".into(), "default".into()));
+    app.accounts.pending = Some(("work".into(), "default".into(), None));
     try_clicks(&mut app, (120, 36), &targets);
     assert!(!app.usage_open && claude_calls.lock().unwrap().is_empty());
     app.accounts.cancel();

@@ -2,7 +2,7 @@ use super::action_support::Rig;
 use super::switcher_support::*;
 use super::test_support::*;
 use super::usage_mock::*;
-use crate::codex_accounts::test_support::login;
+use crate::codex_accounts::test_support::{chmod, login};
 use crate::tui::accounts::quick::TestRoster;
 use crossterm::event::KeyCode;
 
@@ -260,27 +260,6 @@ fn a_chip_cuts_a_long_name_and_keeps_the_word_left_without_its_bar() {
 }
 
 #[test]
-fn chips_without_chatgpt_views_never_clip() {
-    let mut accounts = crate::tui::accounts::Accounts::new(true);
-    accounts.test_roster = TestRoster::Custom(Box::new(|| {
-        Ok((
-            vec!["abcdefghijklmnop".into()],
-            Default::default(),
-            "abcdefghijklmnop".into(),
-            false,
-        ))
-    }));
-    accounts.enter();
-    let mut app = crate::tui::mouse_tests::app_for_accounts_test(accounts);
-    let state = crate::monitor::mock_state().into();
-    let buffer = crate::tui::tests::draw(36, 24, |frame| {
-        crate::tui::render(frame, &mut app, &state);
-    });
-    let header = line(&buffer, 0);
-    assert!(!header.contains("abcdefg"), "{}", header.len());
-}
-
-#[test]
 fn the_footer_buttons_of_two_sections_act_on_a_click() {
     let mut rig = on_overview();
     let open = |rig: &mut Rig| {
@@ -376,4 +355,43 @@ fn sign_in_refuses_a_claude_profile_replaced_after_the_draw() {
     rig.key('l');
     assert!(!rig.open());
     assert!(rig.app.accounts.status == "backup changed; check it and try again");
+}
+
+#[test]
+fn the_table_confirmation_refuses_a_profile_replaced_after_it_was_asked() {
+    for replaced in [true, false] {
+        let (mut rig, dir) = on_disk();
+        rig.app.usage_open = true;
+        rig.app.accounts.focus = 1;
+        rig.press(KeyCode::Enter);
+        rig.screen(80);
+        if replaced {
+            replace_profile(&rig, &dir);
+        }
+        rig.press(KeyCode::Enter);
+        assert!(!rig.open());
+        if replaced {
+            assert!(claude_file(&rig).is_none());
+            assert!(rig.app.accounts.status == "backup changed; check it and try again");
+        } else {
+            assert!(claude_file(&rig).as_deref() == Some("backup\n"));
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_roster_closes_the_switcher_and_says_so() {
+    let (mut rig, _) = on_disk();
+    rig.key('n');
+    draw(&mut rig, 120, 30);
+    let store = rig.fixture.root.join("config/claude-accounts");
+    chmod(&store, 0o777);
+    rig.app.accounts.identity_checked = None;
+    rig.poll();
+    chmod(&store, 0o700);
+    assert!(!rig.app.accounts.picker_open() && rig.app.accounts.names.is_empty());
+    says(&mut rig, "Unable to load local profiles");
+    rig.app.accounts.identity_checked = None;
+    rig.poll();
+    assert!(rig.app.accounts.status.is_empty());
 }

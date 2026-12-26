@@ -138,17 +138,6 @@ pub(super) fn mark_suggestion(names: &[String], states: &mut [ProfileState], use
     }
 }
 
-pub(super) fn switcher_target(
-    names: &[String],
-    states: &[ProfileState],
-    saved: &str,
-    after: Option<&str>,
-) -> Option<usize> {
-    next(names, states, saved, after, |index| {
-        is_target(names, states, saved, index)
-    })
-}
-
 pub(super) fn target(
     names: &[String],
     states: &[ProfileState],
@@ -156,7 +145,7 @@ pub(super) fn target(
     after: Option<&str>,
 ) -> Option<usize> {
     next(names, states, saved, after, |index| {
-        is_candidate(names, states, saved, &names[index])
+        is_target(names, states, saved, index)
     })
 }
 
@@ -293,7 +282,7 @@ impl Accounts {
             text::{Line, Span},
         };
         self.confirmation_visible = false;
-        let Some((name, _)) = &self.pending else {
+        let Some((name, ..)) = &self.pending else {
             return;
         };
         let switching = self
@@ -369,7 +358,7 @@ impl Accounts {
     }
 
     pub(super) fn pending_detail(&self) -> Option<String> {
-        let (name, _) = self.pending.as_ref()?;
+        let (name, ..) = self.pending.as_ref()?;
         let index = self.names.iter().position(|candidate| candidate == name)?;
         let time = std::time::SystemTime::now();
         #[cfg(unix)]
