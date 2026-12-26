@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.28.0
+
+### Added
+
+- Several ChatGPT accounts. `duolane codex accounts login <name>` signs in to
+  another account in its own Codex home, `use <name>` selects the account for
+  the next Codex request without a restart, `list` shows each account's email
+  and login state, and `remove <name>` signs out and deletes one. `default` is
+  your existing `~/.codex` login; these commands never change it. Selection is
+  manual: duolane never moves to another account by itself.
+- The monitor shows every ChatGPT account with its own live limits. Use, add,
+  sign in to, and remove accounts from its table.
+- The `n` switcher has a Claude and a ChatGPT section, and the header shows one
+  chip per provider.
+
+### Changed
+
+- `r`, a refresh button, and opening Usage always ask the provider again, unless
+  a check started less than 5 seconds ago. Within 30 seconds of the last check
+  they used to do nothing and leave the old number. A row that waits for its
+  turn shows `refreshing`.
+- In the monitor, only a key pressed after a confirmation shows can confirm it.
+  Keys typed ahead and pastes are dropped.
+- A signal during a shutdown, such as closing the window after `Ctrl-C`, forces
+  the quit with exit code 130.
+
+### Fixed
+
+- Closing the terminal ends `duolane serve`, `monitor`, and `demo`. They used to
+  keep running and use a full CPU core.
+- Signing in to or removing a Claude profile refuses when its login changed
+  after the confirmation, so it never acts on another account.
+- The quota hook names a usable profile also when an expired profile holds the
+  same account.
+- Compaction history and continuation are replayed only to a known ChatGPT
+  account. Two logins without an account ID no longer count as the same one.
+- duolane never saves an organization ID as the ChatGPT account ID, which could
+  make a later refresh fail until you signed in again.
+- An in-place profile switch releases the profile before it reports the end, and
+  no longer reports a switch that did not happen.
+- On macOS, stopping an Antigravity turn, a usage check, or an account command
+  leaves no child process behind.
+
 ## 0.27.0
 
 ### Added
