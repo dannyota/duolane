@@ -183,8 +183,11 @@ owns which login a call uses and which row shows the result.
 - **Value:** a value has the binding of the login that was sent, the account tag
   standing for the account ID, and is filed under that login. A row shows it
   only while its binding is unchanged, and `unknown · not available` without an
-  account ID. An attempt that read no login files nothing. After it, or a reply
-  for another login, the asked row waits 30 seconds or for the roster.
+  account ID. An attempt that read no login files no value. After it, or a reply
+  for another login, the asked row shows `unknown` with the reason,
+  `login changed` for another login. An automatic refresh then waits 30 seconds
+  or for the roster; a user's request waits only as
+  [when it runs](live-usage.md#when-it-runs) says.
 - **Rejected login:** for the login in use a second 401, a rejected refresh, or
   a 401 without a refresh token, and for another account any 401, marks that
   credential rejected, in memory only. The mark belongs to the credential, not a
@@ -194,14 +197,15 @@ owns which login a call uses and which row shows the result.
   it again. Its success clears the mark, as does a failure-free roster read
   where every row has a credential and none has it.
 - **Same account:** rows that `list` calls the same account share one attempt
-  and one 30 second floor, each storing the result under its own binding. The
-  sender is the login in use if among them, else the first `signed in` row.
-- **Timing:** the 5 minute due time, 30 second floor, 15 minute freshness, and
-  handoff pause stay. Opening Usage asks every `signed in` account outside its
-  floor; only Claude has an exception to the floor. At most two ChatGPT calls
-  run at once: the login in use, then table order.
-- **Selection change:** the new login in use is asked at once, unless within its
-  floor. A running attempt finishes on its own home.
+  and one [floor](live-usage.md#when-it-runs), each storing the result under its
+  own binding. The sender is the login in use if among them, else the first
+  `signed in` row.
+- **Timing:** the 5 minute due time, 15 minute freshness, handoff pause, and the
+  [floors](live-usage.md#when-it-runs) apply. Opening Usage is a user's request
+  for every `signed in` account. At most two ChatGPT calls run at once: the
+  login in use, then table order.
+- **Selection change:** the new login in use is asked at once, unless within the
+  automatic floor. A running attempt finishes on its own home.
 - **Closing Usage** cancels the attempts of every account but the login in use.
 - **After `l` or `d`** the monitor drops that account's value and rejection.
 

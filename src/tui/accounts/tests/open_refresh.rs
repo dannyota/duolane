@@ -101,7 +101,7 @@ fn wait_until(
 }
 
 #[test]
-fn reopen_within_cooldown_refreshes_claude_profile() {
+fn reopen_after_five_seconds_refreshes_claude_profile() {
     let checks = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     let (check_calls, read_calls) = (checks.clone(), reads.clone());
@@ -133,6 +133,11 @@ fn reopen_within_cooldown_refreshes_claude_profile() {
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 
     press_esc(&mut app);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .age_asks(Duration::from_secs(6));
     press(&mut app, 'u');
     assert!(matches!(
         app.accounts
@@ -233,7 +238,7 @@ fn rapid_reopen_cancels_inflight_read_and_settles_on_new_usage() {
 }
 
 #[test]
-fn reopen_within_cooldown_rechecks_signed_out_profile() {
+fn reopen_after_five_seconds_rechecks_signed_out_profile() {
     let checks = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     let (check_calls, read_calls) = (checks.clone(), reads.clone());
@@ -268,6 +273,11 @@ fn reopen_within_cooldown_rechecks_signed_out_profile() {
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 
     press_esc(&mut app);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .age_asks(Duration::from_secs(6));
     press(&mut app, 'u');
     wait_until(&mut app, |app| {
         matches!(
@@ -285,7 +295,7 @@ fn reopen_within_cooldown_rechecks_signed_out_profile() {
 }
 
 #[test]
-fn r_key_within_cooldown_after_open_does_not_start_claude_check() {
+fn r_key_joins_a_recent_attempt_and_asks_again_after_five_seconds() {
     let checks = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     let (check_calls, read_calls) = (checks.clone(), reads.clone());
@@ -333,11 +343,21 @@ fn r_key_within_cooldown_after_open_does_not_start_claude_check() {
     }
     assert_eq!(checks.load(Ordering::SeqCst), 2);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .age_asks(Duration::from_secs(6));
+    press(&mut app, 'r');
+    wait_until(&mut app, |_| {
+        checks.load(Ordering::SeqCst) >= 4 && reads.load(Ordering::SeqCst) == 2
+    });
     app.accounts.shutdown();
 }
 
 #[test]
-fn reopen_within_cooldown_does_not_refresh_chatgpt() {
+fn reopen_asks_chatgpt_again_only_after_five_seconds() {
     let claude_reads = Arc::new(AtomicUsize::new(0));
     let chat_calls = Arc::new(AtomicUsize::new(0));
     let (reads, chats) = (claude_reads.clone(), chat_calls.clone());
@@ -366,30 +386,23 @@ fn reopen_within_cooldown_does_not_refresh_chatgpt() {
 
     press_esc(&mut app);
     press(&mut app, 'u');
-    let now = SystemTime::now();
-    let live = app.accounts.live.as_ref().unwrap();
-    assert!(matches!(
-        live.fresh("one", now),
-        live_usage::Row::Refreshing
-    ));
-    assert!(matches!(
-        live.chatgpt_fresh(None, now),
-        live_usage::Row::Fresh(..)
-    ));
-
-    wait_until(&mut app, |app| {
-        claude_reads.load(Ordering::SeqCst) == 2
-            && matches!(
-                app.accounts
-                    .live
-                    .as_ref()
-                    .unwrap()
-                    .fresh("one", SystemTime::now()),
-                live_usage::Row::Fresh(..)
-            )
-    });
-    assert_eq!(claude_reads.load(Ordering::SeqCst), 2);
+    for _ in 0..25 {
+        app.accounts.refresh_if_due();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(claude_reads.load(Ordering::SeqCst), 1);
     assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
+
+    press_esc(&mut app);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .age_asks(Duration::from_secs(6));
+    press(&mut app, 'u');
+    wait_until(&mut app, |_| {
+        claude_reads.load(Ordering::SeqCst) == 2 && chat_calls.load(Ordering::SeqCst) == 2
+    });
     app.accounts.shutdown();
 }
 
@@ -426,6 +439,11 @@ fn open_and_reopen_with_shared_account_start_one_usage_child() {
 
     gate.store(false, Ordering::SeqCst);
     press_esc(&mut app);
+    app.accounts
+        .live
+        .as_mut()
+        .unwrap()
+        .age_asks(Duration::from_secs(6));
     press(&mut app, 'u');
     wait_until(&mut app, |app| {
         reads.load(Ordering::SeqCst) == 2
@@ -450,5 +468,51 @@ fn open_and_reopen_with_shared_account_start_one_usage_child() {
         )
     });
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+    app.accounts.shutdown();
+}
+
+#[test]
+fn overview_r_and_the_claude_card_button_ask_again_but_a_reload_does_not() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let read_calls = reads.clone();
+    let live = live_usage::LiveUsage::new(
+        |_, _| Ok(account("a@example.test")),
+        move |_, _, _| {
+            read_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(claude_usage(SystemTime::now(), 15))
+        },
+        |_| Err(LiveChatGptFailure::NotConfigured.into()),
+    );
+    let mut app = monitor_app(&["one"], live);
+    let shown = |app: &crate::tui::MonitorApp| {
+        let live = app.accounts.live.as_ref().unwrap();
+        live.active_workers() == 0
+            && matches!(
+                live.fresh("one", SystemTime::now()),
+                live_usage::Row::Fresh(..)
+            )
+    };
+    let age = |app: &mut crate::tui::MonitorApp| {
+        let live = app.accounts.live.as_mut().unwrap();
+        live.age_asks(Duration::from_secs(6));
+    };
+    app.accounts.selected = "one".into();
+    let profile = app.accounts.summary_profile().unwrap();
+    app.accounts.start_monitor_once_at(SystemTime::now());
+    wait_until(&mut app, shown);
+
+    age(&mut app);
+    app.accounts.reload();
+    wait_until(&mut app, shown);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    press(&mut app, 'r');
+    wait_until(&mut app, shown);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    age(&mut app);
+    app.accounts.refresh_claude_card(&profile);
+    wait_until(&mut app, shown);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
     app.accounts.shutdown();
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::ASK_JOIN;
 
 impl LiveUsage {
     pub(super) fn poll(&mut self, now: SystemTime) {
@@ -7,21 +8,15 @@ impl LiveUsage {
             match event {
                 Event::Checked {
                     id,
-                    mut open_epoch,
                     name,
                     version,
                     started_at,
                     cancelled,
-                    mut force,
                     result,
                 } => {
                     let active = self.take_active_check(id);
                     if active && !cancelled && !self.paused {
-                        if self.usage_open && open_epoch != self.open_epoch {
-                            open_epoch = self.open_epoch;
-                            force = true;
-                        }
-                        self.checked_at(open_epoch, name, version, started_at, force, result, now);
+                        self.checked(name, version, started_at, result, now);
                     }
                 }
                 Event::Started { id, at } => {
@@ -73,7 +68,7 @@ impl LiveUsage {
                         let due = at + PERIOD;
                         self.attempts.retain(|a| a.account != group.account);
                         self.attempts.push(Attempt {
-                            open_epoch: group.open_epoch,
+                            request: group.request,
                             source: name.clone(),
                             account: group.account.clone(),
                             at,
@@ -155,6 +150,7 @@ impl LiveUsage {
         self.start_queued_checks();
         self.start_queued_reads();
         self.pump_chats();
+        self.run_deferred();
         self.reap_finishing();
     }
 
@@ -163,29 +159,6 @@ impl LiveUsage {
         name: String,
         version: u64,
         started_at: Instant,
-        force: bool,
-        result: Result<LiveAccount, LiveFailure>,
-        now: SystemTime,
-    ) {
-        self.checked_at(
-            self.open_epoch,
-            name,
-            version,
-            started_at,
-            force,
-            result,
-            now,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn checked_at(
-        &mut self,
-        open_epoch: u64,
-        name: String,
-        version: u64,
-        started_at: Instant,
-        force: bool,
         result: Result<LiveAccount, LiveFailure>,
         now: SystemTime,
     ) {
@@ -215,20 +188,25 @@ impl LiveUsage {
         profile.account = Some(account.clone());
         profile.signed_out_at = None;
         profile.due = None;
+        let asked = profile.asked;
         if let Some(group) = self.groups.iter_mut().find(|g| g.account == account) {
+            group.request = group.request.max(asked);
             if !group.profiles.iter().any(|(existing, _)| existing == &name) {
                 group.profiles.push((name, version));
             }
         } else if let Some(attempt) = self.attempts.iter().find(|a| {
             a.account == account
-                && a.at.elapsed() < COOLDOWN
-                && (!force || a.open_epoch == open_epoch)
+                && if asked == 0 {
+                    a.at.elapsed() < COOLDOWN
+                } else {
+                    a.result.is_some() && (a.request >= asked || a.at.elapsed() < ASK_JOIN)
+                }
         }) {
             if let Some(result) = &attempt.result {
                 self.completed(
                     Group {
                         id: 0,
-                        open_epoch,
+                        request: asked,
                         account,
                         profiles: vec![(name, version)],
                         running: false,
@@ -248,7 +226,7 @@ impl LiveUsage {
         } else {
             self.groups.push_back(Group {
                 id: 0,
-                open_epoch,
+                request: asked,
                 account,
                 profiles: vec![(name, version)],
                 running: false,
@@ -266,6 +244,7 @@ impl LiveUsage {
                 break;
             };
             if Some(queued.name.as_str()) == self.blocked_profile.as_deref() {
+                self.defer_if_asked(&queued.name);
                 if let Some(profile) = self.profiles.get_mut(&queued.name)
                     && matches!(profile.state, Some(ResultState::Refreshing))
                 {
@@ -301,12 +280,10 @@ impl LiveUsage {
                 let cancelled = worker_cancel.load(Ordering::Acquire);
                 let _ = tx.send(Event::Checked {
                     id,
-                    open_epoch: queued.open_epoch,
                     name,
                     version: queued.version,
                     started_at,
                     cancelled,
-                    force: queued.force,
                     result,
                 });
             });
@@ -400,6 +377,9 @@ impl LiveUsage {
         }
         let mut verifies = Vec::new();
         for (index, (name, version)) in group.profiles.into_iter().enumerate() {
+            if Some(name.as_str()) == self.blocked_profile.as_deref() {
+                self.defer_if_asked(&name);
+            }
             let Some(profile) = self
                 .profiles
                 .get_mut(&name)
@@ -412,6 +392,7 @@ impl LiveUsage {
             } else {
                 None
             };
+            profile.answered = Some(Instant::now());
             match &result {
                 Err(error) => {
                     profile.previous = None;

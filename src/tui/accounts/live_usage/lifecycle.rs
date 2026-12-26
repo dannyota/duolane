@@ -46,7 +46,7 @@ impl LiveUsage {
 
     pub(in crate::tui::accounts) fn refresh_chat(&mut self, now: SystemTime) {
         self.poll(now);
-        self.start_chat();
+        self.ask_chat(Trigger::User);
     }
 
     pub(in crate::tui::accounts) fn refresh_overview_chat(&mut self, now: SystemTime) {
@@ -55,7 +55,7 @@ impl LiveUsage {
             return;
         }
         self.poll(now);
-        self.ask_chat(true);
+        self.ask_chat(Trigger::Key);
     }
 
     pub(in crate::tui::accounts) fn stop_profile(&mut self, name: &str) {
@@ -100,7 +100,7 @@ impl LiveUsage {
                 if !group.profiles.is_empty() {
                     requeue.push(Group {
                         id: 0,
-                        open_epoch: group.open_epoch,
+                        request: group.request,
                         account: group.account,
                         profiles: group.profiles,
                         running: false,
@@ -125,6 +125,9 @@ impl LiveUsage {
                 i += 1;
             }
         }
+        let asked = self.profiles.get(name).is_some_and(|profile| {
+            profile.asked != 0 && matches!(profile.state, Some(ResultState::Refreshing))
+        });
         if let Some(profile) = self.profiles.get_mut(name) {
             profile.version = profile.version.wrapping_add(1);
             if matches!(profile.state, Some(ResultState::Refreshing)) {
@@ -142,6 +145,9 @@ impl LiveUsage {
             self.groups.push_back(group);
         }
         self.poll(SystemTime::now());
+        if asked {
+            self.deferred.insert(name.to_owned());
+        }
     }
 
     pub(in crate::tui::accounts) fn pause(&mut self) {
@@ -163,8 +169,11 @@ impl LiveUsage {
         }
         self.groups.clear();
         let chat_handles = self.chats.stop();
-        for profile in self.profiles.values_mut() {
+        for (name, profile) in &mut self.profiles {
             if matches!(profile.state, Some(ResultState::Refreshing)) {
+                if profile.asked != 0 {
+                    self.deferred.insert(name.clone());
+                }
                 profile.version = profile.version.wrapping_add(1);
                 profile.state = None;
                 profile.previous = None;
@@ -252,15 +261,20 @@ impl LiveUsage {
 
     #[cfg(test)]
     pub(in crate::tui::accounts) fn expire_cooldowns(&mut self) {
+        self.age_asks(COOLDOWN);
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::accounts) fn age_asks(&mut self, by: Duration) {
         for attempt in &mut self.attempts {
-            attempt.at -= COOLDOWN;
+            attempt.at -= by;
         }
         for profile in self.profiles.values_mut() {
             if let Some(at) = &mut profile.signed_out_at {
-                *at -= COOLDOWN;
+                *at -= by;
             }
         }
-        self.expire_chat_floors();
+        self.age_chat_asks(by);
     }
 }
 
