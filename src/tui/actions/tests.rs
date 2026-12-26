@@ -305,26 +305,109 @@ fn capture_reaches_a_member_that_joins_after_the_first_kill() {
 }
 
 #[cfg(unix)]
-#[test]
-fn handoff_wait_continues_a_stopped_child_and_leaves_it_unreaped() {
-    use crate::process_group::{Leader, leader, stop_group};
+struct Asked {
+    closed: bool,
+    requested: AtomicBool,
+    forced: AtomicBool,
+    grace: Duration,
+    forced_grace: Duration,
+}
+
+#[cfg(unix)]
+impl Asked {
+    fn never() -> Self {
+        Self {
+            closed: false,
+            requested: AtomicBool::new(false),
+            forced: AtomicBool::new(false),
+            grace: NEVER,
+            forced_grace: NEVER,
+        }
+    }
+}
+
+#[cfg(unix)]
+const NEVER: Duration = Duration::from_secs(3600);
+
+#[cfg(unix)]
+fn wait_for(script: &str, asked: Asked) -> String {
+    use crate::process_group::stop_group;
+    use std::io::Read;
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "kill -STOP $$; exit 3"])
+        .args(["-c", script])
+        .stdout(std::process::Stdio::piped())
         .process_group(0)
         .spawn()
         .unwrap();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_exact(&mut [0; 6])
+        .unwrap();
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     let (send, done) = mpsc::channel();
-    std::thread::spawn(move || send.send(continue_until_exit(pid, HandoffMode::default())));
-    let finished = done.recv_timeout(Duration::from_secs(60));
-    if finished.is_err() {
-        child.kill().unwrap();
-    }
-    assert_eq!(finished.unwrap().summary, "failed with exit status 3");
-    assert_eq!(leader(child.id()), Leader::Exited);
+    std::thread::spawn(move || {
+        let watch = Watch {
+            closed: &|| asked.closed,
+            requested: &asked.requested,
+            forced: &asked.forced,
+            grace: asked.grace,
+            forced_grace: asked.forced_grace,
+        };
+        send.send(continue_until_exit(pid, HandoffMode::default(), &watch))
+    });
+    let finished = done.recv_timeout(crate::test_watchdog::TEST_WATCHDOG);
     stop_group(child.id());
     child.wait().unwrap();
+    finished.unwrap().summary
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_wait_continues_a_stopped_child() {
+    let summary = wait_for("echo ready; kill -STOP $$; exit 3", Asked::never());
+    assert_eq!(summary, "failed with exit status 3");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_request_asks_the_child_and_then_ends_the_wait() {
+    let obeys = "trap 'exit 4' TERM; echo ready; while :; do sleep 0.01; done";
+    let ignores = "trap '' TERM; echo ready; exec sleep 90";
+    let requested = || Asked {
+        requested: AtomicBool::new(true),
+        ..Asked::never()
+    };
+    let forced = || Asked {
+        forced: AtomicBool::new(true),
+        ..requested()
+    };
+    let closed = || Asked {
+        closed: true,
+        ..Asked::never()
+    };
+    for asked in [requested(), forced(), closed()] {
+        assert_eq!(wait_for(obeys, asked), "failed with exit status 4");
+    }
+    let brief = Duration::from_millis(1);
+    for asked in [
+        Asked {
+            grace: brief,
+            ..requested()
+        },
+        Asked {
+            forced_grace: brief,
+            ..forced()
+        },
+        Asked {
+            forced_grace: brief,
+            ..closed()
+        },
+    ] {
+        assert_eq!(wait_for(ignores, asked), "stopped with the proxy");
+    }
 }
 
 #[cfg(unix)]
@@ -419,6 +502,7 @@ fn handoff_kill_probe() {
         &["-c".into(), "exit 0".into()],
         &terminal,
         HandoffMode::default(),
+        &AtomicBool::new(false),
     )
     .unwrap();
     assert!(finished.ok);
@@ -438,7 +522,8 @@ fn handoff_stderr_probe() {
             ..Default::default()
         };
         let args = ["-c".into(), "test -t 0 && test -t 2".into()];
-        let finished = handoff(Path::new("/bin/sh"), &args, &terminal, mode);
+        let signal = AtomicBool::new(false);
+        let finished = handoff(Path::new("/bin/sh"), &args, &terminal, mode, &signal);
         finished.unwrap().ok
     };
     assert!(!std::io::stderr().is_terminal());

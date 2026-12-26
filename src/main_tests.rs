@@ -1,6 +1,6 @@
 use super::signals::Received;
 #[cfg(unix)]
-use super::signals::{same_hangup, shutdown_signal_kinds};
+use super::signals::{FirstSignal, shutdown_signal_kinds};
 use super::*;
 
 #[test]
@@ -45,19 +45,18 @@ fn shutdown_handles_hangup_and_termination() {
 }
 
 #[cfg(unix)]
-#[test]
-fn one_closed_terminal_may_send_two_hangups() {
+#[tokio::test(start_paused = true)]
+async fn hangups_of_one_closed_terminal_count_once_for_a_second() {
     use std::time::Duration;
     let (hangup, stop) = (Received::Hangup, Received::Stop);
-    let (soon, later) = (Duration::from_millis(5), Duration::from_secs(1));
-    assert!(same_hangup(hangup, hangup, soon));
-    for (first, again, since) in [
-        (hangup, hangup, later),
-        (hangup, stop, soon),
-        (stop, hangup, soon),
-        (stop, stop, soon),
-    ] {
-        assert!(!same_hangup(first, again, since), "{first:?} {again:?}");
+    let first = FirstSignal::now(hangup);
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert!(!first.is_forced_by(hangup));
+    assert!(first.is_forced_by(stop));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(first.is_forced_by(hangup));
+    for again in [hangup, stop] {
+        assert!(FirstSignal::now(stop).is_forced_by(again), "{again:?}");
     }
 }
 

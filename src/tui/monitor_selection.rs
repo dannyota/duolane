@@ -352,14 +352,14 @@ pub(super) fn handoff(
     app: &mut super::MonitorApp,
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     signal: &std::sync::atomic::AtomicBool,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     if app.accounts.handoff_pending() {
         app.active_resize.selection.clear();
         app.active_resize.armed.cancel();
     }
     let interrupted = app.accounts.run_handoff(terminal, signal)?;
     app.after_handoff(interrupted);
-    Ok(())
+    Ok(interrupted)
 }
 
 impl Drop for super::TerminalGuard {

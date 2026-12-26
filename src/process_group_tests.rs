@@ -66,3 +66,18 @@ fn killing_is_bounded_while_members_keep_joining() {
     late.assert_killed();
     child.wait().unwrap();
 }
+
+#[test]
+fn stopping_the_children_ends_each_group_and_spares_a_plain_child() {
+    let mut leaders = [sleeping_leader(), sleeping_leader()];
+    let mut plain = Command::new("/bin/sleep").arg("90").spawn().unwrap();
+    stop_children();
+    let stopped = leaders.each_ref().map(|child| leader(child.id()));
+    let spared = leader(plain.id());
+    for child in leaders.iter_mut().chain([&mut plain]) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert_eq!(stopped, [Leader::Exited, Leader::Exited]);
+    assert_eq!(spared, Leader::Running);
+}

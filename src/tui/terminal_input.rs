@@ -1,41 +1,72 @@
-use super::input::Input;
+use super::input::{Input, is_interrupt};
 use crossterm::event::{self, Event};
-use std::io;
+use std::io::{self, IsTerminal};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 const SLICE: Duration = Duration::from_millis(50);
+const READ_AHEAD: usize = 1000;
 
 #[cfg(unix)]
 pub(crate) fn read_terminal(timeout: Duration) -> io::Result<Option<Event>> {
-    hangup::read(hangup::terminal(), timeout, event::poll, event::read)
+    let terminal = Tty::remember().device.as_ref();
+    hangup::read(terminal, timeout, event::poll, event::read)
 }
 
-#[cfg(unix)]
-pub(super) use hangup::closed;
+pub struct Tty {
+    input: bool,
+    output: bool,
+    #[cfg(unix)]
+    device: Option<std::os::fd::OwnedFd>,
+}
 
-#[cfg(not(unix))]
-pub(super) fn closed() -> bool {
+impl Tty {
+    pub fn remember() -> &'static Self {
+        static TTY: std::sync::OnceLock<Tty> = std::sync::OnceLock::new();
+        TTY.get_or_init(|| Self {
+            input: io::stdin().is_terminal(),
+            output: io::stdout().is_terminal(),
+            #[cfg(unix)]
+            device: hangup::find(),
+        })
+    }
+
+    pub fn is_input(&self) -> bool {
+        self.input
+    }
+
+    pub fn is_output(&self) -> bool {
+        self.output
+    }
+
+    pub fn closed(&self) -> bool {
+        #[cfg(unix)]
+        let closed = self.device.as_ref().is_some_and(hangup::closed);
+        #[cfg(not(unix))]
+        let closed = false;
+        closed
+    }
+}
+
+pub(super) fn interrupted() -> bool {
+    if !crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+        return false;
+    }
+    let input = &mut TerminalInput;
+    for _ in 0..READ_AHEAD {
+        if !input.waiting(Duration::ZERO).unwrap_or(false) {
+            break;
+        }
+        if input.read().is_ok_and(|event| is_interrupt(&event)) {
+            return true;
+        }
+    }
     false
 }
 
-pub(crate) fn remember_terminal() {
-    #[cfg(unix)]
-    let _ = hangup::terminal();
-}
-
-pub(super) fn lost_terminal(error: &anyhow::Error) -> bool {
-    #[cfg(unix)]
-    let hung_up = Some(libc::EIO);
-    #[cfg(not(unix))]
-    let hung_up = None;
-    let lost = |error: &io::Error| {
-        error.kind() == io::ErrorKind::BrokenPipe
-            || hung_up.is_some() && error.raw_os_error() == hung_up
-    };
-    error
-        .chain()
-        .any(|cause| cause.downcast_ref::<io::Error>().is_some_and(lost))
+#[cfg(unix)]
+pub(super) fn hangup_error() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the terminal closed")
 }
 
 #[cfg(unix)]
@@ -53,19 +84,14 @@ mod hangup {
         }
     }
 
-    pub(super) fn terminal() -> Option<&'static OwnedFd> {
-        static TERMINAL: std::sync::OnceLock<Option<OwnedFd>> = std::sync::OnceLock::new();
-        let find = || {
-            let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
-            [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()]
-                .into_iter()
-                .find(|fd| {
-                    rustix::termios::isatty(fd)
-                        && !look(*fd, Duration::ZERO).contains(PollFlags::NVAL)
-                })
-                .and_then(|fd| fd.try_clone_to_owned().ok())
-        };
-        TERMINAL.get_or_init(find).as_ref()
+    pub(super) fn find() -> Option<OwnedFd> {
+        let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+        [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()]
+            .into_iter()
+            .find(|fd| {
+                rustix::termios::isatty(fd) && !look(*fd, Duration::ZERO).contains(PollFlags::NVAL)
+            })
+            .and_then(|fd| fd.try_clone_to_owned().ok())
     }
 
     pub(super) fn gone(terminal: &OwnedFd, seen: PollFlags) -> bool {
@@ -73,12 +99,8 @@ mod hangup {
             || rustix::termios::tcgetattr(terminal).is_err()
     }
 
-    pub(in crate::tui) fn closed() -> bool {
-        terminal().is_some_and(|terminal| gone(terminal, look(terminal.as_fd(), Duration::ZERO)))
-    }
-
-    pub(super) fn error() -> io::Error {
-        io::Error::new(io::ErrorKind::BrokenPipe, "the terminal closed")
+    pub(super) fn closed(terminal: &OwnedFd) -> bool {
+        gone(terminal, look(terminal.as_fd(), Duration::ZERO))
     }
 
     pub(super) fn read(
@@ -99,7 +121,7 @@ mod hangup {
         loop {
             let seen = look(terminal.as_fd(), pause);
             if gone(terminal, seen) {
-                return Err(error());
+                return Err(hangup_error());
             }
             if waiting(Duration::ZERO)? {
                 return next().map(Some);
@@ -182,7 +204,7 @@ impl Reader {
                     return Ok(self.next.is_some());
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(stopped()),
-                Err(RecvTimeoutError::Timeout) if (self.closed)() => return Err(hangup::error()),
+                Err(RecvTimeoutError::Timeout) if (self.closed)() => return Err(hangup_error()),
                 Err(RecvTimeoutError::Timeout) if left.is_zero() => {
                     self.late = true;
                     return Ok(false);
@@ -210,7 +232,7 @@ impl TerminalInput {
         if reader.is_none() {
             *reader = Some(Reader::start(
                 read_terminal,
-                closed,
+                || Tty::remember().closed(),
                 Duration::from_secs(2),
             )?);
         }

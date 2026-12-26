@@ -308,7 +308,8 @@ is up, and asks for more only while its usage details are open.
   and a refresh of the open view's sources starts: the card sources on Overview,
   and every source Usage shows while it is open.
 - Shutdown cancels every attempt, kills and reaps every child group, and joins
-  the workers. A result that arrives after shutdown started is discarded.
+  the workers; a [forced quit](monitor.md#how-a-dashboard-ends) does not wait. A
+  result that arrives after shutdown started is discarded.
 
 ## What the view shows
 

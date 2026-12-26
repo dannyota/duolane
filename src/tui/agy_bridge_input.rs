@@ -47,12 +47,19 @@ pub(super) fn disposition(
 pub(super) struct EventSource {
     receiver: mpsc::Receiver<io::Result<(Event, Instant)>>,
     stop: Arc<AtomicBool>,
+    closed: fn() -> bool,
     thread: Option<JoinHandle<()>>,
 }
 
 impl EventSource {
     pub(super) fn terminal(stop: Arc<AtomicBool>) -> Self {
-        Self::spawn_with_stop(stop, crate::tui::terminal_input::read_terminal, || {})
+        let closed = || crate::tui::Tty::remember().closed();
+        Self::spawn_with_stop(
+            stop,
+            crate::tui::terminal_input::read_terminal,
+            || {},
+            closed,
+        )
     }
 
     #[cfg(test)]
@@ -60,13 +67,14 @@ impl EventSource {
         poll: impl FnMut(Duration) -> io::Result<Option<Event>> + Send + 'static,
         done: impl FnOnce() + Send + 'static,
     ) -> Self {
-        Self::spawn_with_stop(Arc::new(AtomicBool::new(false)), poll, done)
+        Self::spawn_with_stop(Arc::new(AtomicBool::new(false)), poll, done, || false)
     }
 
     pub(super) fn spawn_with_stop(
         stop: Arc<AtomicBool>,
         mut poll: impl FnMut(Duration) -> io::Result<Option<Event>> + Send + 'static,
         done: impl FnOnce() + Send + 'static,
+        closed: fn() -> bool,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let worker_stop = stop.clone();
@@ -91,6 +99,7 @@ impl EventSource {
         Self {
             receiver,
             stop,
+            closed,
             thread: Some(thread),
         }
     }
@@ -101,6 +110,9 @@ impl EventSource {
     ) -> io::Result<Option<(Event, Instant)>> {
         match self.receiver.recv_timeout(timeout) {
             Ok(result) => result.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout) if (self.closed)() => {
+                Err(crate::tui::terminal_input::hangup_error())
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 Err(io::Error::other("terminal input stopped"))

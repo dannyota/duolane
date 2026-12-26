@@ -105,7 +105,6 @@ pub(super) fn interactive(
     color: bool,
 ) -> Result<Option<usize>> {
     let (width, _) = crossterm::terminal::size()?;
-    crate::tui::terminal_input::remember_terminal();
     crossterm::terminal::enable_raw_mode()?;
     let _raw = RawMode;
     let mut out = std::io::stdout();

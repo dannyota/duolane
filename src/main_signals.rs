@@ -1,6 +1,6 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use duolane::tui::StopSignals;
+use std::time::Duration;
+use tokio::time::Instant;
 
 const ONE_HANGUP: Duration = Duration::from_secs(1);
 
@@ -11,45 +11,46 @@ pub(super) enum Received {
     Stop,
 }
 
-pub(super) fn same_hangup(first: Received, again: Received, since: Duration) -> bool {
-    first == Received::Hangup && again == Received::Hangup && since < ONE_HANGUP
+pub(super) struct FirstSignal {
+    kind: Received,
+    at: Instant,
+}
+
+impl FirstSignal {
+    pub(super) fn now(kind: Received) -> Self {
+        let at = Instant::now();
+        Self { kind, at }
+    }
+
+    pub(super) fn is_forced_by(&self, again: Received) -> bool {
+        let one_terminal = self.kind == Received::Hangup && again == Received::Hangup;
+        !one_terminal || self.at.elapsed() >= ONE_HANGUP
+    }
 }
 
 impl ServiceShutdownSignals {
     pub(super) async fn forced(&mut self, first: Received) -> std::io::Result<()> {
-        let started = Instant::now();
-        while same_hangup(first, self.recv().await?, started.elapsed()) {}
+        let first = FirstSignal::now(first);
+        while !first.is_forced_by(self.recv().await?) {}
         Ok(())
     }
 }
 
-pub(super) struct ShutdownWatch {
-    pub(super) requested: Arc<AtomicBool>,
-    pub(super) forced: Arc<AtomicBool>,
-    pub(super) task: tokio::task::JoinHandle<()>,
-}
-
-pub(super) fn watch(runtime: &tokio::runtime::Runtime) -> std::io::Result<ShutdownWatch> {
-    let (requested, force) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
-    let flags = (requested.clone(), force.clone());
+pub(super) fn watch(runtime: &tokio::runtime::Runtime) -> std::io::Result<()> {
     let mut signals = {
         let _guard = runtime.enter();
         ServiceShutdownSignals::new()?
     };
-    let task = runtime.spawn(async move {
+    runtime.spawn(async move {
         let Ok(first) = signals.recv().await else {
             return;
         };
-        flags.0.store(true, Ordering::Release);
+        StopSignals::received().request();
         if signals.forced(first).await.is_ok() {
-            flags.1.store(true, Ordering::Release);
+            StopSignals::received().force();
         }
     });
-    Ok(ShutdownWatch {
-        requested,
-        forced: force,
-        task,
-    })
+    Ok(())
 }
 
 #[cfg(unix)]

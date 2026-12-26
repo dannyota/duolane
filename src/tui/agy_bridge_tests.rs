@@ -227,6 +227,20 @@ fn blocked_input_reader_does_not_block_drop() {
 }
 
 #[test]
+fn a_stuck_reader_of_a_closed_terminal_is_an_error() {
+    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let read = move |_| {
+        let _ = stuck.recv();
+        Ok(None)
+    };
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let mut source = input::EventSource::spawn_with_stop(stop, read, || {}, || true);
+    let error = source.recv_timeout(Duration::ZERO).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    drop(release);
+}
+
+#[test]
 fn terminal_restore_is_owned_once_and_skips_headless() {
     let entered = AtomicBool::new(false);
     let count = std::cell::Cell::new(0);

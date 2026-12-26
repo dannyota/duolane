@@ -9,6 +9,11 @@ use std::sync::{
 };
 use std::time::Duration;
 
+#[cfg(unix)]
+mod wait;
+#[cfg(unix)]
+use wait::{Watch, continue_until_exit};
+
 pub(super) const OUTPUT_LIMIT: usize = 64 * 1024;
 pub(super) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
 const SUMMARY_CHARS: usize = 120;
@@ -288,28 +293,12 @@ pub(super) fn terminal_handoff_error(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(unix)]
-fn continue_until_exit(pid: rustix::process::Pid, mode: HandoffMode) -> Finished {
-    use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
-    let _ = kill_process_group(pid, Signal::CONT);
-    let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
-    loop {
-        match waitid(WaitId::Pid(pid), options) {
-            Ok(Some(status)) if status.stopped() => {
-                let _ = kill_process_group(pid, Signal::CONT);
-            }
-            Ok(Some(status)) => break mode.finish(status.exit_status()),
-            Ok(None) | Err(rustix::io::Errno::INTR) => {}
-            Err(_) => break Finished::failed("could not wait"),
-        }
-    }
-}
-
-#[cfg(unix)]
 pub(super) fn handoff(
     program: &Path,
     args: &[String],
     terminal: &std::fs::File,
     mode: HandoffMode,
+    signal: &AtomicBool,
 ) -> std::io::Result<Finished> {
     use crate::process_group::stop_group;
     use rustix::process::{WaitOptions, waitpid};
@@ -352,6 +341,7 @@ pub(super) fn handoff(
         pid: rustix::process::Pid,
         ours: rustix::process::Pid,
         mode: HandoffMode,
+        watch: Watch<'a>,
     }
     impl TerminalOps for Ops<'_> {
         type Saved = rustix::termios::Termios;
@@ -364,7 +354,7 @@ pub(super) fn handoff(
             })
         }
         fn wait(&mut self) -> Finished {
-            continue_until_exit(self.pid, self.mode)
+            continue_until_exit(self.pid, self.mode, &self.watch)
         }
         fn take(&mut self) -> std::io::Result<()> {
             stop_group(self.pid.as_raw_pid() as u32);
@@ -384,6 +374,7 @@ pub(super) fn handoff(
         pid,
         ours,
         mode,
+        watch: Watch::new(signal),
     });
     stop_group(child.id());
     let _ = waitpid(Some(pid), WaitOptions::empty());
@@ -396,6 +387,7 @@ pub(super) fn handoff(
     _: &[String],
     _: &std::fs::File,
     _: HandoffMode,
+    _: &AtomicBool,
 ) -> std::io::Result<Finished> {
     Ok(Finished::failed("unsupported on this platform"))
 }
@@ -485,7 +477,7 @@ fn run_handoff_ready(
     terminal.show_cursor()?;
     writeln!(stdout, "\n$ duolane {}\n", args.join(" "))?;
     let finished = match program() {
-        Ok(program) => handoff(&program, args, &tty, mode)?,
+        Ok(program) => handoff(&program, args, &tty, mode, signal)?,
         Err(error) => Finished::failed(format!("could not start: {}", error.kind())),
     };
     enable_raw_mode()?;

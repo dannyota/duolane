@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 const KILL_BOUND: Duration = Duration::from_millis(100);
 const KILL_GAP: Duration = Duration::from_millis(2);
 const EMPTY_KILLS: u8 = 2;
+const STOP_BOUND: Duration = Duration::from_secs(1);
 
 pub(crate) fn kill_groups(leaders: &[u32]) {
     kill_until(leaders, KILL_BOUND, cfg!(target_os = "linux"), signal);
@@ -122,6 +123,51 @@ pub(crate) fn kill_group_after_exit(id: u32) {
             Err(_) => return,
         }
     }
+}
+
+pub(crate) fn stop_children() {
+    let started = Instant::now();
+    while started.elapsed() < STOP_BOUND {
+        let running: Vec<u32> = children()
+            .into_iter()
+            .filter(|id| leads_a_group(*id) && leader(*id) == Leader::Running)
+            .collect();
+        if running.is_empty() {
+            return;
+        }
+        running.into_iter().for_each(stop_group);
+    }
+}
+
+fn leads_a_group(id: u32) -> bool {
+    let pid = Pid::from_raw(id as i32);
+    pid.is_some() && rustix::process::getpgid(pid).ok() == pid
+}
+
+#[cfg(target_os = "macos")]
+fn children() -> Vec<u32> {
+    let mut ids = [0; 1024];
+    let size = std::mem::size_of_val(&ids) as libc::c_int;
+    let parent = std::process::id() as libc::pid_t;
+    let found = unsafe { libc::proc_listchildpids(parent, ids.as_mut_ptr().cast(), size) };
+    let found = usize::try_from(found).unwrap_or(0);
+    ids.into_iter().take(found).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn children() -> Vec<u32> {
+    let ours = std::process::id().to_string();
+    let parent = |id: u32| {
+        let stat = std::fs::read(format!("/proc/{id}/stat")).ok()?;
+        let after_name = stat.iter().rposition(|byte| *byte == b')')? + 1;
+        let fields = String::from_utf8_lossy(&stat[after_name..]).into_owned();
+        fields.split_whitespace().nth(1).map(str::to_owned)
+    };
+    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|id| parent(*id).as_ref() == Some(&ours))
+        .collect()
 }
 
 #[cfg(test)]

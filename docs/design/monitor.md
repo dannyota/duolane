@@ -68,19 +68,6 @@ the server information. `u`, its footer hint, or a click on the body of the
 Claude or Codex card opens Usage, and `Esc` returns to Overview, as
 [bands](tui-layout.md#bands) defines.
 
-When the terminal closes, the dashboard ends, also when no signal arrives.
-`duolane monitor` and `duolane demo` exit. `duolane serve` shuts down as on
-`SIGHUP`, gives open requests at most 30 seconds, then forces the quit with exit
-status 130, as a second `Ctrl-C` does. With or without a dashboard, a second
-`SIGTERM`, `SIGINT`, or `SIGHUP` during its shutdown does so at once. A terminal
-error after a hang-up is that hang-up, never a failure of its own. A `SIGHUP`
-within 1 second of another counts as the same one, because a shell and the
-kernel can both report one closed terminal. crossterm 0.29 never returns from a
-read of a closed terminal
-([source](https://github.com/crossterm-rs/crossterm/blob/0.29/src/event/source/unix/mio.rs)),
-so a separate thread reads, checks for a hang-up before each read, and is never
-waited for without a limit. It can spin only until the process exits.
-
 The footer shows the hints that apply to the open view:
 
 - Overview: `q`, `?`, `b`, `Tab`, `Enter`, `u`, `f`, and `l`.
@@ -114,6 +101,34 @@ footer. Only a table row opens a detail.
 
 Dim text uses a color with a contrast of at least 4.5 to 1 on the background.
 
+## How a dashboard ends
+
+`duolane` first remembers its terminal and decides from it whether a run is
+interactive. Until the dashboard starts, a signal has its default action.
+
+- `duolane monitor` and `duolane demo` exit with 0 on the first quit or signal.
+- `duolane serve` shuts down on a confirmed `q`, `Ctrl-C`, `SIGTERM`, `SIGINT`,
+  or `SIGHUP`. It closes its listeners first, then cancels its workers, and
+  exits with 0 when they and the open requests are done.
+- A second `Ctrl-C` or signal, also without a dashboard, forces the quit: stop
+  every child process group, restore the terminal, wait for nothing else, and
+  exit with 130. A `SIGHUP` within 1 second of a first `SIGHUP` does not count,
+  because a shell and the kernel can both report one closed terminal.
+- A closed terminal ends a dashboard as its first signal does, also when no
+  signal arrives. `serve` then gives open requests at most 30 seconds before it
+  forces the quit. An error is this end only when the terminal was gone as the
+  error arose. Any other error, such as a closed pipe on standard output, shuts
+  down the same way and exits with 1.
+- During a [handoff](monitor-accounts.md#account-actions), the first signal
+  sends the command `SIGTERM` and gives it 5 seconds. A closed terminal or a
+  second signal gives it 1 second, enough to stop its children in other process
+  groups. Then its process group is killed, so no child keeps an account lock.
+
+crossterm 0.29 never returns from a read of a closed terminal
+([source](https://github.com/crossterm-rs/crossterm/blob/0.29/src/event/source/unix/mio.rs)),
+so a separate thread reads after a hang-up check, and no wait for it is
+unbounded. It can spin only until the process exits.
+
 ## Overview
 
 From the top: the [usage cards](#usage-cards), Sessions, Active requests, Recent
@@ -137,20 +152,6 @@ requests, and the [drawer](#drawer).
   lines and leaves Recent requests at least 4; a smaller terminal shrinks it to
   fit without forgetting the chosen height. Any other click on that border does
   nothing.
-- In Ghostty, Kitty, and foot the pointer shows `ns-resize` while it is over
-  that border or dragging it, through
-  [OSC 22](https://ghostty.org/docs/vt/osc/22), and `default` otherwise. The
-  monitor tracks the last mouse position and recomputes the shape after each
-  frame, so an overlay, another view, or a moved border also restores it. It
-  resets the shape when it stops drawing, on every exit path including a panic,
-  before the terminal is restored. Writing the sequence is best effort: a failed
-  write neither stops the monitor nor changes how it exits.
-- The terminal is recognized from `TERM_PROGRAM` `ghostty` or `TERM`
-  `xterm-ghostty`, `xterm-kitty`, `foot`, or `foot-extra`. Inside tmux or
-  screen, seen from `TMUX`, `STY`, `TERM_PROGRAM` `tmux`, or a `TERM` starting
-  with `tmux` or `screen`, and in any other terminal, no sequence is sent,
-  because terminals disagree on shape names and some print what they do not
-  parse. WezTerm does not handle OSC 22.
 - Sessions shows a Queue count after the active count. The row for requests
   without a session counts them too.
 - Below the expanded width the tables omit Queue, the timeline, Wait, First, and

@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -20,6 +20,7 @@ use super::{
     printable::{safe_text, write_json},
     wait,
 };
+use crate::tui::Tty;
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -163,7 +164,7 @@ async fn wait_for_task(workspace: &Workspace, task_id: String) -> Result<()> {
     }
 }
 
-pub fn run(args: Args) -> Result<()> {
+pub fn run(args: Args, tty: &Tty) -> Result<()> {
     if let Command::Serve {
         review,
         turn_timeout_secs,
@@ -177,7 +178,7 @@ pub fn run(args: Args) -> Result<()> {
             super::limits::Limits::parse(turn_timeout_secs, max_turn_timeout_secs, |name| {
                 std::env::var_os(name)
             })?;
-        return serve(review, limits);
+        return serve(tty, review, limits);
     }
     if let Command::Wait {
         task_id,
@@ -386,7 +387,29 @@ fn watchdog(
     }
 }
 
-fn serve(review: bool, limits: super::limits::Limits) -> Result<()> {
+fn on_own_terminal(tty: &Tty) -> Result<bool> {
+    let (stdin, stdout) = (io::stdin(), io::stdout());
+    let metadata = |fd: std::os::fd::BorrowedFd<'_>| -> io::Result<_> {
+        Ok(std::fs::File::from(fd.try_clone_to_owned()?)
+            .metadata()
+            .ok())
+    };
+    if !tty.is_input() || !tty.is_output() {
+        return Ok(false);
+    }
+    let same = metadata(stdin.as_fd())?
+        .zip(metadata(stdout.as_fd())?)
+        .is_some_and(|(input, output)| same_terminal(&input, &output));
+    let ours = std::fs::File::open("/dev/tty").is_err()
+        || rustix::termios::tcgetsid(&stdin)
+            .ok()
+            .zip(rustix::process::getsid(None).ok())
+            .is_some_and(|(tty, process)| tty == process);
+    Ok(same && ours || tty.closed())
+}
+
+fn serve(tty: &Tty, review: bool, limits: super::limits::Limits) -> Result<()> {
+    let interactive = on_own_terminal(tty)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -399,24 +422,6 @@ fn serve(review: bool, limits: super::limits::Limits) -> Result<()> {
             signal(SignalKind::hangup())?,
         )
     };
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let interactive = stdin.is_terminal()
-        && stdout.is_terminal()
-        && std::fs::File::from(stdin.as_fd().try_clone_to_owned()?)
-            .metadata()
-            .ok()
-            .zip(
-                std::fs::File::from(stdout.as_fd().try_clone_to_owned()?)
-                    .metadata()
-                    .ok(),
-            )
-            .is_some_and(|(a, b)| same_terminal(&a, &b))
-        && (std::fs::File::open("/dev/tty").is_err()
-            || rustix::termios::tcgetsid(&stdin)
-                .ok()
-                .zip(rustix::process::getsid(None).ok())
-                .is_some_and(|(tty, process)| tty == process));
     if !interactive {
         let notice = if review {
             "Starting Antigravity bridge. Permission requests are rejected without a terminal."
@@ -474,7 +479,7 @@ fn serve(review: bool, limits: super::limits::Limits) -> Result<()> {
             },
             |service| service.bridge(),
             interactive,
-            || foreground(&stdin),
+            || foreground(io::stdin()) || tty.closed(),
         )?;
     let result = if interactive {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -623,14 +628,15 @@ mod tests {
 
     #[test]
     fn serve_rejects_workspace() {
-        let result = super::run(super::Args {
+        let args = super::Args {
             workspace: Some("/unused".into()),
             command: super::Command::Serve {
                 review: false,
                 turn_timeout_secs: None,
                 max_turn_timeout_secs: None,
             },
-        });
+        };
+        let result = super::run(args, crate::tui::Tty::remember());
         assert_eq!(
             result.unwrap_err().to_string(),
             "serve does not take --workspace"

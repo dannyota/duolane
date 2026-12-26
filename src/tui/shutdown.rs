@@ -1,3 +1,4 @@
+use super::terminal_input::interrupted;
 use super::{MonitorApp, MonitorExit, MonitorPhase};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -5,7 +6,70 @@ use std::time::{Duration, Instant};
 
 const SLICE: Duration = Duration::from_millis(50);
 
+const FORCED_EXIT: i32 = 130;
+
 pub(super) const CLOSED_LIMIT: Duration = Duration::from_secs(30);
+
+pub struct StopSignals {
+    pub(super) requested: AtomicBool,
+    pub(super) forced: AtomicBool,
+}
+
+impl StopSignals {
+    pub fn received() -> &'static Self {
+        static RECEIVED: StopSignals = StopSignals {
+            requested: AtomicBool::new(false),
+            forced: AtomicBool::new(false),
+        };
+        &RECEIVED
+    }
+
+    pub fn request(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+
+    pub fn force(&self) {
+        self.forced.store(true, Ordering::Release);
+    }
+}
+
+pub fn force_quit() -> ! {
+    #[cfg(unix)]
+    crate::process_group::stop_children();
+    if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+        let mut screen = std::io::stdout();
+        super::pointer::reset_shape(&mut screen);
+        super::input::restore_screen(&mut screen, true);
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    std::process::exit(FORCED_EXIT)
+}
+
+pub(super) fn force_asked() -> bool {
+    StopSignals::received().forced.load(Ordering::Acquire) || interrupted()
+}
+
+fn close_then_stop(
+    listeners: tokio::sync::oneshot::Sender<()>,
+    stop: impl FnOnce(),
+    mut forced: impl FnMut() -> bool + Send,
+    quit: impl FnOnce() + Send,
+) {
+    let _ = listeners.send(());
+    let (stopped, watched) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let watch = move || {
+            while watched.recv_timeout(SLICE) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if forced() {
+                    return quit();
+                }
+            }
+        };
+        let _ = std::thread::Builder::new().spawn_scoped(scope, watch);
+        stop();
+        drop(stopped);
+    });
+}
 
 impl MonitorApp {
     pub(super) fn handle_ctrl_c(&mut self) -> bool {
@@ -34,11 +98,20 @@ impl MonitorApp {
             return;
         }
         self.phase = MonitorPhase::ShuttingDown;
+        let Some(listeners) = self.shutdown.take() else {
+            return self.stop_workers();
+        };
+        close_then_stop(
+            listeners,
+            || self.stop_workers(),
+            force_asked,
+            || force_quit(),
+        );
+    }
+
+    fn stop_workers(&mut self) {
         self.accounts.shutdown();
         self.accounts.stop_action();
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
     }
 
     pub(super) fn shutdown_is_complete(&self) -> bool {
@@ -54,24 +127,25 @@ impl MonitorApp {
     pub(super) fn finish(
         &mut self,
         ended: anyhow::Result<MonitorExit>,
-        mut closed: impl FnMut() -> bool,
+        gone: bool,
+        closed: impl FnMut() -> bool,
         closed_limit: Duration,
-        force_quit: &AtomicBool,
+        forced: impl FnMut() -> bool,
         leave: impl FnOnce() -> std::io::Result<()>,
     ) -> anyhow::Result<MonitorExit> {
         let exit = ended.or_else(|error| {
             self.begin_shutdown();
-            let lost = super::terminal_input::lost_terminal(&error);
-            let mut closed = || lost || closed();
-            if !self.server_stops(&mut closed, closed_limit, force_quit) {
+            if !self.server_stops(closed, closed_limit, forced) {
                 Ok(MonitorExit::ForceQuit)
-            } else if closed() {
+            } else if gone {
                 Ok(MonitorExit::ShutdownComplete)
             } else {
                 Err(error)
             }
         });
         let _ = leave();
+        #[cfg(unix)]
+        crate::process_group::stop_children();
         exit
     }
 
@@ -79,7 +153,7 @@ impl MonitorApp {
         &self,
         mut closed: impl FnMut() -> bool,
         closed_limit: Duration,
-        force_quit: &AtomicBool,
+        mut forced: impl FnMut() -> bool,
     ) -> bool {
         let mut closed_at = None;
         while !self.shutdown_is_complete() {
@@ -87,7 +161,7 @@ impl MonitorApp {
                 closed_at = Some(Instant::now());
             }
             let expired = closed_at.is_some_and(|at| at.elapsed() >= closed_limit);
-            if expired || force_quit.load(Ordering::Acquire) {
+            if expired || forced() {
                 return false;
             }
             std::thread::sleep(SLICE.min(closed_limit));
@@ -146,20 +220,20 @@ mod tests {
         app.shutdown = Some(shutdown);
         app.shutdown_complete = Some(complete);
         app.begin_shutdown();
-        let (keep, force) = (AtomicBool::new(false), AtomicBool::new(true));
+        let (keep, force) = (|| false, || true);
         let brief = Duration::from_millis(1);
-        assert!(!app.server_stops(|| true, brief, &keep));
-        assert!(!app.server_stops(|| false, brief, &force));
+        assert!(!app.server_stops(|| true, brief, keep));
+        assert!(!app.server_stops(|| false, brief, force));
         let mut looks = 0;
         let closes_later = || {
             looks += 1;
             looks > 2
         };
-        assert!(!app.server_stops(closes_later, brief, &keep));
+        assert!(!app.server_stops(closes_later, brief, keep));
 
         held.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
             .unwrap();
-        assert!(app.server_stops(|| true, TEST_WATCHDOG, &keep));
+        assert!(app.server_stops(|| true, TEST_WATCHDOG, keep));
         let mut answer = String::new();
         client.read_to_string(&mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 200"));
@@ -167,69 +241,61 @@ mod tests {
 
     #[test]
     fn a_decided_exit_survives_a_terminal_that_closes_afterwards() {
-        let gone = std::cell::Cell::new(false);
-        let force = AtomicBool::new(false);
         for decided in [
             MonitorExit::ForceQuit,
             MonitorExit::ShutdownComplete,
             MonitorExit::Detached,
         ] {
-            gone.set(false);
             let mut app = crate::tui::mouse_tests::app();
-            let exit = app.finish(
-                Ok(decided),
-                || gone.get(),
-                CLOSED_LIMIT,
-                &force,
-                || {
-                    gone.set(true);
-                    Err(std::io::ErrorKind::BrokenPipe.into())
-                },
-            );
+            let leave = || Err(std::io::ErrorKind::BrokenPipe.into());
+            let exit = app.finish(Ok(decided), false, || true, CLOSED_LIMIT, || false, leave);
             assert_eq!(exit.unwrap(), decided);
-            assert!(gone.get());
         }
-        #[cfg(unix)]
-        for limit in [Duration::ZERO, CLOSED_LIMIT] {
+    }
+
+    #[test]
+    fn only_a_terminal_that_was_gone_with_the_error_makes_it_a_normal_end() {
+        let end = |gone: bool, limit: Duration| {
             let mut app = crate::tui::mouse_tests::app();
             let (completed, complete) = mpsc::channel();
             app.shutdown_complete = Some(complete);
-            let expected = if limit.is_zero() {
-                MonitorExit::ForceQuit
-            } else {
-                completed.send(()).unwrap();
-                MonitorExit::ShutdownComplete
-            };
-            let write = std::io::Error::from_raw_os_error(libc::EIO);
-            let exit = app.finish(
-                Err(write.into()),
-                || false,
-                limit,
-                &force,
-                || Err(std::io::Error::from_raw_os_error(libc::EIO)),
-            );
-            assert_eq!(exit.unwrap(), expected);
-        }
-        gone.set(false);
-        let mut app = crate::tui::mouse_tests::app();
-        let failed = Err(anyhow::anyhow!("toy"));
-        let exit = app.finish(
-            failed,
-            || gone.get(),
-            CLOSED_LIMIT,
-            &force,
-            || {
-                gone.set(true);
-                Ok(())
-            },
+            let running = limit.is_zero().then_some(completed);
+            let error = Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+            let exit = app.finish(error, gone, || true, limit, || false, || Ok(()));
+            drop(running);
+            exit
+        };
+        assert_eq!(
+            end(true, CLOSED_LIMIT).unwrap(),
+            MonitorExit::ShutdownComplete
         );
-        assert_eq!(exit.unwrap_err().to_string(), "toy");
+        assert!(end(false, CLOSED_LIMIT).is_err());
+        for gone in [true, false] {
+            let exit = end(gone, Duration::ZERO);
+            assert_eq!(exit.unwrap(), MonitorExit::ForceQuit);
+        }
+    }
+
+    #[test]
+    fn listeners_close_first_and_a_forced_quit_does_not_wait_for_the_workers() {
+        let (listeners, mut closed) = tokio::sync::oneshot::channel();
+        let stop = || assert_eq!(closed.try_recv(), Ok(()));
+        close_then_stop(
+            listeners,
+            stop,
+            || true,
+            || panic!("the workers had stopped"),
+        );
+
+        let (listeners, _closed) = tokio::sync::oneshot::channel();
+        let (quit, asked) = mpsc::channel();
+        let stuck = || asked.recv_timeout(TEST_WATCHDOG).unwrap();
+        close_then_stop(listeners, stuck, || true, move || quit.send(()).unwrap());
     }
 
     #[cfg(unix)]
     #[derive(Clone, Copy, PartialEq)]
     enum Closes {
-        BeforeSetup,
         BeforeDrawing,
         AfterAnotherError,
     }
@@ -272,12 +338,9 @@ mod tests {
             ..crate::tui::UiSession::mock(1, &registry)
         };
         let mut master = Some(master);
-        if closes == Closes::BeforeSetup {
-            crate::tui::terminal_input::remember_terminal();
-            drop(master.take());
-        }
         let state = crate::monitor::mock_state();
         let exit = crate::tui::run_monitor_within(
+            crate::tui::Tty::remember(),
             || {
                 if closes == Closes::AfterAnotherError {
                     let refuses_writes = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -306,13 +369,6 @@ mod tests {
     #[test]
     fn dashboard_checks_its_terminal_after_any_error() {
         let exit = dashboard_exit(Closes::AfterAnotherError);
-        assert_eq!(exit.unwrap(), MonitorExit::ForceQuit);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn terminal_that_closes_before_the_dashboard_starts_has_the_same_limit() {
-        let exit = dashboard_exit(Closes::BeforeSetup);
         assert_eq!(exit.unwrap(), MonitorExit::ForceQuit);
     }
 }

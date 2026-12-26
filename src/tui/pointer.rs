@@ -63,6 +63,15 @@ impl Pointer {
     }
 }
 
+pub(super) fn reset_shape(writer: &mut impl Write) {
+    let mut pointer = Pointer {
+        enabled: supported(&crate::paths::environment_snapshot()),
+        resize: None,
+        needs_reset: true,
+    };
+    let _ = pointer.reset(writer);
+}
+
 pub(super) fn restore<W: Write>(
     pointer: &mut Pointer,
     writer: &mut W,

@@ -333,10 +333,10 @@ passes the profile name rule.
   the process group and reports a failure; success needs exit status 0 within
   both limits. The message line shows the action while it runs, then the result
   with the last line of output.
-- When the monitor stops, by a key, a shutdown, or `SIGTERM`, `SIGINT`, or
-  `SIGHUP`, it kills a running captured action's process group and waits for it
-  before the proxy exits. A signal that arrives during a handoff is handled when
-  the handoff returns, because the child owns the terminal until then.
+- When the monitor stops, it kills a running captured action's process group and
+  waits for it before the proxy exits.
+  [Monitor](monitor.md#how-a-dashboard-ends) owns how it stops, also during a
+  handoff and for a forced quit.
 - A handoff action needs the terminal for a browser sign-in or for Claude Code.
   It uses the controlling terminal, `/dev/tty`, and is refused with a message,
   leaving the dashboard as it is, when that terminal cannot be opened. The
@@ -366,5 +366,4 @@ passes the profile name rule.
 - A click on a button only opens the confirmation or the name entry, as its key
   does. While the new name is typed, every key goes to the name, so `q` and `r`
   do not act on the monitor, and clicks are ignored.
-- The attached and demo monitors show no table, no buttons, and run nothing. On
-  `SIGTERM`, `SIGINT`, or `SIGHUP` they restore the terminal and exit 0.
+- The attached and demo monitors show no table, no buttons, and run nothing.

@@ -44,6 +44,8 @@ mod sessions;
 mod shutdown;
 mod subscription;
 pub(crate) mod terminal_input;
+pub use shutdown::{StopSignals, force_quit};
+pub use terminal_input::Tty;
 mod usage_limits;
 mod usage_stats;
 use cells::format_duration;
@@ -115,8 +117,6 @@ pub struct MonitorUiConfig<'a> {
     pub registry: &'a Registry,
     pub shutdown: Option<oneshot::Sender<()>>,
     pub shutdown_complete: Option<mpsc::Receiver<()>>,
-    pub shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    pub force_quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,11 +127,13 @@ pub enum MonitorExit {
 }
 
 pub fn run_monitor(
+    tty: &Tty,
     handle: MonitorHandle,
     config: MonitorUiConfig<'_>,
 ) -> Result<MonitorExit, anyhow::Error> {
     crate::claude_accounts::limits::load_used();
     run_monitor_loop(
+        tty,
         || SnapshotUpdate::Live(handle.snapshot().into()),
         UiSession::local(config, handle.clone()),
     )
@@ -148,30 +150,19 @@ pub fn run_agy_bridge(
 }
 
 pub fn run_attached_monitor(
+    tty: &Tty,
     snapshot: impl FnMut() -> SnapshotUpdate,
     listen_url: String,
-    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<MonitorExit, anyhow::Error> {
-    let session = UiSession {
-        shutdown_signal,
-        ..UiSession::attached(listen_url)
-    };
-    run_monitor_loop(snapshot, session)
+) -> Result<(), anyhow::Error> {
+    run_monitor_loop(tty, snapshot, UiSession::attached(listen_url)).map(|_| ())
 }
 
-pub fn run_mock_monitor(
-    port: u16,
-    registry: &Registry,
-    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<(), anyhow::Error> {
+pub fn run_mock_monitor(tty: &Tty, port: u16, registry: &Registry) -> Result<(), anyhow::Error> {
     let mut monitor = MockMonitor::new();
-    let session = UiSession {
-        shutdown_signal,
-        ..UiSession::mock(port, registry)
-    };
     run_monitor_loop(
+        tty,
         move || SnapshotUpdate::Live(monitor.snapshot().into()),
-        session,
+        UiSession::mock(port, registry),
     )
     .map(|_| ())
 }
@@ -183,69 +174,70 @@ struct UiSession {
     setup_text: String,
     shutdown: Option<oneshot::Sender<()>>,
     shutdown_complete: Option<mpsc::Receiver<()>>,
-    shutdown_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    force_quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn run_monitor_loop(
+    tty: &Tty,
     snapshot: impl FnMut() -> SnapshotUpdate,
     config: UiSession,
 ) -> Result<MonitorExit, anyhow::Error> {
-    run_monitor_within(snapshot, config, shutdown::CLOSED_LIMIT)
+    run_monitor_within(tty, snapshot, config, shutdown::CLOSED_LIMIT)
 }
 
 fn run_monitor_within(
+    tty: &Tty,
     mut snapshot: impl FnMut() -> SnapshotUpdate,
     config: UiSession,
     closed_limit: Duration,
 ) -> Result<MonitorExit, anyhow::Error> {
     let pointer_supported = pointer::supported(&paths::environment_snapshot());
-    let shutdown_signal = config.shutdown_signal.clone();
-    let force_quit = config.force_quit.clone();
     let mut app = MonitorApp::from_session(config);
-    let (mut guard, terminal) = match setup_terminal(pointer_supported) {
+    let closed = || tty.closed();
+    let (mut guard, screen) = match setup_terminal(pointer_supported) {
         Ok(ready) => ready,
         Err(error) => {
+            let forced = shutdown::force_asked;
             return app.finish(
                 Err(error),
-                terminal_input::closed,
+                closed(),
+                closed,
                 closed_limit,
-                &force_quit,
+                forced,
                 || Ok(()),
             );
         }
     };
-    let mut terminal = std::mem::ManuallyDrop::new(terminal);
+    let mut screen = std::mem::ManuallyDrop::new(screen);
 
     app.accounts.enter();
     app.accounts.refresh_limits();
     let ended = run_monitor_events(
-        &mut terminal,
+        &mut screen,
         &mut snapshot,
         &mut app,
         &mut guard.pointer,
-        &shutdown_signal,
-        &force_quit,
+        StopSignals::received(),
     );
-    app.accounts.shutdown();
+    let gone = ended.is_err() && closed();
     guard.suspended = ended.as_ref().is_err_and(actions::terminal_handoff_error);
-    if ended.is_err() && !guard.suspended {
-        app.begin_shutdown();
+    app.begin_shutdown();
+    if ended.is_err() && !gone && !guard.suspended {
         let state = snapshot();
-        let _ = terminal.draw(|frame| {
+        let _ = screen.draw(|frame| {
             render(frame, &mut app, state.snapshot());
         });
     }
     let suspended = guard.suspended;
     app.finish(
         ended,
-        terminal_input::closed,
+        gone,
+        closed,
         closed_limit,
-        &force_quit,
+        shutdown::force_asked,
         || {
             if !suspended {
-                guard.pointer.reset(terminal.backend_mut())?;
-                terminal.show_cursor()?;
+                guard.pointer.reset(screen.backend_mut())?;
+                screen.show_cursor()?;
             }
             Ok(())
         },
@@ -257,19 +249,20 @@ fn run_monitor_events(
     mut snapshot: impl FnMut() -> SnapshotUpdate,
     app: &mut MonitorApp,
     pointer: &mut pointer::Pointer,
-    signal: &std::sync::atomic::AtomicBool,
-    force_quit: &std::sync::atomic::AtomicBool,
+    signals: &StopSignals,
 ) -> Result<MonitorExit, anyhow::Error> {
     loop {
-        if force_quit.load(std::sync::atomic::Ordering::Acquire) {
+        if signals.forced.load(std::sync::atomic::Ordering::Acquire) {
             app.begin_shutdown();
             return Ok(MonitorExit::ForceQuit);
         }
-        if signal.load(std::sync::atomic::Ordering::Acquire) {
+        if signals.requested.load(std::sync::atomic::Ordering::Acquire) {
             app.begin_shutdown();
         }
         app.poll_accounts();
-        monitor_selection::handoff(app, terminal, signal)?;
+        if monitor_selection::handoff(app, terminal, &signals.requested)? {
+            continue;
+        }
         let update = snapshot();
         let state = update.snapshot();
         let recent_len = app.filtered_recent_count(state);
@@ -436,7 +429,6 @@ struct TerminalGuard {
 fn setup_terminal(
     pointer_supported: bool,
 ) -> Result<(TerminalGuard, Terminal<CrosstermBackend<Stdout>>), anyhow::Error> {
-    terminal_input::remember_terminal();
     enable_raw_mode()?;
     let mut guard = TerminalGuard {
         suspended: false,

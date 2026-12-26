@@ -15,10 +15,10 @@ use duolane::{
     server::{self, ServerConfig},
     text::terminal_text,
     traffic::{TRAFFIC_CAPTURE_WARNING, traffic_capture_enabled},
-    tui::{self, MonitorExit, MonitorUiConfig},
+    tui::{self, MonitorExit, MonitorUiConfig, Tty},
 };
 use signals::ServiceShutdownSignals;
-use std::io::IsTerminal;
+use std::io::Write;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -150,6 +150,7 @@ fn main() -> Result<()> {
     if raw.next().is_some_and(|command| command == "claude") {
         return duolane::intercept::run_claude(raw.collect(), None);
     }
+    let tty = Tty::remember();
     let args: Vec<_> = std::env::args_os().collect();
     let sensitive = args
         .windows(3)
@@ -187,7 +188,7 @@ fn main() -> Result<()> {
 
     match commands {
         #[cfg(unix)]
-        Commands::Agy(args) => duolane::agy::run(args),
+        Commands::Agy(args) => duolane::agy::run(args, tty),
         Commands::Version => {
             println!("duolane {}", VERSION);
             Ok(())
@@ -210,13 +211,15 @@ fn main() -> Result<()> {
             })?;
             let exposed = !InboundPolicy::from_config(ip)?.is_loopback();
             if exposed {
-                eprintln!("{PLAIN_HTTP_WARNING}");
+                notice(PLAIN_HTTP_WARNING);
             }
             if traffic_capture_enabled() {
-                eprintln!("{TRAFFIC_CAPTURE_WARNING}");
+                notice(TRAFFIC_CAPTURE_WARNING);
             }
             duolane::upstream_url::check_upstream_urls()?;
-            duolane::codex_accounts::warn_selection();
+            if !tty.closed() {
+                duolane::codex_accounts::warn_selection();
+            }
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
@@ -234,22 +237,21 @@ fn main() -> Result<()> {
                         .and_then(|provider| provider.missing_login_hint())
                 {
                     let hint = hint.replacen("run", "Run", 1);
-                    eprintln!("ChatGPT login is unavailable. {hint}.");
+                    notice(&format!("ChatGPT login is unavailable. {hint}."));
                 }
                 for warning in startup.warnings() {
                     use duolane::providers::codex::source_startup::StartupWarning;
-                    eprintln!(
-                        "{}",
-                        match warning {
-                            StartupWarning::ApiKeyInactive =>
-                                "OpenAI API key is not selected by the Codex auth order.",
-                            StartupWarning::ApiKeyUnavailable =>
-                                "OpenAI API key is unavailable for the Codex auth order.",
+                    notice(match warning {
+                        StartupWarning::ApiKeyInactive => {
+                            "OpenAI API key is not selected by the Codex auth order."
                         }
-                    );
+                        StartupWarning::ApiKeyUnavailable => {
+                            "OpenAI API key is unavailable for the Codex auth order."
+                        }
+                    });
                 }
             }
-            match select_serve_mode(std::io::stdout().is_terminal(), no_monitor) {
+            match select_serve_mode(tty.is_output(), no_monitor) {
                 ServeMode::Plain => {
                     print_server_banner(&bind_address, effective_port, intercept_port, &registry);
                     runtime
@@ -292,7 +294,7 @@ fn main() -> Result<()> {
                         monitor_listen_url
                             .push_str("  traffic capture on: stores conversation content");
                     }
-                    let signals = signals::watch(&runtime)?;
+                    signals::watch(&runtime)?;
                     let server_monitor = monitor.clone();
                     let server_registry = registry.clone();
                     let server_task = runtime.spawn(async move {
@@ -310,6 +312,7 @@ fn main() -> Result<()> {
                         result
                     });
                     let ui_result = tui::run_monitor(
+                        tty,
                         monitor,
                         MonitorUiConfig {
                             runtime: runtime.handle().clone(),
@@ -318,15 +321,10 @@ fn main() -> Result<()> {
                             registry: &registry,
                             shutdown: Some(shutdown_tx),
                             shutdown_complete: Some(shutdown_complete_rx),
-                            shutdown_signal: signals.requested,
-                            force_quit: signals.forced,
                         },
                     );
-                    signals.task.abort();
                     if matches!(&ui_result, Ok(MonitorExit::ForceQuit)) {
-                        server_task.abort();
-                        let _ = runtime.block_on(server_task);
-                        std::process::exit(FORCED_EXIT);
+                        tui::force_quit();
                     }
                     let server_result = runtime.block_on(server_task)?;
                     ui_result?;
@@ -340,8 +338,8 @@ fn main() -> Result<()> {
                 .worker_threads(1)
                 .enable_all()
                 .build()?;
-            let signal = signals::watch(&runtime)?.requested;
-            tui::run_mock_monitor(config::port(), &registry, signal)
+            signals::watch(&runtime)?;
+            tui::run_mock_monitor(tty, config::port(), &registry)
         }
         Commands::Monitor { url } => {
             let url = url.unwrap_or_else(|| {
@@ -370,9 +368,8 @@ fn main() -> Result<()> {
                     url.clone(),
                 ))
                 .map_err(|err| anyhow::anyhow!(terminal_text(&format!("{err:#}"))))?;
-            let signal = signals::watch(&runtime)?.requested;
-            tui::run_attached_monitor(|| monitor.snapshot(), url.to_string(), signal)?;
-            Ok(())
+            signals::watch(&runtime)?;
+            tui::run_attached_monitor(tty, || monitor.snapshot(), url.to_string())
         }
         Commands::Models => {
             print_models(&Registry::with_default_alias())?;
@@ -393,7 +390,9 @@ fn main() -> Result<()> {
     }
 }
 
-const FORCED_EXIT: i32 = 130;
+fn notice(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
 
 async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -> Result<()> {
     let mut signals = ServiceShutdownSignals::new()?;
@@ -411,7 +410,7 @@ async fn run_service(config: ServerConfig, registry: std::sync::Arc<Registry>) -
                 result = &mut server => result,
                 forced = signals.forced(first) => {
                     forced?;
-                    std::process::exit(FORCED_EXIT);
+                    tui::force_quit();
                 }
             }
         }

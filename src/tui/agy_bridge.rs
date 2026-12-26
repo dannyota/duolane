@@ -363,49 +363,63 @@ pub(super) fn run(
         &hub,
         |source| stop_input_and_restore(source, || restore_terminal(entered)),
         |dashboard, source_slot| {
-            let mut terminal = None;
-            let setup = (|| -> Result<(), anyhow::Error> {
-                let _output = output::lock();
-                if stop.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                crate::tui::terminal_input::remember_terminal();
-                enable_raw_mode()?;
-                entered.store(true, Ordering::Release);
-                execute!(
-                    io::stdout(),
-                    EnterAlternateScreen,
-                    event::EnableMouseCapture,
-                    event::EnableFocusChange,
-                    event::EnableBracketedPaste
-                )?;
-                terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
-                    CrosstermBackend::new(io::stdout()),
-                )?));
-                Ok(())
-            })();
-            setup?;
-            if !entered.load(Ordering::Acquire) {
+            let ended = show(&hub, stop, entered, reader_stop, dashboard, source_slot);
+            if ended.is_err() && crate::tui::Tty::remember().closed() {
                 return Ok(());
             }
-            *source_slot = Some(input::EventSource::terminal(reader_stop));
-            let terminal = terminal
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
-            let source = source_slot
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
-            output::run_loop_owned(
-                &hub,
-                stop,
-                terminal,
-                source,
-                &screen_loop::RealClock,
-                &mut screen_loop::RealSize(std::io::stdin()),
-                entered,
-                dashboard,
-            )
+            ended
         },
+    )
+}
+
+fn show(
+    hub: &crate::agy::Bridge,
+    stop: &AtomicBool,
+    entered: &AtomicBool,
+    reader_stop: std::sync::Arc<AtomicBool>,
+    dashboard: &mut dashboard::Dashboard,
+    source_slot: &mut Option<input::EventSource>,
+) -> Result<(), anyhow::Error> {
+    let mut terminal = None;
+    let setup = (|| -> Result<(), anyhow::Error> {
+        let _output = output::lock();
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        enable_raw_mode()?;
+        entered.store(true, Ordering::Release);
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            event::EnableMouseCapture,
+            event::EnableFocusChange,
+            event::EnableBracketedPaste
+        )?;
+        terminal = Some(std::mem::ManuallyDrop::new(Terminal::new(
+            CrosstermBackend::new(io::stdout()),
+        )?));
+        Ok(())
+    })();
+    setup?;
+    if !entered.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    *source_slot = Some(input::EventSource::terminal(reader_stop));
+    let terminal = terminal
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("terminal unavailable"))?;
+    let source = source_slot
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("input unavailable"))?;
+    output::run_loop_owned(
+        hub,
+        stop,
+        terminal,
+        source,
+        &screen_loop::RealClock,
+        &mut screen_loop::RealSize(std::io::stdin()),
+        entered,
+        dashboard,
     )
 }
 
