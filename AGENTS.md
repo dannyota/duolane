@@ -52,20 +52,26 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |Role|Who|Duty|
 |-|-|-|
 |Primary|The session the owner talks to|Decides, briefs, verifies, writes the remaining documentation, owns Git|
-|Design author|See the routing table|Writes a design or ADR draft the primary briefs; never changes Git|
-|Implementer|See the routing table|One bounded task in named paths, with tests; never commits|
-|Reviewer|See the routing table|Independent review of designs, ADRs, and code; never edits files or changes Git|
+|Design author|See [models](#models)|Writes a design or ADR draft the primary briefs; never changes Git|
+|Implementer|See [models](#models)|One bounded task in named paths, with tests; never commits|
+|Reviewer|See [models](#models)|Independent review of designs, ADRs, and code; never edits files or changes Git|
 
-|Work|First|Fallback|
+### Models
+
+No model family is bound to a role. The owner names a model or family for any role, such as Gemini to implement, and that choice holds for the work it was given for (owner, 2026-12-27). Without one, use Claude models:
+
+|Work|Default|Fallback|
 |-|-|-|
 |Write a design|Opus|Fable|
-|Review a design or ADR|Carbon (`gemini-4-carbon`)|Neon (`gemini-4-neon`)|
+|Review a design or ADR|Fable|Opus|
 |Implement|Sonnet|Opus|
-|Review code|Carbon (`gemini-4-carbon`)|Neon (`gemini-4-neon`)|
+|Review code|Opus|Fable|
 
-The owner set this routing on 2026-12-25. Claude models write designs and code, and run directly in Claude Code. Gemini models only review, through `agy_send_review` on the duolane Antigravity bridge, with `effort` `high`; use Carbon unless it is unavailable or fails. When the bridge is down or has no quota, a Claude model reviews instead: Fable for a design, Opus for code. Do not route work to GPT models unless the owner asks for it.
-
-A reviewer always runs on a different model from the author. Fable designs and reviews only; it never writes code. Use the family alias, not a pinned id. Name the worktree by absolute path in every brief, and tell every reviewer to use only file reads. The owner chooses the primary session's model.
+- A reviewer always runs on a different model from the author, whichever families are in use. When the default reviewer wrote the work, use the fallback.
+- Claude models run directly in Claude Code. Fable writes no code unless the owner asks.
+- Gemini models run through the duolane Antigravity bridge: `agy_send_message` to write, `agy_send_review` with `effort` `high` to review. The bridge may let a writing task act without asking, so its brief names the worktree as the only place to change and forbids commits, and the primary checks `git status` in the worktree and the main checkout afterwards.
+- When a model the owner named is unavailable or has no quota, say so and use the default.
+- Use the family alias, not a pinned id. Name the worktree by absolute path in every brief, and tell every reviewer to use only file reads. The owner chooses the primary session's model.
 
 ## Rules for every task
 

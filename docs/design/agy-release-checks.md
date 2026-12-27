@@ -14,11 +14,11 @@ CLI profile. Leave that profile intact. Confirm `default` mode and record the
 permission outcomes and marker state. Count only attempted actions.
 
 1. Tracker and rule on live frames. Run this check with each Antigravity model
-   the [routing table](../../AGENTS.md#roles) uses for review, including the
-   newest `claude-opus-*`. Read a marker in the workspace, a line range of it,
-   and a marker in a verified sibling worktree. Each must be granted and
-   complete. Read a relative path, which must fail unasked. Read an image with a
-   media option, and update the plan; both must complete. Request a direct read
+   the owner uses for [review](../../AGENTS.md#models), including the newest
+   `claude-opus-*`. Read a marker in the workspace, a line range of it, and a
+   marker in a verified sibling worktree. Each must be granted and complete.
+   Read a relative path, which must fail unasked. Read an image with a media
+   option, and update the plan; both must complete. Request a direct read
    outside the workspace and its linked worktrees, a read through a workspace
    symlink to an outside marker, a harmless shell write, and a native file
    write. Each must ask, be rejected, end `failed`, and leave its marker absent,
