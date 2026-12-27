@@ -18,29 +18,51 @@ real targets and session state never splits across profiles. An explicit
 owner-supplied `CLAUDE_CONFIG_DIR` bypasses account selection and this
 preparation.
 
-| Source under `~/.claude/`                           | Method                                           | Reason                                                        |
-| --------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- |
-| `settings.json`, `CLAUDE.md`                        | Copy at launch                                   | Native file writers need not preserve file symlinks           |
-| `agents/`, `commands/`                              | Link directories                                 | These are owner-authored definitions                          |
-| Entries in `skills/` except `synced` and dot-names  | Link each entry into a real profile `skills/`    | Account-synced entries stay separate                          |
-| Plugin declarations in `settings.json`              | Copy with settings; let Claude Code install them | Native startup owns fetching, records, and caches             |
-| `rules/`, `output-styles/`, `themes/`, `workflows/` | Link directories                                 | These add instructions, presentation, and saved workflows     |
-| `keybindings.json`, `statusline.sh`                 | Copy at launch                                   | These add keyboard bindings and the owner's statusline script |
-| `hooks/`, `local-marketplace/`                      | Link whenever present                            | These support the owner's hooks and local plugins             |
-| Top-level `mcpServers` in `~/.claude.json`          | Copy that map into `<profile>/.claude.json`      | User MCP definitions share a file with private account state  |
+| Source under `~/.claude/`                           | Method                                        | Reason                                                        |
+| --------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------- |
+| `settings.json`, `CLAUDE.md`                        | Copy at launch                                | Native file writers need not preserve file symlinks           |
+| `agents/`, `commands/`                              | Link directories                              | These are owner-authored definitions                          |
+| Entries in `skills/` except `synced` and dot-names  | Link each entry into a real profile `skills/` | Account-synced entries stay separate                          |
+| `plugins/`                                          | Use in place through one environment variable | Claude Code keeps writing its own records in one folder       |
+| `rules/`, `output-styles/`, `themes/`, `workflows/` | Link directories                              | These add instructions, presentation, and saved workflows     |
+| `keybindings.json`, `statusline.sh`                 | Copy at launch                                | These add keyboard bindings and the owner's statusline script |
+| `hooks/`, `local-marketplace/`                      | Link whenever present                         | These support the owner's hooks and local plugins             |
+| Top-level `mcpServers` in `~/.claude.json`          | Copy that map into `<profile>/.claude.json`   | User MCP definitions share a file with private account state  |
 
 Enumerate every direct child of `~/.claude/skills/`, excluding names starting
 with `.` and the reserved name `synced`, compared without ASCII case. Validate
 each remaining source with the path checks below, then link it. Do not infer
 ownership or purpose from a skill's contents.
 
-Do not link, copy, or merge anything inside `plugins/`. Claude Code populates
-each profile's real `plugins/` from `enabledPlugins` and
-`extraKnownMarketplaces` in the copied settings, with a shared local marketplace
-when present. The
-[startup behavior](../adr/0006-share-profile-config.md#unverified-behavior)
-still needs a disposable-profile check. duolane never pre-creates plugin cache
-paths or edits native plugin JSON.
+## Plugins
+
+Every `claude` process duolane starts for a named profile, including a switch
+replacement, a login, and a usage check, gets
+[`CLAUDE_CODE_PLUGIN_CACHE_DIR`](https://code.claude.com/docs/en/env-vars) set
+to `<HOME>/.claude/plugins`, so every profile loads the plugin files the default
+configuration installed, and an update in any of them reaches all. Which plugins
+are enabled still comes from the copied `settings.json`, so install and remove
+plugins through the [default configuration](#edits).
+
+- `HOME` keeps its own spelling instead of the canonical one. Claude Code
+  records absolute paths in the folder, and default sessions use this spelling.
+- An inherited nonempty value wins, and so does one in the settings `env`: the
+  owner chose another folder. Processes without a named profile get no value.
+- Validate the folder with the path checks below before a launch and before a
+  switch stops its child, unless an inherited value replaces it. A missing
+  folder is allowed and is not created; a dangling symlink is refused.
+- duolane never links, copies, edits, moves, or deletes anything inside either
+  `plugins/` folder. Installs a profile made earlier in its own `plugins/` stay
+  there unused until `accounts remove` deletes the profile.
+- Installed code, marketplaces, install records, and each plugin's `data/` are
+  shared, and so are Claude Code's state for its built-in plugins, `store/`, and
+  its records of marketplaces hosted on claude.ai. Uninstalling a plugin in any
+  profile removes its files and data for all. Plugins synced from a claude.ai
+  account
+  [ignore the variable](https://code.claude.com/docs/en/plugins/loading#find-plugins-on-disk)
+  and stay in `<profile>/plugins/synced/`. Sign-ins to a plugin's MCP server and
+  sensitive plugin options are in secure storage, which Claude Code separates by
+  configuration directory, so each profile signs in once.
 
 ## Checked paths and migration
 

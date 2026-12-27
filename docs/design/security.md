@@ -166,10 +166,10 @@ accepted under the single-user threat model in
 - Prompt recall (`history.jsonl`), running session registries (`sessions/`),
   `shell-snapshots/`, `session-env/`, `debug/`, logs, `backups/`, legacy
   `todos/`, runtime caches, statsig and telemetry state, `agent-memory/`, and
-  remote policy caches stay private. Account-synced `skills/synced/`,
-  `skills/.trash/`, and the entire profile `plugins/` directory stay private,
-  including code caches, native records, runtime data, sensitive options, and
-  account-backed downloads. Only the session-data directories in
+  remote policy caches stay private, as do account-synced `skills/synced/`,
+  `skills/.trash/`, account-synced plugins, and sensitive plugin options. Other
+  plugin files, including plugin data and `store/`, are
+  [shared](shared-claude-config.md#plugins). Only the directories in
   [shared session data](shared-session-data.md#shared-items) are shared
   automatically by directory link across profiles.
 - Sharing owner-authored executable configuration fits the single-user boundary

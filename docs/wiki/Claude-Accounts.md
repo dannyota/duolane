@@ -202,9 +202,13 @@ configuration from `~/.claude` into the profile. It copies `settings.json`,
 `CLAUDE.md`, `keybindings.json`, `statusline.sh`, and the top-level `mcpServers`
 of `~/.claude.json`. It links `agents/`, `commands/`, `rules/`,
 `output-styles/`, `themes/`, `workflows/`, `hooks/`, `local-marketplace/`, and
-each entry of `skills/` except `synced` and names starting with `.`. Claude Code
-installs the plugins that the copied settings declare. Nothing is shared when
-`CLAUDE_CONFIG_DIR` is set.
+each entry of `skills/` except `synced` and names starting with `.`. Nothing is
+shared when `CLAUDE_CONFIG_DIR` is set.
+
+Every named profile uses the plugins in `~/.claude/plugins`. Install and remove
+plugins once, with `duolane accounts use default` or plain `claude`. Removing
+one in any profile removes its files for all. Sign in to a plugin's MCP server
+once per profile. Set `CLAUDE_CODE_PLUGIN_CACHE_DIR` to use another folder.
 
 Make global edits in `~/.claude` and `~/.claude.json`. A copied file changed
 inside a profile session is replaced at the next launch, with a warning and a

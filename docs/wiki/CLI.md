@@ -221,8 +221,9 @@ nothing with an older one. If settings disable hooks (`disableAllHooks` or
 `agy` by hand before, find its scope with `claude mcp get agy` in the same
 profile, remove it from that scope, for example
 `claude mcp remove agy --scope user`, and start a new session; `/mcp` then lists
-`plugin:duolane:agy`. A named Claude profile has its own plugins, so install the
-plugin once per profile. Without the plugin, register the server by hand with
+`plugin:duolane:agy`. Named Claude profiles use the plugins of your default
+configuration, so install the plugin once, outside a named profile. Without the
+plugin, register the server by hand with
 `claude mcp add --scope user --transport stdio agy -- duolane agy mcp`.
 
 In the `duolane agy serve` terminal, a band of usage cards sits above Projects

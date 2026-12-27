@@ -405,7 +405,7 @@ pub(super) fn run(
                     &install,
                     next_launch,
                     original_cwd.as_deref(),
-                    &target_config.extra_no_proxy,
+                    &target_config.environment,
                 );
                 if let Some(reg) = registration.as_ref()
                     && let Err(error) = reg.set_profile(&target_name)

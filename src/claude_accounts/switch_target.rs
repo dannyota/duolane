@@ -14,7 +14,7 @@ use super::unix::{
     Profile, checked_target, current_selection, profile_expected, profile_names, registered,
     selector_dir,
 };
-use super::valid_name;
+use super::{LaunchEnvironment, valid_name};
 use crate::account_store::{identity::identity, store};
 use crate::paths;
 
@@ -59,7 +59,7 @@ enum TargetKind {
 }
 
 pub(crate) struct PreparedTargetConfig {
-    pub(crate) extra_no_proxy: Vec<String>,
+    pub(crate) environment: LaunchEnvironment,
     pub(crate) disables_switching: bool,
     pub(crate) cleanup_note: Option<String>,
 }
@@ -185,7 +185,7 @@ impl PreparedTarget {
                     false,
                 )?;
                 Ok(PreparedTargetConfig {
-                    extra_no_proxy: Vec::new(),
+                    environment: LaunchEnvironment::default(),
                     disables_switching: check.disables_switching,
                     cleanup_note: check.cleanup_note,
                 })
@@ -198,7 +198,7 @@ impl PreparedTarget {
                 );
                 let before = identity(&profile.dir)?;
                 self.verify_identity(before.as_deref())?;
-                let extra_no_proxy = shared_config::prepare_for_switch(
+                let environment = shared_config::prepare_for_switch(
                     &profile.dir,
                     profile.path(),
                     &self.target,
@@ -233,7 +233,7 @@ impl PreparedTarget {
                 let after = identity(&profile.dir)?;
                 self.verify_identity(after.as_deref())?;
                 Ok(PreparedTargetConfig {
-                    extra_no_proxy,
+                    environment,
                     disables_switching: check.disables_switching,
                     cleanup_note: check.cleanup_note,
                 })

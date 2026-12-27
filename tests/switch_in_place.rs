@@ -60,6 +60,7 @@ if [ -n "$FAKE_MANGLE_TTY" ]; then
 fi
 for argument in "$@"; do printf 'arg:%s\n' "$argument" >> "$FAKE_LOG"; done
 printf 'launch:%s\nproxy:%s\nconfig:%s\n' "${DUOLANE_LAUNCH-unset}" "$HTTPS_PROXY" "$CLAUDE_CONFIG_DIR" >> "$FAKE_LOG"
+printf 'plugins:%s\n' "${CLAUDE_CODE_PLUGIN_CACHE_DIR-unset}" >> "$FAKE_LOG"
 if [ -n "$DUOLANE_LAUNCH" ] && [ -f "$DUOLANE_STATE_DIR/launches/$DUOLANE_LAUNCH/profile" ]; then
   printf 'meta-profile:%s\n' "$(cat "$DUOLANE_STATE_DIR/launches/$DUOLANE_LAUNCH/profile")" >> "$FAKE_LOG"
 fi
@@ -396,6 +397,16 @@ async fn switch_here_restarts_the_session_under_the_profile_and_resumes_it_by_id
     assert_eq!(
         sandbox.wait_for(|line| line.starts_with("config:") && line != "config:"),
         format!("config:{}", backup.canonicalize().unwrap().display())
+    );
+    let plugins = sandbox.path("home").join(".claude/plugins");
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.starts_with("plugins:"))
+            .collect::<Vec<_>>(),
+        [
+            "plugins:unset".to_owned(),
+            format!("plugins:{}", plugins.display())
+        ]
     );
     assert!(!dir.exists());
 }

@@ -71,12 +71,12 @@ items, additions and reasons, migration, source path checks, copy behavior, and
 proxy env sanitization. [Security](../design/security.md#credentials) owns the
 private-state boundary and [limits](../design/security.md#limits).
 
-Keep a real `skills/` container and link its authored entries. Leave the entire
-profile `plugins/` to Claude Code, which installs from the copied plugin
-declarations and a linked local marketplace. Pre-linking code can collide with
-its fetch and install work, so duolane shares no files inside that directory.
-Copy file configuration rather than depend on every native writer preserving a
-file link.
+Keep a real `skills/` container and link its authored entries. Point every named
+profile at the default plugin folder with Claude Code's own
+`CLAUDE_CODE_PLUGIN_CACHE_DIR`, and leave the files inside to Claude Code.
+Linking plugin code instead could collide with its fetch and install work. Copy
+file configuration rather than depend on every native writer preserving a file
+link.
 
 Use one explicit migration confirmation during ordinary launch. A supervised
 switch requires a target with no migration conflicts. Keep backups and copied
@@ -96,8 +96,9 @@ is needed.
   and MCP edits belong in the default source; profile copies are refreshed on
   launch, so temporary profile edits do not become a second authority.
 - Account-synced capabilities and account policy can still differ by profile.
-  Native plugin installation can also finish after startup; duolane does not
-  promise identical download timing or copy plugin internals.
+- Plugins, their data, and their updates are common to all profiles. Sessions of
+  several profiles write one plugin folder, as several sessions of the default
+  profile already do. A sign-in to a plugin's MCP server stays per profile.
 - Settings checks protect wrapper routing, usage attribution, and switch
   identity. Named launches validate source proxy values before sanitizing the
   copy; valid saved setup values allow a default launch with switching in place
@@ -113,13 +114,12 @@ is needed.
 
 - Other native file writers were not tested. File copies avoid relying on their
   handling of symlinks.
-- Native startup installation using only copied settings and a linked local
-  marketplace needs a disposable-profile check. The earlier `--bare` command
-  skips normal startup and does not verify this behavior. No real login or paid
-  prompt was used to establish cross-account activation.
-- Project trust's account keying, undocumented account/cache fields, and the
-  complete contents of `plugins/store/` remain unknown. The security boundary
-  keeps that state private without interpreting it.
+- Whether a settings `env` value for the plugin folder applies before Claude
+  Code reads its plugins was not checked.
+- Project trust's account keying and undocumented account/cache fields remain
+  unknown. The security boundary keeps that state private without interpreting
+  it. The shared `plugins/store/` held only display state of built-in plugins
+  when checked; its complete contents are undocumented.
 - macOS Keychain key derivation, path aliases, and Linux behavior were checked
   from documentation only, without a live credential experiment.
 
@@ -129,6 +129,11 @@ is needed.
 - Link file configuration: a replacement writer can turn a link into a local
   copy; supporting one writer does not establish the contract for every writer.
 - Link whole `skills/` and `plugins/`: account sync can change shared content.
+- Let each profile install its own plugins from the copied declarations:
+  profiles ended up with different plugins, down to 1 of 15.
+- Copy MCP sign-ins between profiles: a server that
+  [rotates refresh tokens](https://developer.atlassian.com/cloud/oauth/getting-started/refresh-tokens/)
+  can reject every copy but the last one refreshed.
 - Merge native plugin JSON or add native lock compatibility: both introduce
   undocumented contracts without preventing a running writer's stale update.
 - Copy account files with a credential denylist: new account fields could cross
@@ -150,3 +155,8 @@ is needed.
   top-level settings `env`, and added copy hashes, executable modes, and stale
   link removal.
 - 2026-12-05: accepted by the owner.
+- 2026-12-27: the owner chose one plugin folder for all profiles by default. A
+  disposable profile without it listed none of the 15 installed plugins on
+  Claude Code 2.1.358, and all 15 without errors when pointed at a copy of the
+  folder. A session with a real login loaded all 15 from the shared folder,
+  wrote `store/` there, and kept account-synced plugins in the profile.
