@@ -1,5 +1,6 @@
 use super::band::{
-    BandOtherCard, BandPlanCard, BandTargets, ONE_LINE_SLOT_WIDTH, button_spans, spans_width,
+    BandOtherCard, BandPlanCard, BandTargets, ONE_LINE_SLOT_WIDTH, button_spans, proxy_mark,
+    spans_width,
 };
 use crate::tui::accounts::cards::{CardContent, CardHeaderRight};
 use crate::tui::usage_limits::display::UsageDisplay;
@@ -16,12 +17,14 @@ fn plan_segment<K, R>(
     card: &BandPlanCard<'_, K, R>,
     display: UsageDisplay,
     now_secs: u64,
-) -> Vec<Span<'static>> {
+) -> Segment {
     let name = cells::ellipsize(card.title, 18);
     let mut spans = vec![Span::styled(
         name,
         Style::default().fg(TEAL).add_modifier(Modifier::BOLD),
     )];
+    let mut cuts = vec![spans.len()];
+    let mut mark = None;
     match card.content {
         CardContent::Windows {
             windows,
@@ -63,6 +66,10 @@ fn plan_segment<K, R>(
                 ));
                 spans.push(Span::styled(pct, Style::default().fg(WHITE)));
                 spans.extend(rendered.mark_spans(Style::default(), color));
+                cuts.push(spans.len());
+            }
+            if let CardHeaderRight::Proxy { age } = *card.header_right {
+                mark = Some(proxy_mark(age));
             }
             if let Some(age) = reported_stale {
                 spans.push(Span::styled(
@@ -81,7 +88,46 @@ fn plan_segment<K, R>(
             ));
         }
     }
-    spans
+    Segment { spans, cuts, mark }
+}
+
+struct Segment {
+    spans: Vec<Span<'static>>,
+    cuts: Vec<usize>,
+    mark: Option<Span<'static>>,
+}
+
+impl Segment {
+    fn width(&self) -> usize {
+        let mark = self.mark.as_ref().map_or(0, |mark| 1 + mark.width());
+        spans_width(&self.spans) + mark
+    }
+
+    fn fit(self, max_width: usize) -> Vec<Span<'static>> {
+        let Segment {
+            mut spans,
+            cuts,
+            mark,
+        } = self;
+        let Some(mark) = mark else {
+            return truncate_spans(spans, max_width);
+        };
+        let Some(room) = max_width.checked_sub(1 + mark.width()) else {
+            let fits = mark.width() <= max_width;
+            return fits.then_some(mark).into_iter().collect();
+        };
+        if spans_width(&spans) > room {
+            let cut = cuts
+                .into_iter()
+                .rev()
+                .find(|&cut| spans_width(&spans[..cut]) <= room);
+            spans.truncate(cut.unwrap_or(1));
+            spans = truncate_spans(spans, room);
+        }
+        spans.push(Span::raw(" "));
+        spans.push(mark);
+        spans
+    }
 }
 
 fn truncate_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
@@ -120,6 +166,7 @@ pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
     let mut oldest_age: Option<Duration> = None;
     let mut any_stale = false;
     for card in plans {
+        any_can_refresh |= matches!(card.header_right, CardHeaderRight::Proxy { .. });
         if let CardHeaderRight::Button { refreshing, age } = *card.header_right {
             any_can_refresh = true;
             any_refreshing |= refreshing;
@@ -151,7 +198,7 @@ pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
         return targets;
     }
 
-    let plan_segments: Vec<(K, Vec<Span<'static>>)> = plans
+    let plan_segments: Vec<(K, Segment)> = plans
         .iter()
         .map(|card| (card.id, plan_segment(card, display, now_secs)))
         .collect();
@@ -163,11 +210,11 @@ pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
     let total_width = |plans_shown: usize, include_other: bool| -> usize {
         let mut count = 0usize;
         let mut width = 0usize;
-        for (_, spans) in plan_segments.iter().take(plans_shown) {
+        for (_, segment) in plan_segments.iter().take(plans_shown) {
             if count > 0 {
                 width += 3;
             }
-            width += spans_width(spans);
+            width += segment.width();
             count += 1;
         }
         if include_other {
@@ -207,7 +254,7 @@ pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
     let mut x = start_x;
     let content_right = start_x.saturating_add(content_max as u16);
     let mut drew_any = false;
-    for (index, (kind, spans)) in plan_segments.into_iter().take(shown_plans).enumerate() {
+    for (index, (kind, segment)) in plan_segments.into_iter().take(shown_plans).enumerate() {
         if drew_any {
             let sep_rect = Rect::new(x, area.y, 3.min(content_right.saturating_sub(x)), 1);
             frame.render_widget(
@@ -223,7 +270,7 @@ pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
             0
         };
         let avail = usize::from(content_right.saturating_sub(x)).saturating_sub(reserve);
-        let spans = truncate_spans(spans, avail);
+        let spans = segment.fit(avail);
         let w = (spans_width(&spans) as u16).min(content_right.saturating_sub(x));
         if w > 0 {
             let seg_rect = Rect::new(x, area.y, w, 1);
@@ -273,4 +320,30 @@ pub(in crate::tui) fn render_one_line_band<K: Copy, R: Clone>(
         }
     }
     targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_segment_drops_numbers_before_the_proxy_mark() {
+        let segment = || Segment {
+            spans: ["work", " 5h ", "42%", " wk ", "11%"]
+                .map(Span::raw)
+                .to_vec(),
+            cuts: vec![1, 3, 5],
+            mark: Some(Span::raw("proxy 5m")),
+        };
+        for width in 0..=segment().width() {
+            let text: String = segment()
+                .fit(width)
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert!(cells::display_width(&text) <= width, "{width}: {text}");
+            assert_eq!(text.contains("proxy 5m"), width >= 8, "{width}: {text}");
+        }
+        assert_eq!(segment().fit(segment().width()).len(), 7);
+    }
 }

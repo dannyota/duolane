@@ -256,6 +256,7 @@ mod unix {
             );
             ensure_profile_mode(&profile.path, profile.dir.metadata()?.mode())?;
             store::private_replace(&profile.dir, ".duolane-ready", b"ready\n")?;
+            limits::record_sign_in(&name);
             Ok(())
         })();
         let unlock = rustix::fs::flock(&profile._lock, rustix::fs::FlockOperation::Unlock);

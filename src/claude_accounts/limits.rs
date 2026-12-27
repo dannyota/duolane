@@ -10,6 +10,15 @@ const MAX_USED: f64 = 100.0;
 const FILE: &str = "claude-usage.json";
 const REFRESH_SECONDS: u64 = 60;
 
+#[cfg(unix)]
+mod sign_in;
+#[cfg(all(test, unix))]
+pub(super) use sign_in::read_signed_in;
+#[cfg(unix)]
+pub(crate) use sign_in::record_sign_in;
+#[cfg(unix)]
+use sign_in::{decode_signed_in, merge_signed_in, since_sign_in};
+
 #[derive(Clone, Debug)]
 pub(crate) struct LaunchProfile(pub(crate) Arc<str>);
 
@@ -40,6 +49,8 @@ struct DocumentWrite<'a> {
     profiles: &'a BTreeMap<String, Limits>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     used: &'a BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    signed_in: &'a BTreeMap<String, u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -48,23 +59,30 @@ struct DocumentRead {
     profiles: BTreeMap<String, Limits>,
     #[serde(default)]
     used: serde_json::Value,
+    #[cfg(unix)]
+    #[serde(default)]
+    signed_in: serde_json::Value,
 }
 
 #[derive(Default)]
 struct State {
     profiles: BTreeMap<String, Limits>,
+    window_seen: BTreeMap<String, [u64; 2]>,
     used: BTreeMap<String, UseStamp>,
     next_seq: u64,
     last_saved_newest: Option<(String, u64)>,
     loaded_used: bool,
+    saved: BTreeMap<String, u64>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     profiles: BTreeMap::new(),
+    window_seen: BTreeMap::new(),
     used: BTreeMap::new(),
     next_seq: 0,
     last_saved_newest: None,
     loaded_used: false,
+    saved: BTreeMap::new(),
 });
 static FLUSH_LOCK: Mutex<()> = Mutex::new(());
 static FLUSHING: AtomicBool = AtomicBool::new(false);
@@ -188,6 +206,7 @@ fn unique_newest(used: &BTreeMap<String, UseStamp>) -> Option<(String, u64)> {
 
 fn observe(
     observed: &mut BTreeMap<String, Limits>,
+    saved: &mut BTreeMap<String, u64>,
     profile: Option<&str>,
     headers: &HeaderMap,
     now: u64,
@@ -209,10 +228,14 @@ fn observe(
     let changed = previous.is_none_or(|previous| {
         previous.five_hour != limits.five_hour
             || previous.seven_day != limits.seven_day
-            || now.saturating_sub(previous.observed_at) >= REFRESH_SECONDS
+            || saved
+                .get(name)
+                .is_none_or(|at| now.saturating_sub(*at) >= REFRESH_SECONDS)
     });
+    merge(observed, BTreeMap::from([(name.to_owned(), limits)]));
     if changed {
-        merge(observed, BTreeMap::from([(name.to_owned(), limits)]));
+        saved.insert(name.to_owned(), now);
+        saved.retain(|name, _| observed.contains_key(name));
     }
     changed
 }
@@ -225,7 +248,8 @@ impl State {
         headers: &HeaderMap,
         now: u64,
     ) -> bool {
-        let limits_changed = observe(&mut self.profiles, profile, headers, now);
+        self.observe_window_times(profile, headers, now);
+        let limits_changed = observe(&mut self.profiles, &mut self.saved, profile, headers, now);
         let used_changed = if status.is_success() {
             self.observe_used(profile, now)
         } else {
@@ -238,6 +262,29 @@ impl State {
             self.last_saved_newest = Some(newest);
         }
         limits_changed || used_changed
+    }
+
+    fn observe_window_times(&mut self, profile: Option<&str>, headers: &HeaderMap, now: u64) {
+        let name = profile.unwrap_or("default");
+        if !super::valid_profile_tag(name) {
+            return;
+        }
+        for (index, period) in ["5h", "7d"].into_iter().enumerate() {
+            if window(headers, period).is_some() {
+                self.window_seen.entry(name.to_owned()).or_default()[index] = now;
+            }
+        }
+        while self.window_seen.len() > MAX_PROFILES {
+            let Some(oldest) = self
+                .window_seen
+                .iter()
+                .min_by_key(|(_, times)| times.iter().max())
+                .map(|(name, _)| name.clone())
+            else {
+                break;
+            };
+            self.window_seen.remove(&oldest);
+        }
     }
 
     fn observe_used(&mut self, profile: Option<&str>, now: u64) -> bool {
@@ -347,25 +394,29 @@ fn flush() {
         return;
     };
     FLUSHING.store(false, Ordering::SeqCst);
-    let Ok((profiles, used)) = STATE.lock().map(|state| {
+    let Ok((profiles, seen, used)) = STATE.lock().map(|state| {
         let used: BTreeMap<String, u64> = state
             .used
             .iter()
             .map(|(name, stamp)| (name.clone(), stamp.at))
             .collect();
-        (state.profiles.clone(), used)
+        (state.profiles.clone(), state.window_seen.clone(), used)
     }) else {
         return;
     };
-    if let Err(error) = persist(profiles, used) {
-        crate::logging::create_logger("claude-usage").warn(
-            "claude_usage_not_saved",
-            Some(serde_json::Map::from_iter([(
-                "error".to_string(),
-                serde_json::Value::String(format!("{error:#}")),
-            )])),
-        );
+    if let Err(error) = persist(profiles, &seen, used) {
+        warn_not_saved(&error);
     }
+}
+
+fn warn_not_saved(error: &anyhow::Error) {
+    crate::logging::create_logger("claude-usage").warn(
+        "claude_usage_not_saved",
+        Some(serde_json::Map::from_iter([(
+            "error".to_string(),
+            serde_json::Value::String(format!("{error:#}")),
+        )])),
+    );
 }
 
 fn decode_document(bytes: &[u8], now: u64) -> (BTreeMap<String, Limits>, BTreeMap<String, u64>) {
@@ -403,33 +454,61 @@ fn decode(bytes: &[u8]) -> BTreeMap<String, Limits> {
 #[cfg(unix)]
 fn persist(
     observed_profiles: BTreeMap<String, Limits>,
+    seen: &BTreeMap<String, [u64; 2]>,
     observed_used: BTreeMap<String, u64>,
 ) -> anyhow::Result<()> {
-    persist_in(
+    write_in(
         &crate::paths::state_dir(),
         observed_profiles,
+        seen,
         observed_used,
+        BTreeMap::new(),
         now(),
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn persist_in(
     state_dir: &std::path::Path,
     observed_profiles: BTreeMap<String, Limits>,
     observed_used: BTreeMap<String, u64>,
     now: u64,
 ) -> anyhow::Result<()> {
+    write_in(
+        state_dir,
+        observed_profiles,
+        &BTreeMap::new(),
+        observed_used,
+        BTreeMap::new(),
+        now,
+    )
+}
+
+#[cfg(unix)]
+fn write_in(
+    state_dir: &std::path::Path,
+    observed_profiles: BTreeMap<String, Limits>,
+    seen: &BTreeMap<String, [u64; 2]>,
+    observed_used: BTreeMap<String, u64>,
+    observed_signed_in: BTreeMap<String, u64>,
+    now: u64,
+) -> anyhow::Result<()> {
     use anyhow::Context;
     let dir = crate::account_store::store::checked_dir(state_dir, true)?
         .context("state directory unavailable")?;
     let _lock = crate::account_store::store::lock(&dir, ".claude-usage-lock", true)?;
-    let (mut profiles, disk_used) = crate::account_store::store::private_read(&dir, FILE, MAX_FILE)
+    let bytes = crate::account_store::store::private_read(&dir, FILE, MAX_FILE)
         .ok()
         .flatten()
-        .map(|bytes| decode_document(&bytes, now))
         .unwrap_or_default();
-    merge(&mut profiles, observed_profiles);
+    let (mut profiles, disk_used) = decode_document(&bytes, now);
+    let mut signed_in = decode_signed_in(&bytes, now);
+    merge_signed_in(&mut signed_in, observed_signed_in, now);
+    merge(
+        &mut profiles,
+        since_sign_in(observed_profiles, seen, &signed_in),
+    );
+    let profiles = since_sign_in(profiles, &BTreeMap::new(), &signed_in);
     let mut used: BTreeMap<String, UseStamp> = disk_used
         .into_iter()
         .map(|(name, at)| (name, UseStamp { at, seq: 0 }))
@@ -449,27 +528,40 @@ fn persist_in(
     let bytes = serde_json::to_vec(&DocumentWrite {
         profiles: &profiles,
         used: &used_map,
+        signed_in: &signed_in,
     })?;
     crate::account_store::store::private_replace(&dir, FILE, &bytes)
 }
 
 #[cfg(not(unix))]
-fn persist(_: BTreeMap<String, Limits>, _: BTreeMap<String, u64>) -> anyhow::Result<()> {
+fn persist(
+    _: BTreeMap<String, Limits>,
+    _: &BTreeMap<String, [u64; 2]>,
+    _: BTreeMap<String, u64>,
+) -> anyhow::Result<()> {
     Ok(())
 }
 
 #[cfg(unix)]
+fn read_file(state_dir: &std::path::Path) -> Option<Vec<u8>> {
+    let dir = crate::account_store::store::checked_dir(state_dir, false).ok()??;
+    crate::account_store::store::private_read(&dir, FILE, MAX_FILE).ok()?
+}
+
+#[cfg(unix)]
+fn read_document(
+    state_dir: &std::path::Path,
+    now: u64,
+) -> (BTreeMap<String, Limits>, BTreeMap<String, u64>) {
+    let bytes = read_file(state_dir).unwrap_or_default();
+    let signed_in = decode_signed_in(&bytes, now);
+    let profiles = since_sign_in(decode(&bytes), &BTreeMap::new(), &signed_in);
+    (profiles, signed_in)
+}
+
+#[cfg(all(test, unix))]
 fn load_from_disk(state_dir: &std::path::Path) -> BTreeMap<String, Limits> {
-    crate::account_store::store::checked_dir(state_dir, false)
-        .ok()
-        .flatten()
-        .and_then(|dir| {
-            crate::account_store::store::private_read(&dir, FILE, MAX_FILE)
-                .ok()
-                .flatten()
-        })
-        .map(|bytes| decode(&bytes))
-        .unwrap_or_default()
+    read_document(state_dir, now()).0
 }
 
 #[cfg(unix)]
@@ -506,9 +598,12 @@ pub(crate) fn load_used() {}
 
 #[cfg(unix)]
 pub(crate) fn load() -> BTreeMap<String, Limits> {
-    let mut profiles = load_from_disk(&crate::paths::state_dir());
-    if let Ok(state) = STATE.lock() {
-        merge(&mut profiles, state.profiles.clone());
+    let (mut profiles, signed_in) = read_document(&crate::paths::state_dir(), now());
+    if let Ok((memory, seen)) = STATE
+        .lock()
+        .map(|state| (state.profiles.clone(), state.window_seen.clone()))
+    {
+        merge(&mut profiles, since_sign_in(memory, &seen, &signed_in));
     }
     profiles
 }

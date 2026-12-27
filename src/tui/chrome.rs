@@ -73,6 +73,7 @@ pub(super) fn render_chrome_header(
 fn chip_line(
     provider: accounts::Provider,
     chip: Option<(&str, Option<(&str, u64)>)>,
+    mark: Option<&str>,
     tone: Color,
     bars: bool,
     display: usage_limits::display::UsageDisplay,
@@ -106,6 +107,9 @@ fn chip_line(
             spans.push(Span::raw(format!("{}%{word}", display.shown(percent))));
         }
     }
+    if let Some(mark) = mark {
+        spans.push(Span::styled(format!("  {mark}"), dim));
+    }
     Line::from(spans)
 }
 
@@ -126,13 +130,15 @@ fn render_chips(
     let display = app.accounts.display();
     let claude = app.accounts.chip();
     let chat = app.accounts.chat_chip();
-    let line_up = |bars: bool, chat_window: bool, with_chat: bool| {
+    let line_up = |bars: bool, chat_window: bool, with_chat: bool, number: bool| {
         let mut lines = Vec::new();
         if let Some(chip) = &claude {
-            let window = chip.window.as_ref();
+            let mark = chip.mark.as_deref();
+            let window = chip.window.as_ref().filter(|_| number || mark.is_none());
             let window = window.map(|(label, percent)| (label.as_ref(), *percent));
             let shown = Some((chip.name.as_str(), window));
-            let line = chip_line(Provider::Claude, shown, color(chip.tone), bars, display);
+            let tone = color(chip.tone);
+            let line = chip_line(Provider::Claude, shown, mark, tone, bars, display);
             lines.push((Provider::Claude, line));
         }
         if let Some(chip) = chat.as_ref().filter(|_| with_chat) {
@@ -144,7 +150,7 @@ fn render_chips(
                     (Some((chip.name.as_str(), window)), color(chip.tone))
                 }
             };
-            let line = chip_line(Provider::ChatGpt, shown, tone, bars, display);
+            let line = chip_line(Provider::ChatGpt, shown, None, tone, bars, display);
             lines.push((Provider::ChatGpt, line));
         }
         lines
@@ -153,17 +159,18 @@ fn render_chips(
     let width = |lines: &[(Provider, Line<'_>)]| -> usize {
         lines.iter().map(|(_, line)| line.width()).sum()
     };
-    let mut lines = line_up(true, true, true);
+    let mut lines = line_up(true, true, true, true);
     let fits = width(&lines) <= room;
-    for (bars, chat_window, with_chat) in [
-        (false, true, true),
-        (false, false, true),
-        (false, false, false),
+    for (bars, chat_window, with_chat, number) in [
+        (false, true, true, true),
+        (false, false, true, true),
+        (false, false, false, true),
+        (false, false, false, false),
     ] {
         if width(&lines) <= room {
             break;
         }
-        lines = line_up(bars, chat_window, with_chat);
+        lines = line_up(bars, chat_window, with_chat, number);
     }
     while width(&lines) > room && lines.pop().is_some() {}
     for (provider, line) in lines {

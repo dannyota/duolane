@@ -112,19 +112,23 @@ impl Accounts {
         let roster = self.details.roster(&self.names, &self.identities);
         #[cfg(unix)]
         let usage = self.usage_limits(now);
+        let recorded = || {
+            let mut states = roster.states(&self.limits, seconds);
+            crate::claude_accounts::profile_state::mark_suggestion(
+                &self.names,
+                &mut states,
+                &self.selected,
+            );
+            states
+        };
         #[cfg(unix)]
-        let mut states = if self.local {
-            roster.verified_states(&usage, seconds)
+        let states = if self.local {
+            self.current_states_at(now)
         } else {
-            roster.states(&self.limits, seconds)
+            recorded()
         };
         #[cfg(not(unix))]
-        let mut states = roster.states(&self.limits, seconds);
-        crate::claude_accounts::profile_state::mark_suggestion(
-            &self.names,
-            &mut states,
-            &self.selected,
-        );
+        let states = recorded();
         #[cfg(unix)]
         let totals = if self.local {
             roster.verified_totals(&usage, seconds)

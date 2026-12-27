@@ -105,6 +105,7 @@ fn a_row_never_read_says_not_checked_and_a_failed_one_a_dash() {
     let failed = RowLabel {
         text: "unknown · timed out".into(),
         warning: false,
+        seen_only: false,
     };
     let row = |label| Row {
         name: "unread",
@@ -355,6 +356,7 @@ fn no_column_leaves_as_the_table_widens() {
     let failed = RowLabel {
         text: "unknown · access disabled".into(),
         warning: false,
+        seen_only: false,
     };
     let row = |label| Row {
         name: "a-long-profile-name",
@@ -409,6 +411,7 @@ fn an_unavailable_row_takes_seen_before_any_other_column() {
     let failed = RowLabel {
         text: "unknown · access disabled".into(),
         warning: false,
+        seen_only: false,
     };
     let rows = [Row {
         name: "default",
@@ -427,4 +430,33 @@ fn an_unavailable_row_takes_seen_before_any_other_column() {
             .to_string()
             .contains("unknown · access disabled")
     );
+}
+
+#[test]
+fn a_table_without_seen_marks_a_proxy_reading_in_status() {
+    let state = |status: &str| ProfileState {
+        email: Some("first@example.com".into()),
+        status: status.into(),
+        seen: Some("3m ago".into()),
+        ..Default::default()
+    };
+    let states = [state("available"), state("limited 29m")];
+    let label = RowLabel {
+        text: "proxy 3m".into(),
+        warning: false,
+        seen_only: true,
+    };
+    let rows = states.each_ref().map(|state| Row {
+        name: "default",
+        saved: true,
+        ignored: false,
+        focused: false,
+        state: Some(state),
+        label: Some(&label),
+    });
+    let columns = Columns::fit(&rows, 60);
+    assert!(columns.drops_seen());
+    let line = |row| columns.line(row, UsageDisplay::Used).to_string();
+    assert!(line(&rows[0]).contains("proxy 3m"));
+    assert!(line(&rows[1]).contains("limited 29m"));
 }

@@ -6,6 +6,8 @@ mod live_usage;
 mod live_view;
 mod notices;
 mod picker;
+#[cfg(unix)]
+mod proxy_reading;
 mod quick;
 mod render;
 mod selection;
@@ -55,6 +57,8 @@ pub(super) struct Accounts {
     chat: Option<chat::Chat>,
     #[cfg(unix)]
     live: Option<live_usage::LiveUsage>,
+    #[cfg(unix)]
+    proxy_readings: proxy_reading::Readings,
     pub(super) local: bool,
     pub(super) limits: std::collections::BTreeMap<String, crate::claude_accounts::limits::Limits>,
     pub(super) used: std::collections::BTreeMap<String, crate::claude_accounts::limits::UseStamp>,
@@ -125,6 +129,8 @@ impl Accounts {
                 )
                 .with_chat_enabled(false)
             }),
+            #[cfg(unix)]
+            proxy_readings: Default::default(),
             controls: Default::default(),
             chat: None,
             limits: Default::default(),
@@ -346,6 +352,7 @@ impl Accounts {
                 }
             }
             self.poll_overview_details_after_live(now, reloaded_for_unknown);
+            self.poll_proxy_readings(now);
         }
         #[cfg(not(unix))]
         let _ = now;
@@ -639,6 +646,9 @@ mod chatgpt_view_tests;
 
 #[cfg(all(test, unix))]
 mod provider_view_tests;
+
+#[cfg(all(test, unix))]
+mod proxy_reading_tests;
 
 #[cfg(all(test, unix))]
 mod lifecycle_tests;

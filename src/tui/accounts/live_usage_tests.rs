@@ -596,3 +596,6 @@ fn test_identities(names: &[String]) -> std::collections::BTreeMap<String, Strin
 
 #[path = "live_usage/identity_tests.rs"]
 mod identity_tests;
+
+#[path = "live_usage/held_tests.rs"]
+mod held_tests;

@@ -384,14 +384,14 @@ fn confirmation_excludes_mismatched_fresh_usage() {
     let now = SystemTime::now();
     let (mut accounts, gate) = fixture(now, 20, true);
     accounts.pending = Some(("fresh".into(), "failed".into(), None));
-    assert!(accounts.pending_detail().unwrap().contains("20%"));
+    assert!(accounts.pending_detail(60).unwrap().contains("20%"));
     set_details(
         &mut accounts,
         vec![("fresh", r#"{"loggedIn":true,"email":"new","orgId":"org"}"#)],
     );
     assert!(
         !accounts
-            .pending_detail()
+            .pending_detail(60)
             .unwrap_or_default()
             .contains("20%")
     );

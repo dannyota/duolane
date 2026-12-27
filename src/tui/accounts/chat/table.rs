@@ -167,7 +167,11 @@ impl Accounts {
         {
             use super::super::live_usage::Row as Live;
             let label = |text: String, warning| Usage {
-                label: Some(RowLabel { text, warning }),
+                label: Some(RowLabel {
+                    text,
+                    warning,
+                    seen_only: false,
+                }),
                 ..Default::default()
             };
             let Some(live) = &self.live else {

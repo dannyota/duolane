@@ -77,6 +77,7 @@ impl LiveUsage {
                 continue;
             }
             if recently_asked(profile, &self.attempts, asked != 0) {
+                restore_failure(profile, &self.attempts);
                 continue;
             }
             profile.begin(asked);
@@ -169,10 +170,31 @@ impl LiveUsage {
     }
 }
 
+fn restore_failure(profile: &mut Profile, attempts: &[Attempt]) {
+    if profile.state.is_some() {
+        return;
+    }
+    let failure = attempts
+        .iter()
+        .filter(|attempt| Some(&attempt.account) == profile.account.as_ref() && attempt.held())
+        .find_map(|attempt| attempt.result.as_ref()?.as_ref().err().copied());
+    profile.state = failure.map(ResultState::Failed);
+}
+
 fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> bool {
     let floor = if by_user { ASK_JOIN } else { COOLDOWN };
     if by_user && profile.state.is_none() {
         return false;
+    }
+    let held = !by_user
+        && !matches!(profile.state, Some(ResultState::Value(..)))
+        && profile.account.as_ref().is_some_and(|account| {
+            attempts
+                .iter()
+                .any(|attempt| attempt.account == *account && attempt.held())
+        });
+    if held {
+        return true;
     }
     profile
         .failed

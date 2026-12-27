@@ -297,13 +297,26 @@ fn rejected_usage(
     let five_hour = window("5h", "five_hour", 18_000)?;
     let seven_day = window("7d", "seven_day", 604_800)?;
     if five_hour.is_none() && seven_day.is_none() {
-        return Err(LiveFailure::NotAvailable);
+        return Err(LiveFailure::CheckThrottled(retry_after(headers)));
     }
     Ok(LiveClaudeUsage {
         observed,
         five_hour,
         seven_day,
     })
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let mut values = headers.get_all(reqwest::header::RETRY_AFTER).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    let text = value.to_str().ok()?;
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = text.parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds.min(3600)))
 }
 
 pub(super) fn fetch_usage(token: &str, cancel: &AtomicBool) -> Result<HttpUsage, LiveFailure> {

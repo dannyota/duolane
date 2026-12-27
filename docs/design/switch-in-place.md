@@ -139,8 +139,8 @@ files atomically through checked directory handles.
   [profile identity](claude-accounts.md#profile-identity).
 - `result` is a JSON object with the same `id`, a `status` of `accepted` or
   `refused`, and a bounded terminal-safe `message`.
-- `quota-notice` holds the last [quota hook](claude-accounts.md#quota-hook)
-  notice for the launch.
+- `quota-notice` holds the last [quota hook](claude-quota-hook.md) notice for
+  the launch.
 - Liveness, registration, mailbox, and quota-notice lock files follow the same
   file checks.
 

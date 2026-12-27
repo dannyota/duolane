@@ -29,6 +29,8 @@ These documents describe the intended product. Where the code differs, the
 | [How a dashboard ends](dashboard-exit.md)             | Quit, signals, a closed terminal, and what `serve` waits for    |
 | [Monitor notices](monitor-notices.md)                 | Limit notices and previous-profile session reminders            |
 | [Live usage](live-usage.md)                           | Asking the providers for current plan usage                     |
+| [Claude proxy reading](claude-proxy-reading.md)       | The proxy's numbers shown when a usage check fails              |
+| [Claude quota hook](claude-quota-hook.md)             | The Claude Code hook that warns near a limit                    |
 | [Claude usage command](claude-usage-command.md)       | The `/usage` fallback command, its cleanup, and its output      |
 | [Release publishing](release.md)                      | GitHub Release and crates.io publishing gates                   |
 | [Antigravity collaboration](antigravity.md)           | The Antigravity bridge, its MCP tools, and approvals            |

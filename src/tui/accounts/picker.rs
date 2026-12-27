@@ -468,7 +468,7 @@ fn claude_cells(
         return text(login.to_owned(), RED, false);
     }
     if let Some(label) = label
-        && no_windows
+        && (no_windows || label.seen_only && label.warning)
     {
         let color = if label.warning { YELLOW } else { DIM };
         return text(label.text.clone(), color, true);

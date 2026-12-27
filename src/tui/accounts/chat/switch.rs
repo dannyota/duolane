@@ -176,6 +176,7 @@ impl Accounts {
         let state = states.get(index)?;
         Some(ChatChip::Account(Chip {
             name: terminal_text(&chat.view.rows.get(index)?.name),
+            mark: None,
             window: crate::claude_accounts::profile_state::fullest(state),
             tone: state.status_tone,
         }))

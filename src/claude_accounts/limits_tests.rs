@@ -18,15 +18,29 @@ fn names(items: &[&str]) -> Vec<String> {
 #[test]
 fn claude_limits_read_unified_headers_and_reject_hostile_values() {
     let mut observed = BTreeMap::new();
+    let mut saved = BTreeMap::new();
     let good = headers(&[
         ("anthropic-ratelimit-unified-5h-utilization", "0.42"),
         ("anthropic-ratelimit-unified-5h-reset", "1790000000"),
         ("anthropic-ratelimit-unified-7d-utilization", "0.07"),
     ]);
-    assert!(observe(&mut observed, Some("backup"), &good, 100));
-    assert!(!observe(&mut observed, Some("backup"), &good, 110));
     assert!(observe(
         &mut observed,
+        &mut saved,
+        Some("backup"),
+        &good,
+        100
+    ));
+    assert!(!observe(
+        &mut observed,
+        &mut saved,
+        Some("backup"),
+        &good,
+        110
+    ));
+    assert!(observe(
+        &mut observed,
+        &mut saved,
         Some("backup"),
         &good,
         100 + REFRESH_SECONDS
@@ -34,6 +48,7 @@ fn claude_limits_read_unified_headers_and_reject_hostile_values() {
     let same_second = headers(&[("anthropic-ratelimit-unified-5h-utilization", "0.8")]);
     assert!(observe(
         &mut observed,
+        &mut saved,
         Some("backup"),
         &same_second,
         100 + REFRESH_SECONDS
@@ -42,6 +57,7 @@ fn claude_limits_read_unified_headers_and_reject_hostile_values() {
     assert_eq!(observed["backup"].seven_day, None);
     assert!(observe(
         &mut observed,
+        &mut saved,
         Some("backup"),
         &good,
         100 + REFRESH_SECONDS
@@ -56,12 +72,18 @@ fn claude_limits_read_unified_headers_and_reject_hostile_values() {
     );
     assert_eq!(backup.seven_day.unwrap().resets_at, None);
     let partial = headers(&[("anthropic-ratelimit-unified-7d-utilization", "0.5")]);
-    assert!(observe(&mut observed, None, &partial, 200));
+    assert!(observe(&mut observed, &mut saved, None, &partial, 200));
     assert_eq!(observed["default"].five_hour, None);
-    assert!(observe(&mut observed, None, &same_second, 201));
-    assert!(observe(&mut observed, None, &partial, 202));
+    assert!(observe(&mut observed, &mut saved, None, &same_second, 201));
+    assert!(observe(&mut observed, &mut saved, None, &partial, 202));
     assert_eq!(observed["default"].five_hour, None);
-    assert!(observe(&mut observed, Some("backup"), &partial, 300));
+    assert!(observe(
+        &mut observed,
+        &mut saved,
+        Some("backup"),
+        &partial,
+        300
+    ));
     assert_eq!(observed["backup"].five_hour, backup.five_hour);
     assert_eq!(observed["backup"].seven_day.unwrap().used, 0.5);
     for hostile in [
@@ -74,9 +96,21 @@ fn claude_limits_read_unified_headers_and_reject_hostile_values() {
         ]),
         headers(&[("anthropic-ratelimit-unified-status", "allowed")]),
     ] {
-        assert!(!observe(&mut observed, Some("other"), &hostile, 400));
+        assert!(!observe(
+            &mut observed,
+            &mut saved,
+            Some("other"),
+            &hostile,
+            400
+        ));
     }
-    assert!(!observe(&mut observed, Some("Bad/../name"), &good, 400));
+    assert!(!observe(
+        &mut observed,
+        &mut saved,
+        Some("Bad/../name"),
+        &good,
+        400
+    ));
     assert_eq!(observed.len(), 2);
 }
 
@@ -112,6 +146,7 @@ fn claude_limits_keep_newest_bounded_valid_entries() {
     let stored = serde_json::to_vec(&DocumentWrite {
         profiles: &profiles,
         used: &BTreeMap::new(),
+        signed_in: &BTreeMap::new(),
     })
     .unwrap();
     assert_eq!(decode(&stored).len(), MAX_PROFILES);
@@ -313,4 +348,155 @@ fn legacy_and_current_claude_usage_files_remain_compatible() {
     assert_eq!(legacy.profiles["backup"].five_hour.unwrap().used, 0.4);
     assert_eq!(load_from_disk(dir.path()), loaded_profiles);
     assert_eq!(read_used_from(dir.path(), 500).get("team"), Some(&450));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_in_hides_older_readings_also_from_a_proxy_that_still_holds_them() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().canonicalize().unwrap().join("state");
+    let reading = |observed_at| {
+        BTreeMap::from([(
+            "work".to_owned(),
+            Limits {
+                five_hour: Some(Window {
+                    used: 0.5,
+                    resets_at: None,
+                }),
+                seven_day: None,
+                observed_at,
+            },
+        )])
+    };
+    let now = now();
+    persist_in(&state, reading(now - 100), BTreeMap::new(), now).unwrap();
+    write_in(
+        &state,
+        BTreeMap::new(),
+        &BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::from([("work".to_owned(), now - 50)]),
+        now,
+    )
+    .unwrap();
+    assert!(load_from_disk(&state).is_empty());
+
+    persist_in(&state, reading(now - 100), BTreeMap::new(), now).unwrap();
+    assert!(load_from_disk(&state).is_empty());
+    assert_eq!(read_signed_in(&state, now).get("work"), Some(&(now - 50)));
+
+    persist_in(&state, reading(now - 10), BTreeMap::new(), now).unwrap();
+    assert!(load_from_disk(&state).contains_key("work"));
+}
+
+fn readings_of(periods: &[&str]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for period in periods {
+        for (field, value) in [("utilization", "0.5"), ("reset", "5000")] {
+            headers.insert(
+                http::HeaderName::try_from(format!("anthropic-ratelimit-unified-{period}-{field}"))
+                    .unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+    }
+    headers
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_last_seen_in_or_before_the_sign_in_second_is_never_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap().join("state");
+    let now = now();
+    let status = http::StatusCode::OK;
+    let mut state = State::default();
+    state.observe_response(Some("work"), status, &readings_of(&["5h", "7d"]), now - 90);
+    state.observe_response(Some("work"), status, &readings_of(&["5h"]), now - 30);
+    state.observe_response(Some("same"), status, &readings_of(&["5h"]), now - 60);
+    write_in(
+        &dir,
+        BTreeMap::new(),
+        &BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::from([("work".to_owned(), now - 60), ("same".to_owned(), now - 60)]),
+        now,
+    )
+    .unwrap();
+    write_in(
+        &dir,
+        state.profiles.clone(),
+        &state.window_seen,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        now,
+    )
+    .unwrap();
+    let saved = decode(&read_file(&dir).unwrap());
+    assert!(!saved.contains_key("same"));
+    let work = saved["work"];
+    assert!(work.five_hour.is_some() && work.seven_day.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unchanged_reading_after_a_sign_in_loads_at_once_and_is_saved_within_a_minute() {
+    let now = now();
+    let status = http::StatusCode::OK;
+    let headers = readings_of(&["5h"]);
+    let observe_at = |at| {
+        let mut state = STATE.lock().unwrap();
+        state.observe_response(Some("work"), status, &headers, at)
+    };
+    assert!(observe_at(now - 30));
+    record_sign_in_at(now - 20);
+    observe_at(now - 10);
+    assert_eq!(load()["work"].observed_at, now - 10);
+    assert!(observe_at(now + 30));
+}
+
+#[cfg(unix)]
+fn record_sign_in_at(at: u64) {
+    write_in(
+        &crate::paths::state_dir(),
+        BTreeMap::new(),
+        &BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::from([("work".to_owned(), at)]),
+        now(),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_in_times_keep_valid_names_the_past_the_newest_and_a_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap().join("state");
+    let now = now();
+    let write = |name: &str, at| {
+        write_in(
+            &dir,
+            BTreeMap::new(),
+            &BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([(name.to_owned(), at)]),
+            now,
+        )
+        .unwrap();
+    };
+    write("work", now - 5);
+    write("work", now - 50);
+    write("../bad", now - 1);
+    write("future", now + 100);
+    assert_eq!(
+        read_signed_in(&dir, now),
+        BTreeMap::from([("work".to_owned(), now - 5)])
+    );
+    for index in 0..MAX_PROFILES as u64 {
+        write(&format!("p{index}"), now - 100 + index);
+    }
+    let signed_in = read_signed_in(&dir, now);
+    assert_eq!(signed_in.len(), MAX_PROFILES);
+    assert!(signed_in.contains_key("work") && !signed_in.contains_key("p0"));
 }

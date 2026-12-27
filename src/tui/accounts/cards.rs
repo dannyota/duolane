@@ -23,6 +23,9 @@ pub(in crate::tui) enum CardHeaderRight {
         age: Duration,
         stale: bool,
     },
+    Proxy {
+        age: Duration,
+    },
 }
 
 pub(in crate::tui) enum CardContent {
@@ -252,6 +255,14 @@ impl Accounts {
             .live
             .as_ref()
             .map_or(CardRow::Unknown, |live| live.card_claude(&name, now));
+        let row = match row {
+            CardRow::Fresh {
+                observed,
+                refreshing: true,
+                ..
+            } if self.newer_reading(&name, observed, now) => CardRow::Refreshing,
+            row => row,
+        };
         let (header_right, content) = match row {
             CardRow::Fresh {
                 value,
@@ -364,8 +375,14 @@ impl Accounts {
                 },
             ),
         };
-        let refresh_source = matches!(header_right, CardHeaderRight::Button { .. })
-            .then_some(crate::tui::mouse::CardRefresh::Claude(name));
+        let (header_right, content) = self
+            .reading_card(&name, now)
+            .unwrap_or((header_right, content));
+        let refresh_source = matches!(
+            header_right,
+            CardHeaderRight::Button { .. } | CardHeaderRight::Proxy { .. }
+        )
+        .then_some(crate::tui::mouse::CardRefresh::Claude(name));
         PlanCardData {
             title,
             lane: PURPLE,
@@ -394,50 +411,57 @@ impl Accounts {
         use super::live_usage::CardRow;
 
         let mut other_count = 0usize;
-        let mut best: Option<(&str, u8)> = None;
+        let mut best: Option<(&str, u8, Option<String>)> = None;
         let live = self.live.as_ref();
+        let resolved = self.resolved(now);
+        let counted = |account: &crate::claude_accounts::live_usage::LiveAccount| {
+            detail_account != Some(account) && live_account != Some(account)
+        };
         for name in &self.names {
             if name == card_name {
                 continue;
             }
             other_count += 1;
-            let Some(live) = live else {
+            let found = if let Some(shown) = resolved.get(name) {
+                shown.week(now).filter(|_| counted(&shown.account))
+            } else if let Some(live) = live
+                && let CardRow::Fresh {
+                    value,
+                    account,
+                    identity,
+                    refreshing: false,
+                    ..
+                } = live.card_claude(name, now)
+            {
+                let verified = self.identities.get(name).map(String::as_str) == identity.as_deref()
+                    && details.and_then(|map| map.get(name)) == Some(&Some(account.clone()));
+                value
+                    .seven_day
+                    .filter(|_| verified && counted(&account))
+                    .map(|week| (week.used_percent, None))
+            } else {
+                None
+            };
+            let Some((used, mark)) = found else {
                 continue;
             };
-            let CardRow::Fresh {
-                value,
-                account,
-                identity,
-                refreshing: false,
-                ..
-            } = live.card_claude(name, now)
-            else {
-                continue;
-            };
-            let verified = self.identities.get(name).map(String::as_str) == identity.as_deref()
-                && details.and_then(|map| map.get(name)) == Some(&Some(account.clone()));
-            if !verified || detail_account == Some(&account) || live_account == Some(&account) {
-                continue;
-            }
-            let Some(week) = value.seven_day else {
-                continue;
-            };
-            if best.is_none_or(|(_, best_used)| week.used_percent > best_used) {
-                best = Some((name.as_str(), week.used_percent));
+            if best.as_ref().is_none_or(|(_, most, _)| used > *most) {
+                best = Some((name.as_str(), used, mark));
             }
         }
         if other_count == 0 {
             return None;
         }
-        if let Some((profile, used)) = best {
+        if let Some((profile, used, mark)) = best {
             let profile = crate::text::terminal_text(profile);
             let (extreme, pct) = if self.display.is_left() {
                 ("lowest", format!("{}% left", 100u8.saturating_sub(used)))
             } else {
                 ("fullest", format!("{used}%"))
             };
+            let mark = mark.map(|mark| format!("{mark} · ")).unwrap_or_default();
             Some(format!(
-                "{other_count} more · {extreme} week {pct} {profile}"
+                "{other_count} more · {mark}{extreme} week {pct} {profile}"
             ))
         } else {
             Some(format!("{other_count} more profiles · none fresh"))

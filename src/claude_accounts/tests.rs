@@ -169,6 +169,9 @@ fn claude_accounts_login_child_retains_lock() {
     assert!(blocked);
     assert!(store::try_lock(&dir).is_ok());
 }
+fn recorded_sign_in(name: &str) -> bool {
+    limits::read_signed_in(&crate::paths::state_dir(), limits::now()).contains_key(name)
+}
 #[test]
 #[ignore]
 fn claude_accounts_login_probe() {
@@ -181,10 +184,9 @@ fn claude_accounts_login_probe() {
             std::env::var_os("TEST_CONFIG").unwrap(),
         );
     }
-    assert_eq!(
-        login(None, None, false).is_ok(),
-        std::env::var("SUCCESS").unwrap() == "1"
-    );
+    let success = std::env::var("SUCCESS").unwrap() == "1";
+    assert_eq!(login(None, None, false).is_ok(), success);
+    assert_eq!(recorded_sign_in("backup"), success);
 }
 #[test]
 fn claude_accounts_login_unlocks_after_descendant_survives() {
@@ -250,7 +252,10 @@ fn claude_accounts_default_login_probe() {
     let absent = std::env::var_os("EXPECT_ABSENT").is_some();
     let result = login(Some("default".into()), expected, absent);
     match std::env::var("EXPECTED").unwrap().as_str() {
-        "ok" => assert_eq!(result.ok().as_deref(), Some("default")),
+        "ok" => {
+            assert_eq!(result.ok().as_deref(), Some("default"));
+            assert!(recorded_sign_in("default"));
+        }
         reason => assert_eq!(
             result.err().map(|error| error.to_string()).as_deref(),
             Some(reason)

@@ -13,6 +13,17 @@ impl Accounts {
         &self,
         now: SystemTime,
     ) -> BTreeMap<String, (crate::claude_accounts::live_usage::LiveAccount, Limits)> {
+        let mut limits = self.live_limits(now);
+        let resolved = self.resolved(now).into_iter();
+        limits.extend(resolved.map(|(name, shown)| (name, (shown.account, shown.limits))));
+        limits
+    }
+
+    #[cfg(unix)]
+    pub(super) fn live_limits(
+        &self,
+        now: SystemTime,
+    ) -> BTreeMap<String, (crate::claude_accounts::live_usage::LiveAccount, Limits)> {
         use super::live_usage::Row;
         let Some(live) = &self.live else {
             return BTreeMap::new();
@@ -57,9 +68,16 @@ impl Accounts {
         let Some(live) = &self.live else {
             return BTreeMap::new();
         };
+        let resolved = self.resolved(now);
         self.names
             .iter()
             .filter_map(|name| {
+                if let Some(shown) = resolved.get(name) {
+                    return shown.proxy.then(|| {
+                        let label = super::proxy_reading::label(&shown.limits, now);
+                        (name.clone(), label)
+                    });
+                }
                 let (text, warning) = match live.fresh(name, now) {
                     Row::Refreshing => ("refreshing".to_owned(), false),
                     Row::Stale { age } => (
@@ -71,7 +89,11 @@ impl Accounts {
                 };
                 Some((
                     name.clone(),
-                    crate::tui::profile_table::RowLabel { text, warning },
+                    crate::tui::profile_table::RowLabel {
+                        text,
+                        warning,
+                        seen_only: false,
+                    },
                 ))
             })
             .collect()
@@ -370,7 +392,7 @@ impl Accounts {
     }
 
     #[cfg(unix)]
-    fn overview_details_need_check(&self, name: &str, now: SystemTime) -> bool {
+    pub(super) fn overview_details_need_check(&self, name: &str, now: SystemTime) -> bool {
         let detail = self
             .details
             .live_accounts(std::slice::from_ref(&name.to_owned()), &self.identities)
@@ -381,14 +403,25 @@ impl Accounts {
         let Some(live) = &self.live else {
             return false;
         };
-        matches!(
-            live.fresh(name, now),
-            super::live_usage::Row::Fresh(_, live_account, _) if live_account != detail_account
-        )
+        let identity = self.identities.get(name).map(String::as_str);
+        live.account_for_identity(name, identity)
+            .is_some_and(|found| *found != detail_account)
+            || match live.fresh(name, now) {
+                super::live_usage::Row::Fresh(_, found, _) => found != detail_account,
+                super::live_usage::Row::Failed(failure) => {
+                    failure == crate::claude_accounts::live_usage::LiveFailure::SignedOut
+                }
+                _ => false,
+            }
     }
     #[cfg(not(unix))]
     pub(super) fn usage_limits(&self, _: SystemTime) -> BTreeMap<String, Limits> {
         BTreeMap::new()
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn proxy_mark(&self, _: &str, _: SystemTime) -> Option<String> {
+        None
     }
 
     #[cfg(not(unix))]
