@@ -141,7 +141,7 @@ fn details_drawn_over_dashboard_leaves_no_dashboard_targets_and_scrolled_rows_ho
         &screen,
         false,
     );
-    for _ in 0..5 {
+    for _ in 0..6 {
         state.key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
             &screen,
@@ -155,9 +155,10 @@ fn details_drawn_over_dashboard_leaves_no_dashboard_targets_and_scrolled_rows_ho
             targets = render_with_targets(frame, &screen, &mut state, false);
         })
         .unwrap();
-    assert_eq!(targets.projects.items.len(), 5);
-    assert_eq!(targets.projects.items[0], PathBuf::from("/project/1"));
-    assert_eq!(targets.projects.items[4], PathBuf::from("/project/5"));
+    assert_eq!(targets.projects.items.len(), 6);
+    assert_eq!(targets.projects.items[0], None);
+    assert_eq!(targets.projects.items[1], Some(PathBuf::from("/project/1")));
+    assert_eq!(targets.projects.items[5], Some(PathBuf::from("/project/5")));
     assert_eq!(targets.tasks.items[0], ids[7]);
 
     state.click_task(ids[7], &screen);

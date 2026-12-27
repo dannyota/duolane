@@ -189,6 +189,7 @@ fn project_focus_filters_tasks_and_escape_clears_filter() {
     state.key(key(KeyCode::Tab), &screen, false);
     assert!(state.focus == Focus::Projects);
     state.key(key(KeyCode::Down), &screen, false);
+    state.key(key(KeyCode::Down), &screen, false);
     state.key(key(KeyCode::Enter), &screen, false);
     assert!(state.focus == Focus::Tasks);
     assert_eq!(state.filter.as_deref(), Some(Path::new("/b")));
@@ -242,7 +243,7 @@ fn renders_sorted_rows_and_sanitizes_hostile_text() {
             < lines.iter().position(|l| l.contains("/project/0")).unwrap()
     );
     state.key(key(KeyCode::Tab), &screen, false);
-    for _ in 0..5 {
+    for _ in 0..6 {
         state.key(key(KeyCode::Down), &screen, false);
     }
     terminal

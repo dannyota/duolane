@@ -403,6 +403,7 @@ fn footer_clicks_act_per_view_including_filter_escape() {
         snap(),
         click_text("Tab focus"),
         snap(),
+        send_key(KeyCode::Down),
         click_text("p project"),
         snap(),
         click_text("Esc clear"),
@@ -556,11 +557,11 @@ fn drawer_drag_resizes_within_bounds_and_persists_across_toggle_and_resize() {
         vec![
             Some(7),
             Some(7),
-            Some(25),
+            Some(24),
             Some(3),
             Some(22),
             Some(22),
-            Some(19),
+            Some(18),
             None,
             Some(22),
         ]

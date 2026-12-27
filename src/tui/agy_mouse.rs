@@ -264,6 +264,14 @@ impl MouseState {
                         dashboard.click_project(path, screen);
                         return dashboard::Action::None;
                     }
+                    if self
+                        .targets
+                        .projects_summary
+                        .is_some_and(|rect| rect.contains(at))
+                    {
+                        dashboard.click_project_summary(screen);
+                        return dashboard::Action::None;
+                    }
                 }
                 dashboard::Action::None
             }
