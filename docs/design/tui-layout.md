@@ -59,8 +59,9 @@ A window line reads `<label> <bar> <percent> <marks>  reset <time>`:
 - The label is `5h` for a five hour window, `week` for a seven day window, and
   the screen's label otherwise, padded to 5 cells.
 - The bar is a [pace bar](#pace-tick-and-marks) of 16 cells. Below 50% used it
-  is purple on the Claude card and teal on the Codex and Antigravity cards, the
-  colors their panes already use; it is yellow from 50% and red from 80%.
+  is purple on the Claude card and teal on the Codex, Gemini, and Antigravity
+  cards, the colors their panes already use; it is yellow from 50% and red from
+  80%.
 - The percent follows the `%` display the
   [profile table](monitor-accounts.md#profile-table) defines, with the decimals
   each screen already shows, and carries the word `left` in percent left.

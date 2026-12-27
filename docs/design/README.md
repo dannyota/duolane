@@ -11,6 +11,7 @@ These documents describe the intended product. Where the code differs, the
 | [Codex alias version pin](codex-pin-version.md)       | One setting that pins the version the family aliases select     |
 | [Codex service tiers](codex-service-tiers.md)         | Tier suffixes, per-model and global tier settings, precedence   |
 | [Continuation](continuation.md)                       | When a Codex request may send only its new items                |
+| [Gemini route](gemini.md)                             | Google plan login, translation, thought signatures, and errors  |
 | [Security](security.md)                               | Trust boundaries, inbound rules, credentials, limits            |
 | [Intercept mode](intercept.md)                        | TLS interception for the Claude Code API host                   |
 | [Claude accounts](claude-accounts.md)                 | Named Claude Code login selection and profile lifecycle         |

@@ -192,18 +192,20 @@ One bridge-wide coordinator runs `agy usage --json` for the
 [bridge screen](agy-screen.md#plan-usage), the
 [quota tool](agy-compatibility.md#quota-tool), and task confirmation. The
 command reports quota without starting a model turn. Headless bridges never
-poll. They run only on demand for the quota tool and task confirmation. Proxy
-monitors never run this check.
+poll. They run only on demand for the quota tool and task confirmation. The
+in-process proxy monitor runs its own only for its
+[Gemini card](monitor.md#usage-cards), and the proxy for a
+[login renewal](gemini.md#login).
 
 - Extend the existing runner. Launch the bridge's trusted `agy` from an empty
   private directory with standard input and error closed, its own process group,
-  and the allowlisted `agy` environment. Antigravity owns login. DuoLane never
-  reads its credentials. At most one quota child runs across all consumers.
-  Acquire one shared bridge process slot or return `process limit reached`. Hold
-  it until the child group is reaped. The child has 10 seconds and at most 64
-  KiB of stdout through EOF. Kill and reap its group on expiry, at byte 65,537,
-  or on bridge shutdown. Never log child output or add it to the proxy monitor
-  snapshot.
+  and the allowlisted `agy` environment. Antigravity owns login. The bridge
+  never reads its credentials. At most one quota child runs across all
+  consumers. Acquire one shared bridge process slot or return
+  `process limit reached`. Hold it until the child group is reaped. The child
+  has 10 seconds and at most 64 KiB of stdout through EOF. Kill and reap its
+  group on expiry, at byte 65,537, or on bridge shutdown. Never log child output
+  or add it to the proxy monitor snapshot.
 - Require exit 0, one JSON object with `status` `SUCCESS`, integer `num_turns`
   0, and an array at `command.data.groups`. If `command.name` is present, it
   must be `usage`. Read only the first eight groups and the first four buckets
@@ -278,7 +280,8 @@ is up, and asks for more only while its usage details are open.
   the ChatGPT subscription. `r` on Overview asks both card sources; the Claude
   card's button asks its profile and the Codex card's button the ChatGPT
   subscription. When the profile the Claude card names changes, a refresh of the
-  new profile starts at once.
+  new profile starts at once. The Antigravity plan is a source while the Gemini
+  card shows.
 - On the bridge the one source is the Antigravity plan. Its timed refresh is
   skipped while 40 or more of the 50 process slots are reserved, and it is due
   again 5 minutes later. The other triggers still run, and fail as

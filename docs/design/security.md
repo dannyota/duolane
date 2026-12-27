@@ -1,20 +1,20 @@
 # Security
 
 A web page or a network host must not be able to use the owner's logins through
-duolane. duolane attaches the Codex login to requests it accepts, so reaching
-its port from a browser or the network must not be enough.
+duolane. duolane attaches the Codex or Google login to requests it accepts, so
+reaching its port from a browser or the network must not be enough.
 
 ## Trust boundaries
 
-| Actor                                  | Treatment                                         |
-| -------------------------------------- | ------------------------------------------------- |
-| Claude Code on the same machine        | Trusted client                                    |
-| A web page in the owner's browser      | Untrusted, and able to send requests to loopback  |
-| A process running as the owner         | Accepted risk: it can already read the Codex file |
-| Another OS user or a sandboxed process | Blocked only when an inbound token is set         |
-| A host on the network                  | Untrusted, and reaches duolane only on a set bind |
-| Anthropic and OpenAI endpoints         | Trusted for auth, not for response size or shape  |
-| Model output and tool results          | Untrusted text                                    |
+| Actor                                   | Treatment                                         |
+| --------------------------------------- | ------------------------------------------------- |
+| Claude Code on the same machine         | Trusted client                                    |
+| A web page in the owner's browser       | Untrusted, and able to send requests to loopback  |
+| A process running as the owner          | Accepted risk: it can already read the Codex file |
+| Another OS user or a sandboxed process  | Blocked only when an inbound token is set         |
+| A host on the network                   | Untrusted, and reaches duolane only on a set bind |
+| Anthropic, OpenAI, and Google endpoints | Trusted for auth, not for response size or shape  |
+| Model output and tool results           | Untrusted text                                    |
 
 ## Inbound requests
 
@@ -175,8 +175,8 @@ accepted under the single-user threat model in
 - Sharing owner-authored executable configuration fits the single-user boundary
   above: each owner uses their own laptop. It creates no isolation from commands
   running as that owner and grants no account access to another OS user.
-- An OpenAI API key follows
-  [OpenAI API key storage](openai-api-key.md#key-storage).
+- An OpenAI API key follows [its storage rules](openai-api-key.md#key-storage).
+- The Google login is [borrowed read-only](gemini.md#login) from `agy`.
 - The default Codex login, `$CODEX_HOME/auth.json` or `~/.codex/auth.json`, and
   an override file are never deleted, even after a rejected refresh.
 - `codex accounts login` and `remove` delete a named account's login, only from
@@ -258,8 +258,8 @@ Linux execution and newer formats remain unverified.
 - Requests to a loopback host never go through a proxy.
 - Upstream URLs use HTTPS, and WebSocket URLs use WSS. Plain HTTP and WS are
   allowed only for a loopback host, for tests and local development. The Codex,
-  Codex images, and Anthropic base URL settings are checked at startup and may
-  not carry user info, a query, or a fragment.
+  Codex images, Anthropic, and Gemini base URL settings are checked at startup
+  and may not carry user info, a query, or a fragment.
 - TLS uses rustls with the ring provider. HTTP clients verify certificates
   through the operating system: the Keychain on macOS, and the system CA bundle
   on Linux, where `SSL_CERT_FILE` and `SSL_CERT_DIR` apply and a missing bundle
@@ -288,7 +288,7 @@ Linux execution and newer formats remain unverified.
 | Codex HTTP arguments per function   | 5,000,000 bytes           |
 | Upstream connect timeout            | 15 seconds                |
 | Wait for Claude response headers    | 15 minutes                |
-| Wait for Codex response headers     | 5 minutes                 |
+| Wait for Codex or Gemini headers    | 5 minutes                 |
 | Idle time between streamed bytes    | 5 minutes                 |
 | Monitor text per field              | 1 KiB                     |
 | Monitor recent requests             | 200                       |
