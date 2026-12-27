@@ -387,16 +387,10 @@ fn the_header_chip_and_the_confirmation_drop_the_number_before_the_mark() {
 
     app.accounts.pending = Some(("busy".into(), "failed".into(), None));
     let wide = app.accounts.pending_detail(60).unwrap();
-    assert!(
-        wide.contains("42%") && wide.ends_with("proxy <1m"),
-        "{wide}"
-    );
+    assert!(wide.contains("42%") && wide.ends_with("proxy <1m"));
     for width in [9, 19] {
         let narrow = app.accounts.pending_detail(width).unwrap();
-        assert!(
-            narrow.ends_with("proxy <1m") && !narrow.contains('%'),
-            "{narrow}"
-        );
+        assert!(narrow.ends_with("proxy <1m") && !narrow.contains('%'));
     }
     app.accounts.close();
 }
