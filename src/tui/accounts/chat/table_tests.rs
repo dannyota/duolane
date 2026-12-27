@@ -4,7 +4,7 @@ use crate::providers::codex::CodexProvider;
 use crate::providers::codex::live_usage::{
     LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow, LoginRecord,
 };
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use crate::tui::accounts::live_usage::{ChatAsk, ChatReply};
 use serde_json::json;
 use std::sync::atomic::Ordering;

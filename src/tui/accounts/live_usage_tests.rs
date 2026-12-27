@@ -312,12 +312,10 @@ fn chat_failure_keeps_account_reason_and_cooldown() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let tag = |account| {
-        crate::providers::codex::translate::reasoning_signature::ReasoningAccount::new(Some(
-            account,
-        ))
-        .tag()
-        .unwrap()
-        .to_owned()
+        crate::providers::reasoning_signature::ReasoningAccount::new(Some(account))
+            .tag()
+            .unwrap()
+            .to_owned()
     };
     let mut state = LiveUsage::new(
         |_, _| Err(LiveFailure::SignedOut),

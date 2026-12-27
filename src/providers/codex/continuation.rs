@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::codex_accounts::HomeIdentity;
 use crate::request_identity::ConversationIdentity;
 
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::{ResponsesInputItem, ResponsesRequest};
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 const TTL_MS: u64 = 30 * 60 * 1000;
 const MAX_STATES: usize = 10_000;

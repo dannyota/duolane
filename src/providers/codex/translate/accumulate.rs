@@ -2,12 +2,12 @@ use serde_json::Value;
 
 use crate::traffic::TrafficCapture;
 
-use super::reasoning_signature::ReasoningAccount;
 use super::reducer::{
     AnthropicUsage, ReducerEvent, UpstreamStreamError, map_codex_usage_to_anthropic,
     reduce_upstream_bytes,
 };
 use super::web_search_compat::{WebSearchCompatContent, build_web_search_compat_blocks};
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub fn accumulate_response(
     upstream: &[u8],

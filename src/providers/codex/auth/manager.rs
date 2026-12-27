@@ -11,7 +11,7 @@ use crate::auth::AuthStorage;
 use crate::codex_accounts::{Binding, LoginBusy, SelectionFailure};
 use crate::config::codex_auth::AuthSource;
 use crate::providers::codex::sources::{CredentialId, CredentialObservation};
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuthFailure {

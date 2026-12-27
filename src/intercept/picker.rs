@@ -107,10 +107,40 @@ fn build(catalog: &[CatalogModel], override_model: Option<&str>, pins: &PinSet) 
             .is_some_and(|resolved| is_allowed(&resolved.model) && known_context(&resolved.model));
         options.insert(i, row(alias, Some(name), override_known && known));
     }
+    for (offset, row) in gemini_rows().into_iter().enumerate() {
+        let index = (FAMILY_ALIASES.len() + offset).min(options.len());
+        options.insert(index, row);
+    }
     options.truncate(MAX_ROWS);
     let lineup = Lineup { options };
     let size = lineup.settings().ok()?.len();
     (!lineup.options.is_empty() && size <= MAX_BYTES).then_some(lineup)
+}
+
+fn gemini_rows() -> Vec<Row> {
+    if !crate::config::gemini_enabled() {
+        return Vec::new();
+    }
+    crate::providers::gemini::catalog::MODELS
+        .iter()
+        .filter_map(|spec| {
+            let alias = *spec.aliases.first()?;
+            (alias.len() <= MAX_LABEL_CHARS).then(|| Row {
+                model: alias.to_string(),
+                label: format!("{} (Gemini)", spec.label),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn gemini_only_lineup() -> Option<Lineup> {
+    let options = gemini_rows();
+    if options.is_empty() {
+        return None;
+    }
+    let lineup = Lineup { options };
+    let size = lineup.settings().ok()?.len();
+    (size <= MAX_BYTES).then_some(lineup)
 }
 
 fn known_context(id: &str) -> bool {
@@ -214,12 +244,19 @@ fn offered(
         return Err(format!("{} sets {KEY}", path.display()));
     }
     if let Some(failure) = crate::codex_accounts::selection_failure() {
+        if let Some(lineup) = gemini_only_lineup() {
+            return lineup.settings().map_err(|error| error.to_string());
+        }
         return Err(failure);
     }
-    lineup()
-        .ok_or_else(|| "there is no Codex model lineup".to_string())?
-        .settings()
-        .map_err(|error| error.to_string())
+    let lineup = lineup().ok_or_else(|| {
+        if gemini_only_lineup().is_some() {
+            "there is no model lineup".to_string()
+        } else {
+            "there is no Codex model lineup".to_string()
+        }
+    })?;
+    lineup.settings().map_err(|error| error.to_string())
 }
 
 fn sets_picker(path: &Path) -> Result<bool, String> {
@@ -488,6 +525,70 @@ mod tests {
 
         let exact_override = build(&catalog, Some("gpt-6.2-sol"), &pin).unwrap();
         assert_eq!(exact_override.options[4].model, "gpt-6.2-sol[1m]");
+    }
+
+    #[test]
+    fn gemini_rows_follow_codex_aliases_only_when_the_route_is_on() {
+        let previous = std::env::var_os("DUOLANE_GEMINI");
+        unsafe { std::env::set_var("DUOLANE_GEMINI", "1") };
+        let options = build(&[], None, &PinSet::default()).unwrap().options;
+        assert_eq!(
+            options[..8]
+                .iter()
+                .map(|row| (row.model.as_str(), row.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("terra[1m]", "Terra (Codex)"),
+                ("sol[1m]", "Sol (Codex)"),
+                ("astra[1m]", "Astra (Codex)"),
+                ("luna[1m]", "Luna (Codex)"),
+                ("carbon", "Gemini 4 Carbon (Gemini)"),
+                ("neon", "Gemini 4 Neon (Gemini)"),
+                ("hydrogen", "Gemini 4 Hydrogen (Gemini)"),
+                ("helium", "Gemini Helium (Gemini)"),
+            ]
+        );
+        assert!(options[4..8].iter().all(|row| !row.model.ends_with("[1m]")));
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("DUOLANE_GEMINI", value),
+                None => std::env::remove_var("DUOLANE_GEMINI"),
+            }
+        }
+    }
+
+    #[test]
+    fn gemini_rows_fit_before_catalog_rows_when_the_catalog_is_full() {
+        let previous = std::env::var_os("DUOLANE_GEMINI");
+        unsafe { std::env::set_var("DUOLANE_GEMINI", "1") };
+        let mut catalog: Vec<CatalogModel> = (0..30)
+            .map(|index| model(&format!("gpt-x{index}"), index, true, None))
+            .collect();
+        catalog.push(model("gpt-toy", 1, true, Some("Toy")));
+        let options = build(&catalog, None, &PinSet::default()).unwrap().options;
+        assert_eq!(options.len(), MAX_ROWS);
+        assert_eq!(
+            options[4..8]
+                .iter()
+                .map(|row| row.model.as_str())
+                .collect::<Vec<_>>(),
+            ["carbon", "neon", "hydrogen", "helium"]
+        );
+        assert_eq!(
+            gemini_only_lineup()
+                .unwrap()
+                .options
+                .iter()
+                .map(|row| row.model.as_str())
+                .collect::<Vec<_>>(),
+            ["carbon", "neon", "hydrogen", "helium"]
+        );
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("DUOLANE_GEMINI", value),
+                None => std::env::remove_var("DUOLANE_GEMINI"),
+            }
+        }
     }
 
     #[test]

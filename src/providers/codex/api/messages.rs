@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 use crate::anthropic::schema::MessagesRequest;
 use crate::providers::codex::translate::{
     model_allowlist::ResolvedModel,
-    reasoning_signature::ReasoningAccount,
     request::{ServiceTier, TranslateOptions, translate_request},
 };
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub fn build_request(
     body: &MessagesRequest,

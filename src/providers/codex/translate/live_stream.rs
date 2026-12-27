@@ -5,9 +5,9 @@ use crate::providers::codex::count_tokens::count_translated_tokens;
 use crate::providers::codex::events::{classify_event_failure, is_function_call_item};
 use crate::traffic::TrafficCapture;
 
-use super::reasoning_signature::ReasoningSigner;
 use super::reducer::{CodexRateLimits, CodexUsage, parse_codex_rate_limits};
 use super::request::ResponsesRequest;
+use crate::providers::reasoning_signature::ReasoningSigner;
 
 pub(super) const BUFFERED_READ_REPAIR_TRAILING_WHITESPACE_BYTES: usize = 1_024;
 pub(in crate::providers::codex) const BUFFERED_TOOL_MAX_ARGS_BYTES: usize = 5_000_000;
@@ -872,7 +872,7 @@ mod tests {
         }))
         .unwrap();
         request.reasoning_account =
-            super::super::reasoning_signature::ReasoningAccount::new(Some("acct"));
+            crate::providers::reasoning_signature::ReasoningAccount::new(Some("acct"));
         LiveStreamTranslator::for_request("msg_1", "gpt-5.5", &request)
     }
 

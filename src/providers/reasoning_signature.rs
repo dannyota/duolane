@@ -4,21 +4,19 @@ use base64::Engine;
 use ring::digest;
 use serde_json::Value;
 
-use super::request::ResponsesInputItem;
+use crate::providers::codex::translate::request::ResponsesInputItem;
 
 const FAMILY_PREFIX: &str = "duolane:";
-const CODEX_FAMILY_PREFIX: &str = "duolane:codex:";
 const PREFIX: &str = "duolane:codex:v1:";
+const GEMINI_PREFIX: &str = "duolane:gemini:v1:";
+const GEMINI_ACCOUNT_PREFIX: &str = "gemini-project:";
 const ACCOUNT_TAG_BYTES: usize = 8;
 const MAX_ID_BYTES: usize = 4 * 1024;
 const MAX_ENCRYPTED_CONTENT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_THOUGHT_SIGNATURE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) fn is_proxy_reasoning_signature(signature: &str) -> bool {
     signature.starts_with(FAMILY_PREFIX)
-}
-
-pub(crate) fn is_codex_signature(signature: &str) -> bool {
-    signature.starts_with(CODEX_FAMILY_PREFIX)
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
@@ -53,6 +51,13 @@ impl ReasoningAccount {
         Self { tag: Some(tag) }
     }
 
+    pub fn for_gemini_project(project_id: &str) -> Self {
+        Self {
+            tag: (!project_id.is_empty())
+                .then(|| account_tag(&format!("{GEMINI_ACCOUNT_PREFIX}{project_id}"))),
+        }
+    }
+
     pub(crate) fn state_key(&self) -> Option<&str> {
         self.tag()
     }
@@ -67,6 +72,14 @@ impl ReasoningAccount {
 
     pub fn replay(&self, signature: Option<&str>) -> Option<ReasoningReplay> {
         decode_reasoning_signature(self.tag.as_deref()?, signature?)
+    }
+
+    pub fn sign_gemini(&self, thought_signature: &str) -> Option<String> {
+        encode_gemini_signature(self.tag.as_deref()?, thought_signature)
+    }
+
+    pub fn replay_gemini(&self, signature: Option<&str>) -> Option<String> {
+        decode_gemini_signature(self.tag.as_deref()?, signature?)
     }
 }
 
@@ -187,6 +200,24 @@ pub fn decode_reasoning_signature(account_tag: &str, signature: &str) -> Option<
     })
 }
 
+pub fn encode_gemini_signature(account_tag: &str, thought_signature: &str) -> Option<String> {
+    if thought_signature.is_empty() || thought_signature.len() > MAX_THOUGHT_SIGNATURE_BYTES {
+        return None;
+    }
+    Some(format!("{GEMINI_PREFIX}{account_tag}:{thought_signature}"))
+}
+
+pub fn decode_gemini_signature(account_tag: &str, signature: &str) -> Option<String> {
+    let payload = signature
+        .strip_prefix(GEMINI_PREFIX)?
+        .strip_prefix(account_tag)?
+        .strip_prefix(':')?;
+    if payload.is_empty() || payload.len() > MAX_THOUGHT_SIGNATURE_BYTES {
+        return None;
+    }
+    Some(payload.to_string())
+}
+
 fn encoded_id_len_limit() -> usize {
     MAX_ID_BYTES.div_ceil(3) * 4
 }
@@ -254,10 +285,57 @@ mod tests {
         for account in [
             ReasoningAccount::for_api_key(b"toy-key"),
             ReasoningAccount::new(Some("acct")),
+            ReasoningAccount::for_gemini_project("proj_1"),
         ] {
             let formatted = format!("{account:?}");
             assert!(!formatted.contains(account.tag().unwrap()));
         }
+    }
+
+    #[test]
+    fn gemini_signature_carries_the_project_tag_and_replays_only_for_it() {
+        let account = ReasoningAccount::for_gemini_project("proj_1");
+        let signature = account.sign_gemini("opaque-thought").unwrap();
+        assert_eq!(
+            signature,
+            "duolane:gemini:v1:67a81b51723483f8:opaque-thought"
+        );
+        assert_eq!(
+            account.replay_gemini(Some(&signature)),
+            Some("opaque-thought".to_string())
+        );
+        assert!(is_proxy_reasoning_signature(&signature));
+        assert_eq!(
+            ReasoningAccount::for_gemini_project("proj_2").replay_gemini(Some(&signature)),
+            None
+        );
+        assert_eq!(
+            ReasoningAccount::default().replay_gemini(Some(&signature)),
+            None
+        );
+        assert_eq!(
+            ReasoningAccount::for_gemini_project("").sign_gemini("opaque-thought"),
+            None
+        );
+        assert_eq!(account.sign_gemini(""), None);
+    }
+
+    #[test]
+    fn gemini_signatures_reject_foreign_malformed_and_oversized_values() {
+        let account = ReasoningAccount::for_gemini_project("proj_1");
+        for signature in [
+            "anthropic-signature",
+            "duolane:gemini:v1:4b44de6be71d4b14:opaque-thought",
+            "duolane:gemini:v1:67a81b51723483f8:",
+            "duolane:gemini:v1:67a81b51723483f8",
+            "duolane:codex:v1:67a81b51723483f8:opaque-thought",
+        ] {
+            assert_eq!(account.replay_gemini(Some(signature)), None, "{signature}");
+        }
+        let oversized = "A".repeat(MAX_THOUGHT_SIGNATURE_BYTES + 1);
+        assert_eq!(account.sign_gemini(&oversized), None);
+        let signature = format!("{GEMINI_PREFIX}67a81b51723483f8:{oversized}");
+        assert_eq!(account.replay_gemini(Some(&signature)), None);
     }
 
     #[test]

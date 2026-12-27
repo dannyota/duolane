@@ -1,4 +1,4 @@
-use super::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;

@@ -142,6 +142,10 @@ impl Registry {
             first_source,
         ));
         handlers.insert("codex".into(), codex_provider.clone());
+        handlers.insert(
+            "gemini".into(),
+            Arc::new(crate::providers::gemini::GeminiProvider::new()),
+        );
 
         Self {
             alias_provider,
@@ -189,6 +193,13 @@ impl Registry {
     }
 
     pub fn supported_models_for(&self, provider: &str) -> Vec<String> {
+        if provider == "gemini" {
+            return self
+                .handlers
+                .get("gemini")
+                .map(|handler| handler.supported_models())
+                .unwrap_or_default();
+        }
         let mut models = if self.dynamic_codex && provider == "codex" {
             crate::providers::codex::translate::model_allowlist::listed_models()
         } else {
@@ -360,6 +371,9 @@ impl Registry {
     ) -> Option<Arc<dyn Provider>> {
         let normalized = normalize_incoming_model(raw_model);
         let _ = session_affinity;
+        if crate::providers::gemini::catalog::looks_like_gemini(&normalized) {
+            return self.handlers.get("gemini").cloned();
+        }
         use crate::providers::codex::translate::model_allowlist as family;
         let mut base = normalized.as_str();
         let mut suffixes = 0;
@@ -419,7 +433,10 @@ impl Registry {
         let signed_out = self.signed_out();
         let mut parts = Vec::new();
         for (provider, models) in self.grouped_models() {
-            if !include(&provider) || signed_out.contains_key(provider.as_str()) {
+            if !include(&provider)
+                || signed_out.contains_key(provider.as_str())
+                || models.is_empty()
+            {
                 continue;
             }
             let mut models = models;
@@ -524,9 +541,12 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_exactly_the_anthropic_and_codex_backends() {
+    fn registry_has_exactly_the_anthropic_codex_and_gemini_backends() {
         let registry = Registry::new(AliasProvider::Anthropic);
-        assert_eq!(registry.list_provider_names(), ["anthropic", "codex"]);
+        assert_eq!(
+            registry.list_provider_names(),
+            ["anthropic", "codex", "gemini"]
+        );
     }
 
     #[tokio::test]

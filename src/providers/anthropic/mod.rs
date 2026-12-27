@@ -17,9 +17,7 @@ use crate::anthropic::error::json_error;
 use crate::anthropic::schema::MessagesRequest;
 use crate::logging::create_logger;
 use crate::provider::{CliHandlers, Provider, RequestContext};
-use crate::providers::codex::translate::reasoning_signature::{
-    is_codex_signature, is_proxy_reasoning_signature,
-};
+use crate::providers::reasoning_signature::is_proxy_reasoning_signature;
 use crate::providers::translate_shared::wrap_reasoning;
 use crate::registry::ANTHROPIC_STYLE_ALIASES;
 
@@ -34,8 +32,8 @@ const UNPARSEABLE_BODY: &str =
     "the Claude route accepts only a JSON object with unique keys and a messages array";
 const UNPARSEABLE_MESSAGE: &str = "the Claude route accepts only messages that are JSON objects with unique keys, a string role, and string or array content";
 const UNPARSEABLE_BLOCK: &str = "the Claude route accepts only content blocks that are JSON objects with unique keys and string type, thinking, and signature fields";
-const CODEX_SIGNATURE_LEFT: &str =
-    "a content block still carries a Codex reasoning signature, which must not reach Anthropic";
+const PROXY_SIGNATURE_LEFT: &str =
+    "a content block still carries a duolane reasoning signature, which must not reach Anthropic";
 const UNREWRITABLE_BLOCK: &str = "the Claude route could not rewrite a content block";
 
 struct ObjectFields<'a>(HashMap<String, &'a RawValue>);
@@ -128,17 +126,20 @@ fn sanitize_anthropic_request(raw: &[u8], req_id: &str) -> Result<Option<Vec<u8>
     let mut edits = Vec::new();
     for message in &request.messages {
         let conversions = message_conversions(message);
-        let codex_signature_left =
+        let proxy_signature_left =
             message
                 .blocks
                 .iter()
                 .zip(&conversions)
                 .any(|(block, conversion)| {
                     matches!(conversion, Conversion::Keep)
-                        && block.signature.as_deref().is_some_and(is_codex_signature)
+                        && block
+                            .signature
+                            .as_deref()
+                            .is_some_and(is_proxy_reasoning_signature)
                 });
-        if codex_signature_left {
-            return Err(CODEX_SIGNATURE_LEFT);
+        if proxy_signature_left {
+            return Err(PROXY_SIGNATURE_LEFT);
         }
         plan_message_edits(body, &message.blocks, &conversions, &mut edits)
             .ok_or(UNREWRITABLE_BLOCK)?;
@@ -616,6 +617,8 @@ mod tests {
 
     const SAME_ACCOUNT: &str = "duolane:codex:v1:def0b17f603285ef:cnNfMQ:gAAAAsecret";
     const OTHER_ACCOUNT: &str = "duolane:codex:v1:aa6eb7ee5d514507:cnNfMQ:gAAAAsecret";
+    const GEMINI_SAME_ACCOUNT: &str = "duolane:gemini:v1:67a81b51723483f8:opaque-thought-secret";
+    const GEMINI_OTHER_ACCOUNT: &str = "duolane:gemini:v1:4b44de6be71d4b14:opaque-thought-secret";
 
     fn reasoning_text(text: &str) -> Value {
         serde_json::json!({"type": "text", "text": wrap_reasoning(text)})
@@ -652,6 +655,16 @@ mod tests {
             (
                 "codex signature, other account",
                 vec![thinking("plan", Some(OTHER_ACCOUNT))],
+                Some(vec![reasoning_text("plan")]),
+            ),
+            (
+                "gemini signature, same account",
+                vec![thinking("plan", Some(GEMINI_SAME_ACCOUNT)), answer.clone()],
+                Some(vec![reasoning_text("plan"), answer.clone()]),
+            ),
+            (
+                "gemini signature, other account",
+                vec![thinking("plan", Some(GEMINI_OTHER_ACCOUNT))],
                 Some(vec![reasoning_text("plan")]),
             ),
             (
@@ -698,6 +711,22 @@ mod tests {
                 doc["messages"][1]["content"],
                 Value::from(expected),
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_route_refuses_a_proxy_signature_left_on_a_kept_block() {
+        for signature in [SAME_ACCOUNT, GEMINI_SAME_ACCOUNT] {
+            let body = serde_json::json!({"messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "hi", "signature": signature}
+                ]},
+            ]});
+            let raw = serde_json::to_vec(&body).unwrap();
+            assert!(
+                sanitize_anthropic_request(&raw, "req").is_err(),
+                "{signature}"
             );
         }
     }

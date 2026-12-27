@@ -16,9 +16,9 @@ use duolane::providers::codex::compaction::{
     clear_all_compactions_for_tests, store_compaction,
 };
 use duolane::providers::codex::continuation::clear_all_continuations_for_tests;
-use duolane::providers::codex::translate::reasoning_signature::ReasoningAccount;
 use duolane::providers::codex::translate::request::{ResponsesInputItem, ResponsesRequest};
 use duolane::providers::codex::websocket::clear_codex_websocket_pool_for_tests;
+use duolane::providers::reasoning_signature::ReasoningAccount;
 use duolane::{
     registry::Registry,
     server::{app, app_with_options},

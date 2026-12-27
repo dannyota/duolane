@@ -1,7 +1,7 @@
-use super::reasoning_signature::ReasoningAccount;
-use super::reasoning_signature::ReasoningSigner;
 use super::reducer::*;
 use super::request::ResponsesInputItem;
+use crate::providers::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningSigner;
 
 pub type StopReason = &'static str;
 

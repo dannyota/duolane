@@ -7,8 +7,8 @@ use super::auth::token_store::StoredAuth;
 use super::client::{CodexError, CodexErrorOrigin, CodexHttpClient};
 use super::recovery::RecoveryBudget;
 use super::sources::{CredentialId, FailureKind};
-use super::translate::reasoning_signature::ReasoningAccount;
 use crate::codex_accounts::{self, Binding, LOGIN_UNAVAILABLE, LoginBusy, SelectionFailure};
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub(super) async fn retry_auth<T, F, Fut>(
     budget: &RecoveryBudget,

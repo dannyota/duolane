@@ -7,8 +7,8 @@ use crate::anthropic::schema::MessagesRequest;
 use crate::provider::RequestContext;
 
 use super::client::CodexHttpClient;
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::*;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 impl CodexProvider {
     pub(crate) fn with_client(client: Arc<CodexHttpClient>) -> Self {

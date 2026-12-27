@@ -1,6 +1,6 @@
 use super::test_support::*;
 use crate::codex_accounts::test_support::login;
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use crate::tui::accounts::ChatContext;
 use crate::tui::{MonitorApp, UiSession};
 use axum::{

@@ -4,8 +4,8 @@ use serde_json::json;
 fn messages_request_preserves_api_wire_fields() {
     use crate::anthropic::schema::MessagesRequest;
     use crate::providers::codex::translate::model_allowlist::resolve_tier_model_alias;
-    use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
     use crate::providers::codex::translate::request::{TranslateOptions, translate_request};
+    use crate::providers::reasoning_signature::ReasoningAccount;
 
     let body: MessagesRequest = serde_json::from_value(json!({
         "model":"original", "max_tokens":321, "messages":[{"role":"user","content":"hello"}],
@@ -74,9 +74,7 @@ fn messages_request_preserves_api_wire_fields() {
 fn messages_request_does_not_replay_other_key_reasoning() {
     use crate::anthropic::schema::MessagesRequest;
     use crate::providers::codex::translate::model_allowlist::resolve_tier_model_alias;
-    use crate::providers::codex::translate::reasoning_signature::{
-        ReasoningAccount, ReasoningReplay,
-    };
+    use crate::providers::reasoning_signature::{ReasoningAccount, ReasoningReplay};
     let first = ReasoningAccount::for_api_key(b"toy-key");
     let other = ReasoningAccount::for_api_key(b"other-key");
     let signature = first

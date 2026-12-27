@@ -6,8 +6,8 @@ use crate::request_identity::ConversationIdentity;
 
 use super::auth::token_store::StoredAuth;
 use super::client::*;
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::ResponsesRequest;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub(super) use crate::test_watchdog::watchdog;
 use crate::test_watchdog::{TEST_WATCHDOG, within_wall_time};

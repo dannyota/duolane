@@ -326,6 +326,7 @@ impl Accounts {
     }
 
     pub(in crate::tui) fn refresh_by_key(&mut self) {
+        self.refresh_gemini_card();
         self.clear_chat_result();
         let open = {
             #[cfg(unix)]

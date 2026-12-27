@@ -15,7 +15,7 @@ use crate::providers::codex::auth::api_key::OpenAiKey;
 fn codex_api_retains_key_scoped_identity() {
     use crate::config::codex_auth::AuthSource;
     use crate::providers::codex::sources::CredentialId;
-    use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+    use crate::providers::reasoning_signature::ReasoningAccount;
 
     let base = Url::parse("http://127.0.0.1/v1").unwrap();
     let api = ApiClient::new(base, OpenAiKey::parse(b"toy-key").unwrap()).unwrap();

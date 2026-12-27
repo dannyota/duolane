@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn quota_binding_rejects_stale_accounts_and_invalid_values() {
-        use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+        use crate::providers::reasoning_signature::ReasoningAccount;
         let monitor = MonitorHandle::new(10);
         let a = ReasoningAccount::new(Some("account-a"));
         let b = ReasoningAccount::new(Some("account-b"));

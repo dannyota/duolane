@@ -4,7 +4,7 @@ Shared rules live here and in `instructions/`. [CLAUDE.md](CLAUDE.md) adds Claud
 
 ## State
 
-`duolane` is Danny's personal local proxy. It lets Claude Code use a Claude subscription and a ChatGPT subscription in one session, chosen per request by model name. It is written in Rust, licensed under MIT, and not affiliated with Anthropic or OpenAI. The repository and CI logs are public.
+`duolane` is Danny's personal local proxy. It lets Claude Code use a Claude subscription, a ChatGPT subscription, and a Google plan in one session, chosen per request by model name. It is written in Rust, licensed under MIT, and not affiliated with Anthropic, OpenAI, or Google. The repository and CI logs are public.
 
 Remaining work is in the [foundation plan](docs/plans/foundation.md).
 
@@ -38,6 +38,7 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |`src/inbound_auth.rs`|Host, Origin, content type, and token guard|
 |`src/providers/anthropic/`|Claude passthrough and reasoning conversion|
 |`src/providers/codex/`|Codex translation, transport, and login|
+|`src/providers/gemini/`|Gemini route translation, borrowed `agy` login, quota, and stream|
 |`src/account_store/`|Checked directories, locks, and atomic files shared by Claude and Codex accounts|
 |`src/monitor.rs`, `src/tui.rs`|Dashboard|
 |`src/agy.rs`, `src/agy/`, `src/tui/agy_bridge.rs`|Antigravity bridge, its MCP adapter, and its review screen|

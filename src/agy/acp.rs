@@ -115,6 +115,11 @@ pub(crate) fn apply_child_env(command: &mut Command) {
         "GOOGLE_CLOUD_PROJECT",
         "GOOGLE_CLOUD_LOCATION",
         "GOOGLE_CLOUD_QUOTA_PROJECT",
+        "AGY_UNIFIED_LOGIN",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
     ] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);

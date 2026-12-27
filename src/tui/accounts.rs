@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod antigravity;
 pub(super) mod cards;
 mod chat;
 mod controls;
@@ -47,6 +49,8 @@ pub(super) struct ChatContext {
 }
 
 pub(super) struct Accounts {
+    #[cfg(unix)]
+    antigravity: antigravity::AntigravityCard,
     #[cfg(unix)]
     chat_monitor: Option<crate::monitor::MonitorHandle>,
     #[cfg(unix)]
@@ -106,6 +110,8 @@ pub(super) struct Accounts {
 impl Accounts {
     pub(super) fn new(local: bool) -> Self {
         Self {
+            #[cfg(unix)]
+            antigravity: antigravity::AntigravityCard::new(),
             #[cfg(unix)]
             chat_monitor: None,
             #[cfg(unix)]
@@ -258,6 +264,7 @@ impl Accounts {
     }
 
     pub(super) fn open(&mut self) {
+        self.refresh_gemini_card();
         self.load_roster(false, quick::StatusPolicy::ConsumeUnread);
         self.refresh_used();
         #[cfg(unix)]
@@ -276,6 +283,11 @@ impl Accounts {
 
     pub(super) fn reload(&mut self) {
         self.reload_as(false);
+    }
+
+    pub(in crate::tui) fn refresh_gemini_card(&mut self) {
+        #[cfg(unix)]
+        self.antigravity.refresh_user();
     }
 
     pub(super) fn reload_as(&mut self, by_key: bool) {

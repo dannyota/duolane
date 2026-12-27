@@ -502,3 +502,39 @@ fn fifth_bucket_cannot_invalidate_first_four() {
     assert_eq!(snapshot.groups[0].buckets.len(), 4);
     assert!(snapshot.groups[0].buckets[0].reset_at.is_some());
 }
+
+#[test]
+fn standalone_usage_joins_one_child_for_overlapping_callers() {
+    let dir = tempfile::tempdir().unwrap();
+    let count = dir.path().join("count");
+    let payload = json!({
+        "status": "SUCCESS",
+        "num_turns": 0,
+        "command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.5}]}
+        ]}}
+    });
+    let script = fake_agy(
+        dir.path(),
+        &format!(
+            "#!/bin/sh\necho run >> '{}'\n/bin/sleep 0.2\nprintf '%s' '{}'\n",
+            count.display(),
+            payload
+        ),
+    );
+    let first = {
+        let script = script.clone();
+        std::thread::spawn(move || run_usage_standalone(&script))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !count.exists() {
+        assert!(Instant::now() < deadline, "fake agy did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let second = run_usage_standalone(&script);
+    let first = first.join().unwrap();
+    assert!(first.is_ok() && second.is_ok());
+    let runs = std::fs::read_to_string(&count).unwrap();
+    assert_eq!(runs.lines().count(), 1);
+    assert_eq!(first.unwrap().groups[0].name, "Gemini Models");
+}

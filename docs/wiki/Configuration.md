@@ -25,6 +25,33 @@ itself is HTTP. Set `env.ANTHROPIC_CUSTOM_HEADERS` in Claude Code to
 `duolane monitor` only sends the configured token to a loopback or HTTPS URL. Do
 not put the token in a URL, screenshot, or bug report.
 
+## Gemini route
+
+The Gemini route is off by default. Google's
+[Antigravity FAQ](https://antigravity.google/docs/faq/) forbids using
+Antigravity credentials outside the official runtime and using it as a raw model
+proxy; a violation may suspend your Antigravity access. Enable the route only if
+you accept that risk. Sign in with `duolane gemini auth login` first; it runs
+`agy login` with file token storage forced. `duolane gemini auth status` checks
+the file and `duolane gemini auth logout` runs `agy logout` the same way.
+`duolane gemini auth device` uses `agy login --no-browser` for a pasted code.
+The route reads the `~/.gemini/antigravity-cli/` token files that `agy` writes,
+preferring the 1.5.30+ unified file; it never reads the system keychain.
+
+| Environment variable      | Config key       | Default or effect                                                                                  |
+| ------------------------- | ---------------- | -------------------------------------------------------------------------------------------------- |
+| `DUOLANE_GEMINI`          | `gemini.enabled` | Off by default; `1`, `true`, `yes`, or `on` enables, `0`, `false`, `no`, or `off` disables         |
+| `DUOLANE_GEMINI_BASE_URL` | `gemini.baseUrl` | Gemini endpoint base URL: `https://cloudcode-pa.googleapis.com`; rule: https or loopback http only |
+
+Models are `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, and
+`gemini-helium`, with shorts `carbon`, `neon`, `hydrogen`, `helium` and their
+`claude-` forms. Restart `duolane serve` after changing the setting. With
+`duolane claude` or intercept setup, `/model` lists the four short aliases as
+Gemini rows when the route is on; `/model <alias>` also selects one. A tier
+suffix such as `carbon-fast` answers HTTP 400. Hosted web search is not
+available through this route. See the
+[Gemini route design](https://github.com/dannyota/duolane/blob/HEAD/docs/design/gemini.md).
+
 ## Codex transport and effort
 
 | Environment variable                 | Config key                    | Values or effect                                                                                                                                                                                               |

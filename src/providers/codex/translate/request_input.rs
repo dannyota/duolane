@@ -1,9 +1,9 @@
 use super::read_rewrite::ReadOffsetRewrite;
 use super::read_rewrite::read_offset_rewrite;
-use super::reasoning_signature::ReasoningAccount;
 use super::request::*;
 use super::request_tool_result::*;
 use crate::anthropic::schema::MessagesRequest;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use crate::providers::translate_shared::ContentBlock;
 use crate::providers::translate_shared::image_source_to_url;
 use crate::providers::translate_shared::normalize_content;

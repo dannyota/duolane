@@ -1,5 +1,7 @@
 mod auto_review;
 pub use auto_review::{auto_review_effort, auto_review_model};
+mod gemini;
+pub use gemini::{DEFAULT_GEMINI_BASE_URL, gemini_base_url, gemini_enabled};
 mod codex_access_program;
 pub use codex_access_program::{CodexAccessProgram, codex_access_program};
 mod codex_base_instructions;
@@ -66,6 +68,7 @@ struct FileConfig {
     pub log: Option<FileLog>,
     pub monitor: Option<monitor::MonitorConfig>,
     pub codex: Option<CodexConfig>,
+    pub gemini: Option<gemini::GeminiConfig>,
     #[serde(rename = "authToken")]
     pub auth_token: Option<String>,
     #[serde(rename = "allowedHosts")]
@@ -283,6 +286,7 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
     if env.contains_key("DUOLANE_CODEX_RESPONSES_API") {
         out.push("codex.responsesApi (env)".to_string());
     }
+    out.extend(gemini::env_source(&env));
     out.extend(codex_transport::compression_env_source(&env));
     out.extend(codex_transport::auto_ws_max_bytes_env_source(&env));
     if env.contains_key("DUOLANE_CODEX_FULL_LANE") {
@@ -446,9 +450,14 @@ pub fn intercept_file_settings() -> (Option<bool>, Option<u16>) {
 }
 
 pub fn upstream_url_settings() -> Vec<(&'static str, String)> {
-    let codex = read_file_config(&paths::config_dir()).and_then(|file| file.codex);
-    let (base_url, images_base_url) = codex.map_or((None, None), |codex| {
-        (codex.base_url, codex.images_base_url)
+    let file = read_file_config(&paths::config_dir());
+    let (base_url, images_base_url, gemini_base_url) = file.map_or((None, None, None), |file| {
+        let codex = file.codex;
+        let gemini_base_url = file.gemini.and_then(|gemini| gemini.base_url);
+        let (base_url, images_base_url) = codex.map_or((None, None), |codex| {
+            (codex.base_url, codex.images_base_url)
+        });
+        (base_url, images_base_url, gemini_base_url)
     });
     let env = |name: &str| std::env::var_os(name).map(|raw| raw.to_string_lossy().into_owned());
     [
@@ -463,6 +472,8 @@ pub fn upstream_url_settings() -> Vec<(&'static str, String)> {
             "DUOLANE_ANTHROPIC_BASE_URL",
             env("DUOLANE_ANTHROPIC_BASE_URL"),
         ),
+        ("DUOLANE_GEMINI_BASE_URL", env("DUOLANE_GEMINI_BASE_URL")),
+        ("gemini.baseUrl", gemini_base_url),
     ]
     .into_iter()
     .filter_map(|(setting, value)| Some((setting, value?)))
@@ -695,6 +706,8 @@ pub(crate) mod tests {
             EnvGuard::unset("DUOLANE_CODEX_AUTO_WS_MAX_BYTES"),
             EnvGuard::unset("DUOLANE_LOG_VERBOSE"),
             EnvGuard::unset("DUOLANE_LOG_STDERR"),
+            EnvGuard::unset("DUOLANE_GEMINI"),
+            EnvGuard::unset("DUOLANE_GEMINI_BASE_URL"),
             EnvGuard::unset("DUOLANE_CODEX_REASONING_SUMMARY"),
             EnvGuard::unset("DUOLANE_CODEX_SERVER_COMPACTION"),
             EnvGuard::unset("DUOLANE_CODEX_PREVIOUS_RESPONSE_ID"),

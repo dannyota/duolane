@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The off-by-default Gemini route translates `carbon`, `neon`, `hydrogen`,
+  `helium`, and their `claude-` aliases to Gemini 4 Carbon, Neon, Hydrogen, and
+  Helium through the Antigravity CLI login. It reads the `agy` file login
+  without the system keychain, renews through `agy usage --json`, enforces the
+  route's retry, quota, and terms-violation limits, and adds a Gemini usage card
+  to the monitor. See the Gemini route design for the suspension risk and
+  unverified upstream behavior.
+- `duolane gemini auth login`, `device`, `status`, and `logout` drive the
+  Antigravity CLI login with file token storage forced, then report whether
+  duolane can read the token file. The route's missing-login error names the
+  login command.
+- The intercept model picker and `duolane agents` include the Gemini aliases and
+  agents when the Gemini route is on.
+
 ## 0.28.0
 
 ### Added

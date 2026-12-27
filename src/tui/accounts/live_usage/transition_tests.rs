@@ -4,7 +4,7 @@ use crate::codex_accounts::view::{LoginBinding, State};
 use crate::config::codex_auth::AuthSource;
 use crate::providers::codex::live_usage::LoginRecord;
 use crate::providers::codex::sources::CredentialId;
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 

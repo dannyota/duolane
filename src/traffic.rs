@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::config::AliasProvider;
 use crate::logging::is_credential_key;
 use crate::paths;
-use crate::providers::codex::translate::reasoning_signature::is_proxy_reasoning_signature;
+use crate::providers::reasoning_signature::is_proxy_reasoning_signature;
 
 #[derive(Debug)]
 pub struct TrafficCapture {

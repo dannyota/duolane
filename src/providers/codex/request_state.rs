@@ -13,13 +13,13 @@ use super::continuation::{ContinuationReservation, abort_continuation_for_owner}
 #[cfg(test)]
 use super::translate::model_allowlist::resolve_model_request_with_config_override;
 use super::translate::model_allowlist::{ResolvedModel, apply_full_lane_web_search_model};
-#[cfg(test)]
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::has_hosted_web_search;
 #[cfg(test)]
 use super::translate::request::{TranslateOptions, translate_request};
 #[cfg(test)]
 use super::*;
+#[cfg(test)]
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub(super) fn apply_model_lane_for_request(
     resolved: &mut ResolvedModel,

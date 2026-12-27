@@ -29,6 +29,10 @@ mod wire;
 
 pub(crate) use acp::apply_child_env;
 pub use bridge::{Bridge, CancelOutcome, ProjectActivity};
+pub(crate) fn find_program() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    local::find_program(&path)
+}
 pub(crate) use children::ProcessPermit;
 pub use cli::{Args, run};
 pub use hub::{Activity, PendingPermission};

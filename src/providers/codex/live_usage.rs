@@ -11,7 +11,6 @@ use super::client_headers::build_codex_headers;
 #[cfg(test)]
 use super::client_proxy::{ProxyEnvironment, codex_http_client};
 use super::sources::CredentialId;
-use super::translate::reasoning_signature::ReasoningAccount;
 use crate::auth::AuthStorage;
 use crate::codex_accounts::HomeIdentity;
 use crate::codex_accounts::view::LoginBinding;
@@ -19,6 +18,7 @@ use crate::codex_accounts::view::LoginBinding;
 use crate::codex_accounts::view::SavedLogin;
 use crate::config::codex_auth::AuthSource;
 use crate::provider::RequestContext;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 const ENDPOINT: &str = "https://chatgpt.com/backend-api/wham/usage";
 const MAX_BODY: usize = 64 * 1024;

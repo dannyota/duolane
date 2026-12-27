@@ -1,10 +1,10 @@
 # Intercept mode
 
-Intercept mode lets a Claude Code session use Codex models while Claude Code
-still talks to `api.anthropic.com`, so first-party features such as Remote
-Control stay on. [ADR 0004](../adr/0004-intercept-mode.md) records the decision.
-A [spike](#spike-results) confirmed the behavior this design depends on. The
-[foundation plan](../plans/foundation.md) tracks what is built.
+Intercept mode lets a Claude Code session use Codex and Gemini models while
+Claude Code still talks to `api.anthropic.com`, so first-party features such as
+Remote Control stay on. [ADR 0004](../adr/0004-intercept-mode.md) records the
+decision. A [spike](#spike-results) confirmed the behavior this design depends
+on. The [foundation plan](../plans/foundation.md) tracks what is built.
 
 ## Flow
 
@@ -107,11 +107,10 @@ Valid setup settings allow a launch while disabling switching in place.
 
 ## Model picker
 
-- `duolane claude` passes the Codex
-  [model picker lineup](architecture.md#routing) to Claude Code as
-  `--settings '{"modelPicker":…}'` ahead of the owner's arguments, so nothing
-  persistent changes. The value holds only `modelPicker`, because other local
-  users can read process arguments.
+- `duolane claude` passes the [model picker lineup](architecture.md#routing) to
+  Claude Code as `--settings '{"modelPicker":…}'` ahead of the owner's
+  arguments, so nothing persistent changes. The value holds only `modelPicker`,
+  because other local users can read process arguments.
 - Picker IDs end in `[1m]` when the resolved model has at least 1 million
   context tokens in the
   [OpenAI model docs](https://developers.openai.com/api/docs/models). Family
@@ -121,8 +120,9 @@ Valid setup settings allow a launch while disabling switching in place.
   million tokens. The lineup reads the
   [selected account's catalog](codex-accounts-requests.md#model-catalog); on a
   selection failure `duolane claude` and `intercept setup` warn and add no Codex
-  models. The hints reflect the catalog and override when the lineup is built;
-  rerun `duolane intercept setup` to refresh a saved duolane lineup. `[1m]` is a
+  models. Gemini rows never carry `[1m]`. The hints reflect the catalog and
+  override when the lineup is built; rerun `duolane intercept setup` to refresh
+  a saved duolane lineup. `[1m]` is a
   [Claude Code hint](https://code.claude.com/docs/en/model-config#correct-the-window-for-a-gateway-or-custom-model-id),
   not an upstream setting. duolane strips it before routing and does not set
   Claude Code's compaction window.
@@ -148,6 +148,7 @@ Valid setup settings allow a launch while disabling switching in place.
 | Request                                                                 | Handling                                       |
 | ----------------------------------------------------------------------- | ---------------------------------------------- |
 | `POST /v1/messages` or `/v1/messages/count_tokens` naming a Codex model | The Codex route                                |
+| The same paths naming a [Gemini model](gemini.md#models)                | The Gemini route                               |
 | The same paths naming any other model                                   | The Claude route, with its conversions         |
 | A request that asks for a protocol upgrade                              | Refused with 501                               |
 | Any other method or path                                                | Relayed to the Anthropic upstream URL, as sent |
@@ -163,7 +164,7 @@ Valid setup settings allow a launch while disabling switching in place.
   connection is refused because its target is not in origin form.
 - duolane reads a request body only on the two message paths, and refuses a body
   there that carries a `Content-Encoding`, because duolane never decompresses
-  and an unread body could carry Codex reasoning to Anthropic.
+  and an unread body could carry Codex or Gemini reasoning to Anthropic.
 - The relay keeps the method, query, and body bytes, and the path as the URL
   parser normalizes it: dot segments resolved, a backslash turned into a slash,
   and characters a URL may not carry percent-encoded. In both directions it
@@ -182,9 +183,10 @@ Valid setup settings allow a launch while disabling switching in place.
 - Architecture [invariant 3](architecture.md#invariants) holds on the message
   paths. Remote Control mirrors the session transcript to Anthropic through
   relayed requests, including each thinking block and its signature, so a Codex
-  signature travels there unread. The owner accepted this on 2026-11-19: the
-  transcript is what Remote Control exists to send, and the encrypted reasoning
-  in the signature is readable only by OpenAI.
+  or Gemini signature travels there unread. The owner accepted this on
+  2026-11-19: the transcript is what Remote Control exists to send, and the
+  encrypted reasoning in the signature is readable only by the backend that made
+  it.
 
 ## Certificates
 

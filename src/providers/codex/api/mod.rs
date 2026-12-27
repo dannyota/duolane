@@ -35,9 +35,9 @@ use super::{
     client_sse::{DecodedHttpSseEvent, HttpSseDecoder},
     events,
     sources::CredentialId,
-    translate::reasoning_signature::ReasoningAccount,
 };
 use crate::config::codex_auth::AuthSource;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use catalog::{Catalog, REFRESH_INTERVAL};
 
 const MAX_BODY: usize = 1024 * 1024;

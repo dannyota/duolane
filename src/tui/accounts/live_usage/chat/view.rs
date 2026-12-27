@@ -3,7 +3,7 @@ use super::super::{CardRow, FRESH, LiveUsage, ResultState, Row};
 use super::{Chats, Slot};
 use crate::codex_accounts::view::LoginBinding;
 use crate::providers::codex::live_usage::{LiveChatGptFailure, LiveChatGptUsage};
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use std::time::SystemTime;
 
 fn chatgpt_is_fresh(value: &LiveChatGptUsage, observed: SystemTime, now: SystemTime) -> bool {

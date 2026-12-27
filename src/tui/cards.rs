@@ -105,14 +105,18 @@ pub(super) fn render(
     }
     let claude = accounts.claude_card(now);
     let codex = accounts.codex_card(state, now);
+    let gemini = snapshot_has_gemini(state).then(|| accounts.gemini_card(now));
     let display = accounts.display();
     let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let other_width = OTHER_CARD_WIDTH.min(area.width);
     let other_inner_w = usize::from(other_width.saturating_sub(2));
-    let plans = [
+    let mut plans = vec![
         monitor_plan_card(state, CardKind::Claude, "anthropic", &claude),
         monitor_plan_card(state, CardKind::Codex, "codex", &codex),
     ];
+    if let Some(card) = &gemini {
+        plans.push(monitor_plan_card(state, CardKind::Gemini, "gemini", card));
+    }
     let other = connections_card(state, other_inner_w);
     let band_targets = match mode {
         BandMode::Full => band::render_full_band(frame, area, &plans, other, display, now_secs),
@@ -163,6 +167,7 @@ fn monitor_plan_card<'a>(
         decimals: card.decimals,
         window_fallbacks: match kind {
             CardKind::Claude => ["5h", "week"],
+            CardKind::Gemini => ["5h", "week"],
             _ => ["Primary", "Secondary"],
         },
         header_right: &card.header_right,
@@ -170,6 +175,17 @@ fn monitor_plan_card<'a>(
         content: &card.content,
         extra_lines,
     }
+}
+
+fn snapshot_has_gemini(state: &MonitorSnapshot) -> bool {
+    state
+        .active
+        .iter()
+        .any(|request| request.provider.as_deref() == Some("gemini"))
+        || state
+            .recent
+            .iter()
+            .any(|request| request.provider.as_deref() == Some("gemini"))
 }
 
 fn matches_provider(value: Option<&str>, provider: &str) -> bool {

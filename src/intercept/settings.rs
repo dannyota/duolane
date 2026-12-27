@@ -455,7 +455,13 @@ fn place_picker(
     if let Some(failure) = &failure {
         eprintln!("warning: {failure}; not adding the Codex models");
     }
-    let lineup = failure.is_none().then(picker::lineup).flatten();
+    let lineup = if failure.is_none() {
+        picker::lineup()
+    } else if crate::config::gemini_enabled() {
+        picker::gemini_only_lineup()
+    } else {
+        None
+    };
     let Some(lineup) = lineup else {
         return Ok((
             false,

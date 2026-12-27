@@ -761,7 +761,7 @@ mod tests {
         );
         assert!(reservation.candidate().previous_response_id.is_some());
         changed.reasoning_account =
-            super::super::translate::reasoning_signature::ReasoningAccount::new(Some("other"));
+            crate::providers::reasoning_signature::ReasoningAccount::new(Some("other"));
         client.request_compression = crate::config::CodexRequestCompression::Gzip;
         client.auto_ws_max_bytes = 100_000;
         let client = std::sync::Arc::new(client);
@@ -818,7 +818,7 @@ mod tests {
             assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_some());
             let mut changed = request.clone();
             changed.reasoning_account =
-                super::super::translate::reasoning_signature::ReasoningAccount::new(Some("other"));
+                crate::providers::reasoning_signature::ReasoningAccount::new(Some("other"));
             let error = super::super::compaction::request_compaction_for_turn(
                 &client,
                 &changed,
@@ -863,7 +863,7 @@ mod tests {
                 Some((owner.clone(), started.clone(), resume.clone()));
             let mut changed = request.clone();
             changed.reasoning_account =
-                super::super::translate::reasoning_signature::ReasoningAccount::new(Some("other"));
+                crate::providers::reasoning_signature::ReasoningAccount::new(Some("other"));
             let mut compact = Box::pin(super::super::compaction::request_compaction_for_turn(
                 &client,
                 &changed,
@@ -945,7 +945,7 @@ mod tests {
             assert!(super::super::websocket::pooled_socket_id_for_tests(&owner).is_some());
             let mut changed = request.clone();
             changed.reasoning_account =
-                super::super::translate::reasoning_signature::ReasoningAccount::new(Some("other"));
+                crate::providers::reasoning_signature::ReasoningAccount::new(Some("other"));
             let reservation = super::super::continuation::continuation_candidate_for_owner(
                 Some(&owner),
                 &changed,

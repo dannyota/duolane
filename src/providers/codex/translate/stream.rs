@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use crate::anthropic::sse::encode_sse_event;
 use crate::traffic::TrafficCapture;
 
-use super::reasoning_signature::ReasoningAccount;
 use super::reducer::{
     ReducerEvent, UpstreamStreamError, map_codex_usage_to_anthropic, reduce_upstream_bytes,
 };
 use super::web_search_compat::build_web_search_compat_blocks;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 #[allow(dead_code)]
 enum OpenBlock {

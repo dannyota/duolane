@@ -6,9 +6,9 @@ use super::continuation::{
     ContinuationReservation, abort_continuation_for_owner, record_continuation_for_owner,
 };
 use super::error_response::*;
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::reducer::finish_metadata_from_upstream;
 use super::*;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub(super) fn tail_is_successful_tool_result(body: &MessagesRequest) -> bool {
     use std::collections::HashSet;

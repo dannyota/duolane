@@ -71,6 +71,11 @@ enum Commands {
         #[command(subcommand)]
         command: ProviderGroup,
     },
+    #[command(about = "Manage Gemini route authentication")]
+    Gemini {
+        #[command(subcommand)]
+        command: GeminiGroup,
+    },
     #[command(
         about = "Start Claude Code through the intercept proxy",
         disable_help_flag = true
@@ -126,6 +131,26 @@ enum ProviderGroup {
         #[command(subcommand)]
         command: codex_accounts::CodexAccountsCommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum GeminiGroup {
+    Auth {
+        #[command(subcommand)]
+        command: GeminiAuthCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GeminiAuthCommand {
+    #[command(about = "Sign in through the Antigravity CLI browser flow")]
+    Login,
+    #[command(about = "Sign in by pasting a code from a browser")]
+    Device,
+    #[command(about = "Show whether duolane can read an Antigravity CLI login file")]
+    Status,
+    #[command(about = "Sign out through the Antigravity CLI")]
+    Logout,
 }
 
 #[derive(Debug, Subcommand)]
@@ -218,6 +243,11 @@ fn main() -> Result<()> {
                 notice(TRAFFIC_CAPTURE_WARNING);
             }
             duolane::upstream_url::check_upstream_urls()?;
+            if duolane::config::gemini_enabled() {
+                notice(
+                    "Gemini route is on. Google's Antigravity FAQ forbids using its login outside Antigravity; a violation may suspend Antigravity access. See https://antigravity.google/docs/faq/",
+                );
+            }
             if !tty.closed() {
                 duolane::codex_accounts::warn_selection();
             }
@@ -380,6 +410,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Codex { command } => run_provider_cli("codex", command),
+        Commands::Gemini { command } => match command {
+            GeminiGroup::Auth { command } => run_gemini_auth(command),
+        },
         Commands::Accounts { command } => accounts::run(command),
         Commands::Claude { args } => duolane::intercept::run_claude(args, None),
         Commands::Agents { command } => match command {
@@ -473,6 +506,39 @@ fn run_provider_cli(name: &str, command: ProviderGroup) -> Result<()> {
     }
 }
 
+fn run_gemini_auth(command: GeminiAuthCommand) -> Result<()> {
+    let handlers: &dyn duolane::CliHandlers = &duolane::providers::gemini::GEMINI_CLI;
+    match command {
+        GeminiAuthCommand::Login => {
+            if let Err(err) = handlers.login() {
+                eprintln!("{err}");
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        GeminiAuthCommand::Device => {
+            if let Err(err) = handlers.device() {
+                eprintln!("{err}");
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        GeminiAuthCommand::Status => {
+            if let Err(err) = handlers.status() {
+                if !err.is::<duolane::provider::AlreadyReported>() {
+                    println!("{}", terminal_text(&err.to_string()));
+                }
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        GeminiAuthCommand::Logout => {
+            handlers.logout()?;
+            Ok(())
+        }
+    }
+}
+
 fn print_models(registry: &Registry) -> anyhow::Result<()> {
     let provider = "codex";
     use duolane::config::codex_auth::AuthSource;
@@ -500,6 +566,15 @@ fn print_models(registry: &Registry) -> anyhow::Result<()> {
         println!(
             "codex (api key): models come from your OpenAI account; a running proxy lists them at /v1/models"
         );
+    }
+    if let Some(models) = registry.grouped_models().get("gemini")
+        && !models.is_empty()
+    {
+        if let Some(hint) = registry.signed_out().get("gemini") {
+            println!("gemini: not signed in, {hint}");
+        } else {
+            println!("gemini: {}", terminal_text(&models.join(", ")));
+        }
     }
     Ok(())
 }

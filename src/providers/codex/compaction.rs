@@ -641,8 +641,8 @@ pub fn clear_all_compactions_for_tests() {
 
 #[cfg(test)]
 mod tests {
-    use super::super::translate::reasoning_signature::ReasoningAccount;
     use super::*;
+    use crate::providers::reasoning_signature::ReasoningAccount;
     use serde_json::json;
 
     const SUMMARY: &str =

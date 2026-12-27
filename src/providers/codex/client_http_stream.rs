@@ -41,7 +41,7 @@ impl CodexHttpClient {
             .auth_for(&body.reasoning_account, &ctx.recovery_budget)
             .await?;
         let quota = ctx.monitor.as_ref().and_then(|monitor| {
-            let account = super::translate::reasoning_signature::ReasoningAccount::new(
+            let account = crate::providers::reasoning_signature::ReasoningAccount::new(
                 auth.account_id.as_deref(),
             );
             monitor.bind_codex_quota(&ctx.req_id, &account)
@@ -731,8 +731,8 @@ mod tests {
 
     #[tokio::test]
     async fn failed_http_startup_clears_previous_account_quota() {
-        use super::super::translate::reasoning_signature::ReasoningAccount;
         use crate::monitor::{EndpointKind, MonitorHandle};
+        use crate::providers::reasoning_signature::ReasoningAccount;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

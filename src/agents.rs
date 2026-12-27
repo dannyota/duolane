@@ -6,12 +6,18 @@ use anyhow::Context;
 
 use crate::providers::codex::translate::model_allowlist::FAMILY_ALIASES;
 
+const GEMINI_FAMILIES: &[&str] = &["carbon", "neon", "hydrogen", "helium"];
+
 fn content(family: &str) -> String {
     let label = match family {
         "terra" => "Terra",
         "sol" => "Sol",
         "astra" => "Astra",
         "luna" => "Luna",
+        "carbon" => "Carbon",
+        "neon" => "Neon",
+        "hydrogen" => "Hydrogen",
+        "helium" => "Helium",
         _ => family,
     };
     format!(
@@ -133,47 +139,55 @@ fn kept_status(state: Existing, expected: &[u8]) -> &'static str {
     }
 }
 
+fn setup_family(dir: &Path, family: &str, force: bool) -> anyhow::Result<()> {
+    let path = dir.join(format!("{family}.md"));
+    let expected = content(family);
+    let inspect =
+        || existing(&path, expected.len()).with_context(|| format!("reading {}", path.display()));
+    let state = inspect()?;
+    let replace = matches!(&state, Existing::File(bytes) if bytes != expected.as_bytes()) && force;
+    let create = matches!(state, Existing::Missing);
+    let status = if create || replace {
+        match write_atomic(&path, expected.as_bytes(), replace) {
+            Ok(true) => {
+                if create {
+                    "created"
+                } else {
+                    "replaced"
+                }
+            }
+            Ok(false) => kept_status(inspect()?, expected.as_bytes()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("writing {}", path.display()));
+            }
+        }
+    } else {
+        kept_status(state, expected.as_bytes())
+    };
+    println!("{}.md: {status}", family);
+    Ok(())
+}
+
 pub fn setup(force: bool) -> anyhow::Result<()> {
     let dir = crate::paths::claude_config_dir()?.join("agents");
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     for family in FAMILY_ALIASES {
-        let path = dir.join(format!("{family}.md"));
-        let expected = content(family);
-        let inspect = || {
-            existing(&path, expected.len()).with_context(|| format!("reading {}", path.display()))
-        };
-        let state = inspect()?;
-        let replace =
-            matches!(&state, Existing::File(bytes) if bytes != expected.as_bytes()) && force;
-        let create = matches!(state, Existing::Missing);
-        let status = if create || replace {
-            match write_atomic(&path, expected.as_bytes(), replace) {
-                Ok(true) => {
-                    if create {
-                        "created"
-                    } else {
-                        "replaced"
-                    }
-                }
-                Ok(false) => kept_status(inspect()?, expected.as_bytes()),
-                Err(error) => {
-                    return Err(error).with_context(|| format!("writing {}", path.display()));
-                }
-            }
-        } else {
-            kept_status(state, expected.as_bytes())
-        };
-        println!("{}.md: {status}", family);
+        setup_family(&dir, family, force)?;
+    }
+    if crate::config::gemini_enabled() {
+        for family in GEMINI_FAMILIES {
+            setup_family(&dir, family, force)?;
+        }
     }
     println!(
-        "Agents reach Codex only when Claude Code routes through duolane (ANTHROPIC_BASE_URL or intercept mode: duolane intercept setup or duolane claude). Set effort per Agent call or with an effort: line."
+        "Agents reach their model only when Claude Code routes through duolane (ANTHROPIC_BASE_URL or intercept mode: duolane intercept setup or duolane claude). Set effort per Agent call or with an effort: line."
     );
     Ok(())
 }
 
 pub fn remove() -> anyhow::Result<()> {
     let dir = crate::paths::claude_config_dir()?.join("agents");
-    for family in FAMILY_ALIASES {
+    for family in FAMILY_ALIASES.iter().chain(GEMINI_FAMILIES) {
         let path = dir.join(format!("{family}.md"));
         let expected = content(family);
         let status = match existing(&path, expected.len())
@@ -188,7 +202,7 @@ pub fn remove() -> anyhow::Result<()> {
             }
             Existing::File(_) => "kept (differs)",
         };
-        println!("{}.md: {status}", family);
+        println!("{family}.md: {status}");
     }
     Ok(())
 }
@@ -219,6 +233,46 @@ mod tests {
         assert_eq!(fs::read(&staging).unwrap(), b"other");
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn gemini_agent_files_follow_the_route_switch_and_remove_checks_all_eight() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
+        let previous_gemini = std::env::var_os("DUOLANE_GEMINI");
+        unsafe {
+            std::env::set_var("CLAUDE_CONFIG_DIR", dir.path());
+            std::env::set_var("DUOLANE_GEMINI", "1");
+        }
+        setup(false).unwrap();
+        for family in GEMINI_FAMILIES {
+            let path = dir.path().join("agents").join(format!("{family}.md"));
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                text,
+                content(family),
+                "{family} agent file should be the setup file"
+            );
+        }
+        remove().unwrap();
+        for family in FAMILY_ALIASES.iter().chain(GEMINI_FAMILIES) {
+            assert!(
+                !dir.path()
+                    .join("agents")
+                    .join(format!("{family}.md"))
+                    .exists()
+            );
+        }
+        unsafe {
+            match previous_dir {
+                Some(value) => std::env::set_var("CLAUDE_CONFIG_DIR", value),
+                None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+            }
+            match previous_gemini {
+                Some(value) => std::env::set_var("DUOLANE_GEMINI", value),
+                None => std::env::remove_var("DUOLANE_GEMINI"),
+            }
+        }
     }
 
     #[test]

@@ -76,3 +76,16 @@ fn agy_commands_and_workspace_parse() {
     }
     assert!(Cli::try_parse_from(["duolane", "serve", "--agy"]).is_err());
 }
+
+#[test]
+fn gemini_auth_commands_parse() {
+    for args in [
+        vec!["duolane", "gemini", "auth", "login"],
+        vec!["duolane", "gemini", "auth", "device"],
+        vec!["duolane", "gemini", "auth", "status"],
+        vec!["duolane", "gemini", "auth", "logout"],
+    ] {
+        assert!(Cli::try_parse_from(args).is_ok());
+    }
+    assert!(Cli::try_parse_from(["duolane", "gemini", "auth"]).is_err());
+}

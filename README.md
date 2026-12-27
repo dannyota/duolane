@@ -74,6 +74,22 @@ from details. By default Antigravity acts without asking for permission. See the
 Requested effort automatically lowers to a supported level when needed; status
 reports the applied level. Recognized quota notices fail the task.
 
+## Gemini route (opt-in)
+
+The Gemini route is off by default. Google's
+[Antigravity FAQ](https://antigravity.google/docs/faq/) forbids using
+Antigravity credentials outside the official runtime and repurposing it as a raw
+model proxy; a violation may suspend your Antigravity access. Enable it only if
+you accept that risk. Install Antigravity CLI, run `duolane gemini auth login`
+(it runs `agy login` with file token storage), then set
+`"gemini": {"enabled": true}` in `config.json` or `DUOLANE_GEMINI=1`.
+`duolane serve` prints a warning while the route is on. Requests for `carbon`,
+`neon`, `hydrogen`, `helium`, and their `claude-` aliases then route to Gemini 4
+Carbon, Gemini 4 Neon, Gemini 4 Hydrogen, and Gemini Helium. The route borrows
+the access token from the `agy` file login, renews it through
+`agy usage --json`, and never reads the system keychain. See the
+[Gemini route design](docs/design/gemini.md) for limits and unverified behavior.
+
 ## Everyday commands
 
 | Command                                   | Purpose                                                       |

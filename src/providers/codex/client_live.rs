@@ -12,7 +12,7 @@ pub(super) fn quota_for_auth(
     auth: &StoredAuth,
 ) -> Option<crate::monitor::CodexQuotaObserver> {
     ctx.monitor.as_ref().and_then(|monitor| {
-        let account = super::translate::reasoning_signature::ReasoningAccount::new(
+        let account = crate::providers::reasoning_signature::ReasoningAccount::new(
             auth.account_id.as_deref(),
         );
         monitor.bind_codex_quota(&ctx.req_id, &account)
@@ -1049,8 +1049,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn websocket_binds_quota_before_event_task_runs() {
-        use super::super::translate::reasoning_signature::ReasoningAccount;
         use crate::monitor::{EndpointKind, MonitorHandle};
+        use crate::providers::reasoning_signature::ReasoningAccount;
 
         let monitor = MonitorHandle::default();
         monitor.request_started("old", None, None, EndpointKind::Messages);

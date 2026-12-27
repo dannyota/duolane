@@ -141,9 +141,9 @@ those times.
 
 ### Usage cards
 
-Claude and Codex are [plan cards](tui-layout.md#usage-cards), each with its `5h`
-and `week` window lines, a traffic line, and one more line. Connections is the
-other card.
+Claude, Codex, and Gemini are [plan cards](tui-layout.md#usage-cards), each with
+its `5h` and `week` window lines, a traffic line, and one more line. Connections
+is the other card.
 
 - The traffic line counts the lane's requests by provider, so the Codex card
   includes requests sent with an OpenAI API key. It shows the active and
@@ -183,6 +183,11 @@ other card.
   with `api key (from`, the label the proxy writes when a request goes out with
   an OpenAI API key. Every snapshot already carries that label, so no field is
   added; a request without it is not counted.
+- A Gemini card follows the Codex card once the snapshot holds a
+  [Gemini route](gemini.md) request, so other screens keep their layout. Its
+  windows are those of the `Gemini Models` group of the
+  [Antigravity plan](live-usage.md#antigravity-plan), and its last line is
+  empty. Where the plan cannot be asked for, it shows `Unknown`.
 - The attached and demo monitors, and the in-process monitor off Unix, title the
   Claude card `Claude` and show `Unknown` with no last line. Their Codex card
   shows the [reported limits](#reported-limits) and their stale rule, with the

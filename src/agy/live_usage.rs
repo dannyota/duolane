@@ -1,9 +1,11 @@
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -211,6 +213,56 @@ pub(crate) fn run_usage(
     children: &std::sync::Arc<super::children::Children>,
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     run_usage_with(program, TIMEOUT, cancel, shutdown, children, Hooks::REAL)
+}
+
+struct SharedFlight {
+    result: Mutex<Option<Result<QuotaSnapshot, LiveAgyFailure>>>,
+    ready: Condvar,
+}
+
+static STANDALONE_FLIGHTS: LazyLock<Mutex<HashMap<PathBuf, Arc<SharedFlight>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn run_usage_standalone(program: &Path) -> Result<QuotaSnapshot, LiveAgyFailure> {
+    let key = program.to_path_buf();
+    let (flight, leader) = {
+        let mut flights = STANDALONE_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flight) = flights.get(&key) {
+            (flight.clone(), false)
+        } else {
+            let flight = Arc::new(SharedFlight {
+                result: Mutex::new(None),
+                ready: Condvar::new(),
+            });
+            flights.insert(key.clone(), flight.clone());
+            (flight, true)
+        }
+    };
+    if leader {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let cancel = AtomicBool::new(false);
+            let shutdown = AtomicBool::new(false);
+            let children = Default::default();
+            run_usage_with(program, TIMEOUT, &cancel, &shutdown, &children, Hooks::REAL)
+        }))
+        .unwrap_or(Err(LiveAgyFailure::Failed));
+        {
+            let mut slot = flight.result.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(result);
+        }
+        STANDALONE_FLIGHTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        flight.ready.notify_all();
+        let slot = flight.result.lock().unwrap_or_else(|e| e.into_inner());
+        return slot.clone().unwrap_or(Err(LiveAgyFailure::Failed));
+    }
+    let mut slot = flight.result.lock().unwrap_or_else(|e| e.into_inner());
+    while slot.is_none() {
+        slot = flight.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+    }
+    slot.clone().unwrap_or(Err(LiveAgyFailure::Failed))
 }
 
 #[derive(Clone, Copy)]

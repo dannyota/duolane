@@ -29,7 +29,7 @@ fn live_chatgpt_states_and_account_control_the_pane() {
     use crate::providers::codex::live_usage::{
         LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow,
     };
-    use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+    use crate::providers::reasoning_signature::ReasoningAccount;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -280,7 +280,7 @@ fi
 
 #[test]
 fn scheduler_chatgpt_preserves_proxy_quota_and_observer() {
-    use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+    use crate::providers::reasoning_signature::ReasoningAccount;
     use std::io::{Read, Write};
     let root = tempfile::tempdir().unwrap();
     let auth = root.path().join("auth.json");

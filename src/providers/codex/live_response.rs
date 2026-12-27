@@ -17,13 +17,13 @@ use super::live_completion::*;
 use super::request_state::*;
 use super::translate::live_stream::LiveStreamTranslator;
 #[cfg(test)]
-use super::translate::reasoning_signature::ReasoningAccount;
-#[cfg(test)]
 use super::translate::request::{TranslateOptions, translate_request};
 use super::*;
 use crate::config;
 use crate::logging::create_logger;
 use crate::provider::RequestContext;
+#[cfg(test)]
+use crate::providers::reasoning_signature::ReasoningAccount;
 #[cfg(test)]
 use crate::request_identity::ConversationIdentity;
 use crate::retry::{compute_backoff_delay, sleep};

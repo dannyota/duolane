@@ -7,7 +7,7 @@ use crate::providers::codex::live_usage::{
     LiveChatGptFailure, LiveChatGptUsage, LiveChatGptWindow, LoginRecord,
 };
 use crate::providers::codex::sources::CredentialId;
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

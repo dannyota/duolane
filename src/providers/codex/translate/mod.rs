@@ -9,7 +9,6 @@ pub mod model_api;
 pub mod model_catalog;
 mod model_tiers;
 pub mod read_rewrite;
-pub mod reasoning_signature;
 pub mod reducer;
 mod reducer_errors;
 mod reducer_read_args;

@@ -198,6 +198,27 @@ impl Accounts {
         }
     }
 
+    pub(in crate::tui) fn gemini_card(&self, _now: SystemTime) -> PlanCardData {
+        #[cfg(unix)]
+        {
+            if self.local {
+                return self.antigravity.card(_now);
+            }
+        }
+        PlanCardData {
+            title: "Gemini".into(),
+            lane: TEAL,
+            decimals: true,
+            header_right: CardHeaderRight::None,
+            refresh_source: None,
+            content: CardContent::State {
+                text: "Unknown".into(),
+                warning: false,
+            },
+            extra_line: Some(String::new()),
+        }
+    }
+
     pub(in crate::tui) fn codex_card(
         &self,
         snapshot: &MonitorSnapshot,

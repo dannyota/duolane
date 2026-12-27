@@ -1,6 +1,6 @@
 use crate::codex_accounts::HomeIdentity;
 use crate::providers::codex::continuation::ContinuationReservation;
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use crate::request_identity::ConversationIdentity;
 
 #[derive(Clone, PartialEq, Eq, Hash)]

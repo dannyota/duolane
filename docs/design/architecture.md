@@ -2,8 +2,8 @@
 
 duolane is a local HTTP proxy for Claude Code. Claude Code speaks the Anthropic
 Messages API, so duolane accepts that API and picks a backend for each request
-from the model name. One session can use a Claude subscription and a ChatGPT
-subscription and switch between them mid-conversation.
+from the model name. One session can use a Claude subscription, a ChatGPT
+subscription, and a Google plan, and switch between them mid-conversation.
 
 ## Routes
 
@@ -22,11 +22,12 @@ other model.
 
 ## Routing
 
-| Requested model                   | Backend   | Behavior                                 |
-| --------------------------------- | --------- | ---------------------------------------- |
-| `claude-*` and the Claude aliases | Anthropic | Transparent passthrough                  |
-| Codex model ids                   | Codex     | Translate to the OpenAI Responses API    |
-| Anything else                     | None      | HTTP 400 that lists the supported models |
+| Requested model                   | Backend   | Behavior                                              |
+| --------------------------------- | --------- | ----------------------------------------------------- |
+| `claude-*` and the Claude aliases | Anthropic | Transparent passthrough                               |
+| Codex model ids                   | Codex     | Translate to the OpenAI Responses API                 |
+| Gemini model ids and aliases      | Gemini    | Translate to Gemini `generateContent`, off by default |
+| Anything else                     | None      | HTTP 400 that lists the supported models              |
 
 - [Codex](codex.md#model-catalog) accepts hidden API-capable models and unlisted
   `gpt-<version>-<family>` models by exact id without advertising them.
@@ -37,15 +38,20 @@ other model.
   their `-fast` forms are advertised. The
   [Codex catalog](codex.md#model-catalog) determines their targets, without
   changing how explicit ids resolve.
+- `carbon`, `neon`, `hydrogen`, and `helium`, and their `claude-` forms, select
+  Gemini before the `claude-*` rule. The [Gemini route](gemini.md#models) owns
+  the ids, and [turning it on](gemini.md#turning-it-on) decides whether they are
+  advertised.
 - A `[1m]` suffix on a model id is ignored.
 - A setting can send `claude-*` and the Claude aliases to Codex instead.
 - A setting can override the model of Claude Code's auto-review requests. Those
   requests use the Codex small model when they would go to Codex and no override
   is set.
-- A request that continues a message thread is rejected on the Codex route,
-  because only Anthropic supports threads.
-- Session history never moves a Claude model to Codex. A Codex request earlier
-  in a session cannot pull the Claude aliases off the Anthropic backend.
+- A request that continues a message thread is rejected on the Codex and Gemini
+  routes, because only Anthropic supports threads.
+- Session history never moves a Claude model to another backend. A Codex or
+  Gemini request earlier in a session cannot pull the Claude aliases off the
+  Anthropic backend.
 - Routing ignores login state, so signing in later needs no restart. A backend
   without a login is shown differently on each surface:
   - `duolane models` and the unknown-model error show a hint on how to sign in
@@ -55,26 +61,27 @@ other model.
   discovery, which `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` turns on
   ([gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)).
   Claude Code adds only ids that contain `claude` or `anthropic`, so the Claude
-  aliases and the `claude-` Codex aliases can reach its `/model` picker.
-  Discovery needs a gateway credential, so with a claude.ai login it does not
-  run: Claude Code 2.1.328 logged `[gatewayDiscovery] skipped: no credential` on
-  2026-11-19.
+  aliases and the `claude-` Codex and Gemini aliases can reach its `/model`
+  picker. Discovery needs a gateway credential, so with a claude.ai login it
+  does not run: Claude Code 2.1.328 logged
+  `[gatewayDiscovery] skipped: no credential` on 2026-11-19.
 - Codex models reach the `/model` picker through a
   [`modelPicker`](https://code.claude.com/docs/en/settings-reference#modelpicker)
   lineup, which takes any model id and was seen listing `gpt-6.2-sol` on
   2026-11-19. The four short Codex family aliases come first so they always fit.
-  The remaining rows are Codex catalog entries with `visibility` `list` that
-  duolane advertises, in catalog `priority` order, without tier variants such as
-  `-fast`. A row is `model` and `label` only: the catalog display name followed
-  by `(Codex)`, or the id when the display name holds a control character or is
-  longer than 64 characters. The catalog is untrusted: ids must pass the
-  catalog's slug check, the lineup holds at most 20 rows, and duolane drops it
-  when its JSON exceeds 16 KiB. Without a catalog, the remaining rows come from
-  the built-in Codex list, labeled with the id. duolane never writes an empty
-  lineup, never sets `behavesAs`, and never edits `availableModels`, which can
-  still hide these rows. Intercept mode supplies the lineup, as the
-  [intercept design](intercept.md#model-picker) describes. With
-  `ANTHROPIC_BASE_URL`, the owner adds it to the user settings.
+  When the Gemini route is on, its four short aliases follow, labeled with the
+  model name and `(Gemini)`. The remaining rows are Codex catalog entries with
+  `visibility` `list` that duolane advertises, in catalog `priority` order,
+  without tier variants such as `-fast`. A row is `model` and `label` only: the
+  catalog display name followed by `(Codex)`, or the id when the display name
+  holds a control character or is longer than 64 characters. The catalog is
+  untrusted: ids must pass the catalog's slug check, the lineup holds at most 20
+  rows, and duolane drops it when its JSON exceeds 16 KiB. Without a catalog,
+  the remaining rows come from the built-in Codex list, labeled with the id.
+  duolane never writes an empty lineup, never sets `behavesAs`, and never edits
+  `availableModels`, which can still hide these rows. Intercept mode supplies
+  the lineup, as the [intercept design](intercept.md#model-picker) describes.
+  With `ANTHROPIC_BASE_URL`, the owner adds it to the user settings.
 - Every response a `POST` handler produces carries a `request-id` header, which
   Claude Code records as the transcript `requestId`. duolane keeps an upstream
   value and otherwise sets its own, before the body streams.
@@ -83,15 +90,17 @@ other model.
 
 ## Claude Code agents
 
-`duolane agents setup` writes one Claude Code subagent per Codex family, so a
-session can hand work to Codex by agent name. It runs only when the owner runs
+`duolane agents setup` writes one Claude Code subagent per Codex family and,
+when the [Gemini route](gemini.md#turning-it-on) is on, one per Gemini model, so
+a session can hand work to them by agent name. It runs only when the owner runs
 it; `serve` and intercept setup never write agents.
 
-- It writes `terra.md`, `sol.md`, `astra.md`, and `luna.md` to the Claude Code
+- It writes `terra.md`, `sol.md`, `astra.md`, and `luna.md`, and for Gemini
+  `carbon.md`, `neon.md`, `hydrogen.md`, and `helium.md`, to the Claude Code
   user agents directory: `$CLAUDE_CONFIG_DIR/agents`, or `~/.claude/agents`.
-  Each sets `model:` to the family alias, so it follows the newest model, and
-  sets no effort. Effort comes from the Agent call or from an `effort:` line the
-  owner adds.
+  Each sets `model:` to the alias, so it follows the model the alias selects,
+  and sets no effort. Effort comes from the Agent call or from an `effort:` line
+  the owner adds.
 - It never replaces a file whose content differs from what it writes, unless
   `--force` is given. It never follows a symlink at an agent file, but follows a
   symlinked `agents` directory or Claude config directory, as dotfile setups
@@ -99,8 +108,8 @@ it; `serve` and intercept setup never write agents.
   written to a temporary file and renamed. `--force` and `remove` assume nothing
   else edits the agent files at the same time.
 - `duolane agents remove` deletes only files whose content is still exactly what
-  setup wrote.
-- The agents reach Codex only when Claude Code routes through duolane, by
+  setup wrote. It checks all eight names, also when the Gemini route is off.
+- The agents reach their model only when Claude Code routes through duolane, by
   `ANTHROPIC_BASE_URL` or intercept mode.
 
 ## Antigravity collaboration
@@ -109,7 +118,8 @@ it; `serve` and intercept setup never write agents.
 Claude Code to saved sessions in the Antigravity CLI. The connection uses ACP
 locally and does not add a model to the HTTP routes or model catalog. Its bridge
 is one separate process for all projects, `duolane agy serve`, and the proxy is
-unchanged by it.
+unchanged by it. The [Gemini route](#gemini-route) is separate and does not use
+the bridge.
 
 ## Claude route
 
@@ -142,32 +152,46 @@ refresh writes the rotated tokens back so the Codex CLI keeps working. The
 [security design](security.md#credentials) owns the credential rules, and the
 [Codex route design](codex.md) owns translation, lanes, retries, and errors.
 
+## Gemini route
+
+duolane translates Messages requests into Gemini `generateContent` requests and
+translates the stream back, with the login the Antigravity CLI keeps. The
+[Gemini route design](gemini.md) owns the login, translation, and errors.
+
 ## Reasoning across backends
 
-Two formats live in Claude Code transcripts, outside duolane:
+Three formats live in Claude Code transcripts, outside duolane:
 
-| Format          | Value                                                                    |
-| --------------- | ------------------------------------------------------------------------ |
-| Codex signature | `duolane:codex:v1:<account tag>:<base64url item id>:<encrypted content>` |
-| Reasoning text  | `<previous_reasoning>\n<text>\n</previous_reasoning>`                    |
+| Format           | Value                                                                    |
+| ---------------- | ------------------------------------------------------------------------ |
+| Codex signature  | `duolane:codex:v1:<account tag>:<base64url item id>:<encrypted content>` |
+| Gemini signature | `duolane:gemini:v1:<account tag>:<thought signature>`                    |
+| Reasoning text   | `<previous_reasoning>\n<text>\n</previous_reasoning>`                    |
 
 The account tag is the first 16 hexadecimal characters of a SHA-256. For the
 ChatGPT login it hashes the ChatGPT account id, unchanged since the first
 release. For an [OpenAI API key](openai-api-key.md) it hashes `openai-api-key:`
 followed by the key, so each key is its own account. Without a known account id
-or key, duolane issues no Codex signature. Both formats are frozen from the
+or key, duolane issues no Codex signature. For Gemini it hashes
+`gemini-project:` followed by the plan's [project id](gemini.md#login), because
+Google ties a thought signature to its project. Each format is frozen from its
 first release. A new version adds a new prefix, and duolane keeps recognizing
 every released one.
 
 An Anthropic signature is any non-empty signature without a released duolane
 prefix.
 
-| Thinking block                 | Sent to Anthropic | Sent to Codex               |
-| ------------------------------ | ----------------- | --------------------------- |
-| Anthropic signature            | Unchanged         | Reasoning text if non-empty |
-| Codex signature, same account  | Reasoning text    | Encrypted reasoning item    |
-| Codex signature, other account | Reasoning text    | Reasoning text              |
-| No signature                   | Reasoning text    | Reasoning text              |
+| Thinking block                  | Sent to Anthropic | Sent to Codex            | Sent to Gemini                          |
+| ------------------------------- | ----------------- | ------------------------ | --------------------------------------- |
+| Anthropic signature             | Unchanged         | Reasoning text           | Reasoning text                          |
+| Codex signature, same account   | Reasoning text    | Encrypted reasoning item | Reasoning text                          |
+| Codex signature, other account  | Reasoning text    | Reasoning text           | Reasoning text                          |
+| Gemini signature, same account  | Reasoning text    | Reasoning text           | Thought signature on the next tool call |
+| Gemini signature, other account | Reasoning text    | Reasoning text           | Reasoning text                          |
+| No signature                    | Reasoning text    | Reasoning text           | Reasoning text                          |
+
+A tool call that reaches Gemini without its signature follows the
+[thought signature rules](gemini.md#thought-signatures).
 
 An empty block that would become reasoning text is removed. On the Claude route,
 if that empties an assistant message, the message keeps one reasoning text block
@@ -183,11 +207,11 @@ with empty text, so the conversation stays valid.
    ([gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)).
 2. **Conversions are deterministic.** The same history produces the same bytes
    on every turn, so the prompt cache and Anthropic's prefix check keep working.
-3. **Encrypted Codex reasoning in a duolane signature never reaches the
-   Anthropic Messages API.** The Claude route refuses a body it cannot parse, a
-   body with duplicate keys in a message or block, and any block that still
-   carries a duolane signature after conversion. The transcript that Remote
-   Control mirrors in
+3. **Encrypted Codex or Gemini reasoning in a duolane signature never reaches
+   the Anthropic Messages API.** The Claude route refuses a body it cannot
+   parse, a body with duplicate keys in a message or block, and any block that
+   still carries a duolane signature after conversion. The transcript that
+   Remote Control mirrors in
    [intercept mode](intercept.md#requests-on-the-intercepted-host) is outside
    this rule.
 4. **Encrypted reasoning returns only to the account that produced it.**
@@ -198,7 +222,8 @@ with empty text, so the conversation stays valid.
 6. **Unsupported content is never dropped silently.** A message content block
    the backend cannot carry produces an explicit marker or an error. Removing
    empty thinking is the only exception. Tool definitions follow the
-   [Codex route rules](codex.md#request-translation) instead.
+   [Codex](codex.md#request-translation) and [Gemini](gemini.md#tools) route
+   rules instead.
 
 ## Live results
 

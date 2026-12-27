@@ -55,6 +55,7 @@ pub(super) enum ArmedTarget {
 pub(super) enum CardKind {
     Claude,
     Codex,
+    Gemini,
     Connections,
 }
 
@@ -62,6 +63,7 @@ pub(super) enum CardKind {
 pub(super) enum CardRefresh {
     Claude(String),
     Codex,
+    Gemini,
     All,
 }
 
@@ -139,7 +141,10 @@ impl MouseTargets {
         self.card_bodies
             .iter()
             .find(|card| {
-                matches!(card.card, CardKind::Claude | CardKind::Codex) && card.body.contains(at)
+                matches!(
+                    card.card,
+                    CardKind::Claude | CardKind::Codex | CardKind::Gemini
+                ) && card.body.contains(at)
             })
             .map(|card| super::monitor_selection::Action::OpenUsage(card.card))
     }
@@ -229,6 +234,7 @@ impl super::MonitorApp {
                 self.accounts.refresh_claude_card(&profile)
             }
             ArmedTarget::CardRefresh(CardRefresh::Codex) => self.accounts.refresh_codex_card(),
+            ArmedTarget::CardRefresh(CardRefresh::Gemini) => self.accounts.refresh_gemini_card(),
             ArmedTarget::CardRefresh(CardRefresh::All) => self.accounts.refresh_by_key(),
             ArmedTarget::RequestFilter(filter) => self.set_request_filter(filter, state),
         }

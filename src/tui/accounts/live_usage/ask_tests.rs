@@ -2,7 +2,7 @@ use super::*;
 use crate::claude_accounts::live_usage::LiveWindow;
 use crate::codex_accounts::view::{LoginBinding, State};
 use crate::providers::codex::live_usage::LoginRecord;
-use crate::providers::codex::translate::reasoning_signature::ReasoningAccount;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 

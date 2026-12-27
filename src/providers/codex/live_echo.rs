@@ -1,7 +1,7 @@
-use super::translate::reasoning_signature::ReasoningAccount;
 use super::translate::request::ResponsesInputItem;
 use crate::anthropic::schema::{Message, MessagesRequest};
 use crate::provider::MAX_BUFFERED_RESPONSE_BYTES;
+use crate::providers::reasoning_signature::ReasoningAccount;
 use serde_json::Value;
 use std::collections::BTreeMap;
 

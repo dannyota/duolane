@@ -7,11 +7,11 @@ use crate::config;
 use crate::providers::translate_shared::wrap_reasoning;
 use crate::providers::translate_shared::{flatten_system_text, parallel_tool_calls, read_effort};
 
-use super::reasoning_signature::ReasoningAccount;
 use super::request_input::*;
 pub(crate) use super::request_options::*;
 pub use super::request_tools::*;
 pub use super::request_types::*;
+use crate::providers::reasoning_signature::ReasoningAccount;
 
 pub struct TranslateOptions {
     pub session_id: Option<String>,
@@ -1495,7 +1495,7 @@ mod tests {
 
     #[test]
     fn thinking_reaches_codex_as_the_reasoning_table_says() {
-        let replay = super::super::reasoning_signature::ReasoningReplay {
+        let replay = crate::providers::reasoning_signature::ReasoningReplay {
             id: "rs_1".to_string(),
             encrypted_content: "opaque".to_string(),
         };
@@ -1560,6 +1560,20 @@ mod tests {
                 "plan",
                 Some(same.as_str()),
                 &ReasoningAccount::default(),
+                vec![message(&[&plan, "391"])],
+            ),
+            (
+                "gemini signature, same account",
+                "plan",
+                Some("duolane:gemini:v1:67a81b51723483f8:opaque-thought-secret"),
+                &ReasoningAccount::new(Some("acct")),
+                vec![message(&[&plan, "391"])],
+            ),
+            (
+                "gemini signature, other account",
+                "plan",
+                Some("duolane:gemini:v1:4b44de6be71d4b14:opaque-thought-secret"),
+                &ReasoningAccount::new(Some("acct")),
                 vec![message(&[&plan, "391"])],
             ),
             (
