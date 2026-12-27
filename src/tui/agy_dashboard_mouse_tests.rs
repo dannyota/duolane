@@ -43,6 +43,14 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
     let mut screen = empty_screen();
     let now = Instant::now();
     let id = Uuid::new_v4();
+    screen.projects.push(ScreenProject {
+        path: "/work/a".into(),
+        running: 1,
+        done: 0,
+        failed: 0,
+        cancelled: 0,
+        last_activity: Some(now),
+    });
     screen.tasks.push(task(id, "/work/a", "running", now));
     let mut state = Dashboard {
         filter: Some("/work/a".into()),

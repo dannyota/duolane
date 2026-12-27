@@ -429,7 +429,7 @@ fn footer_clicks_act_per_view_including_filter_escape() {
     let frames = rig.0.frames.borrow();
     assert_eq!(frames.len(), 8);
     assert!(!frames[0].join("\n").contains("Task ID"));
-    assert!(frames[1][29].contains("Enter filter"));
+    assert!(frames[1][29].contains("Enter show"));
     assert!(frames[2].join("\n").contains("Tasks · /proj-a"));
     assert!(frames[2][29].contains("Esc clear"));
     assert!(!frames[3].join("\n").contains("Tasks · /proj-a"));
@@ -500,8 +500,8 @@ fn wheel_on_dashboard_moves_panel_selection_and_focus() {
         snap(),
     ]);
     let frames = rig.0.frames.borrow();
-    assert!(frames[0][29].contains("Enter filter"));
-    assert!(frames[1][29].contains("Enter filter"));
+    assert!(frames[0][29].contains("Enter show"));
+    assert!(frames[1][29].contains("Enter show"));
     assert!(frames[2][29].contains("Enter details"));
     assert!(
         frames[2]

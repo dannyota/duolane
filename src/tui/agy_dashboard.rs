@@ -213,6 +213,9 @@ impl Dashboard {
         if !ps.iter().any(|p| Some(&p.path) == self.project.as_ref()) {
             self.project = None;
         }
+        if !ps.iter().any(|p| Some(&p.path) == self.filter.as_ref()) {
+            self.filter = None;
+        }
         let ts = tasks(screen, self.filter.as_deref(), self.task_filter);
         if !ts.iter().any(|t| Some(t.id) == self.selected) {
             self.selected = ts.first().map(|t| t.id);

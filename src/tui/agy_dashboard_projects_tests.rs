@@ -208,3 +208,16 @@ fn collapsed_summary_clears_the_project_filter_only_on_its_text() {
     assert!(state.filter.is_none());
     assert!(state.task_filter == TaskFilter::Running);
 }
+
+#[test]
+fn a_filter_ends_when_its_project_closes() {
+    let screen = screen_with(&["/work/a", "/work/b"]);
+    let mut state = Dashboard::default();
+    let mut view = View::new(100, 30);
+    view.click_text(&mut state, &screen, "/work/a");
+    view.draw(&mut state, &screen);
+    assert_eq!(state.filter.as_deref(), Some(Path::new("/work/a")));
+    let rows = view.draw(&mut state, &screen_with(&["/work/b"]));
+    assert!(state.filter.is_none());
+    assert!(line(&rows, "All projects").contains('▸'), "{rows:#?}");
+}

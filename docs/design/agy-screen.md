@@ -60,7 +60,8 @@ the bands, cards, chips, drawer, and collapse rule of
   sum of each count and the latest activity; it does not scroll and does not
   count toward the five or N. A teal `▸` marks the row Tasks shows:
   `All projects`, or the project of the filter. The row is selected at start and
-  when the selected project is no longer open.
+  when the selected project is no longer open. A filter ends when its project is
+  no longer open.
 - Tasks: every retained task, running tasks first by newest start, then finished
   tasks by newest end, then by task ID. Columns: status, project (last path
   component), session, model, elapsed time right aligned, and the last event.

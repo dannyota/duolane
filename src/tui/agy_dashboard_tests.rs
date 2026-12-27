@@ -522,7 +522,7 @@ fn help_names_enter_action_for_each_focus() {
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
     for (focus, expected) in [
         (Focus::Tasks, "Enter details"),
-        (Focus::Projects, "Enter filter"),
+        (Focus::Projects, "Enter show"),
     ] {
         state.focus = focus;
         state.help = true;
@@ -558,7 +558,7 @@ fn dashboard_displays_mode_and_capacity() {
     let footer: String = (0..120)
         .map(|x| terminal.backend().buffer()[(x, 39)].symbol())
         .collect();
-    assert!(footer.contains("Enter filter"));
+    assert!(footer.contains("Enter show"));
 }
 
 #[test]

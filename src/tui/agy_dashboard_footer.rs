@@ -79,7 +79,7 @@ pub(super) fn render_footer(
         let enter_hint = if state.focus == Focus::Tasks {
             "Enter details"
         } else {
-            "Enter filter"
+            "Enter show"
         };
         let has_filter = state.has_filter();
         let mut hints = Vec::with_capacity(11);
@@ -130,7 +130,7 @@ pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, state: &Dashboard, are
     let enter_action = if state.focus == Focus::Tasks {
         "details"
     } else {
-        "filter"
+        "show"
     };
     let h = Rect::new(
         area.x + area.width / 4,
