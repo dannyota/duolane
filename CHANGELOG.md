@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- Every named Claude profile uses the default plugin folder,
+  `~/.claude/plugins`, so all profiles have the same plugins without downloading
+  them again. Set `CLAUDE_CODE_PLUGIN_CACHE_DIR` to use another folder. Signing
+  in to a plugin's MCP server, such as Atlassian, is still needed once per
+  profile. Plugin data a profile saved earlier stays unused in its own
+  `plugins/`.
+
 ### Fixed
 
 - A Claude account whose usage check fails shows the numbers the proxy last saw,

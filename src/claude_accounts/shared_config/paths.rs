@@ -188,7 +188,7 @@ pub(crate) fn check_single_name(name: &OsStr) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn resolve_checked_home(home: &Path) -> Result<PathBuf> {
+pub(crate) fn resolve_checked_home(home: &Path) -> Result<PathBuf> {
     match store::checked_canonical_dir(home, false)? {
         Some(canonical) => Ok(canonical),
         None => store::canonical_missing(home),

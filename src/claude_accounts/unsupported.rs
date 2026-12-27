@@ -29,8 +29,12 @@ impl Profile {
 pub(crate) fn prepare_launch(
     _: Option<(&str, Option<&str>)>,
     _: u16,
-) -> anyhow::Result<(Option<Profile>, Option<std::fs::File>, Vec<String>)> {
-    Ok((None, None, Vec::new()))
+) -> anyhow::Result<(
+    Option<Profile>,
+    Option<std::fs::File>,
+    super::LaunchEnvironment,
+)> {
+    Ok((None, None, super::LaunchEnvironment::default()))
 }
 
 pub fn login(_: Option<String>, _: Option<super::Confirmed>, _: bool) -> anyhow::Result<String> {

@@ -12,6 +12,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use time::OffsetDateTime;
 
+use crate::claude_accounts::{LaunchEnvironment, share_plugins};
+
 use super::files::{self, CA_FILE, LEAF_FILE, PASSWORD_FILE};
 use super::picker;
 use super::renewal::{self, Due};
@@ -140,7 +142,7 @@ pub(super) fn build_child_command(
     install: &Install,
     launch: Option<&str>,
     cwd: Option<&Path>,
-    extra_no_proxy: &[String],
+    environment: &LaunchEnvironment,
 ) -> Command {
     let mut command = child_command(
         arguments,
@@ -148,7 +150,7 @@ pub(super) fn build_child_command(
         install,
         super::settings::MANAGED_SETTINGS.map(Path::new),
         launch,
-        extra_no_proxy,
+        environment,
     );
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -162,7 +164,7 @@ fn child_command(
     install: &Install,
     managed: Option<&Path>,
     launch: Option<&str>,
-    extra_no_proxy: &[String],
+    environment: &LaunchEnvironment,
 ) -> Command {
     let mut command = Command::new("claude");
     command
@@ -171,7 +173,14 @@ fn child_command(
         .env_remove(BASE_URL_VARIABLE)
         .env_remove("DUOLANE_OPENAI_API_KEY")
         .env_remove(crate::account_store::HANDOFF)
-        .envs(child_variables(install, extra_no_proxy, profile.is_some()));
+        .envs(child_variables(
+            install,
+            &environment.extra_no_proxy,
+            profile.is_some(),
+        ));
+    if let Some(plugins) = &environment.plugins_dir {
+        share_plugins(&mut command, plugins);
+    }
     match launch {
         Some(launch) => {
             command.env(super::launch::VARIABLE, launch);
@@ -395,7 +404,7 @@ fn run_platform(
         None => std::env::current_dir()?,
     };
     super::settings_env::check_non_user_settings(&check_cwd, &arguments)?;
-    let (profile, default_lock, extra_no_proxy) =
+    let (profile, default_lock, environment) =
         crate::claude_accounts::prepare_launch(expected, install.port)?;
     if let Some(profile) = &profile {
         profile.recheck()?;
@@ -450,7 +459,7 @@ fn run_platform(
         &install,
         launch_id.as_deref(),
         None,
-        &extra_no_proxy,
+        &environment,
     );
     drop(profile);
     drop(default_lock);
@@ -474,7 +483,7 @@ fn run_platform(
     let install = prepare_intercept()?;
     let cwd = std::env::current_dir()?;
     super::settings_env::check_non_user_settings(&cwd, &arguments)?;
-    let (profile, default_lock, extra_no_proxy) =
+    let (profile, default_lock, environment) =
         crate::claude_accounts::prepare_launch(expected, install.port)?;
     let user_path = super::settings::settings_path()?;
     let user_check = super::settings_env::check_effective_user_settings_file(
@@ -492,7 +501,7 @@ fn run_platform(
         &install,
         super::settings::MANAGED_SETTINGS.map(Path::new),
         None,
-        &extra_no_proxy,
+        &environment,
     );
     drop(profile);
     drop(default_lock);
@@ -504,6 +513,7 @@ fn run_platform(
 #[cfg(all(test, unix))]
 mod account_tests {
     use super::*;
+    use crate::claude_accounts::PLUGINS_VARIABLE;
 
     #[test]
     fn intercept_child_removes_openai_key_and_unswitchable_launch_env() {
@@ -512,7 +522,7 @@ mod account_tests {
             port: 1234,
             ca: PathBuf::new(),
         };
-        let command = child_command(&[], None, &install, None, None, &[]);
+        let command = child_command(&[], None, &install, None, None, &Default::default());
         assert!(
             command
                 .get_envs()
@@ -540,7 +550,7 @@ mod account_tests {
             port: 1234,
             ca: PathBuf::from("ca"),
         };
-        let command = child_command(&[], None, &install, None, None, &[]);
+        let command = child_command(&[], None, &install, None, None, &Default::default());
         assert!(
             command
                 .get_envs()
@@ -588,7 +598,7 @@ mod account_tests {
             &install,
             Some(&managed),
             Some("0123456789abcdef0123456789abcdef"),
-            &[],
+            &Default::default(),
         );
         let actual: Vec<_> = command.get_args().collect();
         assert_eq!(
@@ -623,7 +633,7 @@ mod account_tests {
             &install,
             Some(&managed),
             Some("0123456789abcdef0123456789abcdef"),
-            &[],
+            &Default::default(),
         );
         assert_eq!(
             proxy(&unmanaged),
@@ -634,8 +644,14 @@ mod account_tests {
                 .get_envs()
                 .any(|(key, _)| key == "CLAUDE_CONFIG_DIR")
         );
-        let unswitchable =
-            child_command(&args, Some(&profile), &install, Some(&managed), None, &[]);
+        let unswitchable = child_command(
+            &args,
+            Some(&profile),
+            &install,
+            Some(&managed),
+            None,
+            &Default::default(),
+        );
         assert_eq!(
             proxy(&unswitchable),
             ["http://duolane.backup:toy@127.0.0.1:1234"; 2]
@@ -645,6 +661,20 @@ mod account_tests {
                 .get_envs()
                 .any(|(key, value)| key == super::super::launch::VARIABLE && value.is_none())
         );
+        let environment = LaunchEnvironment {
+            plugins_dir: Some(root.path().join("plugins")),
+            ..Default::default()
+        };
+        let plugins = |inherited: &str, environment: &LaunchEnvironment| {
+            unsafe { std::env::set_var(PLUGINS_VARIABLE, inherited) }
+            child_command(&[], Some(&profile), &install, None, None, environment)
+                .get_envs()
+                .find(|(key, _)| *key == PLUGINS_VARIABLE)
+                .and_then(|(_, value)| value.map(PathBuf::from))
+        };
+        assert_eq!(plugins("", &environment), environment.plugins_dir);
+        assert_eq!(plugins("chosen", &environment), None);
+        assert_eq!(plugins("", &Default::default()), None);
     }
 }
 

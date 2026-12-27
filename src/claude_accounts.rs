@@ -11,6 +11,7 @@ pub mod live_usage;
 mod monitor;
 #[cfg(unix)]
 mod picker;
+mod plugins;
 pub(crate) mod profile_state;
 #[cfg(unix)]
 mod quota_hook;
@@ -35,6 +36,9 @@ mod usage_http;
 
 pub use crate::account_store::recorded_login::Confirmed;
 use crate::account_store::valid_name;
+#[cfg(all(test, unix))]
+pub(crate) use plugins::PLUGINS_VARIABLE;
+pub(crate) use plugins::{LaunchEnvironment, share_plugins};
 
 pub(crate) fn valid_profile_tag(name: &str) -> bool {
     name == "default" || valid_name(name)
@@ -43,9 +47,12 @@ pub(crate) fn valid_profile_tag(name: &str) -> bool {
 #[cfg(unix)]
 mod unix {
     use super::{
+        LaunchEnvironment,
         auth_overrides::{reject_auth_overrides, strip_child_env},
         default_login::start_claude,
-        limits, picker, remove_preflight, roster, session_data, shared_config,
+        limits, picker,
+        plugins::checked_plugins_dir,
+        remove_preflight, roster, session_data, share_plugins, shared_config,
         switch_target::recheck_cwd,
         valid_name,
     };
@@ -217,6 +224,10 @@ mod unix {
         strip_child_env(&mut command);
         if let Some(config) = config {
             command.env("CLAUDE_CONFIG_DIR", config);
+            let plugins = paths::home_dir().and_then(|home| checked_plugins_dir(&home));
+            if let Ok(plugins) = plugins {
+                share_plugins(&mut command, &plugins);
+            }
         }
         command
     }
@@ -547,13 +558,13 @@ mod unix {
     pub(crate) fn prepare_launch(
         expected: Option<(&str, Option<&str>)>,
         intercept_port: u16,
-    ) -> Result<(Option<Profile>, Option<File>, Vec<String>)> {
+    ) -> Result<(Option<Profile>, Option<File>, LaunchEnvironment)> {
         let (profile, default_lock) = match expected {
             None => selected_profile()?,
             Some(_) => resolve_selection(expected)?,
         };
         let Some(mut profile) = profile else {
-            return Ok((None, default_lock, Vec::new()));
+            return Ok((None, default_lock, LaunchEnvironment::default()));
         };
         reject_auth_overrides()?;
         let cwd = std::env::current_dir()?.canonicalize()?;
@@ -565,7 +576,7 @@ mod unix {
             .to_string_lossy()
             .into_owned();
         session_data::check(&profile.dir, &profile.path, &home)?;
-        let extra_no_proxy = shared_config::prepare_for_launch(
+        let environment = shared_config::prepare_for_launch(
             &profile.dir,
             &profile.path,
             &name,
@@ -581,7 +592,7 @@ mod unix {
         })?;
         recheck_cwd(&cwd)?;
         profile.cwd = Some(cwd);
-        Ok((Some(profile), default_lock, extra_no_proxy))
+        Ok((Some(profile), default_lock, environment))
     }
 
     pub(crate) fn selected_profile() -> Result<(Option<Profile>, Option<File>)> {

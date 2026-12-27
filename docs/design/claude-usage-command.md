@@ -27,12 +27,13 @@ The child uses the runner of the
 [account details](claude-accounts.md#account-details) check: the environment
 without the authentication override variables, without `DUOLANE_OPENAI_API_KEY`,
 and without `CLAUDE_CODE_PROJECT_DIR_NAME`, its own process group, and a cancel
-flag instead of a signal handler. For `default` the runner removes an inherited
-`CLAUDE_CONFIG_DIR`, so it reads `~/.claude`. The child runs from a fresh,
-canonicalized empty private directory (`duolane-usage-<uuid>`) and has 60
-seconds for its whole life. Its standard output must reach end of file within 64
-KiB; byte 65,537 fails the refresh and discards everything read. Its output is
-never logged.
+flag instead of a signal handler. A named profile gets the
+[shared plugin folder](shared-claude-config.md#plugins). For `default` the
+runner removes an inherited `CLAUDE_CONFIG_DIR`, so it reads `~/.claude`. The
+child runs from a fresh, canonicalized empty private directory
+(`duolane-usage-<uuid>`) and has 60 seconds for its whole life. Its standard
+output must reach end of file within 64 KiB; byte 65,537 fails the refresh and
+discards everything read. Its output is never logged.
 
 ## Project folder cleanup
 

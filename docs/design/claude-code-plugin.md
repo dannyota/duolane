@@ -149,11 +149,13 @@ as a duplicate and keeps the registered one, whatever its name. After installing
 the plugin, find the hand-made registration's scope with `claude mcp get <name>`
 and remove it from that scope, for example `claude mcp remove agy --scope user`,
 open a new session, and check that `/mcp` lists `plugin:duolane:agy`; the
-plugin's subagent names only the plugin's tools. Each `CLAUDE_CONFIG_DIR` keeps
-its own plugins, so a named Claude profile installs the plugin once in that
-profile. Updates follow the plugin version: a release bumps it with the crate
-version, and `/plugin` or `claude plugin update duolane@duolane` fetches it; an
-open session takes it after `/reload-plugins` or a restart.
+plugin's subagent names only the plugin's tools. Install the plugin once,
+through the default configuration: named Claude profiles
+[use the same plugins](shared-claude-config.md#plugins). A `CLAUDE_CONFIG_DIR`
+you set yourself keeps its own. Updates follow the plugin version: a release
+bumps it with the crate version, and `/plugin` or
+`claude plugin update duolane@duolane` fetches it; an open session takes it
+after `/reload-plugins` or a restart.
 
 ## Checks
 

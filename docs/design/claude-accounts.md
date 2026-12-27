@@ -158,7 +158,8 @@ through the display filter and bound below.
 - The status and logout children run without the authentication override
   variables, so they describe the stored login, not the shell's override. They
   also run without `DUOLANE_OPENAI_API_KEY`, as the login and launch children
-  do. Launch id removal for auth children follows the
+  do. They get the [shared plugin folder](shared-claude-config.md#plugins) when
+  it is safe. Launch id removal for auth children follows the
   [intercept environment](intercept.md#environment) rules.
 - Each status run has a 10 second limit and a 64 KiB output limit. The child
   must exit within the deadline with the expected status code for its JSON. A

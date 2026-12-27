@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail, ensure};
 
+use super::LaunchEnvironment;
+use super::plugins::{checked_plugins_dir, plugins_overridden};
+
 use copies::{CopyMetadata, DesiredCopy, DesiredMcp};
 use links::LinkPlan;
 use migration::CopyConflict;
@@ -21,7 +24,7 @@ struct Plan {
     desired_mcp: DesiredMcp,
     metadata: CopyMetadata,
     metadata_exists: bool,
-    extra_no_proxy: Vec<String>,
+    environment: LaunchEnvironment,
 }
 
 impl Plan {
@@ -46,6 +49,11 @@ fn build_plan(profile_dir: &File, home: &Path, intercept_port: u16) -> Result<Pl
     let canonical_home = resolve_checked_home(home)?;
     let logical_claude = canonical_home.join(".claude");
     let link_plan = links::plan_links(profile_dir, &logical_claude)?;
+    let plugins_dir = if plugins_overridden() {
+        None
+    } else {
+        Some(checked_plugins_dir(home)?)
+    };
     let (metadata, metadata_exists) = copies::load_metadata(profile_dir)?;
 
     let mut extra_no_proxy = Vec::new();
@@ -84,7 +92,10 @@ fn build_plan(profile_dir: &File, home: &Path, intercept_port: u16) -> Result<Pl
         desired_mcp,
         metadata,
         metadata_exists,
-        extra_no_proxy,
+        environment: LaunchEnvironment {
+            extra_no_proxy,
+            plugins_dir,
+        },
     })
 }
 
@@ -169,7 +180,7 @@ pub(crate) fn prepare_for_switch(
     profile_name: &str,
     home: &Path,
     intercept_port: u16,
-) -> Result<Vec<String>> {
+) -> Result<LaunchEnvironment> {
     prepare_for_switch_with(
         profile_dir,
         profile_path,
@@ -187,7 +198,7 @@ fn prepare_for_switch_with(
     home: &Path,
     intercept_port: u16,
     warn: &mut dyn FnMut(&str),
-) -> Result<Vec<String>> {
+) -> Result<LaunchEnvironment> {
     let mut plan = build_plan(profile_dir, home, intercept_port)?;
     if plan.has_conflicts() {
         let listed = format_conflict_list(&plan.conflict_paths(profile_path));
@@ -197,7 +208,7 @@ fn prepare_for_switch_with(
         );
     }
     apply_remaining(profile_dir, &mut plan, warn)?;
-    Ok(plan.extra_no_proxy)
+    Ok(plan.environment)
 }
 
 pub(crate) fn prepare_for_launch(
@@ -207,7 +218,7 @@ pub(crate) fn prepare_for_launch(
     home: &Path,
     intercept_port: u16,
     after_confirm: impl FnOnce() -> Result<()>,
-) -> Result<Vec<String>> {
+) -> Result<LaunchEnvironment> {
     prepare_for_launch_with(
         profile_dir,
         profile_path,
@@ -230,7 +241,7 @@ pub(crate) fn prepare_for_launch_with(
     intercept_port: u16,
     confirm: impl FnOnce(&[PathBuf]) -> Result<bool>,
     warn: &mut dyn FnMut(&str),
-) -> Result<Vec<String>> {
+) -> Result<LaunchEnvironment> {
     let mut plan = build_plan(profile_dir, home, intercept_port)?;
     if plan.has_conflicts() {
         let conflicts = plan.conflict_paths(profile_path);
@@ -245,7 +256,7 @@ pub(crate) fn prepare_for_launch_with(
         )?;
     }
     apply_remaining(profile_dir, &mut plan, warn)?;
-    Ok(plan.extra_no_proxy)
+    Ok(plan.environment)
 }
 
 #[cfg(test)]
@@ -350,7 +361,7 @@ mod tests {
                 profile.join("statusline.sh"),
             ]
         );
-        assert_eq!(extra, vec!["corp.example"]);
+        assert_eq!(extra.extra_no_proxy, vec!["corp.example"]);
 
         assert_eq!(
             std::fs::read_link(profile.join("agents")).unwrap(),
@@ -416,7 +427,54 @@ mod tests {
         let switch_extra =
             prepare_for_switch_with(&profile_fd, &profile, "backup", &home, 18766, &mut |_| {})
                 .unwrap();
-        assert_eq!(switch_extra, vec!["corp.example"]);
+        assert_eq!(switch_extra.extra_no_proxy, vec!["corp.example"]);
+    }
+
+    #[test]
+    fn named_preparation_carries_the_default_plugins_folder_only_when_it_is_safe() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let plugins = home.join(".claude/plugins");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let (profile, profile_fd) = make_profile(&root);
+        let prepare =
+            || prepare_for_switch_with(&profile_fd, &profile, "backup", &home, 18766, &mut |_| {});
+        let password = uuid::Uuid::new_v4().to_string();
+        let check = || check_before_stop(&profile_fd, &profile, "backup", &home, 18766, &password);
+
+        assert_eq!(prepare().unwrap().plugins_dir, Some(plugins.clone()));
+        check().unwrap();
+        assert!(!plugins.exists());
+
+        let linked_home = root.join("linked-home");
+        std::os::unix::fs::symlink(&home, &linked_home).unwrap();
+        let safe = root.join("safe-plugins");
+        std::fs::create_dir(&safe).unwrap();
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&safe, &plugins).unwrap();
+        let linked = prepare_for_switch_with(
+            &profile_fd,
+            &profile,
+            "backup",
+            &linked_home,
+            18766,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            linked.plugins_dir,
+            Some(linked_home.join(".claude/plugins"))
+        );
+        std::fs::remove_dir(&safe).unwrap();
+        assert!(check().is_err());
+        std::fs::remove_file(&plugins).unwrap();
+
+        std::fs::create_dir(&plugins).unwrap();
+        std::fs::set_permissions(&plugins, std::fs::Permissions::from_mode(0o777)).unwrap();
+        for error in [check().unwrap_err(), prepare().err().unwrap()] {
+            assert!(format!("{error:#}").contains(&plugins.display().to_string()));
+        }
     }
 
     #[test]
