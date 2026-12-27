@@ -440,7 +440,8 @@ mod tests {
         let (profile, profile_fd) = make_profile(&root);
         let prepare =
             || prepare_for_switch_with(&profile_fd, &profile, "backup", &home, 18766, &mut |_| {});
-        let check = || check_before_stop(&profile_fd, &profile, "backup", &home, 18766, "toy");
+        let password = uuid::Uuid::new_v4().to_string();
+        let check = || check_before_stop(&profile_fd, &profile, "backup", &home, 18766, &password);
 
         assert_eq!(prepare().unwrap().plugins_dir, Some(plugins.clone()));
         check().unwrap();
