@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
+
+### Added
+
+- The `duolane agy serve` dashboard has an `All projects` row that removes a
+  project filter and shows everything running. A filter also ends when its
+  project closes.
 
 ### Changed
 
