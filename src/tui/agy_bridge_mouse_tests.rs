@@ -403,6 +403,7 @@ fn footer_clicks_act_per_view_including_filter_escape() {
         snap(),
         click_text("Tab focus"),
         snap(),
+        send_key(KeyCode::Down),
         click_text("p project"),
         snap(),
         click_text("Esc clear"),
@@ -428,7 +429,7 @@ fn footer_clicks_act_per_view_including_filter_escape() {
     let frames = rig.0.frames.borrow();
     assert_eq!(frames.len(), 8);
     assert!(!frames[0].join("\n").contains("Task ID"));
-    assert!(frames[1][29].contains("Enter filter"));
+    assert!(frames[1][29].contains("Enter show"));
     assert!(frames[2].join("\n").contains("Tasks · /proj-a"));
     assert!(frames[2][29].contains("Esc clear"));
     assert!(!frames[3].join("\n").contains("Tasks · /proj-a"));
@@ -499,8 +500,8 @@ fn wheel_on_dashboard_moves_panel_selection_and_focus() {
         snap(),
     ]);
     let frames = rig.0.frames.borrow();
-    assert!(frames[0][29].contains("Enter filter"));
-    assert!(frames[1][29].contains("Enter filter"));
+    assert!(frames[0][29].contains("Enter show"));
+    assert!(frames[1][29].contains("Enter show"));
     assert!(frames[2][29].contains("Enter details"));
     assert!(
         frames[2]
@@ -556,11 +557,11 @@ fn drawer_drag_resizes_within_bounds_and_persists_across_toggle_and_resize() {
         vec![
             Some(7),
             Some(7),
-            Some(25),
+            Some(24),
             Some(3),
             Some(22),
             Some(22),
-            Some(19),
+            Some(18),
             None,
             Some(22),
         ]

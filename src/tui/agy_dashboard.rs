@@ -211,7 +211,10 @@ impl Dashboard {
         self.reconcile_quit(screen);
         let ps = projects(screen);
         if !ps.iter().any(|p| Some(&p.path) == self.project.as_ref()) {
-            self.project = ps.first().map(|p| p.path.clone());
+            self.project = None;
+        }
+        if !ps.iter().any(|p| Some(&p.path) == self.filter.as_ref()) {
+            self.filter = None;
         }
         let ts = tasks(screen, self.filter.as_deref(), self.task_filter);
         if !ts.iter().any(|t| Some(t.id) == self.selected) {
@@ -330,13 +333,16 @@ impl Dashboard {
         let i = rows
             .iter()
             .position(|p| Some(&p.path) == self.project.as_ref())
-            .unwrap_or(0);
+            .map_or(0, |i| i + 1);
         let n = if down {
-            (i + 1).min(rows.len().saturating_sub(1))
+            (i + 1).min(rows.len())
         } else {
             i.saturating_sub(1)
         };
-        self.project = rows.get(n).map(|p| p.path.clone());
+        self.project = n
+            .checked_sub(1)
+            .and_then(|n| rows.get(n))
+            .map(|p| p.path.clone());
     }
     fn step_tasks(&mut self, screen: &Screen, down: bool) {
         let rows = tasks(screen, self.filter.as_deref(), self.task_filter);
@@ -361,14 +367,22 @@ impl Dashboard {
         self.details = Some(details::Details::new(id));
         self.sync(screen);
     }
-    pub(super) fn click_project(&mut self, path: PathBuf, screen: &Screen) {
+    pub(super) fn click_project(&mut self, path: Option<PathBuf>, screen: &Screen) {
         if self.prompt.is_some() || self.help || self.details.is_some() {
             return;
         }
         self.note = None;
-        self.project = Some(path.clone());
-        self.filter = Some(path);
+        self.project = path.clone();
+        self.filter = path;
         self.focus = Focus::Tasks;
+        self.sync(screen);
+    }
+    pub(super) fn click_project_summary(&mut self, screen: &Screen) {
+        if self.prompt.is_some() || self.help || self.details.is_some() {
+            return;
+        }
+        self.note = None;
+        self.filter = None;
         self.sync(screen);
     }
     pub(super) fn wheel_details(&mut self, down: bool) {
@@ -591,23 +605,6 @@ impl Dashboard {
 fn age(now: Instant, then: Instant) -> String {
     format_duration(now.saturating_duration_since(then))
 }
-fn count(n: usize, failed: bool) -> Cell<'static> {
-    let text = if n == 0 {
-        "·".to_owned()
-    } else if failed {
-        format!("!{n}")
-    } else {
-        n.to_string()
-    };
-    let style = if n == 0 {
-        Style::default().fg(DIM)
-    } else if failed {
-        Style::default().fg(RED).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(DIM_WHITE)
-    };
-    Cell::from(Line::styled(text, style).alignment(Alignment::Right))
-}
 fn event_text(event: &crate::agy::ScreenEvent) -> String {
     let e = &event.event;
     if e.get("kind").and_then(|v| v.as_str()) == Some("permission_resolved") {
@@ -664,6 +661,8 @@ pub(super) fn event_color(event: &crate::agy::ScreenEvent) -> ratatui::style::Co
 }
 #[path = "agy_dashboard_footer.rs"]
 mod footer;
+#[path = "agy_dashboard_projects.rs"]
+mod projects_panel;
 #[path = "agy_dashboard_view.rs"]
 mod view;
 #[cfg(test)]
@@ -681,3 +680,7 @@ mod mouse_tests;
 #[cfg(test)]
 #[path = "agy_dashboard_usage_tests.rs"]
 mod usage_tests;
+
+#[cfg(test)]
+#[path = "agy_dashboard_projects_tests.rs"]
+mod projects_tests;

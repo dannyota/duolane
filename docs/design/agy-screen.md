@@ -54,9 +54,14 @@ the bands, cards, chips, drawer, and collapse rule of
   component, when too long. Counts are right aligned, a zero shows as a dim `·`,
   and a failure count shows as `!N` in bold red. `failed` includes the timed out
   and unconfirmed-cancellation outcomes. Rows sort by running count, then failed
-  count, then most recent activity, then path. At most five rows show; the panel
-  title shows `a–b of N` when more exist, and the list scrolls to keep the
-  selected project visible.
+  count, then most recent activity, then path. At most five project rows show;
+  the panel title shows `a–b of N` when more exist, and the list scrolls to keep
+  the selected project visible. Above them a fixed `All projects` row shows the
+  sum of each count and the latest activity; it does not scroll and does not
+  count toward the five or N. A teal `▸` marks the row Tasks shows:
+  `All projects`, or the project of the filter. The row is selected at start and
+  when the selected project is no longer open. A filter ends when its project is
+  no longer open.
 - Tasks: every retained task, running tasks first by newest start, then finished
   tasks by newest end, then by task ID. Columns: status, project (last path
   component), session, model, elapsed time right aligned, and the last event.
@@ -124,7 +129,7 @@ nothing on the bridge, so the choice changes only from the proxy monitor.
 | -------- | ---------------------------------------------- | --------------------- | --------------------- |
 | `↑` `↓`  | Select a row in the focused table              | Scroll events         |                       |
 | `Tab`    | Move focus between the visible tables          |                       |                       |
-| `Enter`  | Tasks: open details; Projects: filter by it    |                       |                       |
+| `Enter`  | Tasks: open details; Projects: show that row   |                       |                       |
 | `p`      | Filter by the selected row's project, or clear |                       |                       |
 | `l`      | Toggle the live drawer                         |                       |                       |
 | `u`      | Open the usage details                         |                       |                       |
@@ -137,10 +142,13 @@ nothing on the bridge, so the choice changes only from the proxy monitor.
 | `q` `^C` | Stop the bridge                                | Stop the bridge       | Stop the bridge       |
 
 `Enter` on a project applies its filter and moves focus to Tasks; the Tasks
-title then names the filter. When Projects collapses on a small terminal, focus
-moves to Tasks. `c` is dimmed for a finished task. On the dashboard, `Esc` first
-sets the Tasks chip back to `All`, and clears the project filter only when the
-chip is already `All`.
+title then names the filter. `Enter` on `All projects` clears the project filter
+and moves focus to Tasks. Both keep the Tasks chip, so `Running` with
+`All projects` shows everything that runs. `p` on `All projects` clears the
+project filter. When Projects collapses on a small terminal, focus moves to
+Tasks. `c` is dimmed for a finished task. On the dashboard, `Esc` first sets the
+Tasks chip back to `All`, and clears the project filter only when the chip is
+already `All`.
 
 `c` and `q` ask first when they would stop work. The footer shows
 `Cancel <session> · <project> · <task ID prefix>? y/N` or
@@ -161,12 +169,15 @@ The screen takes the mouse the way the [proxy monitor](monitor.md) does (owner,
 
 - A left click on a Tasks row selects that task, moves focus to Tasks, and opens
   its details. A left click on a Projects row selects that project, applies its
-  filter, and moves focus to Tasks, as `Enter` does. Usage cards, refresh
+  filter, and moves focus to Tasks, as `Enter` does; a left click on
+  `All projects` clears the project filter the same way. Usage cards, refresh
   buttons, and chips follow [TUI layout](tui-layout.md#mouse-and-safety);
   buttons and chips act as [armed presses](tui-selection.md#armed-presses),
-  bound to the permission generation of the frame that drew them. Clicks on the
-  one-line Projects summary, a header, any other border cell, or empty space,
-  and non-left clicks, do nothing.
+  bound to the permission generation of the frame that drew them. While a
+  project filter is set, a left click on the text of the one-line Projects
+  summary clears that filter. Clicks on the summary without a project filter, a
+  header, any other border cell, or empty space, and non-left clicks, do
+  nothing.
 - Each visible footer hint, its key and its label, clipped to the frame width,
   for `Tab`, `p`, `l`, `u`, `r`, `c`, `f`, `w`, `?`, `Esc`, and `q` is a
   left-click target that acts as that unmodified key: `Tab`, `p`, `l`, `u`, `f`,
@@ -265,14 +276,15 @@ confirmation that the request, its content, and the terminal size are unchanged.
 Below 120 columns or 36 rows the usage cards are one line, as
 [collapse](tui-layout.md#collapse) defines, and the rest of the dashboard stays
 whole down to 100 by 30. Below 100 columns or 30 rows the dashboard collapses:
-Projects becomes one summary line (`Projects 3 · 2 running · !1 failed`), the
-model column and the live drawer are hidden, the header drops the uptime, and
-the dashboard and task-details footers shorten their labels so every hint fits
-60 columns. Below 60 columns or 16 rows the screen shows only the terminal size
-and the size it needs; in review mode it also shows the number of waiting
-requests and the time left on the oldest, so a request does not expire unseen;
-with one row, the size and the request count share it when the columns allow.
-`Ctrl+C` follows the stop flow at every size: its prompt shortens to
+Projects becomes one summary line (`Projects 3 · 2 running · !1 failed`, which
+starts with `‹ All projects` instead of `Projects` while a project filter is
+set), the model column and the live drawer are hidden, the header drops the
+uptime, and the dashboard and task-details footers shorten their labels so every
+hint fits 60 columns. Below 60 columns or 16 rows the screen shows only the
+terminal size and the size it needs; in review mode it also shows the number of
+waiting requests and the time left on the oldest, so a request does not expire
+unseen; with one row, the size and the request count share it when the columns
+allow. `Ctrl+C` follows the stop flow at every size: its prompt shortens to
 `Stop? y/N`, and where that does not fit a second `Ctrl+C` confirms. A request
 that does not fit can only be rejected.
 

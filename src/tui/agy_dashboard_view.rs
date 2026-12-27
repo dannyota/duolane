@@ -155,101 +155,26 @@ pub(in crate::tui::agy_bridge) fn render_with_targets(
         );
     }
     let ps = projects(screen);
-    let pi = ps
-        .iter()
-        .position(|p| Some(&p.path) == state.project.as_ref())
-        .unwrap_or(0);
-    let start = pi.saturating_sub(4);
-    let end = (start + 5).min(ps.len());
-    let pheight = if compact {
-        1
-    } else {
-        (ps.len().min(5) as u16 + 3)
-            .max(4)
-            .min(area.height.saturating_sub(band_height + 6))
-    };
+    let pheight = projects_panel::height(ps.len(), compact, area.height, band_height);
     let parea = Rect::new(area.x, band_area.bottom(), area.width, pheight);
-    let title = if ps.len() > 5 {
-        format!("Projects {}–{} of {}", start + 1, end, ps.len())
-    } else {
-        "Projects".into()
-    };
-    let rows = ps[start..end].iter().map(|p| {
-        let selected = state.project.as_ref() == Some(&p.path) && state.focus == Focus::Projects;
-        Row::new(vec![
-            Cell::from(fit_middle(
-                &path_text(&p.path, state.home.as_deref()),
-                usize::from(area.width.saturating_sub(49)),
-            )),
-            count(p.running, false),
-            count(p.done, false),
-            count(p.failed, true),
-            count(p.cancelled, false),
-            Cell::from(
-                p.last_activity
-                    .map(|t| age(now, t))
-                    .unwrap_or_else(|| "·".into()),
-            ),
-        ])
-        .style(Style::default().fg(DIM_WHITE).bg(if selected {
-            SELECTED_BG
-        } else {
-            PANEL_BG
-        }))
-    });
     if compact {
-        let running: usize = ps.iter().map(|p| p.running).sum();
-        let failed: usize = ps.iter().map(|p| p.failed).sum();
-        frame.render_widget(
-            Paragraph::new(format!(
-                "Projects {} · {} running · !{} failed",
-                ps.len(),
-                running,
-                failed
-            ))
-            .style(Style::default().fg(TEAL)),
+        projects_panel::render_summary(
+            frame,
             parea,
+            &ps,
+            state.filter.is_some(),
+            dashboard_visible,
+            &mut targets,
         );
     } else {
-        let pblock = cells::panel(&title, state.focus == Focus::Projects);
-        let pbody = mouse::table_body(parea, &pblock);
-        if dashboard_visible {
-            targets.projects_panel = Some(parea);
-            targets.projects = mouse::VisibleRows {
-                body: pbody,
-                items: ps[start..end]
-                    .iter()
-                    .take(usize::from(pbody.height))
-                    .map(|p| p.path.clone())
-                    .collect(),
-            };
-        }
-        frame.render_widget(
-            Table::new(
-                rows,
-                [
-                    Constraint::Min(12),
-                    Constraint::Length(8),
-                    Constraint::Length(8),
-                    Constraint::Length(8),
-                    Constraint::Length(10),
-                    Constraint::Length(8),
-                ],
-            )
-            .header(
-                Row::new([
-                    "Project",
-                    "Running",
-                    "Done",
-                    "Failed",
-                    "Cancelled",
-                    "Activity",
-                ])
-                .style(Style::default().fg(TEAL)),
-            )
-            .block(pblock)
-            .column_spacing(1),
+        projects_panel::render(
+            frame,
             parea,
+            &ps,
+            state,
+            now,
+            dashboard_visible,
+            &mut targets,
         );
     }
     let drawer = !compact && state.drawer.unwrap_or(area.height >= 30) && area.height >= 30;

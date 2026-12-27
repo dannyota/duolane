@@ -43,6 +43,14 @@ fn collapsed_dashboard_footer_fits_sixty_columns_with_filter_and_targets() {
     let mut screen = empty_screen();
     let now = Instant::now();
     let id = Uuid::new_v4();
+    screen.projects.push(ScreenProject {
+        path: "/work/a".into(),
+        running: 1,
+        done: 0,
+        failed: 0,
+        cancelled: 0,
+        last_activity: Some(now),
+    });
     screen.tasks.push(task(id, "/work/a", "running", now));
     let mut state = Dashboard {
         filter: Some("/work/a".into()),
@@ -141,7 +149,7 @@ fn details_drawn_over_dashboard_leaves_no_dashboard_targets_and_scrolled_rows_ho
         &screen,
         false,
     );
-    for _ in 0..5 {
+    for _ in 0..6 {
         state.key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
             &screen,
@@ -155,9 +163,10 @@ fn details_drawn_over_dashboard_leaves_no_dashboard_targets_and_scrolled_rows_ho
             targets = render_with_targets(frame, &screen, &mut state, false);
         })
         .unwrap();
-    assert_eq!(targets.projects.items.len(), 5);
-    assert_eq!(targets.projects.items[0], PathBuf::from("/project/1"));
-    assert_eq!(targets.projects.items[4], PathBuf::from("/project/5"));
+    assert_eq!(targets.projects.items.len(), 6);
+    assert_eq!(targets.projects.items[0], None);
+    assert_eq!(targets.projects.items[1], Some(PathBuf::from("/project/1")));
+    assert_eq!(targets.projects.items[5], Some(PathBuf::from("/project/5")));
     assert_eq!(targets.tasks.items[0], ids[7]);
 
     state.click_task(ids[7], &screen);

@@ -189,6 +189,7 @@ fn project_focus_filters_tasks_and_escape_clears_filter() {
     state.key(key(KeyCode::Tab), &screen, false);
     assert!(state.focus == Focus::Projects);
     state.key(key(KeyCode::Down), &screen, false);
+    state.key(key(KeyCode::Down), &screen, false);
     state.key(key(KeyCode::Enter), &screen, false);
     assert!(state.focus == Focus::Tasks);
     assert_eq!(state.filter.as_deref(), Some(Path::new("/b")));
@@ -242,7 +243,7 @@ fn renders_sorted_rows_and_sanitizes_hostile_text() {
             < lines.iter().position(|l| l.contains("/project/0")).unwrap()
     );
     state.key(key(KeyCode::Tab), &screen, false);
-    for _ in 0..5 {
+    for _ in 0..6 {
         state.key(key(KeyCode::Down), &screen, false);
     }
     terminal
@@ -521,7 +522,7 @@ fn help_names_enter_action_for_each_focus() {
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
     for (focus, expected) in [
         (Focus::Tasks, "Enter details"),
-        (Focus::Projects, "Enter filter"),
+        (Focus::Projects, "Enter show"),
     ] {
         state.focus = focus;
         state.help = true;
@@ -557,7 +558,7 @@ fn dashboard_displays_mode_and_capacity() {
     let footer: String = (0..120)
         .map(|x| terminal.backend().buffer()[(x, 39)].symbol())
         .collect();
-    assert!(footer.contains("Enter filter"));
+    assert!(footer.contains("Enter show"));
 }
 
 #[test]

@@ -389,7 +389,7 @@ fn footers_fit_100_and_60_columns_and_each_listed_hint_acts_as_its_key() {
         snap(),
     ]);
     let frames = rig.0.frames.borrow();
-    assert!(frames[0][29].contains("Enter filter"));
+    assert!(frames[0][29].contains("Enter show"));
     assert!(frames[1][0].contains("Usage"));
     assert!(frames[2].join("\n").contains("Tasks"));
     assert!(frames[3].join("\n").contains("Tasks · /proj-a"));

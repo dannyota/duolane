@@ -126,6 +126,7 @@ fn tasks_chips_filter_running_and_failed_outcomes_within_project_filter() {
 
     dashboard.key(key_event(KeyCode::Char('f')), &screen, false);
     dashboard.key(key_event(KeyCode::Tab), &screen, false);
+    dashboard.key(key_event(KeyCode::Down), &screen, false);
     dashboard.key(key_event(KeyCode::Enter), &screen, false);
     dashboard.key(key_event(KeyCode::Char('f')), &screen, false);
     let (_, proj_run_targets) = draw_screen(120, 36, &screen, &mut dashboard);
@@ -180,6 +181,7 @@ fn f_cycles_dashboard_chips_keeps_details_follow_and_esc_clears_chip_before_proj
     }
 
     dashboard.key(key_event(KeyCode::Tab), &screen, false);
+    dashboard.key(key_event(KeyCode::Down), &screen, false);
     dashboard.key(key_event(KeyCode::Enter), &screen, false);
     dashboard.key(key_event(KeyCode::Char('f')), &screen, false);
     let (rows, _) = draw_screen(120, 36, &screen, &mut dashboard);

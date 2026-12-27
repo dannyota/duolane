@@ -213,7 +213,8 @@ pub(in crate::tui::agy_bridge) struct MouseTargets {
     pub(in crate::tui::agy_bridge) valid: bool,
     pub(in crate::tui::agy_bridge) projects_panel: Option<Rect>,
     pub(in crate::tui::agy_bridge) tasks_panel: Option<Rect>,
-    pub(in crate::tui::agy_bridge) projects: VisibleRows<PathBuf>,
+    pub(in crate::tui::agy_bridge) projects: VisibleRows<Option<PathBuf>>,
+    pub(in crate::tui::agy_bridge) projects_summary: Option<Rect>,
     pub(in crate::tui::agy_bridge) tasks: VisibleRows<Uuid>,
     pub(in crate::tui::agy_bridge) drawer: Option<DrawerTarget>,
     pub(in crate::tui::agy_bridge) card_buttons: Vec<Rect>,
@@ -242,6 +243,7 @@ impl MouseTargets {
             projects_panel: None,
             tasks_panel: None,
             projects: VisibleRows::default(),
+            projects_summary: None,
             tasks: VisibleRows::default(),
             drawer: None,
             card_buttons: Vec::new(),
@@ -263,6 +265,7 @@ impl MouseTargets {
             projects_panel: None,
             tasks_panel: None,
             projects: VisibleRows::default(),
+            projects_summary: None,
             tasks: VisibleRows::default(),
             drawer: None,
             card_buttons: Vec::new(),
@@ -280,6 +283,7 @@ impl MouseTargets {
         self.projects_panel = None;
         self.tasks_panel = None;
         self.projects = VisibleRows::default();
+        self.projects_summary = None;
         self.tasks = VisibleRows::default();
         self.drawer = None;
         self.card_buttons.clear();
