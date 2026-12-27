@@ -22,6 +22,12 @@ pub(super) struct Row<'a> {
 pub(super) struct RowLabel {
     pub(super) text: String,
     pub(super) warning: bool,
+    pub(super) seen_only: bool,
+}
+
+fn status_label<'a>(row: &Row<'a>) -> Option<&'a RowLabel> {
+    row.label
+        .filter(|label| !label.seen_only || !status(row).starts_with("limited"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,8 +157,7 @@ impl Columns {
             login: longest(rows, "LOGIN", |row| login(row.state).0),
             status: longest(rows, "STATUS", |row| status(row)),
             labelled: longest(rows, "STATUS", |row| {
-                row.label
-                    .map_or_else(|| status(row), |label| label.text.clone())
+                status_label(row).map_or_else(|| status(row), |label| label.text.clone())
             }),
             seen: longest(rows, "SEEN", |row| {
                 row.label
@@ -163,7 +168,10 @@ impl Columns {
             title: "PROFILE",
             lane: PURPLE,
         };
-        if rows.iter().any(unavailable) {
+        let marked = rows
+            .iter()
+            .any(|row| row.label.is_some_and(|label| label.seen_only));
+        if rows.iter().any(unavailable) && !marked {
             columns.drop_seen(width);
         }
         columns.give_way(width);
@@ -410,7 +418,7 @@ impl Columns {
                 base.fg(tone(login_tone))
             },
         );
-        let fallback = row.label.filter(|_| self.seen == 0);
+        let fallback = status_label(row).filter(|_| self.seen == 0);
         let status = fallback.map_or_else(
             || state.map_or("unknown", |state| state.status.as_str()),
             |label| label.text.as_str(),

@@ -63,6 +63,10 @@ impl LiveUsage {
                             Err(LiveFailure::NotAvailable)
                         }
                     });
+                    let wait = match &result {
+                        Err(LiveFailure::CheckThrottled(wait)) => *wait,
+                        _ => None,
+                    };
                     let source = group.profiles.first().and_then(|(source, version)| {
                         self.profiles
                             .get(source)
@@ -75,6 +79,13 @@ impl LiveUsage {
                         Err(LiveFailure::NotAvailable)
                     };
                     if let Some(at) = group.started_at {
+                        let earlier = self
+                            .attempts
+                            .iter()
+                            .find(|a| a.account == group.account)
+                            .and_then(|a| a.held_until)
+                            .filter(|_| result.is_err());
+                        let held_until = wait.and_then(|wait| at.checked_add(wait)).max(earlier);
                         self.attempts.retain(|a| a.account != group.account);
                         self.attempts.push(Attempt {
                             request: group.request,
@@ -82,6 +93,7 @@ impl LiveUsage {
                             account: group.account.clone(),
                             at,
                             due: at + PERIOD,
+                            held_until,
                             result: Some(result.clone()),
                             identity: self.profiles.get(&name).and_then(|p| p.identity.clone()),
                         });
@@ -196,7 +208,7 @@ impl LiveUsage {
         } else if let Some(attempt) = self.attempts.iter().find(|a| {
             a.account == account
                 && if asked == 0 {
-                    a.at.elapsed() < COOLDOWN
+                    a.at.elapsed() < COOLDOWN || a.held()
                 } else {
                     a.result.is_some()
                         && signed_in.is_none_or(|signed_in| a.at >= signed_in)
@@ -220,6 +232,9 @@ impl LiveUsage {
                         .clone()
                         .map(|id| (attempt.source.clone(), id)),
                 );
+            } else if asked == 0 && attempt.held() {
+                profile.previous = None;
+                profile.state = Some(ResultState::Failed(LiveFailure::CheckThrottled(None)));
             } else {
                 profile.clear();
             }
@@ -447,9 +462,13 @@ impl LiveUsage {
         let failed = profile.failed.as_ref();
         if profile.state.is_none() {
             let last = failed.map(|f| f.at).max(attempt.map(|a| a.at));
-            return last.map(|at| at + COOLDOWN);
+            let held = attempt.and_then(|a| a.held_until);
+            return last.map(|at| at + COOLDOWN).max(held);
         }
-        failed.map(|f| f.due).max(attempt.map(|a| a.due))
+        let held = attempt
+            .filter(|_| !matches!(profile.state, Some(ResultState::Value(..))))
+            .and_then(|a| a.held_until);
+        failed.map(|f| f.due).max(attempt.map(|a| a.due)).max(held)
     }
 
     pub(super) fn is_profile_due(&self, name: &str, now: Instant) -> bool {

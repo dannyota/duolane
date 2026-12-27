@@ -29,6 +29,7 @@ pub(super) enum TestRoster {
 pub(in crate::tui) struct Chip {
     pub(in crate::tui) name: String,
     pub(in crate::tui) window: Option<(Cow<'static, str>, u64)>,
+    pub(in crate::tui) mark: Option<String>,
     pub(in crate::tui) tone: Tone,
 }
 
@@ -128,33 +129,72 @@ fn next(
 pub(super) fn detail(
     state: Option<&ProfileState>,
     display: crate::tui::usage_limits::display::UsageDisplay,
+    mark: Option<&str>,
+    width: usize,
 ) -> Option<String> {
+    use crate::tui::cells::{display_width, ellipsize};
+    const SHORTEST_ACCOUNT: usize = 8;
     let state = state?;
     let window = |label: &str, view: &Option<crate::claude_accounts::profile_state::WindowView>| {
         view.as_ref().map(|view| {
-            format!(
-                "{label} {}% {}",
-                display.shown(view.percent),
-                display.word()
-            )
+            let (shown, word) = (display.shown(view.percent), display.word());
+            (view.percent, format!("{label} {shown}% {word}"))
         })
     };
-    let parts: Vec<String> = [
-        state.account.clone(),
+    let windows: Vec<(u64, String)> = [
         window("5h", &state.five_hour),
         window("week", &state.seven_day),
     ]
     .into_iter()
     .flatten()
     .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    let account = state.account.as_deref();
+    if account.is_none() && windows.is_empty() {
+        return None;
+    }
+    let bare = account.map(|account| {
+        let plan = state.plan.as_ref().map(|plan| format!(" ({plan})"));
+        let stripped = plan.and_then(|plan| account.strip_suffix(plan.as_str()));
+        stripped.unwrap_or(account)
+    });
+    let both: Vec<&str> = windows.iter().map(|(_, text)| text.as_str()).collect();
+    let fuller = windows.iter().max_by_key(|(percent, _)| *percent);
+    let fuller: Vec<&str> = fuller.iter().map(|(_, text)| text.as_str()).collect();
+    let join = |account: Option<&str>, windows: &[&str]| {
+        let parts = account.into_iter().chain(windows.iter().copied());
+        parts.chain(mark).collect::<Vec<_>>().join(" · ")
+    };
+    let fits = |text: &String| display_width(text) <= width;
+    let shortened = |windows: &[&str], shortest: usize| {
+        let rest = join(None, windows);
+        let taken = display_width(&rest) + if rest.is_empty() { 0 } else { 3 };
+        let room = width.checked_sub(taken).filter(|room| *room >= shortest)?;
+        Some(join(Some(&ellipsize(bare?, room)), windows))
+    };
+    [join(account, &both), join(bare, &both), join(bare, &fuller)]
+        .into_iter()
+        .find(fits)
+        .or_else(|| shortened(&fuller, SHORTEST_ACCOUNT))
+        .or_else(|| shortened(&[], 1))
+        .or_else(|| mark.map(str::to_owned).filter(fits))
+        .or_else(|| bare.map(str::to_owned))
 }
+
+const CONFIRMATION_WIDTH: u16 = 60;
 
 pub(super) fn confirmation_area(
     area: ratatui::layout::Rect,
     required_height: u16,
 ) -> ratatui::layout::Rect {
-    let width = 60.min(area.width);
+    sized_area(area, CONFIRMATION_WIDTH, required_height)
+}
+
+fn sized_area(
+    area: ratatui::layout::Rect,
+    width: u16,
+    required_height: u16,
+) -> ratatui::layout::Rect {
+    let width = width.min(area.width);
     let height = required_height.min(area.height);
     ratatui::layout::Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
@@ -200,9 +240,14 @@ impl Accounts {
         let index = self.names.iter().position(|name| *name == self.selected)?;
         let states = self.current_states();
         let state = states.get(index);
+        let window = state.and_then(fullest);
+        let mark = window
+            .as_ref()
+            .and_then(|_| self.proxy_mark(&self.selected, self.clock_now()));
         Some(Chip {
             name: self.selected.clone(),
-            window: state.and_then(fullest),
+            window,
+            mark,
             tone: state.map_or(Tone::Dim, |state| {
                 if signed_out(state) {
                     Tone::Bad
@@ -262,9 +307,16 @@ impl Accounts {
             .as_ref()
             .map(|value| (value.label.clone(), value.session.clone()));
         let base_height = 5 + u16::from(switching.is_some());
-        let detail = self.pending_detail().filter(|_| area.height > base_height);
+        let widest = usize::from(area.width.saturating_sub(2));
+        let detail = self
+            .pending_detail(widest)
+            .filter(|_| area.height > base_height);
         let required_height = base_height + u16::from(detail.is_some());
-        let popup = confirmation_area(area, required_height);
+        let needed = detail
+            .as_deref()
+            .map_or(0, crate::tui::cells::display_width);
+        let width = u16::try_from(needed + 2).unwrap_or(u16::MAX);
+        let popup = sized_area(area, width.max(CONFIRMATION_WIDTH), required_height);
         let inner = usize::from(popup.width.saturating_sub(2));
         let min_inner = match &switching {
             Some((_, session)) => name.len().max(session.len()).max(22),
@@ -328,10 +380,10 @@ impl Accounts {
         draw_confirmation(frame, popup, Some(title), lines);
     }
 
-    pub(super) fn pending_detail(&self) -> Option<String> {
+    pub(super) fn pending_detail(&self, width: usize) -> Option<String> {
         let (name, ..) = self.pending.as_ref()?;
         let index = self.names.iter().position(|candidate| candidate == name)?;
-        let time = std::time::SystemTime::now();
+        let time = self.clock_now();
         #[cfg(unix)]
         let states = self
             .details
@@ -342,7 +394,11 @@ impl Accounts {
             .details
             .roster(&self.names, &self.identities)
             .states(&self.usage_limits(time), now(time));
-        detail(states.get(index), self.display)
+        let state = states.get(index);
+        let mark = state
+            .filter(|state| fullest(state).is_some())
+            .and_then(|_| self.proxy_mark(name, time));
+        detail(state, self.display, mark.as_deref(), width)
     }
 }
 
@@ -453,16 +509,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            detail(Some(&state), UsageDisplay::Used).as_deref(),
+            detail(Some(&state), UsageDisplay::Used, None, 60).as_deref(),
             Some("work@example.com (max) · 5h 23% used · week 41% used")
         );
         assert_eq!(
-            detail(Some(&state), UsageDisplay::Left).as_deref(),
+            detail(Some(&state), UsageDisplay::Left, None, 60).as_deref(),
             Some("work@example.com (max) · 5h 77% left · week 59% left")
         );
         assert_eq!(
-            detail(Some(&ProfileState::default()), UsageDisplay::Used),
+            detail(Some(&ProfileState::default()), UsageDisplay::Used, None, 60),
             None
         );
+    }
+
+    #[test]
+    fn a_narrow_confirmation_drops_parts_but_never_clips_the_mark() {
+        let view = |percent| crate::claude_accounts::profile_state::WindowView {
+            percent,
+            reset: None,
+            reset_in: None,
+        };
+        let state = ProfileState {
+            account: Some("someone@example.com (team)".into()),
+            plan: Some("team".into()),
+            five_hour: Some(view(40)),
+            seven_day: Some(view(90)),
+            ..Default::default()
+        };
+        let display = crate::tui::usage_limits::display::UsageDisplay::Used;
+        for (width, expected) in [
+            (
+                80,
+                "someone@example.com (team) · 5h 40% used · week 90% used · proxy 5m",
+            ),
+            (
+                60,
+                "someone@example.com · 5h 40% used · week 90% used · proxy 5m",
+            ),
+            (50, "someone@example.com · week 90% used · proxy 5m"),
+            (40, "someone@exam… · week 90% used · proxy 5m"),
+            (30, "someone@example.com · proxy 5m"),
+            (20, "someone@… · proxy 5m"),
+            (9, "proxy 5m"),
+            (5, "someone@example.com"),
+        ] {
+            let shown = detail(Some(&state), display, Some("proxy 5m"), width);
+            assert_eq!(shown.as_deref(), Some(expected), "{width}");
+        }
     }
 }

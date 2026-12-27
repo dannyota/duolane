@@ -213,6 +213,9 @@ impl UsageBackend for FakeBackend {
             std::fs::create_dir(&path).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        if self.mode == "throttled" {
+            return Err(LiveFailure::CheckThrottled(None));
+        }
         if self.mode.starts_with("403") {
             return Err(LiveFailure::AccessDisabled);
         }
@@ -324,6 +327,7 @@ fi
         "success",
         "missing",
         "401",
+        "throttled",
         "fallback",
         "denied",
         "error",

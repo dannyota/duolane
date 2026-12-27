@@ -486,7 +486,9 @@ impl Roster {
         let with_windows: Vec<&Limits> = distinct
             .iter()
             .map(|(_, _, limits)| *limits)
-            .filter(|limits| !no_limits(limits))
+            .filter(|limits| {
+                !no_limits(limits) && now.saturating_sub(limits.observed_at) < STALE_SECONDS
+            })
             .collect();
         let average = |pick: fn(&Limits) -> Option<&super::super::limits::Window>, length| {
             let used: Vec<u64> = with_windows

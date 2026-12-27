@@ -173,8 +173,8 @@ the next launch; it never starts a launch or changes a running session.
 
 One rule serves the Claude table, the ChatGPT table, the switcher, the
 [session switch](monitor-accounts.md#switch-a-session-in-place), and the
-[quota hook](claude-accounts.md#quota-hook). The login in use is the saved or
-selected one, and for the session switch and the hook the profile of the launch.
+[quota hook](claude-quota-hook.md). The login in use is the saved or selected
+one, and for the session switch and the hook the profile of the launch.
 
 - A **target** is a login that `n` and the opening focus may land on, for either
   provider and also without the ChatGPT views. It is not the one in use or its

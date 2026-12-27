@@ -166,8 +166,15 @@ struct Attempt {
     account: LiveAccount,
     at: Instant,
     due: Instant,
+    held_until: Option<Instant>,
     result: Option<Result<LiveClaudeUsage, LiveFailure>>,
     identity: Option<String>,
+}
+
+impl Attempt {
+    fn held(&self) -> bool {
+        self.held_until.is_some_and(|until| Instant::now() < until)
+    }
 }
 
 struct QueuedCheck {

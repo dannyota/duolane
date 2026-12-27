@@ -191,6 +191,7 @@ fn sends_required_headers_and_does_not_follow_errors() {
         match status {
             200 => assert!(matches!(result, Ok(HttpUsage::Usage(_)))),
             401 => assert!(matches!(result, Ok(HttpUsage::Unauthorized))),
+            429 => assert_eq!(result.err(), Some(LiveFailure::CheckThrottled(None))),
             _ => assert!(matches!(result, Err(LiveFailure::NotAvailable))),
         }
         no_more_requests(&server.join().unwrap());
@@ -293,7 +294,7 @@ fn recognizes_only_window_specific_subscription_rejections() {
                     .is_none()
                 );
             }
-            None => assert!(matches!(result, Err(LiveFailure::NotAvailable))),
+            None => assert_eq!(result.err(), Some(LiveFailure::CheckThrottled(None))),
         }
         no_more_requests(&server.join().unwrap());
     }
@@ -583,4 +584,29 @@ pub(super) async fn hold_clock(
         }
     });
     release
+}
+
+#[test]
+fn a_429_without_a_window_reports_a_single_valid_retry_after() {
+    let cases: [(&[&str], Option<u64>); 6] = [
+        (&["90"], Some(90)),
+        (&["86400"], Some(3600)),
+        (&[], None),
+        (&["+5"], None),
+        (&["Wed, 21 Oct 2026 07:28:00 GMT"], None),
+        (&["5", "5"], None),
+    ];
+    for (values, seconds) in cases {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for value in values {
+            headers.append("retry-after", value.parse().unwrap());
+        }
+        assert_eq!(
+            rejected_usage(&headers, Timestamp::now()),
+            Err(LiveFailure::CheckThrottled(
+                seconds.map(Duration::from_secs)
+            )),
+            "{values:?}"
+        );
+    }
 }

@@ -270,7 +270,7 @@ impl Accounts {
         }
         let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         let roster = self.details.roster(&self.names, &self.identities);
-        let values = self.usage_limits(now);
+        let values = self.live_limits(now);
         self.sync_limit_notices_from(&roster, &values, now_secs);
     }
 
@@ -454,7 +454,9 @@ impl Accounts {
                 ) {
                     return None;
                 }
-                let pct = match crate::claude_accounts::profile_state::fullest(&states[index]) {
+                let read = crate::claude_accounts::profile_state::fullest(&states[index])
+                    .filter(|_| self.proxy_mark(name, now).is_none());
+                let pct = match read {
                     Some((_, used)) if self.display.is_left() => {
                         format!(" ({}% left)", self.display.shown(used))
                     }

@@ -57,8 +57,8 @@ revalidates their profile identity on release.
 - When the pane is too narrow, columns give way in this order: the note, the
   account beyond 16 cells, `LOGIN`, the bars, `PLAN`, `ACCOUNT`, `SEEN`, and the
   profile name beyond 8 cells, so a column never leaves as the pane widens. When
-  a row reads `unknown · <reason>`, `SEEN` gives way first. The name, both
-  windows, and the status always show.
+  a row reads `unknown · <reason>`, and none shows `proxy <age>`, `SEEN` gives
+  way first. The name, both windows, and the status always show.
 - Below the rows, a button line shows every action for the focused profile:
   `[Enter Use]`, `[L Sign in]`, `[D Remove]`, `[S Switch]`, `[A Add]`, and
   `[R Refresh]`. A button that does not apply to the focused profile is dim. A
@@ -165,7 +165,8 @@ The table shows the state of each Claude profile from its
 - `SEEN` gives the age of the live value, or `refreshing`. A value older than 15
   minutes or past a reset reads `stale` with its age, in yellow, and the row
   shows no percent or bar, by the
-  [live usage](live-usage.md#what-the-view-shows) rules.
+  [live usage](live-usage.md#what-the-view-shows) rules. `proxy <age>` marks a
+  [proxy reading](claude-proxy-reading.md) shown because the check failed.
 - The bottom border of the pane gives the total over the accounts with a fresh
   value that reports a window, each counted once, in the form of the
   `accounts list` total but counting accounts with a fresh live value instead of

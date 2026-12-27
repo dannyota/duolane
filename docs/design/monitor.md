@@ -155,21 +155,22 @@ other card.
   profile whose plan reports no limits is named too. When neither `default` nor
   any registered profile has a use time, it names the profile saved for the next
   launch. The card shows that profile's [live usage](live-usage.md) by the rules
-  of its row in Usage, and never takes numbers from the record. Overview keeps
-  the roster and that profile's
-  [account details](monitor-accounts.md#account-details) current. When the named
-  profile changes, the card refreshes the new one at once, as an automatic
-  refresh under [when it runs](live-usage.md#when-it-runs). When there is
-  neither a use time nor a saved profile, such as when the roster cannot be
+  of its row in Usage, and takes numbers from the record only as a marked
+  [proxy reading](claude-proxy-reading.md). Overview keeps the roster and that
+  profile's [account details](monitor-accounts.md#account-details) current. When
+  the named profile changes, the card refreshes the new one at once, as an
+  automatic refresh under [when it runs](live-usage.md#when-it-runs). When there
+  is neither a use time nor a saved profile, such as when the roster cannot be
   read, the title names none and the card shows `not checked` with no refresh
   button.
 - The Claude card's last line reads `N more · fullest week P% <profile>`. N
   counts the other profiles. The named profile is the other profile with the
   highest fresh `WEEK` percent used, an earlier row winning a tie, leaving out
   profiles known to hold the card profile's account. P follows the `%` display,
-  and in percent left the line reads `N more · lowest week P% left <profile>`.
-  With no such fresh value the line reads `N more profiles · none fresh`, and
-  with no other profile it is empty.
+  and in percent left the line reads `N more · lowest week P% left <profile>`. A
+  [proxy reading](claude-proxy-reading.md) counts too, with `proxy <age> ·`
+  before the week. With no such value the line reads
+  `N more profiles · none fresh`, and with no other profile it is empty.
 - The Codex card shows the windows of the ChatGPT subscription. A window is
   labeled `5h` or `week` only when its length is 300 or 10,080 minutes, and
   `Primary` or `Secondary` otherwise. The in-process monitor on Unix shows the

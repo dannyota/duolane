@@ -1,9 +1,10 @@
 # Live plan usage
 
 The in-process monitor's usage cards and Usage view ask each provider for the
-current plan usage and never show a number that is no longer current (owner,
-2026-12-01). Re-reading only what the proxy had seen on past requests would keep
-showing old numbers for an idle account.
+current plan usage (owner, 2026-12-01). Re-reading only what the proxy had seen
+on past requests would keep showing old numbers for an idle account, so the
+proxy's record is only the [fallback](claude-proxy-reading.md) of a failed
+Claude check, and is marked as such (owner, 2026-12-27).
 
 ## Approaches
 
@@ -17,13 +18,14 @@ showing old numbers for an idle account.
 
 In the in-process monitor on Unix, the Claude and Codex
 [usage cards](monitor.md#usage-cards), the Claude profile rows, and the ChatGPT
-pane show only live results and never merge the proxy's record, so a value has
-one source, one observation time, and one account. The proxy keeps recording
-`claude-usage.json` and the [reported limits](monitor.md#reported-limits).
-`accounts list`, the `use` menu, and the other monitors read those. The
-in-process monitor reads only the proxy's in-memory
-[use times](claude-accounts.md#plan-usage), to choose which profile its Claude
-card names.
+pane show live results. The proxy's record shows only after a failed Claude
+check, whole and marked, as [proxy reading](claude-proxy-reading.md) defines,
+and is never merged with a live result, so a value has one source and one
+observation time. The proxy keeps recording `claude-usage.json` and the
+[reported limits](monitor.md#reported-limits). `accounts list`, the `use` menu,
+and the other monitors read those. The in-process monitor also reads the proxy's
+in-memory [use times](claude-accounts.md#plan-usage), to choose which profile
+its Claude card names.
 
 ## Claude profiles
 
@@ -64,9 +66,11 @@ inbound or inherited authentication headers. The access token must have
   `anthropic-ratelimit-unified-7d-status` identifies an exhausted window. The
   unified status `rejected` with a `five_hour` or `seven_day` representative
   claim also identifies the window. Show 100% used for each confirmed window. A
-  generic 429 leaves usage unknown. A fresh 100% reading marks the profile
-  `limited` and excludes it from the switch suggestion even if Claude supplies
-  no reset time.
+  429 that identifies no window limits the usage endpoint, not the account: it
+  fails as `check throttled`, with the seconds of a single valid `retry-after`,
+  at most one hour, and runs no fallback, because the command asks the same
+  endpoint. A fresh 100% reading marks the profile `limited` and excludes it
+  from the switch suggestion even if Claude supplies no reset time.
 - An absent, unsupported, inaccessible, expired, or expiry-unknown credential,
   missing scope, HTTP 401, or an answer whose window keys are missing as above
   runs the [usage command](claude-usage-command.md) once for the same profile.
@@ -87,9 +91,9 @@ is read.
 
 - A failed refresh has one fixed reason: `signed out` when the account details
   check for the same refresh reports the profile signed out, `timed out`,
-  `access disabled` for HTTP 403, or `not available` for every other failure,
-  including malformed output, a recognized field that is present but invalid,
-  and other HTTP errors.
+  `access disabled` for HTTP 403, `check throttled` for a 429 that identifies no
+  window, or `not available` for every other failure, including malformed
+  output, a recognized field that is present but invalid, and other HTTP errors.
 
 ### No limits reported
 
@@ -320,6 +324,9 @@ is up, and asks for more only while its usage details are open.
   terminal handoff. A source without a result, because it is new, its attempt
   gave none, or its result was cut off or discarded, is due as soon as this
   limit allows.
+- After `check throttled` with a `retry-after`, no automatic refresh asks that
+  Claude account before that time has passed since the attempt started. A
+  refresh the user asks for always asks (owner, 2026-12-27).
 - Both times are measured on the monotonic clock. An attempt cancelled when the
   details closed does not count.
 - At most two Claude attempts cover lookup, HTTP, and fallback, separate from
@@ -359,8 +366,9 @@ is up, and asks for more only while its usage details are open.
 - A fresh [no limits reported](#no-limits-reported) result shows
   `no limits reported` in dim text, with no percent or bar, and its age where
   the age of a value shows.
-- A failed refresh shows `unknown` and the reason in dim text, and no older
-  number.
+- A failed refresh shows `unknown` and the reason in dim text, and no older live
+  number. A Claude profile with a [proxy reading](claude-proxy-reading.md) shows
+  that instead, marked `proxy <age>`.
 - The status, `limited`, the `★` suggestion, the pane's total, and the
   confirmations for a profile change use the same fresh values and count each
   account once. Without a fresh value a profile is `unknown`.

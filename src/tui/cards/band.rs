@@ -1,3 +1,4 @@
+use crate::claude_accounts::profile_state::STALE_SECONDS;
 use crate::tui::accounts::cards::{CardContent, CardHeaderRight, CardWindow};
 use crate::tui::usage_limits::display::UsageDisplay;
 use crate::tui::usage_limits::pace::{self, PaceWindow};
@@ -78,6 +79,26 @@ pub(super) fn button_spans(refreshing: bool, age: Option<(Duration, bool)>) -> V
         )],
         None => vec![Span::styled("[↻]", Style::default().fg(TEAL))],
     }
+}
+
+pub(super) fn proxy_mark(age: Duration) -> Span<'static> {
+    let color = if age.as_secs() >= STALE_SECONDS {
+        YELLOW
+    } else {
+        TEAL
+    };
+    Span::styled(
+        format!("proxy {}", relative_span(age.as_secs())),
+        Style::default().fg(color),
+    )
+}
+
+fn proxy_button_spans(age: Duration) -> Vec<Span<'static>> {
+    vec![
+        Span::styled("[↻ ", Style::default().fg(TEAL)),
+        proxy_mark(age),
+        Span::styled("]", Style::default().fg(TEAL)),
+    ]
 }
 
 pub(super) fn window_line(
@@ -192,16 +213,17 @@ pub(in crate::tui) fn render_full_band<K: Copy, R: Clone>(
     for (index, card) in plans.iter().take(shown_plans).enumerate() {
         let rect = rects[index];
         let inner_border_w = usize::from(rect.width.saturating_sub(2));
+        let button = |inner_btn: Vec<Span<'static>>| {
+            let btn_w = spans_width(&inner_btn);
+            let mut wrapped = Vec::with_capacity(inner_btn.len() + 2);
+            wrapped.push(Span::raw(" "));
+            wrapped.extend(inner_btn);
+            wrapped.push(Span::raw(" "));
+            (wrapped, Some(btn_w))
+        };
         let (right_spans, button_width) = match *card.header_right {
-            CardHeaderRight::Button { refreshing, age } => {
-                let inner_btn = button_spans(refreshing, age);
-                let btn_w = spans_width(&inner_btn);
-                let mut wrapped = Vec::with_capacity(inner_btn.len() + 2);
-                wrapped.push(Span::raw(" "));
-                wrapped.extend(inner_btn);
-                wrapped.push(Span::raw(" "));
-                (wrapped, Some(btn_w))
-            }
+            CardHeaderRight::Button { refreshing, age } => button(button_spans(refreshing, age)),
+            CardHeaderRight::Proxy { age } => button(proxy_button_spans(age)),
             CardHeaderRight::AgeText { age, stale } => {
                 let text = if stale {
                     format!(" stale {} ", relative_span(age.as_secs()))

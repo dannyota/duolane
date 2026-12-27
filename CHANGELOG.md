@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A Claude account whose usage check fails shows the numbers the proxy last saw,
+  marked `proxy <age>`, instead of `unknown · not available`. When Anthropic
+  refuses the check itself, the reason reads `check throttled` and automatic
+  checks wait as asked. `r` always checks again.
+
 ## 0.28.0
 
 ### Added

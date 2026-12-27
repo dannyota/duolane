@@ -27,6 +27,7 @@ pub enum LiveFailure {
     SignedOut,
     TimedOut,
     AccessDisabled,
+    CheckThrottled(Option<std::time::Duration>),
     NotAvailable,
 }
 
@@ -36,6 +37,7 @@ impl std::fmt::Display for LiveFailure {
             Self::SignedOut => "signed out",
             Self::TimedOut => "timed out",
             Self::AccessDisabled => "access disabled",
+            Self::CheckThrottled(_) => "check throttled",
             Self::NotAvailable => "not available",
         })
     }

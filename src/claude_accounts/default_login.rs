@@ -77,6 +77,7 @@ pub(super) fn login(expected: Option<&Confirmed>, absent: bool) -> Result<()> {
     let status = result?;
     unlock?;
     ensure!(status.success(), "Claude login failed");
+    super::limits::record_sign_in("default");
     Ok(())
 }
 
