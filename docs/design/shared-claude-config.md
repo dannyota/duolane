@@ -46,11 +46,13 @@ plugins through the [default configuration](#edits).
 
 - `HOME` keeps its own spelling instead of the canonical one. Claude Code
   records absolute paths in the folder, and default sessions use this spelling.
-- An inherited nonempty value wins, and so does one in the settings `env`: the
-  owner chose another folder. Processes without a named profile get no value.
-- Validate the folder with the path checks below before a launch and before a
-  switch stops its child, unless an inherited value replaces it. A missing
-  folder is allowed and is not created; a dangling symlink is refused.
+- An inherited nonempty value wins: the owner chose another folder. A value in
+  the settings `env` is copied like any other setting and is not interpreted.
+  Processes without a named profile get no value.
+- Check the folder with the path rules below, unless an inherited value replaces
+  it. An unsafe folder or a dangling symlink refuses a launch, and a switch
+  before it stops its child. A login, account details, or usage process then
+  runs without the variable. A missing folder is allowed and is not created.
 - duolane never links, copies, edits, moves, or deletes anything inside either
   `plugins/` folder. Installs a profile made earlier in its own `plugins/` stay
   there unused until `accounts remove` deletes the profile.

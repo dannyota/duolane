@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 
-use super::{LaunchEnvironment, plugins_overridden, shared_plugins_dir};
+use super::LaunchEnvironment;
+use super::plugins::{checked_plugins_dir, plugins_overridden};
 
 use copies::{CopyMetadata, DesiredCopy, DesiredMcp};
 use links::LinkPlan;
 use migration::CopyConflict;
-use paths::{COPIED_FILES, check_profile_root, resolve_checked_dir, resolve_checked_home};
+use paths::{COPIED_FILES, check_profile_root, resolve_checked_home};
 
 struct Plan {
     link_plan: LinkPlan,
@@ -48,15 +49,11 @@ fn build_plan(profile_dir: &File, home: &Path, intercept_port: u16) -> Result<Pl
     let canonical_home = resolve_checked_home(home)?;
     let logical_claude = canonical_home.join(".claude");
     let link_plan = links::plan_links(profile_dir, &logical_claude)?;
-    if !plugins_overridden() {
-        let checked = shared_plugins_dir(&canonical_home);
-        resolve_checked_dir(&checked, false).with_context(|| {
-            format!(
-                "unsafe plugins folder {}",
-                crate::text::filter_terminal_text(&checked.to_string_lossy())
-            )
-        })?;
-    }
+    let plugins_dir = if plugins_overridden() {
+        None
+    } else {
+        Some(checked_plugins_dir(home)?)
+    };
     let (metadata, metadata_exists) = copies::load_metadata(profile_dir)?;
 
     let mut extra_no_proxy = Vec::new();
@@ -97,7 +94,7 @@ fn build_plan(profile_dir: &File, home: &Path, intercept_port: u16) -> Result<Pl
         metadata_exists,
         environment: LaunchEnvironment {
             extra_no_proxy,
-            plugins_dir: Some(shared_plugins_dir(home)),
+            plugins_dir,
         },
     })
 }
@@ -468,6 +465,8 @@ mod tests {
             linked.plugins_dir,
             Some(linked_home.join(".claude/plugins"))
         );
+        std::fs::remove_dir(&safe).unwrap();
+        assert!(check().is_err());
         std::fs::remove_file(&plugins).unwrap();
 
         std::fs::create_dir(&plugins).unwrap();

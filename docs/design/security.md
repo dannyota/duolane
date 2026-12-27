@@ -169,8 +169,8 @@ accepted under the single-user threat model in
   remote policy caches stay private, as do account-synced `skills/synced/`,
   `skills/.trash/`, account-synced plugins, and sensitive plugin options. Other
   plugin files, including plugin data and `store/`, are
-  [shared](shared-claude-config.md#plugins). Only the directories in
-  [shared session data](shared-session-data.md#shared-items) are shared
+  [shared](shared-claude-config.md#plugins). Only the session-data directories
+  in [shared session data](shared-session-data.md#shared-items) are shared
   automatically by directory link across profiles.
 - Sharing owner-authored executable configuration fits the single-user boundary
   above: each owner uses their own laptop. It creates no isolation from commands

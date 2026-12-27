@@ -36,11 +36,9 @@ mod usage_http;
 
 pub use crate::account_store::recorded_login::Confirmed;
 use crate::account_store::valid_name;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use plugins::PLUGINS_VARIABLE;
-pub(crate) use plugins::{
-    LaunchEnvironment, plugins_overridden, share_plugins, shared_plugins_dir,
-};
+pub(crate) use plugins::{LaunchEnvironment, share_plugins};
 
 pub(crate) fn valid_profile_tag(name: &str) -> bool {
     name == "default" || valid_name(name)
@@ -52,8 +50,9 @@ mod unix {
         LaunchEnvironment,
         auth_overrides::{reject_auth_overrides, strip_child_env},
         default_login::start_claude,
-        limits, picker, remove_preflight, roster, session_data, share_plugins, shared_config,
-        shared_plugins_dir,
+        limits, picker,
+        plugins::checked_plugins_dir,
+        remove_preflight, roster, session_data, share_plugins, shared_config,
         switch_target::recheck_cwd,
         valid_name,
     };
@@ -225,8 +224,9 @@ mod unix {
         strip_child_env(&mut command);
         if let Some(config) = config {
             command.env("CLAUDE_CONFIG_DIR", config);
-            if let Ok(home) = paths::home_dir() {
-                share_plugins(&mut command, &shared_plugins_dir(&home));
+            let plugins = paths::home_dir().and_then(|home| checked_plugins_dir(&home));
+            if let Ok(plugins) = plugins {
+                share_plugins(&mut command, &plugins);
             }
         }
         command

@@ -1385,6 +1385,12 @@ async fn switch_in_place_to_default_with_saved_setup_disables_switching_and_clea
     assert_eq!(proxies.len(), 2);
     assert!(proxies[0].contains(&format!("duolane.backup+{launch}:")));
     assert!(!proxies[1].contains('+'));
+    let plugins: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("plugins:"))
+        .collect();
+    assert!(plugins[0].ends_with("/.claude/plugins"));
+    assert_eq!(plugins[1], "plugins:unset");
     assert!(proxies[1].contains("http://duolane:"));
     assert_eq!(
         std::fs::read_to_string(sandbox.config.join("claude-accounts/.selected")).unwrap(),

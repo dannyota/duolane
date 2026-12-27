@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(crate) const PLUGINS_VARIABLE: &str = "CLAUDE_CODE_PLUGIN_CACHE_DIR";
+#[cfg(unix)]
+const PLUGINS: &str = ".claude/plugins";
 
 #[derive(Debug, Default)]
 pub(crate) struct LaunchEnvironment {
@@ -9,11 +11,22 @@ pub(crate) struct LaunchEnvironment {
     pub(crate) plugins_dir: Option<PathBuf>,
 }
 
-pub(crate) fn shared_plugins_dir(home: &Path) -> PathBuf {
-    home.join(".claude/plugins")
+#[cfg(unix)]
+pub(super) fn checked_plugins_dir(home: &Path) -> anyhow::Result<PathBuf> {
+    use super::shared_config::paths::{resolve_checked_dir, resolve_checked_home};
+    use anyhow::Context;
+
+    let checked = resolve_checked_home(home)?.join(PLUGINS);
+    resolve_checked_dir(&checked, false).with_context(|| {
+        format!(
+            "unsafe plugins folder {}",
+            crate::text::filter_terminal_text(&checked.to_string_lossy())
+        )
+    })?;
+    Ok(home.join(PLUGINS))
 }
 
-pub(crate) fn plugins_overridden() -> bool {
+pub(super) fn plugins_overridden() -> bool {
     std::env::var_os(PLUGINS_VARIABLE).is_some_and(|value| !value.is_empty())
 }
 
