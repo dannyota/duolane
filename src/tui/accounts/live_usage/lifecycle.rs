@@ -376,14 +376,12 @@ fn claude_is_fresh(value: &LiveClaudeUsage, observed: SystemTime, now: SystemTim
 impl LiveUsage {
     fn hand_over_attempts(&mut self, name: &str) {
         for attempt in self.attempts.iter_mut().filter(|a| a.source == name) {
-            let told = attempt
-                .disabled_at
-                .filter(|_| matches!(attempt.result, Some(Err(LiveFailure::AccessDisabled))));
+            let disabled = matches!(attempt.result, Some(Err(LiveFailure::AccessDisabled)));
             let heir = self.profiles.iter().find(|(other, profile)| {
-                told.is_some()
+                disabled
                     && *other != name
                     && profile.account.as_ref() == Some(&attempt.account)
-                    && profile.disabled_at == told
+                    && profile.disabled_at.is_some()
             });
             match heir {
                 Some((other, profile)) => {

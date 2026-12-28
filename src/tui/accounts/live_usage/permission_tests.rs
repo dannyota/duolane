@@ -450,7 +450,11 @@ fn a_sibling_of_the_same_request_sends_no_second_message() {
 
 #[test]
 fn access_disabled_passes_to_a_profile_whose_check_was_cut_off() {
-    for trigger in [Trigger::User, Trigger::Auto] {
+    for (trigger, again) in [
+        (Trigger::User, false),
+        (Trigger::Auto, false),
+        (Trigger::User, true),
+    ] {
         let mut rig = Rig::new(&["one", "two"]);
         rig.shared
             .outcomes
@@ -461,6 +465,20 @@ fn access_disabled_passes_to_a_profile_whose_check_was_cut_off() {
         rig.settle();
         let source = rig.shared.calls.lock().unwrap()[0].name.clone();
         let other = if source == "one" { "two" } else { "one" };
+        if again {
+            rig.shared
+                .outcomes
+                .lock()
+                .unwrap()
+                .push_back(LiveFailure::AccessDisabled);
+            rig.live.age_asks(PAST_JOIN);
+            rig.live.refresh_profiles(
+                std::slice::from_ref(&source),
+                &rig.identities,
+                Trigger::User,
+            );
+            rig.settle();
+        }
         rig.live.age_asks(Duration::from_secs(60));
         rig.shared.held.lock().unwrap().insert(other.into());
         rig.live
@@ -475,7 +493,11 @@ fn access_disabled_passes_to_a_profile_whose_check_was_cut_off() {
             .refresh_profiles(&[other.into()], &rig.identities, Trigger::User);
         rig.settle();
         let kind = u8::from(trigger == Trigger::Auto);
-        assert_eq!(rig.row(other), Some(LiveFailure::AccessDisabled), "{kind}");
+        assert_eq!(
+            rig.row(other),
+            Some(LiveFailure::AccessDisabled),
+            "{kind} {again}"
+        );
     }
 }
 
