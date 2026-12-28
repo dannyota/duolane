@@ -62,12 +62,13 @@ impl LiveUsage {
             self.request
         };
         let permitted = trigger == Trigger::Key;
+        let grant = permitted.then(|| Stamp::now(asked));
         for name in profiles {
             if !identities.contains_key(name) {
                 continue;
             }
             let blocked = Some(name.as_str()) == self.blocked_profile.as_deref();
-            if asked != 0 && self.join_refresh(name, asked, permitted) {
+            if asked != 0 && self.join_refresh(name, asked, grant) {
                 continue;
             }
             let profile = self
@@ -77,7 +78,9 @@ impl LiveUsage {
             if asked == 0 && (blocked || profile.refreshing()) {
                 continue;
             }
-            if recently_asked(profile, &self.attempts, asked != 0, permitted) {
+            let used = used_by(&self.used, profile.account.as_ref());
+            let wanted = grant.map(|grant| (grant, used));
+            if recently_asked(profile, &self.attempts, asked != 0, wanted) {
                 restore_failure(profile, &self.attempts);
                 continue;
             }
@@ -90,7 +93,7 @@ impl LiveUsage {
         self.start_queued_checks();
     }
 
-    pub(super) fn join_refresh(&mut self, name: &str, asked: u64, permitted: bool) -> bool {
+    pub(super) fn join_refresh(&mut self, name: &str, asked: u64, grant: Option<Stamp>) -> bool {
         let Some(profile) = self
             .profiles
             .get_mut(name)
@@ -100,8 +103,11 @@ impl LiveUsage {
         };
         profile.asked = asked;
         let outdated = profile.account.as_ref().is_some_and(|account| {
+            let used = used_by(&self.used, Some(account));
             self.attempts.iter().any(|a| {
-                a.account == *account && (a.at.elapsed() >= ASK_JOIN || (permitted && a.unasked))
+                a.account == *account
+                    && (a.at.elapsed() >= ASK_JOIN
+                        || grant.is_some_and(|grant| a.skips(grant, used)))
             })
         });
         if outdated && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name) {
@@ -115,17 +121,13 @@ impl LiveUsage {
             if group.profiles.iter().any(|(member, _)| member == name) {
                 grouped = true;
                 group.request = asked;
-                if permitted {
-                    group.permission.grant();
+                if let Some(grant) = grant {
+                    group.permission.grant(grant);
                 }
             }
         }
-        if !grouped
-            && permitted
-            && let Some(profile) = self.profiles.get_mut(name)
-            && profile.carried == Carried::Nothing
-        {
-            profile.carried = Carried::Grant;
+        if !grouped && let Some(profile) = self.profiles.get_mut(name) {
+            profile.grant = grant.or(profile.grant);
         }
         true
     }
@@ -196,7 +198,12 @@ fn restore_failure(profile: &mut Profile, attempts: &[Attempt]) {
     profile.state = failure.map(|(failure, _)| ResultState::Failed(failure));
 }
 
-fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool, permitted: bool) -> bool {
+fn recently_asked(
+    profile: &Profile,
+    attempts: &[Attempt],
+    by_user: bool,
+    wanted: Option<(Stamp, Option<Stamp>)>,
+) -> bool {
     let floor = if by_user { ASK_JOIN } else { COOLDOWN };
     if by_user && profile.state.is_none() {
         return false;
@@ -219,8 +226,17 @@ fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool, permit
             attempts.iter().any(|attempt| {
                 attempt.account == *account
                     && attempt.at.elapsed() < floor
-                    && !(permitted && attempt.unasked)
+                    && !wanted.is_some_and(|(grant, used)| attempt.skips(grant, used))
                     && (!by_user || profile.answered.is_some_and(|at| at >= attempt.at))
             })
         })
+}
+
+pub(super) fn used_by(
+    used: &[(LiveAccount, Stamp)],
+    account: Option<&LiveAccount>,
+) -> Option<Stamp> {
+    used.iter()
+        .find(|(other, _)| Some(other) == account)
+        .map(|(_, stamp)| *stamp)
 }

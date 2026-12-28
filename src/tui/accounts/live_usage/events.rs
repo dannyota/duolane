@@ -1,3 +1,4 @@
+use super::ask::used_by;
 use super::*;
 use crate::tui::ASK_JOIN;
 
@@ -51,6 +52,9 @@ impl LiveUsage {
                     let Some(group) = group else {
                         continue;
                     };
+                    let held_none = group.permission.held_none();
+                    let late = group.permission.late();
+                    let grant = self.cut_off_permission(&group.account, &group.permission);
                     if cancelled || self.paused || group.account != account {
                         continue;
                     }
@@ -64,8 +68,7 @@ impl LiveUsage {
                         }
                     });
                     let throttled = matches!(result, Err(LiveFailure::CheckThrottled(_)));
-                    let unasked = throttled && group.permission.held_none();
-                    let late = throttled && group.permission.late();
+                    let unasked = throttled && held_none;
                     let wait = match &result {
                         Err(LiveFailure::CheckThrottled(wait)) => *wait,
                         _ => None,
@@ -137,8 +140,8 @@ impl LiveUsage {
                             }
                         }
                     }
-                    if late {
-                        self.ask_again(group);
+                    if throttled && late {
+                        self.ask_again(group, grant);
                         continue;
                     }
                     self.completed(group, result, now, source);
@@ -163,7 +166,7 @@ impl LiveUsage {
                             .filter(|p| p.version == version)
                     {
                         profile.previous = None;
-                        profile.carried = Carried::Nothing;
+                        profile.grant = None;
                         profile.state = Some(match result {
                             Ok(found) if found == account => ResultState::Value(
                                 usage.clone(),
@@ -215,7 +218,7 @@ impl LiveUsage {
         else {
             return;
         };
-        let carried = std::mem::take(&mut profile.carried);
+        let grant = profile.grant.take();
         let account = match result {
             Ok(account) => account,
             Err(error) => {
@@ -228,16 +231,12 @@ impl LiveUsage {
                 return;
             }
         };
-        let carried = if profile
-            .account
-            .as_ref()
-            .is_none_or(|known| *known == account)
-        {
-            carried
-        } else {
-            Carried::Nothing
-        };
-        let permitted = carried == Carried::Grant;
+        let grant = grant.filter(|_| {
+            profile
+                .account
+                .as_ref()
+                .is_none_or(|known| *known == account)
+        });
         if profile.account.as_ref() != Some(&account) {
             profile.previous = None;
         }
@@ -247,13 +246,15 @@ impl LiveUsage {
         let signed_in = profile.signed_in;
         if let Some(group) = self.groups.iter_mut().find(|g| g.account == account) {
             group.request = group.request.max(asked);
-            group.permission.carry(carried);
+            if let Some(grant) = grant {
+                group.permission.grant(grant);
+            }
             if !group.profiles.iter().any(|(existing, _)| existing == &name) {
                 group.profiles.push((name, version));
             }
-        } else if let Some(attempt) = self.attempts.iter_mut().find(|a| {
+        } else if let Some(attempt) = self.attempts.iter().find(|a| {
             a.account == account
-                && !(permitted && a.unasked)
+                && !grant.is_some_and(|grant| a.skips(grant, used_by(&self.used, Some(&account))))
                 && if asked == 0 {
                     a.at.elapsed() < COOLDOWN || a.held()
                 } else {
@@ -262,7 +263,6 @@ impl LiveUsage {
                         && (a.request >= asked || a.at.elapsed() < ASK_JOIN)
                 }
         }) {
-            attempt.unasked &= carried != Carried::Used;
             let origin = attempt
                 .identity
                 .clone()
@@ -290,6 +290,7 @@ impl LiveUsage {
                 profile.clear();
             }
         } else {
+            let permission = self.permission_for(&account, grant);
             self.groups.push_back(Group {
                 id: 0,
                 request: asked,
@@ -297,7 +298,7 @@ impl LiveUsage {
                 profiles: vec![(name, version)],
                 running: false,
                 started_at: None,
-                permission: carrying(carried),
+                permission,
             });
         }
     }
@@ -434,12 +435,34 @@ impl LiveUsage {
         }
     }
 
-    fn ask_again(&mut self, mut group: Group) {
+    fn ask_again(&mut self, mut group: Group, grant: Option<Stamp>) {
         group.id = 0;
         group.running = false;
         group.started_at = None;
-        group.permission = carrying(Carried::Grant);
+        group.permission = self.permission_for(&group.account, grant);
         self.groups.push_front(group);
+    }
+
+    pub(super) fn permission_for(
+        &self,
+        account: &LiveAccount,
+        grant: Option<Stamp>,
+    ) -> Arc<Permission> {
+        let used = used_by(&self.used, Some(account));
+        Arc::new(Permission::carrying(grant, used))
+    }
+
+    pub(super) fn cut_off_permission(
+        &mut self,
+        account: &LiveAccount,
+        permission: &Permission,
+    ) -> Option<Stamp> {
+        let (grant, used) = permission.cut_off();
+        if let Some(used) = used {
+            self.used.retain(|(other, _)| other != account);
+            self.used.push((account.clone(), used));
+        }
+        grant
     }
 
     fn holders_of(&self, account: &LiveAccount, except: &str) -> Vec<String> {
@@ -613,10 +636,4 @@ impl LiveUsage {
             false
         }
     }
-}
-
-pub(super) fn carrying(carried: Carried) -> Arc<Permission> {
-    let permission = Permission::default();
-    permission.carry(carried);
-    Arc::new(permission)
 }

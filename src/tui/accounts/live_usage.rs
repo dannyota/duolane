@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use crate::claude_accounts::live_usage::{
-    Carried, LiveAccount, LiveClaudeUsage, LiveFailure, Permission,
+    LiveAccount, LiveClaudeUsage, LiveFailure, Permission, Stamp,
 };
 #[cfg(test)]
 use crate::providers::codex::live_usage::LiveChatGptFailure;
@@ -85,7 +85,7 @@ struct Profile {
     asked: u64,
     kept: bool,
     answered: Option<Instant>,
-    carried: Carried,
+    grant: Option<Stamp>,
     disabled_at: Option<SystemTime>,
 }
 
@@ -104,7 +104,7 @@ impl Profile {
             asked: 0,
             kept: false,
             answered: None,
-            carried: Carried::Nothing,
+            grant: None,
             disabled_at: None,
         }
     }
@@ -115,11 +115,7 @@ impl Profile {
 
     fn begin(&mut self, asked: u64, permitted: bool) {
         self.asked = asked;
-        self.carried = if permitted {
-            Carried::Grant
-        } else {
-            Carried::Nothing
-        };
+        self.grant = permitted.then(|| Stamp::now(asked));
         self.source = None;
         self.previous = match self.state.replace(ResultState::Refreshing) {
             Some(ResultState::Value(value, account, observed)) => {
@@ -150,7 +146,7 @@ impl Profile {
 
     fn clear(&mut self) {
         self.kept = false;
-        self.carried = Carried::Nothing;
+        self.grant = None;
         self.state = None;
         self.previous = None;
     }
@@ -189,6 +185,10 @@ struct Attempt {
 }
 
 impl Attempt {
+    fn skips(&self, grant: Stamp, used: Option<Stamp>) -> bool {
+        self.unasked && !used.is_some_and(|used| used.absorbs(grant))
+    }
+
     fn held(&self) -> bool {
         self.held_until.is_some_and(|until| Instant::now() < until)
     }
@@ -255,6 +255,7 @@ pub(super) struct LiveUsage {
     identities: BTreeMap<String, String>,
     attempts: Vec<Attempt>,
     holders: BTreeMap<String, LiveAccount>,
+    used: Vec<(LiveAccount, Stamp)>,
     groups: VecDeque<Group>,
     check_queue: VecDeque<QueuedCheck>,
     active_checks: Vec<RunningTask>,
@@ -366,6 +367,7 @@ impl LiveUsage {
             identities: BTreeMap::new(),
             attempts: Vec::new(),
             holders: BTreeMap::new(),
+            used: Vec::new(),
             groups: VecDeque::new(),
             check_queue: VecDeque::new(),
             active_checks: Vec::new(),

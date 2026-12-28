@@ -176,7 +176,7 @@ fn message_probe() {
     };
     let permission = Permission::default();
     if mode != "no_permission" {
-        permission.grant();
+        permission.grant(super::Stamp::now(1));
     }
     let holders = ["other".to_owned()];
     let cancel = Arc::new(AtomicBool::new(false));

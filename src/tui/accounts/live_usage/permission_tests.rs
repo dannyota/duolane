@@ -15,6 +15,7 @@ struct Shared {
     email: Mutex<String>,
     outcomes: Mutex<VecDeque<LiveFailure>>,
     calls: Mutex<Vec<Call>>,
+    held: Mutex<std::collections::BTreeSet<String>>,
     entered: AtomicUsize,
     decided: AtomicUsize,
     may_decide: AtomicUsize,
@@ -47,6 +48,7 @@ impl Rig {
             email: Mutex::new("a@example.test".into()),
             outcomes: Mutex::default(),
             calls: Mutex::default(),
+            held: Mutex::default(),
             entered: AtomicUsize::new(0),
             decided: AtomicUsize::new(0),
             may_decide: AtomicUsize::new(usize::MAX),
@@ -54,7 +56,13 @@ impl Rig {
         });
         let (checked, read) = (shared.clone(), shared.clone());
         let live = LiveUsage::new_with_start(
-            move |_, _| Ok(account(&checked.email.lock().unwrap())),
+            move |name, cancel| {
+                while checked.held.lock().unwrap().contains(name) && !cancel.load(Ordering::SeqCst)
+                {
+                    std::thread::yield_now();
+                }
+                Ok(account(&checked.email.lock().unwrap()))
+            },
             move |name, _, cancel, started, permission, holders| {
                 let call = read.entered.fetch_add(1, Ordering::SeqCst) + 1;
                 hold(&read.may_decide, call, cancel);
@@ -320,19 +328,21 @@ fn access_disabled_follows_the_account_until_its_source_is_replaced() {
     rig.settle();
     let source = rig.shared.calls.lock().unwrap()[0].name.clone();
     let other = if source == "one" { "two" } else { "one" };
-    for expected in [
-        LiveFailure::AccessDisabled,
-        LiveFailure::CheckThrottled(None),
+    for (replaced, expected) in [
+        (None, LiveFailure::AccessDisabled),
+        (Some(source.as_str()), LiveFailure::AccessDisabled),
+        (Some(other), LiveFailure::CheckThrottled(None)),
     ] {
-        if expected != LiveFailure::AccessDisabled {
-            rig.identities.insert(source.clone(), "replaced".into());
+        if let Some(name) = replaced {
+            rig.identities
+                .insert(name.into(), format!("replaced-{name}"));
         }
         rig.live.age_asks(PAST_JOIN);
         rig.live
             .refresh_profiles(&[other.into()], &rig.identities, Trigger::User);
         rig.settle();
         assert_eq!(rig.shared.calls.lock().unwrap().last().unwrap().name, other);
-        assert_eq!(rig.row(other), Some(expected));
+        assert_eq!(rig.row(other), Some(expected), "{replaced:?}");
     }
 }
 
@@ -359,13 +369,14 @@ fn access_disabled_keeps_its_time_after_a_sibling_replaces_the_attempt() {
 }
 
 #[test]
-fn a_used_permission_cut_off_is_not_sent_again() {
+fn a_used_permission_cut_off_is_sent_again_only_for_a_later_request() {
     for (names, handoff) in [
         (&["one"][..], false),
         (&["one"], true),
         (&["one", "two"], false),
     ] {
-        for aged in [false, true] {
+        for (aged, later) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{names:?} {handoff} {aged} {later}");
             let mut rig = Rig::new(names);
             rig.open();
             rig.settle();
@@ -386,13 +397,50 @@ fn a_used_permission_cut_off_is_not_sent_again() {
             } else {
                 rig.live.stop_profile(&leader);
             }
-            rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
-            rig.settle();
+            if aged || names.len() == 2 {
+                rig.until(|_, shared| shared.decided.load(Ordering::SeqCst) == 3);
+            } else {
+                rig.settle();
+            }
             rig.ask(Trigger::Key);
+            if later {
+                rig.live.age_asks(PAST_JOIN);
+                rig.ask(Trigger::Key);
+            }
+            rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
             rig.settle();
             let permitted = rig.permitted();
             let count = permitted.iter().filter(|permitted| **permitted).count();
-            assert_eq!(count, 1, "{names:?} {handoff} {aged}");
+            assert_eq!(count, 1 + usize::from(later), "{case}");
         }
+    }
+}
+
+#[test]
+fn a_sibling_of_the_same_request_sends_no_second_message() {
+    for finished in [false, true] {
+        let mut rig = Rig::new(&["one", "two"]);
+        rig.open();
+        rig.settle();
+        rig.live.age_asks(PAST_JOIN);
+        rig.shared.held.lock().unwrap().insert("two".into());
+        rig.shared.may_finish.store(1, Ordering::SeqCst);
+        rig.ask(Trigger::Key);
+        rig.until(|_, shared| shared.decided.load(Ordering::SeqCst) == 2);
+        if finished {
+            rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
+            rig.until(|live, _| live.groups.is_empty());
+            rig.identities.insert("one".into(), "replaced".into());
+            rig.live.set_identities(&rig.identities);
+        } else {
+            rig.shared.held.lock().unwrap().insert("one".into());
+            rig.live.stop_profile("one");
+        }
+        rig.shared.held.lock().unwrap().remove("two");
+        rig.until(|_, shared| shared.decided.load(Ordering::SeqCst) == 3);
+        rig.shared.held.lock().unwrap().clear();
+        rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
+        rig.settle();
+        assert_eq!(rig.permitted(), [false, true, false], "{finished}");
     }
 }
