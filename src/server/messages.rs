@@ -58,6 +58,10 @@ async fn dispatch_request(
         .extensions()
         .get::<crate::claude_accounts::limits::LaunchProfile>()
         .map(|profile| profile.0.clone());
+    let quota_message = req
+        .extensions()
+        .get::<crate::intercept::quota_message::QuotaMessage>()
+        .cloned();
     let conversation_identity = (!count_tokens)
         .then(|| ConversationIdentity::from_headers(&headers))
         .flatten();
@@ -361,6 +365,29 @@ async fn dispatch_request(
         }
     };
 
+    if quota_message.is_some() && provider.name() != "anthropic" {
+        let message = "A quota message is served only by the Claude route";
+        let response = json_error(StatusCode::BAD_REQUEST, "invalid_request_error", message);
+        log_request_completed(
+            &log,
+            RequestLogContext {
+                req_id: &req_id,
+                provider: Some(provider.name()),
+                model: Some(&normalized_model),
+                count_tokens,
+                status: response.status(),
+                started_at,
+            },
+        );
+        monitor_failed(
+            state.monitor.as_ref(),
+            &req_id,
+            Some(response.status()),
+            message,
+        );
+        return with_request_id(response, &req_id);
+    }
+
     if !selected_sources && provider.name() == "codex" {
         crate::codex_accounts::load().await;
     }
@@ -501,6 +528,7 @@ async fn dispatch_request(
                 .map(|pq| pq.as_str().to_string())
                 .unwrap_or_else(|| path.clone()),
             claude_profile,
+            quota_message,
         }),
     };
 

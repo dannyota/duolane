@@ -26,6 +26,7 @@ use super::dispatch::Caller;
 use super::launch::{LaunchId, valid_id};
 use super::relay::Relay;
 use super::renewal;
+use super::running;
 use super::tunnel::{self, Refusal};
 use super::{INTERCEPTED_HOST, INTERCEPTED_PORT, PROXY_USER, dispatch, set_keepalive};
 use crate::anthropic::json_error;
@@ -137,6 +138,10 @@ impl InterceptListener {
             leaf,
             notices: _,
         } = self;
+        let serving = listener
+            .local_addr()
+            .ok()
+            .map(|address| running::publish(address.port(), password.clone()));
         let watching = tokio::spawn(renewal::watch(ca, leaf));
         #[cfg(unix)]
         let soft_limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
@@ -166,6 +171,7 @@ impl InterceptListener {
                 }
             }
         }
+        drop(serving);
         drop(listener);
         watching.abort();
         let _ = stop.send(true);

@@ -85,4 +85,5 @@ pub struct Passthrough {
     pub headers: axum::http::HeaderMap,
     pub path_and_query: String,
     pub claude_profile: Option<Arc<str>>,
+    pub(crate) quota_message: Option<crate::intercept::quota_message::QuotaMessage>,
 }
