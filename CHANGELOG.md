@@ -8,7 +8,7 @@
   button send one Haiku message of about 650 tokens with that account and show
   the limits from its answer. The message opens the account's five hour window
   if none is open. Opening Usage and automatic checks never send it. It needs
-  `duolane serve --intercept`.
+  `duolane serve --intercept` and Claude model names that go to Claude.
 
 ### Fixed
 

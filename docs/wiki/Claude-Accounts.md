@@ -71,11 +71,12 @@ row shows the numbers the proxy last saw, marked `proxy <age>`, or
 If you pressed `r` or a refresh button, duolane then sends one very small Haiku
 message, about 650 tokens, with that account through `claude -p`, and reads the
 current limits from the answer. This needs `duolane serve --intercept`. It is
-skipped when the proxy saw the account's numbers in the last 60 seconds. The
-message starts the account's five hour window if none is open, and its weekly
-window if the last one has reset. Opening Usage and the 5 minute checks never
-send it. If Anthropic answers that the organization may not use Claude Code, the
-row reads `access disabled`.
+skipped when the proxy saw the account's numbers in the last 60 seconds, when
+your configuration sends Claude model names to Codex, or when managed settings
+set a proxy or base URL. The message starts the account's five hour window if
+none is open, and its weekly window if the last one has reset. Opening Usage and
+the 5 minute checks never send it. If Anthropic answers that the organization
+may not use Claude Code, the row reads `access disabled`.
 
 ## Switch a running session
 
