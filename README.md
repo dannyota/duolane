@@ -103,11 +103,13 @@ line on smaller terminals, followed by Sessions, Active requests, Recent
 requests with `All`, `Claude`, `Codex`, and `Errors` filter chips (`f`), and a
 `Detail` drawer (`l`) on 120 by 36 or larger terminals. Click a plan card body
 or press `u` for Usage, `Esc` to return, `r` to refresh plan sources, or a
-card's refresh button to refresh that card. Drag visible text in monitor usage
-cards, the `Detail` drawer, detail panels, and Usage panes, or Antigravity usage
-cards and task panes, to select it; release requests a terminal clipboard copy
-and `Esc` clears the selection. See [monitor controls][cli] for panes, controls,
-and clipboard settings.
+card's refresh button to refresh that card. When Anthropic refuses the usage
+check, those two can send a [very small message][usage-check] to read an
+account's current limits. Drag visible text in monitor usage cards, the `Detail`
+drawer, detail panels, and Usage panes, or Antigravity usage cards and task
+panes, to select it; release requests a terminal clipboard copy and `Esc` clears
+the selection. See [monitor controls][cli] for panes, controls, and clipboard
+settings.
 
 ## Documentation
 
@@ -133,6 +135,8 @@ Licensed under [MIT](LICENSE).
 [start]: https://github.com/dannyota/duolane/wiki/Getting-Started
 [connections]: https://github.com/dannyota/duolane/wiki/Connections
 [cli]: https://github.com/dannyota/duolane/wiki/CLI
+[usage-check]:
+  https://github.com/dannyota/duolane/wiki/Claude-Accounts#when-anthropic-refuses-the-usage-check
 [agy-cli]:
   https://github.com/dannyota/duolane/wiki/CLI#antigravity-collaboration
 [accounts]: https://github.com/dannyota/duolane/wiki/Claude-Accounts

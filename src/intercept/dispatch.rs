@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::INTERCEPTED_HOST;
 use super::launch::LaunchId;
+use super::quota_message;
 use super::relay::Relay;
 use crate::anthropic::json_error;
 use crate::claude_accounts::limits::LaunchProfile;
@@ -62,10 +63,27 @@ pub(super) async fn dispatch(
             "Message requests must not carry a Content-Encoding",
         );
     }
-    if !message_path || request.method() != Method::POST {
+    let quota = caller
+        .launch
+        .as_ref()
+        .filter(|_| message_path)
+        .and_then(|launch| quota_message::find(&launch.0));
+    if let Some(message) = quota {
+        let profile = caller.profile.as_ref().map_or("default", |name| &name.0);
+        if request.method() != Method::POST
+            || request.uri().path() != MESSAGE_PATHS[0]
+            || !message.claim(profile)
+        {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "A quota message sends one message from its own profile",
+            );
+        }
+        request.extensions_mut().insert(message);
+    } else if !message_path || request.method() != Method::POST {
         return relay.forward(request).await;
-    }
-    if let Some(launch) = caller.launch.as_ref() {
+    } else if let Some(launch) = caller.launch.as_ref() {
         super::launch::observe_session(launch, request.headers());
     }
     if let Some(profile) = caller.profile {

@@ -61,12 +61,14 @@ impl LiveUsage {
             self.request = self.request.wrapping_add(1).max(1);
             self.request
         };
+        let permitted = trigger == Trigger::Key;
+        let grant = permitted.then(|| Stamp::now(asked));
         for name in profiles {
             if !identities.contains_key(name) {
                 continue;
             }
             let blocked = Some(name.as_str()) == self.blocked_profile.as_deref();
-            if asked != 0 && self.join_refresh(name, asked) {
+            if asked != 0 && self.join_refresh(name, asked, grant) {
                 continue;
             }
             let profile = self
@@ -76,11 +78,13 @@ impl LiveUsage {
             if asked == 0 && (blocked || profile.refreshing()) {
                 continue;
             }
-            if recently_asked(profile, &self.attempts, asked != 0) {
+            let used = used_by(&self.used, profile.account.as_ref());
+            let wanted = grant.map(|grant| (grant, used));
+            if recently_asked(profile, &self.attempts, asked != 0, wanted) {
                 restore_failure(profile, &self.attempts);
                 continue;
             }
-            profile.begin(asked);
+            profile.begin(asked, permitted);
             profile.kept = blocked;
             if !blocked {
                 self.queue_check(name);
@@ -89,7 +93,7 @@ impl LiveUsage {
         self.start_queued_checks();
     }
 
-    pub(super) fn join_refresh(&mut self, name: &str, asked: u64) -> bool {
+    pub(super) fn join_refresh(&mut self, name: &str, asked: u64, grant: Option<Stamp>) -> bool {
         let Some(profile) = self
             .profiles
             .get_mut(name)
@@ -98,23 +102,32 @@ impl LiveUsage {
             return false;
         };
         profile.asked = asked;
-        let answered_long_ago = profile.account.as_ref().is_some_and(|account| {
-            self.attempts
-                .iter()
-                .any(|a| a.account == *account && a.at.elapsed() >= ASK_JOIN)
+        let outdated = profile.account.as_ref().is_some_and(|account| {
+            let used = used_by(&self.used, Some(account));
+            self.attempts.iter().any(|a| {
+                a.account == *account
+                    && (a.at.elapsed() >= ASK_JOIN
+                        || grant.is_some_and(|grant| a.skips(grant, used)))
+            })
         });
-        if answered_long_ago
-            && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name)
-        {
+        if outdated && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name) {
             let task = self.active_verifies.swap_remove(pos);
             task.cancel.store(true, Ordering::Release);
             self.finishing.push(task);
             return false;
         }
+        let mut grouped = false;
         for group in &mut self.groups {
             if group.profiles.iter().any(|(member, _)| member == name) {
+                grouped = true;
                 group.request = asked;
+                if let Some(grant) = grant {
+                    group.permission.grant(grant);
+                }
             }
+        }
+        if !grouped && let Some(profile) = self.profiles.get_mut(name) {
+            profile.grant = grant.or(profile.grant);
         }
         true
     }
@@ -145,7 +158,7 @@ impl LiveUsage {
         profile.account = None;
         profile.failed = None;
         profile.signed_in = Some(Instant::now());
-        profile.begin(self.request);
+        profile.begin(self.request, false);
         profile.kept = true;
     }
 
@@ -177,11 +190,22 @@ fn restore_failure(profile: &mut Profile, attempts: &[Attempt]) {
     let failure = attempts
         .iter()
         .filter(|attempt| Some(&attempt.account) == profile.account.as_ref() && attempt.held())
-        .find_map(|attempt| attempt.result.as_ref()?.as_ref().err().copied());
-    profile.state = failure.map(ResultState::Failed);
+        .find_map(|attempt| {
+            let failure = attempt.result.as_ref()?.as_ref().err().copied()?;
+            Some((failure, attempt.disabled_at))
+        });
+    if let Some((failure, disabled_at)) = failure {
+        profile.disabled_at = disabled_at;
+        profile.state = Some(ResultState::Failed(failure));
+    }
 }
 
-fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> bool {
+fn recently_asked(
+    profile: &Profile,
+    attempts: &[Attempt],
+    by_user: bool,
+    wanted: Option<(Stamp, Option<Stamp>)>,
+) -> bool {
     let floor = if by_user { ASK_JOIN } else { COOLDOWN };
     if by_user && profile.state.is_none() {
         return false;
@@ -204,7 +228,17 @@ fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> boo
             attempts.iter().any(|attempt| {
                 attempt.account == *account
                     && attempt.at.elapsed() < floor
+                    && !wanted.is_some_and(|(grant, used)| attempt.skips(grant, used))
                     && (!by_user || profile.answered.is_some_and(|at| at >= attempt.at))
             })
         })
+}
+
+pub(super) fn used_by(
+    used: &[(LiveAccount, Stamp)],
+    account: Option<&LiveAccount>,
+) -> Option<Stamp> {
+    used.iter()
+        .find(|(other, _)| Some(other) == account)
+        .map(|(_, stamp)| *stamp)
 }

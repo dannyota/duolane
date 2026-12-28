@@ -40,9 +40,10 @@ A [spike](#spike-results) confirmed the behavior this design depends on. The
   [profile name](claude-accounts.md#commands); the listener does not require it
   to be registered. `<launch-id>` is exactly 32 lowercase hexadecimal
   characters, as
-  [switch in place](switch-in-place.md#launch-identity-and-session) defines. Any
-  other user, including an empty, repeated, or malformed `+` suffix, gets 407.
-  The password is required for every form.
+  [switch in place](switch-in-place.md#launch-identity-and-session) defines, or
+  the id of a [quota message](claude-quota-message.md). Any other user,
+  including an empty, repeated, or malformed `+` suffix, gets 407. The password
+  is required for every form.
 - The profile and optional launch id are connection metadata, never upstream
   headers. A syntactically valid launch id needs no directory to authenticate;
   the [session recorder](switch-in-place.md#control-channel) ignores unknown
@@ -152,6 +153,8 @@ Valid setup settings allow a launch while disabling switching in place.
 | A request that asks for a protocol upgrade                              | Refused with 501                               |
 | Any other method or path                                                | Relayed to the Anthropic upstream URL, as sent |
 
+- A [quota message](claude-quota-message.md#how-the-proxy-recognizes-it) id gets
+  one message request, on the Claude route only.
 - Before either message route, the proxy observes the session header for
   [switch in place](switch-in-place.md#launch-identity-and-session).
 - The two message paths match exactly, whatever the query string is, because

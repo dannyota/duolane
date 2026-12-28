@@ -142,7 +142,13 @@ impl Accounts {
     }
 
     pub(super) fn poll_proxy_readings(&mut self, now: SystemTime) {
-        if self.reading_names(now).is_empty() && !self.any_refreshing(now) {
+        let disabled = self
+            .live
+            .as_ref()
+            .filter(|_| self.local)
+            .map(super::live_usage::LiveUsage::access_disabled)
+            .unwrap_or_default();
+        if self.reading_names(now).is_empty() && !self.any_refreshing(now) && disabled.is_empty() {
             self.proxy_readings = Readings::default();
         } else if self
             .proxy_readings
@@ -153,6 +159,14 @@ impl Accounts {
                 loaded: Some(Instant::now()),
                 values: crate::claude_accounts::limits::load(),
             };
+        }
+        for (name, since) in disabled {
+            if self.newer_reading(&name, since, now)
+                && let Some(live) = &mut self.live
+                && self.identities.get(&name).map(String::as_str) == live.identity(&name)
+            {
+                live.lift_access_disabled(&name);
+            }
         }
     }
 

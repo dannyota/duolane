@@ -1,3 +1,4 @@
+use super::ask::used_by;
 use super::*;
 use crate::tui::ASK_JOIN;
 
@@ -51,6 +52,9 @@ impl LiveUsage {
                     let Some(group) = group else {
                         continue;
                     };
+                    let held_none = group.permission.held_none();
+                    let late = group.permission.late();
+                    let grant = self.cut_off_permission(&group.account, &group.permission);
                     if cancelled || self.paused || group.account != account {
                         continue;
                     }
@@ -63,6 +67,8 @@ impl LiveUsage {
                             Err(LiveFailure::NotAvailable)
                         }
                     });
+                    let throttled = matches!(result, Err(LiveFailure::CheckThrottled(_)));
+                    let unasked = throttled && held_none;
                     let wait = match &result {
                         Err(LiveFailure::CheckThrottled(wait)) => *wait,
                         _ => None,
@@ -78,6 +84,30 @@ impl LiveUsage {
                     } else {
                         Err(LiveFailure::NotAvailable)
                     };
+                    let disabled = self
+                        .attempts
+                        .iter()
+                        .find(|a| {
+                            throttled
+                                && a.account == group.account
+                                && matches!(a.result, Some(Err(LiveFailure::AccessDisabled)))
+                        })
+                        .map(|a| (a.source.clone(), a.identity.clone(), a.disabled_at));
+                    let (origin, identity, result, disabled_at) = match disabled {
+                        Some((origin, identity, disabled_at)) => (
+                            origin,
+                            identity,
+                            Err(LiveFailure::AccessDisabled),
+                            disabled_at,
+                        ),
+                        None => {
+                            let identity =
+                                self.profiles.get(&name).and_then(|p| p.identity.clone());
+                            let disabled_at =
+                                matches!(result, Err(LiveFailure::AccessDisabled)).then_some(now);
+                            (name.clone(), identity, result, disabled_at)
+                        }
+                    };
                     if let Some(at) = group.started_at {
                         let earlier = self
                             .attempts
@@ -89,13 +119,15 @@ impl LiveUsage {
                         self.attempts.retain(|a| a.account != group.account);
                         self.attempts.push(Attempt {
                             request: group.request,
-                            source: name.clone(),
+                            source: origin,
                             account: group.account.clone(),
                             at,
                             due: at + PERIOD,
                             held_until,
                             result: Some(result.clone()),
-                            identity: self.profiles.get(&name).and_then(|p| p.identity.clone()),
+                            identity,
+                            unasked,
+                            disabled_at,
                         });
                     } else {
                         for (profile_name, version) in &group.profiles {
@@ -107,6 +139,10 @@ impl LiveUsage {
                                 profile.fail(started_at);
                             }
                         }
+                    }
+                    if throttled && late {
+                        self.ask_again(group, grant);
+                        continue;
                     }
                     self.completed(group, result, now, source);
                 }
@@ -130,6 +166,7 @@ impl LiveUsage {
                             .filter(|p| p.version == version)
                     {
                         profile.previous = None;
+                        profile.grant = None;
                         profile.state = Some(match result {
                             Ok(found) if found == account => ResultState::Value(
                                 usage.clone(),
@@ -137,6 +174,7 @@ impl LiveUsage {
                                 timestamp_time(usage.observed).unwrap_or(now),
                             ),
                             Ok(found) => {
+                                profile.disabled_at = None;
                                 profile.account = Some(found);
                                 profile.fail(started_at);
                                 ResultState::Failed(LiveFailure::NotAvailable)
@@ -181,6 +219,7 @@ impl LiveUsage {
         else {
             return;
         };
+        let grant = profile.grant.take();
         let account = match result {
             Ok(account) => account,
             Err(error) => {
@@ -193,7 +232,14 @@ impl LiveUsage {
                 return;
             }
         };
+        let grant = grant.filter(|_| {
+            profile
+                .account
+                .as_ref()
+                .is_none_or(|known| *known == account)
+        });
         if profile.account.as_ref() != Some(&account) {
+            profile.disabled_at = None;
             profile.previous = None;
         }
         profile.account = Some(account.clone());
@@ -202,11 +248,15 @@ impl LiveUsage {
         let signed_in = profile.signed_in;
         if let Some(group) = self.groups.iter_mut().find(|g| g.account == account) {
             group.request = group.request.max(asked);
+            if let Some(grant) = grant {
+                group.permission.grant(grant);
+            }
             if !group.profiles.iter().any(|(existing, _)| existing == &name) {
                 group.profiles.push((name, version));
             }
         } else if let Some(attempt) = self.attempts.iter().find(|a| {
             a.account == account
+                && !grant.is_some_and(|grant| a.skips(grant, used_by(&self.used, Some(&account))))
                 && if asked == 0 {
                     a.at.elapsed() < COOLDOWN || a.held()
                 } else {
@@ -215,7 +265,12 @@ impl LiveUsage {
                         && (a.request >= asked || a.at.elapsed() < ASK_JOIN)
                 }
         }) {
-            if let Some(result) = &attempt.result {
+            let origin = attempt
+                .identity
+                .clone()
+                .map(|id| (attempt.source.clone(), id));
+            let held = attempt.held();
+            if let Some(result) = attempt.result.clone() {
                 self.completed(
                     Group {
                         id: 0,
@@ -224,21 +279,20 @@ impl LiveUsage {
                         profiles: vec![(name, version)],
                         running: false,
                         started_at: None,
+                        permission: Default::default(),
                     },
-                    result.clone(),
+                    result,
                     now,
-                    attempt
-                        .identity
-                        .clone()
-                        .map(|id| (attempt.source.clone(), id)),
+                    origin,
                 );
-            } else if asked == 0 && attempt.held() {
+            } else if asked == 0 && held {
                 profile.previous = None;
                 profile.state = Some(ResultState::Failed(LiveFailure::CheckThrottled(None)));
             } else {
                 profile.clear();
             }
         } else {
+            let permission = self.permission_for(&account, grant);
             self.groups.push_back(Group {
                 id: 0,
                 request: asked,
@@ -246,6 +300,7 @@ impl LiveUsage {
                 profiles: vec![(name, version)],
                 running: false,
                 started_at: None,
+                permission,
             });
         }
     }
@@ -330,10 +385,12 @@ impl LiveUsage {
         }
         for (index, name, account) in to_start {
             let id = self.next_id();
+            let holders = self.holders_of(&account, &name);
             let group = &mut self.groups[index];
             group.id = id;
             group.running = true;
             group.started_at = None;
+            let permission = group.permission.clone();
             self.active_read_ids.insert(id);
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = cancel.clone();
@@ -345,12 +402,20 @@ impl LiveUsage {
                 let (result, cancelled) = if worker_cancel.load(Ordering::Acquire) {
                     (Err(LiveFailure::NotAvailable), true)
                 } else {
-                    let result = read(&name, &account, &worker_cancel, &|| {
+                    let started = || {
                         let _ = tx.send(Event::Started {
                             id,
                             at: Instant::now(),
                         });
-                    });
+                    };
+                    let result = read(
+                        &name,
+                        &account,
+                        &worker_cancel,
+                        &started,
+                        &permission,
+                        &holders,
+                    );
                     (result, worker_cancel.load(Ordering::Acquire))
                 };
                 let _ = tx.send(Event::Read {
@@ -372,6 +437,55 @@ impl LiveUsage {
         }
     }
 
+    fn ask_again(&mut self, mut group: Group, grant: Option<Stamp>) {
+        group.id = 0;
+        group.running = false;
+        group.started_at = None;
+        group.permission = self.permission_for(&group.account, grant);
+        self.groups.push_front(group);
+    }
+
+    pub(super) fn permission_for(
+        &self,
+        account: &LiveAccount,
+        grant: Option<Stamp>,
+    ) -> Arc<Permission> {
+        let used = used_by(&self.used, Some(account));
+        Arc::new(Permission::carrying(grant, used))
+    }
+
+    pub(super) fn cut_off_permission(
+        &mut self,
+        account: &LiveAccount,
+        permission: &Permission,
+    ) -> Option<Stamp> {
+        let (grant, used) = permission.cut_off();
+        if let Some(used) = used {
+            self.used.retain(|(other, _)| other != account);
+            self.used.push((account.clone(), used));
+        }
+        grant
+    }
+
+    fn holders_of(&self, account: &LiveAccount, except: &str) -> Vec<String> {
+        let checked = self
+            .profiles
+            .iter()
+            .filter(|(_, profile)| profile.account.as_ref() == Some(account))
+            .map(|(name, _)| name);
+        let listed = self
+            .holders
+            .iter()
+            .filter(|(_, other)| *other == account)
+            .map(|(name, _)| name);
+        let names: std::collections::BTreeSet<&String> = checked.chain(listed).collect();
+        names
+            .into_iter()
+            .filter(|name| *name != except)
+            .cloned()
+            .collect()
+    }
+
     fn completed(
         &mut self,
         group: Group,
@@ -380,6 +494,12 @@ impl LiveUsage {
         source: Option<(String, String)>,
     ) {
         let mut verifies = Vec::new();
+        let disabled_at = self
+            .attempts
+            .iter()
+            .find(|a| a.account == group.account)
+            .and_then(|a| a.disabled_at)
+            .unwrap_or(now);
         for (index, (name, version)) in group.profiles.into_iter().enumerate() {
             let held = self.paused || Some(name.as_str()) == self.blocked_profile.as_deref();
             let read_here = index == 0 && group.running;
@@ -400,6 +520,8 @@ impl LiveUsage {
                 None
             };
             profile.answered = Some(Instant::now());
+            profile.disabled_at =
+                matches!(result, Err(LiveFailure::AccessDisabled)).then_some(disabled_at);
             match &result {
                 Err(error) => {
                     profile.previous = None;

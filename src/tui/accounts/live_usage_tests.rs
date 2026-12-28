@@ -484,7 +484,7 @@ fn cooldown_begins_when_queued_read_starts() {
     let (release, seen) = (gate.clone(), entered.clone());
     let mut state = LiveUsage::new_with_start(
         |_, _| Ok(account()),
-        move |_, _, _, started| {
+        move |_, _, _, started, _, _| {
             count.fetch_add(1, Ordering::SeqCst);
             seen.store(true, Ordering::SeqCst);
             while !release.load(Ordering::SeqCst) {

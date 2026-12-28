@@ -56,7 +56,7 @@ impl Install {
         self.profile_url(None, None)
     }
 
-    fn profile_url(&self, profile: Option<&str>, launch: Option<&str>) -> String {
+    pub(super) fn profile_url(&self, profile: Option<&str>, launch: Option<&str>) -> String {
         let mut user = match profile {
             Some(name) => format!("{PROXY_USER}.{name}"),
             None => PROXY_USER.to_string(),

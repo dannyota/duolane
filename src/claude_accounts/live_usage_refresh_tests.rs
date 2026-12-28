@@ -293,6 +293,10 @@ fn injected_refresh_probe() {
         &expected,
         &AtomicBool::new(false),
         &|| starts.set(starts.get() + 1),
+        &MessageRequest {
+            permission: &Permission::default(),
+            holders: &[],
+        },
         &backend,
     );
     assert_eq!(starts.get(), 1);
@@ -388,6 +392,10 @@ fn no_limits_refresh_probe() {
         &expected,
         &AtomicBool::new(false),
         &|| {},
+        &MessageRequest {
+            permission: &Permission::default(),
+            holders: &[],
+        },
         &backend,
     );
     assert_eq!(backend.calls.get(), 1);
@@ -486,6 +494,10 @@ fn access_disabled_refresh_probe() {
         &expected,
         &AtomicBool::new(false),
         &|| {},
+        &MessageRequest {
+            permission: &Permission::default(),
+            holders: &[],
+        },
         &backend,
     );
     assert_eq!(backend.calls.get(), 1);

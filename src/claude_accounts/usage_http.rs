@@ -8,6 +8,8 @@ use std::time::Duration;
 
 const URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const LIMIT: usize = 64 * 1024;
+const LONGEST_SHORT_REFUSAL: Duration = Duration::from_secs(5);
+const SHORTEST_WAIT: Duration = Duration::from_secs(1);
 
 struct UsageDns(hickory_resolver::TokioResolver);
 
@@ -306,17 +308,43 @@ fn rejected_usage(
     })
 }
 
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+enum RetryAfter {
+    Absent,
+    Unusable,
+    After(Duration),
+}
+
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> RetryAfter {
     let mut values = headers.get_all(reqwest::header::RETRY_AFTER).iter();
-    let (Some(value), None) = (values.next(), values.next()) else {
-        return None;
+    let Some(value) = values.next() else {
+        return RetryAfter::Absent;
     };
-    let text = value.to_str().ok()?;
-    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
+    if values.next().is_some() {
+        return RetryAfter::Unusable;
     }
-    let seconds = text.parse::<u64>().ok()?;
-    Some(Duration::from_secs(seconds.min(3600)))
+    value
+        .to_str()
+        .ok()
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok())
+        .map_or(RetryAfter::Unusable, |seconds| {
+            RetryAfter::After(Duration::from_secs(seconds))
+        })
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    match parse_retry_after(headers) {
+        RetryAfter::After(wait) => Some(wait.min(Duration::from_secs(3600))),
+        RetryAfter::Absent | RetryAfter::Unusable => None,
+    }
+}
+
+fn short_refusal_wait(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    match parse_retry_after(headers) {
+        RetryAfter::Absent => Some(SHORTEST_WAIT),
+        RetryAfter::After(wait) if wait <= LONGEST_SHORT_REFUSAL => Some(wait.max(SHORTEST_WAIT)),
+        RetryAfter::After(_) | RetryAfter::Unusable => None,
+    }
 }
 
 pub(super) fn fetch_usage(token: &str, cancel: &AtomicBool) -> Result<HttpUsage, LiveFailure> {
@@ -435,10 +463,34 @@ async fn fetch_async_with_resolver(
         .connect_timeout(Duration::from_secs(5))
         .build()
         .map_err(|_| LiveFailure::NotAvailable)?;
+    let first = unless_cancelled(cancel, ask(&client, &authorization, url, timeout)).await?;
+    let Some(wait) = first.ask_again_after else {
+        return first.usage;
+    };
+    #[cfg(test)]
+    retry_tests::waiting(wait);
+    unless_cancelled(cancel, tokio::time::sleep(wait)).await?;
+    unless_cancelled(cancel, ask(&client, &authorization, url, timeout))
+        .await?
+        .usage
+}
+
+struct Answer {
+    usage: Result<HttpUsage, LiveFailure>,
+    ask_again_after: Option<Duration>,
+}
+
+async fn ask(
+    client: &reqwest::Client,
+    authorization: &reqwest::header::HeaderValue,
+    url: &str,
+    timeout: Duration,
+) -> Answer {
+    let mut ask_again_after = None;
     let operation = async {
         let mut response = client
             .get(url)
-            .header(reqwest::header::AUTHORIZATION, authorization)
+            .header(reqwest::header::AUTHORIZATION, authorization.clone())
             .header("anthropic-beta", "oauth-2025-04-20")
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json")
@@ -456,10 +508,11 @@ async fn fetch_async_with_resolver(
             return Ok(HttpUsage::Unauthorized);
         }
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Ok(HttpUsage::Usage(rejected_usage(
-                response.headers(),
-                Timestamp::now(),
-            )?));
+            let usage = rejected_usage(response.headers(), Timestamp::now());
+            if matches!(usage, Err(LiveFailure::CheckThrottled(_))) {
+                ask_again_after = short_refusal_wait(response.headers());
+            }
+            return usage.map(HttpUsage::Usage);
         }
         if response.status() == reqwest::StatusCode::FORBIDDEN {
             return Err(LiveFailure::AccessDisabled);
@@ -480,13 +533,25 @@ async fn fetch_async_with_resolver(
         }
         parse_usage(&bytes, Timestamp::now())
     };
-    let operation = tokio::time::timeout(timeout, operation);
-    tokio::pin!(operation);
+    let usage = tokio::time::timeout(timeout, operation)
+        .await
+        .unwrap_or(Err(LiveFailure::TimedOut));
+    Answer {
+        usage,
+        ask_again_after,
+    }
+}
+
+async fn unless_cancelled<T>(
+    cancel: &AtomicBool,
+    future: impl Future<Output = T>,
+) -> Result<T, LiveFailure> {
+    tokio::pin!(future);
     loop {
         tokio::select! {
             biased;
             _ = tokio::time::sleep(Duration::from_millis(50)) => if cancel.load(Ordering::Relaxed) { return Err(LiveFailure::NotAvailable) },
-            result = &mut operation => return if cancel.load(Ordering::Relaxed) { Err(LiveFailure::NotAvailable) } else { result.unwrap_or(Err(LiveFailure::TimedOut)) },
+            output = &mut future => return if cancel.load(Ordering::Relaxed) { Err(LiveFailure::NotAvailable) } else { Ok(output) },
         }
     }
 }
@@ -494,3 +559,7 @@ async fn fetch_async_with_resolver(
 #[cfg(test)]
 #[path = "usage_http_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage_http_retry_tests.rs"]
+mod retry_tests;

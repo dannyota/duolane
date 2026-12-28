@@ -37,7 +37,7 @@ fn runner_directory_identity_must_match_queued_identity() {
     let result = value(now);
     let mut state = LiveUsage::new_with_start(
         |_, _| Ok(account()),
-        move |_, _, _, started| {
+        move |_, _, _, started, _, _| {
             started();
             Ok((result.clone(), Some("replacement".into())))
         },
@@ -75,7 +75,7 @@ fn replacing_source_discards_shared_value() {
     let path = root.path().to_owned();
     let mut state = LiveUsage::new_with_start(
         |_, _| Ok(account()),
-        move |name, _, _, started| {
+        move |name, _, _, started, _, _| {
             started();
             let identity = std::fs::metadata(path.join(name))
                 .unwrap()

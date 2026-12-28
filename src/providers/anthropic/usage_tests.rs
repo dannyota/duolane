@@ -35,6 +35,7 @@ async fn relay_chunks(content_type: &str, chunks: Vec<Vec<u8>>) -> (Vec<u8>, Mon
             headers: axum::http::HeaderMap::new(),
             path_and_query: "/v1/messages".into(),
             claude_profile: None,
+            quota_message: None,
         }),
     };
     let provider = AnthropicProvider::with_timeouts(

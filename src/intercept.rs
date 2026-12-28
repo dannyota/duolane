@@ -11,8 +11,10 @@ mod listener;
 mod lock;
 mod manifest;
 mod picker;
+pub(crate) mod quota_message;
 mod relay;
 mod renewal;
+mod running;
 mod settings;
 pub(crate) mod settings_env;
 pub(crate) mod strict_json;
@@ -36,6 +38,8 @@ pub(crate) use launch::{
 pub(crate) use launch::{VARIABLE as LAUNCH_VARIABLE, request_here as request_switch};
 pub use listener::InterceptListener;
 pub use renewal::renew;
+#[cfg(unix)]
+pub(crate) use running::{listener_serves, message_environment};
 pub use settings::{cleanup, setup};
 pub use wrapper::run as run_claude;
 

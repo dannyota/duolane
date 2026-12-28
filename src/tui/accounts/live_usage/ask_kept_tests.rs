@@ -218,7 +218,7 @@ fn a_read_that_fails_before_it_starts_counts_for_both_limits() {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(account())
         },
-        |_, _, _, _| Err(LiveFailure::NotAvailable),
+        |_, _, _, _, _, _| Err(LiveFailure::NotAvailable),
         |_| Err(LiveChatGptFailure::NotConfigured.into()),
     )
     .with_chat_enabled(false);
@@ -331,7 +331,7 @@ fn a_failure_before_the_start_keeps_the_result_of_an_older_attempt() {
     let reads = Arc::new(AtomicUsize::new(0));
     let mut live = LiveUsage::new_with_start(
         |_, _| Ok(account()),
-        move |_, _, _, started| {
+        move |_, _, _, started, _, _| {
             if reads.fetch_add(1, Ordering::SeqCst) > 0 {
                 return Err(LiveFailure::NotAvailable);
             }

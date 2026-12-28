@@ -248,9 +248,19 @@ impl State {
         headers: &HeaderMap,
         now: u64,
     ) -> bool {
+        self.observe_reading(profile, status.is_success(), headers, now)
+    }
+
+    fn observe_reading(
+        &mut self,
+        profile: Option<&str>,
+        is_use: bool,
+        headers: &HeaderMap,
+        now: u64,
+    ) -> bool {
         self.observe_window_times(profile, headers, now);
         let limits_changed = observe(&mut self.profiles, &mut self.saved, profile, headers, now);
-        let used_changed = if status.is_success() {
+        let used_changed = if is_use {
             self.observe_used(profile, now)
         } else {
             false
@@ -377,6 +387,20 @@ pub(crate) fn record(profile: Option<&str>, status: http::StatusCode, headers: &
     let changed = STATE
         .lock()
         .is_ok_and(|mut state| state.observe_response(profile, status, headers, now()));
+    save(changed);
+}
+
+pub(crate) fn record_without_use(profile: Option<&str>, headers: &HeaderMap) -> bool {
+    let changed = STATE
+        .lock()
+        .is_ok_and(|mut state| state.observe_reading(profile, false, headers, now()));
+    save(changed);
+    ["5h", "7d"]
+        .iter()
+        .any(|period| window(headers, period).is_some())
+}
+
+fn save(changed: bool) {
     if !changed || FLUSHING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -606,6 +630,24 @@ pub(crate) fn load() -> BTreeMap<String, Limits> {
         merge(&mut profiles, since_sign_in(memory, &seen, &signed_in));
     }
     profiles
+}
+
+#[cfg(unix)]
+pub(crate) fn has_recent_reading(names: &[&str], seconds: u64) -> bool {
+    let current = now();
+    let signed_in = read_document(&crate::paths::state_dir(), current).1;
+    let Ok((memory, seen)) = STATE
+        .lock()
+        .map(|state| (state.profiles.clone(), state.window_seen.clone()))
+    else {
+        return true;
+    };
+    let memory = since_sign_in(memory, &seen, &signed_in);
+    names.iter().any(|name| {
+        memory
+            .get(*name)
+            .is_some_and(|limits| current.saturating_sub(limits.observed_at) < seconds)
+    })
 }
 
 #[cfg(not(unix))]

@@ -418,6 +418,7 @@ impl AnthropicProvider {
 
         let url = format!("{}{}", self.base_url, passthrough.path_and_query);
         let claude_profile = passthrough.claude_profile.clone();
+        let quota_message = passthrough.quota_message.clone();
         let mut headers = axum::http::HeaderMap::with_capacity(passthrough.headers.len());
         for (name, value) in passthrough.headers.iter() {
             if is_stripped_request_header(name.as_str()) {
@@ -451,11 +452,19 @@ impl AnthropicProvider {
         match upstream {
             Ok(Ok(upstream)) => {
                 let status = upstream.status();
-                crate::claude_accounts::limits::record(
-                    claude_profile.as_deref(),
-                    status,
-                    upstream.headers(),
-                );
+                let profile = claude_profile.as_deref();
+                match quota_message {
+                    Some(message) => message.answered(
+                        status,
+                        crate::claude_accounts::limits::record_without_use(
+                            profile,
+                            upstream.headers(),
+                        ),
+                    ),
+                    None => {
+                        crate::claude_accounts::limits::record(profile, status, upstream.headers())
+                    }
+                }
                 let mut out_headers =
                     axum::http::HeaderMap::with_capacity(upstream.headers().len());
                 for (name, value) in upstream.headers() {
@@ -791,6 +800,7 @@ mod tests {
                 headers: axum::http::HeaderMap::new(),
                 path_and_query: "/v1/messages".into(),
                 claude_profile: None,
+                quota_message: None,
             }),
         }
     }

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- When Anthropic refuses the usage check of a Claude account, `r` and a refresh
+  button send one Haiku message of about 650 tokens with that account and show
+  the limits from its answer. The message opens the account's five hour window
+  if none is open. Opening Usage and automatic checks never send it. It needs
+  `duolane serve --intercept` and Claude model names that go to Claude.
+
+### Fixed
+
+- A usage check that Anthropic refuses for a few seconds only is asked again
+  once instead of failing.
+- An account whose organization blocks Claude Code reads `access disabled` after
+  `r`, also while the usage check itself is refused, instead of `limited` from
+  old numbers.
+
 ## 0.29.0
 
 ### Added

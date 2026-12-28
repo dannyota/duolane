@@ -213,14 +213,14 @@ in-process proxy monitor on Unix, whichever trigger in
 [when it runs](live-usage.md#when-it-runs) starts it, including the start of the
 monitor and the 5 minute card timer, may extract `claudeAiOauth.accessToken` and
 non-secret `expiresAt` (Unix milliseconds) and `scopes` from native storage.
-`duolane serve` without its monitor (`--no-monitor`, or output that is not a
-terminal), `duolane monitor`, `duolane demo`, and `duolane agy serve` never run
-it. Transient raw JSON bytes contain unused secrets; selective deserialization
-skips them without retaining a JSON tree. Never extract, use, rotate, log, or
-persist refresh tokens. Use `zeroize` for compiler-resistant overwrites of owned
-input and temporary credential buffers; drop tokens and headers after
-completion, fallback, or cancellation. No credential enters captures, snapshots,
-or proxy request authentication.
+`duolane serve` without its monitor (`--no-monitor` or no terminal),
+`duolane monitor`, `duolane demo`, and `duolane agy serve` never run it.
+Selective deserialization skips the unused secrets. Never extract, use, rotate,
+log, or persist refresh tokens. Overwrite owned input and temporary credential
+buffers with `zeroize`; drop tokens and headers after completion, fallback, or
+cancellation. No credential enters captures, snapshots, or proxy request
+authentication. A [quota message](claude-quota-message.md) uses Claude Code's
+own login, and gets the proxy password in its environment only.
 
 - Resolve the same checked directory used by the profile's status command:
   `default` means `<HOME>/.claude` with `CLAUDE_CONFIG_DIR` removed; a named
@@ -307,7 +307,7 @@ Linux execution and newer formats remain unverified.
 | Claude credential input / HTTP body | 64 KiB each               |
 | Claude credential lookup            | 5 seconds each            |
 | Claude usage HTTP connect / total   | 5 / 10 seconds            |
-| Claude usage fallback child         | 60 seconds                |
+| Claude usage or quota message child | 60 seconds                |
 | Shared `settings.json`              | 1 MiB                     |
 | Other shared file copy              | 1 MiB each                |
 | Native `.claude.json` input/output  | 8 MiB each                |

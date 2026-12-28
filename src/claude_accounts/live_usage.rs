@@ -1,5 +1,15 @@
 use jiff::Timestamp;
 
+pub use permission::{Permission, Stamp};
+
+pub(super) fn remove_probe_project(
+    home: &std::path::Path,
+    config: Option<&std::path::Path>,
+    work: &std::path::Path,
+) {
+    cleanup::remove_probe_project(home, config, work);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveWindow {
     pub used_percent: u8,
@@ -192,29 +202,12 @@ fn run_usage_with_clock(
     mut now: impl FnMut() -> std::time::Instant,
     mut wait: impl FnMut(bool, u32),
 ) -> Result<LiveClaudeUsage, LiveFailure> {
-    use std::io::Read;
-    use std::os::unix::fs::DirBuilderExt;
-    use std::process::Stdio;
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
+    use super::probe::{Output, Probe, ProbeDir};
 
-    struct PrivateDir(std::path::PathBuf);
-    impl Drop for PrivateDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(LiveFailure::NotAvailable);
     }
-    let path = std::env::temp_dir().join(format!("duolane-usage-{}", uuid::Uuid::new_v4()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&path)
-        .map_err(|_| LiveFailure::NotAvailable)?;
-    let mut dir = PrivateDir(path);
-    dir.0 = std::fs::canonicalize(&dir.0).map_err(|_| LiveFailure::NotAvailable)?;
-    let deadline = now() + Duration::from_secs(60);
+    let dir = ProbeDir::new()?;
     let mut command = super::claude_command(config);
     command
         .args([
@@ -229,74 +222,18 @@ fn run_usage_with_clock(
         ])
         .env_remove("CLAUDE_CODE_PROJECT_DIR_NAME")
         .env("TZ", "UTC")
-        .env("LC_ALL", "en_US.UTF-8")
-        .current_dir(&dir.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = crate::process_group::Children::of_process()
-        .spawn(&mut command)
-        .map_err(|_| LiveFailure::NotAvailable)?;
-    started();
-    let pid = rustix::process::Pid::from_raw(child.id() as i32);
-    let result = (|| {
-        let mut stdout = child.stdout().ok_or(LiveFailure::NotAvailable)?;
-        rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)
-            .map_err(|_| LiveFailure::NotAvailable)?;
-        let mut bytes = Vec::new();
-        let mut buffer = [0; 4096];
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(LiveFailure::NotAvailable);
-            }
-            if now() >= deadline {
-                return Err(LiveFailure::TimedOut);
-            }
-            match stdout.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if bytes.len() + n > 65536 {
-                        return Err(LiveFailure::NotAvailable);
-                    }
-                    bytes.extend_from_slice(&buffer[..n]);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait(false, child.id())
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(LiveFailure::NotAvailable),
-            }
-        }
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(LiveFailure::NotAvailable);
-            }
-            if now() >= deadline {
-                return Err(LiveFailure::TimedOut);
-            }
-            let pid = pid.ok_or(LiveFailure::NotAvailable)?;
-            match rustix::process::waitid(
-                rustix::process::WaitId::Pid(pid),
-                rustix::process::WaitIdOptions::EXITED
-                    | rustix::process::WaitIdOptions::NOHANG
-                    | rustix::process::WaitIdOptions::NOWAIT,
-            ) {
-                Ok(Some(status)) => {
-                    if status.exit_status() != Some(0) {
-                        return Err(LiveFailure::NotAvailable);
-                    }
-                    return parse_usage(&bytes, Timestamp::now());
-                }
-                Ok(None) => wait(true, child.id()),
-                Err(_) => return Err(LiveFailure::NotAvailable),
-            }
-        }
-    })();
-    drop(child);
-    if let Some(home) = std::env::var_os("HOME") {
-        cleanup::remove_probe_project(std::path::Path::new(&home), config, &dir.0);
+        .env("LC_ALL", "en_US.UTF-8");
+    let probe = Probe {
+        config,
+        output: Output::Captured,
+        cancel,
+        started,
+    };
+    let finished = probe.run(&dir, command, &mut now, &mut wait)?;
+    if !finished.success {
+        return Err(LiveFailure::NotAvailable);
     }
-    result
+    parse_usage(&finished.output, Timestamp::now())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,7 +335,9 @@ pub fn refresh_profile_for(
     expected: &LiveAccount,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<LiveClaudeUsage, LiveFailure> {
-    refresh_profile_for_with_start(name, expected, cancel, &|| {}).map(|(usage, _)| usage)
+    let permission = Permission::default();
+    refresh_profile_for_with_start(name, expected, cancel, &|| {}, &permission, &[])
+        .map(|(usage, _)| usage)
 }
 
 trait UsageBackend {
@@ -453,8 +392,19 @@ pub fn refresh_profile_for_with_start(
     expected: &LiveAccount,
     cancel: &std::sync::atomic::AtomicBool,
     started: &dyn Fn(),
+    permission: &Permission,
+    holders: &[String],
 ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure> {
-    refresh_profile_with_backend(name, expected, cancel, started, &NativeUsage)
+    let message = MessageRequest {
+        permission,
+        holders,
+    };
+    refresh_profile_with_backend(name, expected, cancel, started, &message, &NativeUsage)
+}
+
+struct MessageRequest<'a> {
+    permission: &'a Permission,
+    holders: &'a [String],
 }
 
 fn refresh_profile_with_backend<B: UsageBackend>(
@@ -462,6 +412,7 @@ fn refresh_profile_with_backend<B: UsageBackend>(
     expected: &LiveAccount,
     cancel: &std::sync::atomic::AtomicBool,
     started: &dyn Fn(),
+    request: &MessageRequest<'_>,
     backend: &B,
 ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure> {
     use super::usage_credentials::LookupError;
@@ -558,6 +509,24 @@ fn refresh_profile_with_backend<B: UsageBackend>(
                     confirm_account()?;
                     return Err(LiveFailure::AccessDisabled);
                 }
+                Err(error @ LiveFailure::CheckThrottled(_)) => {
+                    if request.permission.decide()
+                        && super::usage_message::send(
+                            name,
+                            config,
+                            request.holders,
+                            cancel,
+                            &confirm_account,
+                        )? == Some(http::StatusCode::FORBIDDEN)
+                    {
+                        if !backend.unchanged(&credential, cancel) {
+                            return Err(LiveFailure::NotAvailable);
+                        }
+                        confirm_account()?;
+                        return Err(LiveFailure::AccessDisabled);
+                    }
+                    return Err(error);
+                }
                 Err(error) => return Err(error),
             },
             Err(LookupError::Fallback) => None,
@@ -610,6 +579,11 @@ pub fn refresh_profile(
 
 #[path = "live_usage_cleanup.rs"]
 mod cleanup;
+#[cfg(test)]
+#[path = "usage_message_tests.rs"]
+mod message_tests;
+#[path = "usage_permission.rs"]
+mod permission;
 #[cfg(test)]
 #[path = "live_usage_refresh_tests.rs"]
 mod refresh_tests;

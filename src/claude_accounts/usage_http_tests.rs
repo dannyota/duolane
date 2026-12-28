@@ -179,7 +179,7 @@ fn sends_required_headers_and_does_not_follow_errors() {
             }
             assert!(!request.contains("accept-encoding:"));
             let body = r#"{"five_hour":{"utilization":0,"resets_at":null}}"#;
-            write!(stream, "HTTP/1.1 {status} test\r\nContent-Length: {}\r\nLocation: /redirect\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            write!(stream, "HTTP/1.1 {status} test\r\nRetry-After: 90\r\nContent-Length: {}\r\nLocation: /redirect\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             listener
         });
         let result = fetch_at(
@@ -191,7 +191,10 @@ fn sends_required_headers_and_does_not_follow_errors() {
         match status {
             200 => assert!(matches!(result, Ok(HttpUsage::Usage(_)))),
             401 => assert!(matches!(result, Ok(HttpUsage::Unauthorized))),
-            429 => assert_eq!(result.err(), Some(LiveFailure::CheckThrottled(None))),
+            429 => assert_eq!(
+                result.err(),
+                Some(LiveFailure::CheckThrottled(Some(Duration::from_secs(90))))
+            ),
             _ => assert!(matches!(result, Err(LiveFailure::NotAvailable))),
         }
         no_more_requests(&server.join().unwrap());
@@ -263,7 +266,7 @@ fn recognizes_only_window_specific_subscription_rejections() {
         let url = endpoint(&listener);
         let server = thread::spawn(move || {
             let (mut stream, _) = request(&listener);
-            write!(stream, "HTTP/1.1 429 Too Many Requests\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            write!(stream, "HTTP/1.1 429 Too Many Requests\r\nretry-after: 90\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             listener
         });
         let result = fetch_at(
@@ -294,7 +297,10 @@ fn recognizes_only_window_specific_subscription_rejections() {
                     .is_none()
                 );
             }
-            None => assert_eq!(result.err(), Some(LiveFailure::CheckThrottled(None))),
+            None => assert_eq!(
+                result.err(),
+                Some(LiveFailure::CheckThrottled(Some(Duration::from_secs(90))))
+            ),
         }
         no_more_requests(&server.join().unwrap());
     }
