@@ -1,8 +1,11 @@
+use super::program::{Program, StartError};
 use serde_json::Value;
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use time::OffsetDateTime;
@@ -40,6 +43,7 @@ pub enum LiveAgyFailure {
     OutputTooLarge,
     InvalidOutput,
     ProcessLimitReached,
+    NotFound,
 }
 
 impl LiveAgyFailure {
@@ -50,6 +54,7 @@ impl LiveAgyFailure {
             Self::OutputTooLarge => "output too large",
             Self::InvalidOutput => "invalid output",
             Self::ProcessLimitReached => "process limit reached",
+            Self::NotFound => super::program::NOT_FOUND,
         }
     }
 }
@@ -204,8 +209,8 @@ pub fn parse_usage(json: &[u8], observed_at: SystemTime) -> Result<QuotaSnapshot
     })
 }
 
-pub(crate) fn run_usage(
-    program: &Path,
+pub(super) fn run_usage(
+    program: &Program,
     cancel: &AtomicBool,
     shutdown: &AtomicBool,
     children: &std::sync::Arc<super::children::Children>,
@@ -236,11 +241,12 @@ fn run_usage_with_timeout(
 ) -> Result<QuotaSnapshot, LiveAgyFailure> {
     let shutdown = AtomicBool::new(false);
     let children = Default::default();
-    run_usage_with(program, timeout, cancel, &shutdown, &children, Hooks::REAL)
+    let program = Program::Fixed(program.to_owned());
+    run_usage_with(&program, timeout, cancel, &shutdown, &children, Hooks::REAL)
 }
 
 fn run_usage_with(
-    program: &Path,
+    program: &Program,
     timeout: Duration,
     cancel: &AtomicBool,
     shutdown: &AtomicBool,
@@ -255,7 +261,7 @@ fn run_usage_with(
     }
     let deadline = (hooks.now)() + timeout;
     let cancelled = || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire);
-    if cancelled() || !program.is_absolute() {
+    if cancelled() {
         return Err(LiveAgyFailure::Failed);
     }
     if (hooks.now)() >= deadline {
@@ -275,17 +281,20 @@ fn run_usage_with(
         return Err(LiveAgyFailure::TimedOut);
     }
     (hooks.before_spawn)();
-    let mut command = Command::new(program);
-    super::apply_child_env(&mut command);
-    command
-        .args(["usage", "--json"])
-        .current_dir(&dir.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = children
-        .spawn(&mut command)
-        .map_err(|_| LiveAgyFailure::Failed)?;
+    let mut child = program
+        .start(children, |command| {
+            super::apply_child_env(command);
+            command
+                .args(["usage", "--json"])
+                .current_dir(&dir.0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+        })
+        .map_err(|error| match error {
+            StartError::NotFound => LiveAgyFailure::NotFound,
+            StartError::Failed => LiveAgyFailure::Failed,
+        })?;
     let pid = rustix::process::Pid::from_raw(child.id() as i32);
     let result = (|| {
         let mut stdout = child.stdout().ok_or(LiveAgyFailure::Failed)?;

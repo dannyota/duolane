@@ -32,7 +32,6 @@ struct Worker {
 }
 
 pub(super) struct Usage {
-    program: Option<PathBuf>,
     bridge: Option<crate::agy::Bridge>,
     worker: Option<Worker>,
     next: Option<Instant>,
@@ -46,7 +45,6 @@ pub(super) struct Usage {
 impl Default for Usage {
     fn default() -> Self {
         Self {
-            program: None,
             bridge: None,
             worker: None,
             next: None,
@@ -76,7 +74,6 @@ fn is_stale(value: &LiveAgyUsage, now: SystemTime) -> (bool, Duration) {
 
 impl Usage {
     pub fn set_bridge(&mut self, bridge: Option<crate::agy::Bridge>) {
-        self.program = bridge.as_ref().map(|bridge| bridge.program().to_path_buf());
         self.bridge = bridge;
     }
 
@@ -275,6 +272,25 @@ impl Drop for Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_agy_is_named_on_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = crate::agy::Bridge::new(dir.path().join("agy"), false, true);
+        let mut usage = Usage::default();
+        usage.set_bridge(Some(bridge));
+        usage.refresh();
+        let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
+        while usage.is_refreshing() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+            usage.poll();
+        }
+        assert!(matches!(
+            usage.card_view(SystemTime::now()),
+            AgyCardView::Failed("agy executable not found in PATH")
+        ));
+    }
 
     #[test]
     fn refresh_respects_process_limit_and_releases_slot_after_reap() {

@@ -15,6 +15,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 #[cfg(test)]
 use super::hub::Hub;
+use super::program::{NOT_FOUND, Program};
 use super::wire;
 use super::{bridge::Bridge, hub::Request};
 
@@ -134,9 +135,8 @@ pub(crate) fn find_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
         .and_then(|path| fs::canonicalize(path).ok())
 }
 
-fn prepare(config: BindConfig) -> Result<(PathBuf, SocketGuard)> {
-    let program =
-        find_program(&config.path).ok_or_else(|| anyhow!("agy executable not found in PATH"))?;
+fn prepare(config: BindConfig) -> Result<(Program, SocketGuard)> {
+    find_program(&config.path).ok_or_else(|| anyhow!(NOT_FOUND))?;
     let base = checked_state_dir(config.state_dir)?;
     fs::create_dir_all(&base).map_err(|_| anyhow!("cannot create state directory"))?;
     let dir = base.join("agy");
@@ -160,7 +160,7 @@ fn prepare(config: BindConfig) -> Result<(PathBuf, SocketGuard)> {
         bail!("agy state directory must be owned by the current user and have mode 0700");
     }
     let guard = lock_socket_dir_open(&dir, directory)?;
-    Ok((program, guard))
+    Ok((Program::Search(config.path), guard))
 }
 
 fn socket_path(dir: &Path) -> Result<PathBuf> {
@@ -261,6 +261,7 @@ fn safe_error(error: &str) -> &str {
             "session metadata not ready; try again"
                 | "review policy unavailable"
                 | "review profile cleanup failed"
+                | NOT_FOUND
                 | "task not found in this workspace"
                 | "invalid task ID; use a UUID or a prefix of at least 8 characters"
                 | "ambiguous task ID; use a longer prefix"
@@ -554,9 +555,9 @@ fn map_reply_error(error: Option<&str>, client_version: &str) -> String {
         Some("session metadata not ready; try again") => {
             "session metadata not ready; try again".into()
         }
-        Some(message @ ("review policy unavailable" | "review profile cleanup failed")) => {
-            message.into()
-        }
+        Some(
+            message @ ("review policy unavailable" | "review profile cleanup failed" | NOT_FOUND),
+        ) => message.into(),
         Some(message) if super::review_preflight::is_fixed_error(message) => message.into(),
         Some(super::session::DELETED_SESSION) => super::session::DELETED_SESSION.into(),
         Some(super::task::INVALID_CURSOR) => super::task::INVALID_CURSOR.into(),

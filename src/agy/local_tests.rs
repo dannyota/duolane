@@ -535,7 +535,7 @@ async fn socket_reports_configured_timeout_ceiling() {
     let socket = dir.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let bridge = Bridge::with_limits(
-        "/unused".into(),
+        super::super::program::Program::Fixed("/unused".into()),
         false,
         false,
         super::super::limits::Limits {

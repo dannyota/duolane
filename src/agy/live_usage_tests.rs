@@ -2,6 +2,7 @@ use super::*;
 use crate::process_group::probe::LateMembers;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 
 fn fake_agy(dir: &Path, body: &str) -> PathBuf {
     let program = dir.join("agy");
@@ -214,7 +215,14 @@ fn expired_run_times_out_and_kills_the_process_group() {
     };
     let started = Instant::now();
     assert_eq!(
-        run_usage_with(&script, WATCHDOG, &cancel, &shutdown, &children, hooks),
+        run_usage_with(
+            &Program::Fixed(script.clone()),
+            WATCHDOG,
+            &cancel,
+            &shutdown,
+            &children,
+            hooks
+        ),
         Err(LiveAgyFailure::TimedOut)
     );
     assert!(started.elapsed() < WATCHDOG);
@@ -365,7 +373,7 @@ fn expired_deadline_fails_before_setup() {
     };
     assert_eq!(
         run_usage_with(
-            Path::new("/nonexistent-agy-binary"),
+            &Program::Fixed("/nonexistent-agy-binary".into()),
             Duration::ZERO,
             &cancel,
             &shutdown,
@@ -395,7 +403,7 @@ fn deadline_passing_during_setup_prevents_the_spawn() {
     };
     assert_eq!(
         run_usage_with(
-            Path::new("/nonexistent-agy-binary"),
+            &Program::Fixed("/nonexistent-agy-binary".into()),
             WATCHDOG,
             &cancel,
             &shutdown,
@@ -422,7 +430,7 @@ fn shutdown_during_setup_prevents_the_spawn() {
     };
     assert_eq!(
         run_usage_with(
-            Path::new("/nonexistent-agy-binary"),
+            &Program::Fixed("/nonexistent-agy-binary".into()),
             WATCHDOG,
             &cancel,
             &shutdown,
@@ -444,7 +452,7 @@ fn killing_bridge_children_ends_a_running_usage() {
         let cancel = AtomicBool::new(false);
         let shutdown = AtomicBool::new(false);
         run_usage_with(
-            &script,
+            &Program::Fixed(script.clone()),
             WATCHDOG,
             &cancel,
             &shutdown,
@@ -468,7 +476,7 @@ fn usage_started_after_children_are_killed_fails() {
     bridge.kill_children();
     assert_eq!(
         run_usage_with(
-            &script,
+            &Program::Fixed(script.clone()),
             WATCHDOG,
             &cancel,
             &shutdown,

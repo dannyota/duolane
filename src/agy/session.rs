@@ -255,7 +255,7 @@ impl Connection {
         review: bool,
     ) -> Result<Self> {
         Self::start_shared(
-            program,
+            &super::program::Program::Fixed(program.to_owned()),
             cwd,
             workspace,
             acp::Launch::normal(review),
@@ -264,7 +264,7 @@ impl Connection {
         )
     }
     pub(super) fn start_shared(
-        program: &Path,
+        program: &super::program::Program,
         cwd: &Path,
         workspace: &std::fs::File,
         launch: acp::Launch,

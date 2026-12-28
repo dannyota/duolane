@@ -17,6 +17,9 @@
 - An account whose organization blocks Claude Code reads `access disabled` after
   `r`, also while the usage check itself is refused, instead of `limited` from
   old numbers.
+- `duolane agy serve` keeps working after an Antigravity CLI upgrade removes the
+  version it started with. A missing `agy` is reported as
+  `agy executable not found in PATH` instead of `agy request failed`.
 
 ## 0.29.0
 
