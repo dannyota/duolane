@@ -39,8 +39,11 @@ button, also the shared one of the one line band. Opening the usage details, a
 sign-in, the 5 minute timer, and every automatic refresh carry none.
 
 - The attempt decides once whether to send, and uses up its permission by
-  deciding, whatever the decision. So a request that an account action or
-  another profile's end makes run again after that sends no second message.
+  deciding, whatever the decision. So a request that an account action, another
+  profile's end, or a terminal handoff makes run again after that sends no
+  second message, for any profile it covers. Until a new permitted request comes
+  at least 5 seconds after the decision, the rerun counts as an attempt that had
+  a permission.
 - A permitted request that joins a running attempt gives it its permission. An
   attempt that decided with a permission absorbs every later one. When an
   attempt that decided without one gets it too late and ends as
@@ -129,12 +132,15 @@ name another login, model, or proxy. The environment holds only:
 - Anything else, including no answer in time: `check throttled`, with the
   earlier reading if there is one.
 
-`access disabled` says more than a refused check. A later attempt that ends as
-`check throttled` leaves it in place while the profile directory and the account
-are the same. A proxy reading of the account that is newer than the
-`access disabled` result shows in its place as soon as it is recorded, as after
-`check throttled`. An attempt that is cut off changes nothing. Any other result
-replaces it. The `retry-after` still holds automatic refreshes back.
+`access disabled` says more than a refused check. It belongs to the account: a
+later attempt that ends as `check throttled` leaves it in place, whichever
+profile led either attempt. A profile that signs in, changes its account, or has
+its directory replaced loses it, and the account keeps it while another profile
+that holds the account shows it. A proxy reading of the account that is newer
+than the `access disabled` result shows in its place as soon as it is recorded,
+as after `check throttled`. An attempt that is cut off changes nothing. Any
+other result replaces it. The `retry-after` still holds automatic refreshes
+back.
 
 ## Evidence
 
