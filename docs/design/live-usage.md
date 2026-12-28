@@ -13,8 +13,8 @@ Claude check, and is marked as such (owner, 2026-12-27).
   login, refresh, and the fallback command.
 - Hide old numbers, rejected: no new calls, but an idle account would show no
   number most of the time.
-- Probe with a minimal message, rejected: always fresh, but every refresh spends
-  quota on every account.
+- Send a minimal message on every refresh, rejected: it spends quota on every
+  account. One is sent only [after a refusal](claude-quota-message.md).
 
 In the in-process monitor on Unix, the Claude and Codex
 [usage cards](monitor.md#usage-cards), the Claude profile rows, and the ChatGPT
@@ -33,9 +33,9 @@ Each refresh first checks the profile's account, then tries
 `GET https://api.anthropic.com/api/oauth/usage`, with no query or body. Send
 `Authorization: Bearer <accessToken>`, `anthropic-beta: oauth-2025-04-20`,
 `Content-Type: application/json`, `Accept: application/json`, and duolane's
-`User-Agent`, plus normal HTTP transport headers such as `Host`. Never forward
-inbound or inherited authentication headers. The access token must have
-`user:profile` scope. No model runs.
+`User-Agent`, plus normal HTTP transport headers. Never forward inbound or
+inherited authentication headers. The access token must have `user:profile`
+scope.
 
 - Use a dedicated `tls::client_builder` client with redirects, retries, cookies,
   decompression, and environment proxies disabled; ignore provider URL settings.
@@ -66,15 +66,18 @@ inbound or inherited authentication headers. The access token must have
   `anthropic-ratelimit-unified-7d-status` identifies an exhausted window. The
   unified status `rejected` with a `five_hour` or `seven_day` representative
   claim also identifies the window. Show 100% used for each confirmed window. A
-  429 that identifies no window limits the usage endpoint, not the account: it
-  fails as `check throttled`, with the seconds of a single valid `retry-after`,
-  at most one hour, and runs no fallback, because the command asks the same
-  endpoint. A fresh 100% reading marks the profile `limited` and excludes it
-  from the switch suggestion even if Claude supplies no reset time.
+  429 that identifies no window limits the usage endpoint, not the account.
+  After one retry of a [short refusal](claude-quota-message.md#short-refusals)
+  it fails as `check throttled`, with the seconds of a single valid
+  `retry-after`, at most one hour. It runs no usage command, which asks the same
+  endpoint, but may send a
+  [message](claude-quota-message.md#when-a-message-is-sent). A fresh 100%
+  reading marks the profile `limited` and excludes it from the switch suggestion
+  even if Claude supplies no reset time.
 - An absent, unsupported, inaccessible, expired, or expiry-unknown credential,
   missing scope, HTTP 401, or an answer whose window keys are missing as above
   runs the [usage command](claude-usage-command.md) once for the same profile.
-  Claude Code may refresh its own login. Never retry HTTP in that attempt. HTTP
+  Claude Code may refresh its own login. HTTP is never retried otherwise. HTTP
   403 fails as `access disabled` without fallback, as one organization refused
   Claude Code subscription requests on 2026-12-08 (owner, 2026-12-09). duolane
   reads no 403 body, so the label also covers a 403 from anything else on the
@@ -299,9 +302,10 @@ is up, and asks for more only while its usage details are open.
   the plain ChatGPT pane, and opening the usage details. If the source's last
   attempt started less than 5 seconds ago, or is still running, the request
   joins it: it shows that attempt's result and starts no second call, so a held
-  key cannot flood a provider. An older result never answers a request. Profiles
-  on one account share one call for one request. A failed or signed out source
-  is asked again under the same rule. The same limit replaces the
+  key cannot flood a provider. [One exception](claude-quota-message.md) applies.
+  An older result never answers a request. Profiles on one account share one
+  call for one request. A failed or signed out source is asked again under the
+  same rule. The same limit replaces the
   [wait after an unread login](monitor-codex-accounts.md#live-usage) for a
   request (owner, 2026-12-26).
 - A request is never dropped without an effect. One that cannot run yet is kept
@@ -382,18 +386,14 @@ is up, and asks for more only while its usage details are open.
   strings. `n7o` (332691060) renders percent. The same binary reads the
   per-window status and reset headers at byte 332708933, and the unified status
   and claim at byte 332711612. This API is undocumented.
-- Owner measurements put `/usage` at 20–42 seconds and auth status below one
-  second. Direct HTTP latency and live cross-platform lookup remain unmeasured;
-  this design promises no subsecond refresh.
+- Owner measurements: `/usage` 20–42 seconds, auth status below one second.
 - The [usage command](claude-usage-command.md#evidence) records what the command
   printed, including the `team` and `max` observations of 2026-12-08.
 - On 2026-12-09 the in-process monitor showed both windows for two `team`
   accounts and for a `max` account whose five hour window was not open, and
   `unknown · not available` for three other `team` accounts. For those three,
   Claude Code 2.1.339 `/usage` printed the subscription line with no window
-  line. The HTTP status behind `not available` was not read, because duolane
-  never logs it; the organization of one of them had rejected Claude Code
-  subscription requests with HTTP 403 the day before.
+  line. One organization had answered HTTP 403 the day before.
 - The HTTP body of a `team` account without windows is unverified. The HTTP
   [no limits](#no-limits-reported) rule therefore needs both window keys present
   and `null`; a response that dropped or renamed them reaches the command

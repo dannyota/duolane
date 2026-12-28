@@ -5,12 +5,15 @@ What the in-process monitor shows for a Claude profile when its
 
 The usage endpoint can refuse checks while the account works: on 2026-12-27 it
 answered HTTP 429 for six profiles at once, one of them at 9% of its five hour
-window. The proxy still sees the current numbers on each Claude response.
+window. The proxy still sees the current numbers on each Claude response. After
+`check throttled`, a refresh the user asked for can make it see them with a
+[quota message](claude-quota-message.md).
 
 - When a check fails as `timed out`, `check throttled`, or `not available`, the
   profile shows the proxy's newest
   [recorded reading](claude-accounts.md#plan-usage) for that profile name.
-  `signed out` and `access disabled` never do.
+  `signed out` never does, and `access disabled` only with a
+  [newer reading](claude-quota-message.md#result).
 - It needs the account details to report a login for the profile's current
   directory, and that login to match the account the failed check found, if it
   found one. When they differ, the details are checked again and no reading
@@ -20,9 +23,9 @@ window. The proxy still sees the current numbers on each Claude response.
   account failed for one of those reasons, every profile verified to hold it
   shows the newest value among their fresh live values and proxy readings. A
   live value shows as live. A profile that is refreshing, signed out, or refused
-  with `access disabled` keeps its own state. The rows, the card, the header
-  chip, the switcher, the switch targets, and the confirmations all take this
-  one value.
+  with `access disabled` and no newer reading keeps its own state. The rows, the
+  card, the header chip, the switcher, the switch targets, and the confirmations
+  all take this one value.
 - A refreshing card keeps its earlier live value only while no newer reading of
   the account exists, and otherwise shows `refreshing`.
 - A window whose reset has passed, or that has no reset and is older than its

@@ -266,7 +266,8 @@ previous process in another terminal; close it first.
 `accounts list` and the `use` menu show how much of each account's five hour and
 seven day allowance is used. duolane reads this from responses that already pass
 through the proxy. It never asks Anthropic for usage and never reads a Claude
-credential to do so.
+credential to do so. Only the in-process monitor may send a
+[quota message](claude-quota-message.md), whose response counts here too.
 
 - Anthropic answers a message request with
   `anthropic-ratelimit-unified-5h-utilization`,
@@ -295,20 +296,21 @@ credential to do so.
   value is out of range.
 - The same file keeps a separate `used` map from a profile name to the Unix
   second of the newest successful (2xx) response on the Claude route for that
-  profile, with or without limit headers (owner, 2026-12-08). It holds no usage
-  number: a response without a window changes no window and no observation time,
-  so nothing is inferred from it. The map follows the name check, the 64-profile
-  bound, the lock, and the merge of the values, keeping the later time. The
-  proxy loads the map from the file when it starts, updates it in memory on
-  every such response, and saves it when the profile with the newest use changes
-  or that time advances by 60 seconds. A time later than now is ignored. When
-  two profiles share the newest second, the response the proxy saw later in
-  memory wins; among times loaded from the file, the earlier profile in roster
-  order wins. `accounts list` and the `use` menu ignore the map, and an older
-  duolane skips the unknown field and drops it when it rewrites the file. The
-  in-process monitor reads the proxy's in-memory map on each tick, never the
-  file, only to choose the profile its [Claude card](monitor.md#usage-cards)
-  names.
+  profile, with or without limit headers (owner, 2026-12-08), leaving out
+  [quota messages](claude-quota-message.md#how-the-proxy-recognizes-it). It
+  holds no usage number: a response without a window changes no window and no
+  observation time, so nothing is inferred from it. The map follows the name
+  check, the 64-profile bound, the lock, and the merge of the values, keeping
+  the later time. The proxy loads the map from the file when it starts, updates
+  it in memory on every such response, and saves it when the profile with the
+  newest use changes or that time advances by 60 seconds. A time later than now
+  is ignored. When two profiles share the newest second, the response the proxy
+  saw later in memory wins; among times loaded from the file, the earlier
+  profile in roster order wins. `accounts list` and the `use` menu ignore the
+  map, and an older duolane skips the unknown field and drops it when it
+  rewrites the file. The in-process monitor reads the proxy's in-memory map on
+  each tick, never the file, only to choose the profile its
+  [Claude card](monitor.md#usage-cards) names.
 - `claude-usage.json` also keeps `signed_in`, the second of the last successful
   sign-in duolane ran for a profile, under the same name check, bound, lock, and
   later-time merge. Every reader, and the proxy before it saves, ignores a
