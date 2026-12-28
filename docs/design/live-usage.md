@@ -222,27 +222,27 @@ monitors never run this check.
   to 1 and an RFC 3339 `reset_time` in UTC independently. Missing or invalid
   values and the Unix epoch reset become null. Ignore descriptions, response
   text, and unrelated fields.
-- Consumers join an in-flight refresh and receive its outcome. The bridge fixes
-  its `agy` path at startup, and Antigravity has one login, so the quota belongs
-  to the account and not to a binary version. The bridge observes no
-  authentication rebind, and the usage JSON names no account, so a reply cannot
-  be matched to the account of an ACP turn. A re-login can show the previous
-  account's quota for at most one 15-second cache period. Task confirmation
-  never uses a read that started before its `end_turn` receipt: it waits for
-  such a read to finish and then starts or joins a later one. Explicit MCP quota
-  reads may reuse a successful snapshot for 15 seconds after receipt, or until
-  the first future reset, whichever comes first. The coordinator keeps the start
-  and the result of the last attempt in one record. The screen applies the two
-  limits of [when it runs](#when-it-runs) to that record, whichever consumer
-  started the attempt, and keeps its own display age and 5 minute schedule. A
-  failed attempt never returns an older quota value as its result. A caller that
-  stops waiting detaches without cancelling other consumers. A request must
-  await reaping before another quota process can start. Keep snapshots only in
-  bridge memory.
+- Consumers join an in-flight refresh and receive its outcome. Each start looks
+  up `agy` on the bridge's `PATH`, outside the 10 seconds, so a hung `PATH`
+  entry blocks it. Antigravity has one login, so the quota belongs to the
+  account, not to a version. The bridge observes no authentication rebind, and
+  the usage JSON names no account, so a reply cannot be matched to the account
+  of an ACP turn. A re-login can show the previous account's quota for at most
+  one 15-second cache period. Task confirmation never uses a read that started
+  before its `end_turn` receipt: it waits for such a read, then starts or joins
+  a later one. Explicit MCP quota reads may reuse a successful snapshot for 15
+  seconds after receipt, or until the first future reset, whichever comes first.
+  The coordinator keeps the start and the result of the last attempt in one
+  record. The screen applies the two limits of [when it runs](#when-it-runs) to
+  that record, whichever consumer started the attempt, and keeps its own display
+  age and 5 minute schedule. A failed attempt never returns an older quota value
+  as its result. A caller that stops waiting detaches without cancelling other
+  consumers. A request must await reaping before another quota process can
+  start. Snapshots stay in memory.
 - Expose fixed failures to the screen and as MCP tool errors: `timed out`,
-  `failed` (start or nonzero exit), `output too large`, `invalid output`, and
-  `process limit reached`. No error contains child output. Task confirmation
-  maps reader failures to `quota_unconfirmed` as its design specifies.
+  `failed` (start or nonzero exit), `output too large`, `invalid output`,
+  `process limit reached`, and `agy executable not found in PATH`. No error
+  contains child output. Task confirmation maps them to `quota_unconfirmed`.
 
 The pane, titled `Antigravity plan` (`Stale Antigravity plan` while stale),
 starts with the state line used by the ChatGPT pane, then each group: its name,

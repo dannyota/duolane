@@ -3,6 +3,7 @@ use super::{
     hub::Request,
     limits::Limits,
     local::{BindConfig, request_at},
+    program::{Program, StartError},
 };
 use serde_json::Value;
 use std::{
@@ -167,4 +168,30 @@ async fn a_missing_agy_removes_the_review_profile() {
     assert_eq!(error.to_string(), MISSING);
     assert_eq!(fs::read_dir(&profiles).unwrap().count(), 0);
     assert_eq!(bridge.screen(None).processes_in_use, 0);
+}
+
+#[test]
+fn a_missing_interpreter_is_not_reported_as_a_missing_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agy");
+    fs::write(&program, "#!/nonexistent-interpreter\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let search = Program::Search(dir.path().as_os_str().to_owned());
+    let started = search.start(&Default::default(), |_| {});
+    assert_eq!(started.err(), Some(StartError::Failed));
+}
+
+#[tokio::test]
+async fn serving_refuses_to_start_without_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let bound = Service::bind(
+        false,
+        BindConfig {
+            path: dir.path().as_os_str().to_owned(),
+            state_dir: dir.path().join("state"),
+        },
+        Limits::default(),
+    )
+    .await;
+    assert_eq!(bound.err().unwrap().to_string(), MISSING);
 }
