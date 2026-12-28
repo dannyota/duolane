@@ -166,7 +166,10 @@ fn message_probe() {
         );
         limits::record(Some(holder), http::StatusCode::OK, &headers);
     }
-    let name = if mode == "default" {
+    if mode.starts_with("plugins_") {
+        unsafe { std::env::set_var("CLAUDE_CODE_PLUGIN_CACHE_DIR", root.join("chosen")) };
+    }
+    let name = if mode.ends_with("default") {
         "default"
     } else {
         "backup"
@@ -301,7 +304,7 @@ impl Fixture {
 fn the_message_child_gets_only_the_listed_command_and_environment() {
     let fixture = Fixture::new();
     let root = fixture.path();
-    for mode in ["exact", "default"] {
+    for mode in ["exact", "default", "plugins_named", "plugins_default"] {
         fixture.run(mode, &[]);
         assert_eq!(fixture.count("messages"), 1);
         let arguments = std::fs::read_to_string(root.join("args")).unwrap();
@@ -318,7 +321,7 @@ fn the_message_child_gets_only_the_listed_command_and_environment() {
             .filter_map(|line| line.split_once('='))
             .filter(|(name, _)| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name))
             .collect();
-        let profile = if mode == "default" {
+        let profile = if mode.ends_with("default") {
             "default"
         } else {
             "backup"
@@ -345,9 +348,12 @@ fn the_message_child_gets_only_the_listed_command_and_environment() {
             ("MAX_THINKING_TOKENS", "0".to_owned()),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".to_owned()),
         ]);
-        if mode != "default" {
+        if !mode.ends_with("default") {
             expected.insert("CLAUDE_CONFIG_DIR", at("config/claude-accounts/backup"));
             expected.insert("CLAUDE_CODE_PLUGIN_CACHE_DIR", at("home/.claude/plugins"));
+        }
+        if mode.starts_with("plugins_") {
+            expected.insert("CLAUDE_CODE_PLUGIN_CACHE_DIR", at("chosen"));
         }
         let environment: BTreeMap<&str, String> = environment
             .into_iter()

@@ -61,12 +61,13 @@ impl LiveUsage {
             self.request = self.request.wrapping_add(1).max(1);
             self.request
         };
+        let permitted = trigger == Trigger::Key;
         for name in profiles {
             if !identities.contains_key(name) {
                 continue;
             }
             let blocked = Some(name.as_str()) == self.blocked_profile.as_deref();
-            if asked != 0 && self.join_refresh(name, asked) {
+            if asked != 0 && self.join_refresh(name, asked, permitted) {
                 continue;
             }
             let profile = self
@@ -76,11 +77,11 @@ impl LiveUsage {
             if asked == 0 && (blocked || profile.refreshing()) {
                 continue;
             }
-            if recently_asked(profile, &self.attempts, asked != 0) {
+            if recently_asked(profile, &self.attempts, asked != 0, permitted) {
                 restore_failure(profile, &self.attempts);
                 continue;
             }
-            profile.begin(asked);
+            profile.begin(asked, permitted);
             profile.kept = blocked;
             if !blocked {
                 self.queue_check(name);
@@ -89,7 +90,7 @@ impl LiveUsage {
         self.start_queued_checks();
     }
 
-    pub(super) fn join_refresh(&mut self, name: &str, asked: u64) -> bool {
+    pub(super) fn join_refresh(&mut self, name: &str, asked: u64, permitted: bool) -> bool {
         let Some(profile) = self
             .profiles
             .get_mut(name)
@@ -98,23 +99,29 @@ impl LiveUsage {
             return false;
         };
         profile.asked = asked;
-        let answered_long_ago = profile.account.as_ref().is_some_and(|account| {
-            self.attempts
-                .iter()
-                .any(|a| a.account == *account && a.at.elapsed() >= ASK_JOIN)
+        let outdated = profile.account.as_ref().is_some_and(|account| {
+            self.attempts.iter().any(|a| {
+                a.account == *account && (a.at.elapsed() >= ASK_JOIN || (permitted && a.unasked))
+            })
         });
-        if answered_long_ago
-            && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name)
-        {
+        if outdated && let Some(pos) = self.active_verifies.iter().position(|t| t.name == name) {
             let task = self.active_verifies.swap_remove(pos);
             task.cancel.store(true, Ordering::Release);
             self.finishing.push(task);
             return false;
         }
+        let mut grouped = false;
         for group in &mut self.groups {
             if group.profiles.iter().any(|(member, _)| member == name) {
+                grouped = true;
                 group.request = asked;
+                if permitted {
+                    group.permission.grant();
+                }
             }
+        }
+        if !grouped && let Some(profile) = self.profiles.get_mut(name) {
+            profile.permitted |= permitted;
         }
         true
     }
@@ -145,7 +152,7 @@ impl LiveUsage {
         profile.account = None;
         profile.failed = None;
         profile.signed_in = Some(Instant::now());
-        profile.begin(self.request);
+        profile.begin(self.request, false);
         profile.kept = true;
     }
 
@@ -181,7 +188,7 @@ fn restore_failure(profile: &mut Profile, attempts: &[Attempt]) {
     profile.state = failure.map(ResultState::Failed);
 }
 
-fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> bool {
+fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool, permitted: bool) -> bool {
     let floor = if by_user { ASK_JOIN } else { COOLDOWN };
     if by_user && profile.state.is_none() {
         return false;
@@ -204,6 +211,7 @@ fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool) -> boo
             attempts.iter().any(|attempt| {
                 attempt.account == *account
                     && attempt.at.elapsed() < floor
+                    && !(permitted && attempt.unasked)
                     && (!by_user || profile.answered.is_some_and(|at| at >= attempt.at))
             })
         })

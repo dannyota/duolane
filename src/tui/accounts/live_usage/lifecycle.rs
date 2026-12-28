@@ -64,11 +64,17 @@ impl LiveUsage {
         for running in [&mut self.active_checks, &mut self.active_verifies] {
             tasks.extend(running.extract_if(.., |task| task.name == name));
         }
+        let mut returned = false;
         for mut group in std::mem::take(&mut self.groups) {
+            let member = group.profiles.iter().any(|(p, _)| p == name);
             let leads = group.profiles.first().is_some_and(|(p, _)| p == name);
             if group.running && leads {
                 let id = group.id;
-                tasks.extend(self.active_reads.extract_if(.., |task| task.id == id));
+                for task in self.active_reads.extract_if(.., |task| task.id == id) {
+                    task.cancel.store(true, Ordering::Release);
+                    tasks.push(task);
+                }
+                group.permission = events::granted(group.permission.take());
                 group.id = 0;
                 group.running = false;
                 group.started_at = None;
@@ -76,7 +82,12 @@ impl LiveUsage {
             group.profiles.retain(|(profile, _)| profile != name);
             if !group.profiles.is_empty() {
                 self.groups.push_back(group);
+            } else if member {
+                returned |= group.permission.take();
             }
+        }
+        if returned && let Some(profile) = self.profiles.get_mut(name) {
+            profile.permitted = true;
         }
         for task in &tasks {
             task.cancel.store(true, Ordering::Release);
@@ -120,9 +131,12 @@ impl LiveUsage {
             task.cancel.store(true, Ordering::Release);
             to_join.push(task);
         }
-        self.groups.clear();
+        for group in self.groups.drain(..) {
+            group.permission.take();
+        }
         let chat_handles = self.chats.stop();
         for profile in self.profiles.values_mut() {
+            profile.permitted = false;
             profile.cut_off();
         }
         for task in to_join {
@@ -214,6 +228,9 @@ impl LiveUsage {
     pub(in crate::tui::accounts) fn age_asks(&mut self, by: Duration) {
         for attempt in &mut self.attempts {
             attempt.at -= by;
+            if let Some(at) = &mut attempt.disabled_at {
+                *at -= by;
+            }
         }
         for profile in self.profiles.values_mut() {
             if let Some(failed) = &mut profile.failed {
@@ -231,6 +248,10 @@ impl LiveUsage {
         account: Option<&LiveAccount>,
         sequence: u64,
     ) {
+        match account {
+            Some(account) => self.holders.insert(name.to_owned(), account.clone()),
+            None => self.holders.remove(name),
+        };
         let Some(profile) = self.profiles.get(name) else {
             return;
         };
@@ -346,6 +367,15 @@ impl LiveUsage {
                 attempt.result = None;
             }
         }
+        for group in &self.groups {
+            if group.profiles.first().is_some_and(|(lead, _)| lead == name) {
+                group.permission.take();
+            }
+        }
+        if let Some(profile) = self.profiles.get_mut(name) {
+            profile.permitted = false;
+        }
+        self.holders.remove(name);
         let tasks = self.detach(name);
         self.finishing.extend(tasks);
         for profile in self.profiles.values_mut() {
@@ -392,6 +422,46 @@ impl LiveUsage {
 }
 
 impl LiveUsage {
+    pub(in crate::tui::accounts) fn access_disabled(&self) -> Vec<(String, SystemTime)> {
+        self.profiles
+            .iter()
+            .filter(|(_, profile)| {
+                matches!(
+                    profile.state,
+                    Some(ResultState::Failed(LiveFailure::AccessDisabled))
+                )
+            })
+            .filter_map(|(name, profile)| {
+                let account = profile.account.as_ref()?;
+                let attempt = self.attempts.iter().find(|a| a.account == *account)?;
+                Some((name.clone(), attempt.disabled_at?))
+            })
+            .collect()
+    }
+
+    pub(in crate::tui::accounts) fn lift_access_disabled(&mut self, name: &str) {
+        let Some(account) = self.profiles.get(name).and_then(|p| p.account.clone()) else {
+            return;
+        };
+        let lifted = LiveFailure::CheckThrottled(None);
+        for profile in self.profiles.values_mut() {
+            if profile.account.as_ref() == Some(&account)
+                && matches!(
+                    profile.state,
+                    Some(ResultState::Failed(LiveFailure::AccessDisabled))
+                )
+            {
+                profile.state = Some(ResultState::Failed(lifted));
+            }
+        }
+        for attempt in self.attempts.iter_mut().filter(|a| a.account == account) {
+            if matches!(attempt.result, Some(Err(LiveFailure::AccessDisabled))) {
+                attempt.result = Some(Err(lifted));
+                attempt.disabled_at = None;
+            }
+        }
+    }
+
     pub(in crate::tui::accounts) fn set_profiles(
         &mut self,
         profiles: &[String],

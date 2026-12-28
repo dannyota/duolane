@@ -1,0 +1,309 @@
+use super::*;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+
+const PAST_JOIN: Duration = Duration::from_secs(6);
+
+#[derive(Clone)]
+struct Call {
+    name: String,
+    holders: Vec<String>,
+    permitted: bool,
+}
+
+struct Shared {
+    email: Mutex<String>,
+    outcomes: Mutex<VecDeque<LiveFailure>>,
+    calls: Mutex<Vec<Call>>,
+    entered: AtomicUsize,
+    decided: AtomicUsize,
+    may_decide: AtomicUsize,
+    may_finish: AtomicUsize,
+}
+
+struct Rig {
+    live: LiveUsage,
+    shared: Arc<Shared>,
+    names: Vec<String>,
+    identities: BTreeMap<String, String>,
+}
+
+fn account(email: &str) -> LiveAccount {
+    LiveAccount {
+        email: email.into(),
+        organization: "org".into(),
+    }
+}
+
+fn hold(limit: &AtomicUsize, call: usize, cancel: &AtomicBool) {
+    while limit.load(Ordering::SeqCst) < call && !cancel.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+}
+
+impl Rig {
+    fn new(names: &[&str]) -> Self {
+        let shared = Arc::new(Shared {
+            email: Mutex::new("a@example.test".into()),
+            outcomes: Mutex::default(),
+            calls: Mutex::default(),
+            entered: AtomicUsize::new(0),
+            decided: AtomicUsize::new(0),
+            may_decide: AtomicUsize::new(usize::MAX),
+            may_finish: AtomicUsize::new(usize::MAX),
+        });
+        let (checked, read) = (shared.clone(), shared.clone());
+        let live = LiveUsage::new_with_start(
+            move |_, _| Ok(account(&checked.email.lock().unwrap())),
+            move |name, _, cancel, started, permission, holders| {
+                let call = read.entered.fetch_add(1, Ordering::SeqCst) + 1;
+                hold(&read.may_decide, call, cancel);
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(LiveFailure::NotAvailable);
+                }
+                let mut holders = holders.to_vec();
+                holders.sort();
+                read.calls.lock().unwrap().push(Call {
+                    name: name.to_owned(),
+                    holders,
+                    permitted: permission.decide(),
+                });
+                started();
+                read.decided.fetch_add(1, Ordering::SeqCst);
+                hold(&read.may_finish, call, cancel);
+                Err(read
+                    .outcomes
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(LiveFailure::CheckThrottled(None)))
+            },
+            |_| Err(LiveChatGptFailure::NotConfigured.into()),
+        )
+        .with_chat_enabled(false);
+        let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
+        let identities = names
+            .iter()
+            .map(|name: &String| (name.clone(), format!("id-{name}")))
+            .collect();
+        Self {
+            live,
+            shared,
+            names,
+            identities,
+        }
+    }
+
+    fn open(&mut self) {
+        self.live
+            .open(&self.names, &self.identities, SystemTime::now());
+    }
+
+    fn ask(&mut self, trigger: Trigger) {
+        self.live
+            .refresh_as(trigger, &self.names, &self.identities, SystemTime::now());
+    }
+
+    fn until(&mut self, done: impl Fn(&LiveUsage, &Shared) -> bool) {
+        let deadline = Instant::now() + crate::test_watchdog::TEST_WATCHDOG;
+        loop {
+            self.live.poll(SystemTime::now());
+            if done(&self.live, &self.shared) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the scheduler did not get there");
+            std::thread::yield_now();
+        }
+    }
+
+    fn settle(&mut self) {
+        self.until(|live, _| live.active_workers() == 0);
+    }
+
+    fn permitted(&self) -> Vec<bool> {
+        self.shared
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| call.permitted)
+            .collect()
+    }
+
+    fn row(&self, name: &str) -> Option<LiveFailure> {
+        match self.live.fresh(name, SystemTime::now()) {
+            Row::Failed(failure) => Some(failure),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn a_key_request_carries_permission_and_opening_and_the_timer_do_not() {
+    let mut rig = Rig::new(&["one"]);
+    rig.open();
+    rig.settle();
+    rig.live.expire_cooldowns();
+    rig.live.shift_next(PERIOD);
+    rig.live.tick(SystemTime::now());
+    rig.settle();
+    rig.live.age_asks(PAST_JOIN);
+    rig.ask(Trigger::Key);
+    rig.settle();
+    assert_eq!(rig.permitted(), [false, false, true]);
+}
+
+#[test]
+fn a_key_after_opening_asks_again_and_a_held_key_joins() {
+    let mut rig = Rig::new(&["one"]);
+    rig.open();
+    rig.settle();
+    rig.ask(Trigger::User);
+    rig.settle();
+    assert_eq!(rig.permitted(), [false]);
+    for _ in 0..2 {
+        rig.ask(Trigger::Key);
+        rig.settle();
+        assert_eq!(rig.permitted(), [false, true]);
+    }
+}
+
+#[test]
+fn a_key_during_an_undecided_attempt_gives_it_permission() {
+    let mut rig = Rig::new(&["one"]);
+    rig.shared.may_decide.store(0, Ordering::SeqCst);
+    rig.open();
+    rig.until(|_, shared| shared.entered.load(Ordering::SeqCst) == 1);
+    rig.ask(Trigger::Key);
+    rig.shared.may_decide.store(usize::MAX, Ordering::SeqCst);
+    rig.settle();
+    assert_eq!(rig.permitted(), [true]);
+}
+
+#[test]
+fn a_late_permission_reruns_the_attempt_once() {
+    let mut rig = Rig::new(&["one"]);
+    rig.shared.may_finish.store(0, Ordering::SeqCst);
+    rig.open();
+    rig.until(|_, shared| shared.decided.load(Ordering::SeqCst) == 1);
+    rig.ask(Trigger::Key);
+    rig.shared.may_finish.store(1, Ordering::SeqCst);
+    rig.until(|_, shared| shared.decided.load(Ordering::SeqCst) == 2);
+    assert!(matches!(
+        rig.live.fresh("one", SystemTime::now()),
+        Row::Refreshing
+    ));
+    rig.ask(Trigger::Key);
+    rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
+    rig.settle();
+    assert_eq!(rig.permitted(), [false, true]);
+    assert_eq!(rig.row("one"), Some(LiveFailure::CheckThrottled(None)));
+}
+
+#[test]
+fn an_account_action_keeps_only_an_undecided_permission() {
+    for names in [&["one"][..], &["one", "two"]] {
+        for decided in [false, true] {
+            let mut rig = Rig::new(names);
+            rig.open();
+            rig.settle();
+            if decided {
+                rig.shared.may_finish.store(1, Ordering::SeqCst);
+            } else {
+                rig.shared.may_decide.store(1, Ordering::SeqCst);
+            }
+            rig.live.age_asks(PAST_JOIN);
+            rig.ask(Trigger::Key);
+            rig.until(|_, shared| {
+                shared.entered.load(Ordering::SeqCst) == 2
+                    && (!decided || shared.decided.load(Ordering::SeqCst) == 2)
+            });
+            let group = &rig.live.groups[0];
+            let leader = group.profiles[0].0.clone();
+            rig.until(|live, _| live.groups[0].profiles.len() == names.len());
+            rig.live.stop_profile(&leader);
+            rig.shared.may_decide.store(usize::MAX, Ordering::SeqCst);
+            rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
+            rig.settle();
+            let permitted = rig.permitted();
+            let count = permitted.iter().filter(|permitted| **permitted).count();
+            assert_eq!(count, 1, "{names:?} {decided}");
+            assert_eq!(permitted.last(), Some(&!decided), "{names:?} {decided}");
+        }
+    }
+}
+
+#[test]
+fn a_handoff_sign_in_replaced_directory_or_other_account_drops_permission() {
+    for drop in ["handoff", "sign-in", "directory", "account"] {
+        let mut rig = Rig::new(&["one"]);
+        rig.open();
+        rig.settle();
+        rig.live.age_asks(PAST_JOIN);
+        if drop == "account" {
+            *rig.shared.email.lock().unwrap() = "b@example.test".into();
+            rig.ask(Trigger::Key);
+        } else {
+            rig.shared.may_decide.store(1, Ordering::SeqCst);
+            rig.ask(Trigger::Key);
+            rig.until(|_, shared| shared.entered.load(Ordering::SeqCst) == 2);
+            match drop {
+                "handoff" => {
+                    rig.live.pause();
+                    rig.live
+                        .resume(None, &rig.names, &rig.identities, SystemTime::now());
+                }
+                "sign-in" => rig.live.ask_signed_in("one"),
+                _ => {
+                    rig.identities.insert("one".into(), "replaced".into());
+                    rig.live.set_identities(&rig.identities);
+                }
+            }
+            rig.shared.may_decide.store(usize::MAX, Ordering::SeqCst);
+        }
+        rig.settle();
+        assert_eq!(rig.permitted(), [false, false], "{drop}");
+    }
+}
+
+#[test]
+fn profiles_of_one_account_share_one_attempt_and_name_its_holders() {
+    let mut rig = Rig::new(&["one", "two"]);
+    rig.open();
+    rig.settle();
+    rig.live
+        .reconcile_account("three", Some(&account("a@example.test")), 1);
+    rig.live
+        .reconcile_account("four", Some(&account("b@example.test")), 1);
+    rig.ask(Trigger::Key);
+    rig.settle();
+    assert_eq!(rig.permitted(), [false, true]);
+    let call = rig.shared.calls.lock().unwrap().last().unwrap().clone();
+    let other = if call.name == "one" { "two" } else { "one" };
+    let mut holders = vec![other.to_owned(), "three".to_owned()];
+    holders.sort();
+    assert_eq!(call.holders, holders);
+}
+
+#[test]
+fn access_disabled_survives_a_throttled_check_only() {
+    let mut rig = Rig::new(&["one"]);
+    rig.shared.outcomes.lock().unwrap().extend([
+        LiveFailure::AccessDisabled,
+        LiveFailure::CheckThrottled(None),
+        LiveFailure::NotAvailable,
+        LiveFailure::CheckThrottled(None),
+    ]);
+    rig.open();
+    rig.settle();
+    for expected in [
+        LiveFailure::AccessDisabled,
+        LiveFailure::NotAvailable,
+        LiveFailure::CheckThrottled(None),
+    ] {
+        rig.live.age_asks(PAST_JOIN);
+        rig.ask(Trigger::Key);
+        rig.settle();
+        assert_eq!(rig.row("one"), Some(expected));
+    }
+}

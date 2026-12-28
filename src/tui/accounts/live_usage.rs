@@ -1,7 +1,7 @@
 #![cfg(unix)]
 #![allow(dead_code)]
 
-use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure};
+use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure, Permission};
 #[cfg(test)]
 use crate::providers::codex::live_usage::LiveChatGptFailure;
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptUsage};
@@ -26,6 +26,8 @@ type ReadClaude = dyn Fn(
         &LiveAccount,
         &AtomicBool,
         &dyn Fn(),
+        &Permission,
+        &[String],
     ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
     + Send
     + Sync;
@@ -81,6 +83,7 @@ struct Profile {
     asked: u64,
     kept: bool,
     answered: Option<Instant>,
+    permitted: bool,
 }
 
 impl Profile {
@@ -98,6 +101,7 @@ impl Profile {
             asked: 0,
             kept: false,
             answered: None,
+            permitted: false,
         }
     }
 
@@ -105,8 +109,9 @@ impl Profile {
         matches!(self.state, Some(ResultState::Refreshing))
     }
 
-    fn begin(&mut self, asked: u64) {
+    fn begin(&mut self, asked: u64, permitted: bool) {
         self.asked = asked;
+        self.permitted = permitted;
         self.source = None;
         self.previous = match self.state.replace(ResultState::Refreshing) {
             Some(ResultState::Value(value, account, observed)) => {
@@ -137,6 +142,7 @@ impl Profile {
 
     fn clear(&mut self) {
         self.kept = false;
+        self.permitted = false;
         self.state = None;
         self.previous = None;
     }
@@ -158,6 +164,7 @@ struct Group {
     profiles: Vec<(String, u64)>,
     running: bool,
     started_at: Option<Instant>,
+    permission: Arc<Permission>,
 }
 
 struct Attempt {
@@ -169,6 +176,8 @@ struct Attempt {
     held_until: Option<Instant>,
     result: Option<Result<LiveClaudeUsage, LiveFailure>>,
     identity: Option<String>,
+    unasked: bool,
+    disabled_at: Option<SystemTime>,
 }
 
 impl Attempt {
@@ -237,6 +246,7 @@ pub(super) struct LiveUsage {
     selected: Vec<String>,
     identities: BTreeMap<String, String>,
     attempts: Vec<Attempt>,
+    holders: BTreeMap<String, LiveAccount>,
     groups: VecDeque<Group>,
     check_queue: VecDeque<QueuedCheck>,
     active_checks: Vec<RunningTask>,
@@ -286,7 +296,7 @@ impl LiveUsage {
     ) -> Self {
         Self::with_sources(
             check,
-            move |name, account, cancel, started| {
+            move |name, account, cancel, started, _, _| {
                 started();
                 read(name, account, cancel).map(|usage| (usage, None))
             },
@@ -302,6 +312,8 @@ impl LiveUsage {
             &LiveAccount,
             &AtomicBool,
             &dyn Fn(),
+            &Permission,
+            &[String],
         ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
         + Send
         + Sync
@@ -321,6 +333,8 @@ impl LiveUsage {
             &LiveAccount,
             &AtomicBool,
             &dyn Fn(),
+            &Permission,
+            &[String],
         ) -> Result<(LiveClaudeUsage, Option<String>), LiveFailure>
         + Send
         + Sync
@@ -343,6 +357,7 @@ impl LiveUsage {
             selected: Vec::new(),
             identities: BTreeMap::new(),
             attempts: Vec::new(),
+            holders: BTreeMap::new(),
             groups: VecDeque::new(),
             check_queue: VecDeque::new(),
             active_checks: Vec::new(),
@@ -630,3 +645,7 @@ mod ask_tests;
 #[cfg(test)]
 #[path = "live_usage/transition_tests.rs"]
 mod transition_tests;
+
+#[cfg(test)]
+#[path = "live_usage/permission_tests.rs"]
+mod permission_tests;

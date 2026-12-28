@@ -1,4 +1,5 @@
 use super::live_usage::LiveFailure;
+use super::plugins::PLUGINS_VARIABLE;
 use super::probe::{Output, Probe, ProbeDir};
 use crate::config::AliasProvider;
 use crate::intercept::quota_message::RegisteredMessage;
@@ -51,6 +52,12 @@ fn command(
     }
     if let Some(config) = config {
         command.env("CLAUDE_CONFIG_DIR", config);
+    }
+    if super::plugins::plugins_overridden() {
+        if let Some(chosen) = std::env::var_os(PLUGINS_VARIABLE) {
+            command.env(PLUGINS_VARIABLE, chosen);
+        }
+    } else if config.is_some() {
         let plugins =
             crate::paths::home_dir().and_then(|home| super::plugins::checked_plugins_dir(&home));
         if let Ok(plugins) = plugins {

@@ -126,17 +126,18 @@ In the local Unix monitor, the Claude profiles form a table with the columns of
 `duolane accounts list`: account email, plan, both limit windows, the time left
 on the login, status, and the age of the usage. The local monitor asks Anthropic
 and OpenAI for the current usage when it starts, on `r`, on a card's refresh
-button, when Usage opens, after a sign-in, and every 5 minutes, without spending
-tokens; a row shows `refreshing` while its check waits or runs. `r`, a refresh
-button, and opening Usage always ask again, unless the last attempt started
-under 5 seconds ago or is still running; then you see that attempt's result. The
-`duolane agy serve` terminal does the same. Overview keeps the Claude card's
-profile and ChatGPT current; Usage checks every Claude profile too. A value
-older than 15 minutes or past its reset reads `stale` and shows no number. A
-login under 3 days is yellow. `●` marks the profile saved for the next launch
-and `★` the available profile with the most room; duolane never switches on its
-own. The bottom border of the pane gives the total over the accounts with fresh
-usage.
+button, when Usage opens, after a sign-in, and every 5 minutes; a row shows
+`refreshing` while its check waits or runs. Only `r` and a refresh button can
+[spend a few tokens](Claude-Accounts.md#when-anthropic-refuses-the-usage-check).
+`r`, a refresh button, and opening Usage always ask again, unless the last
+attempt started under 5 seconds ago or is still running; then you see that
+attempt's result. The `duolane agy serve` terminal does the same. Overview keeps
+the Claude card's profile and ChatGPT current; Usage checks every Claude profile
+too. A value older than 15 minutes or past its reset reads `stale` and shows no
+number. A login under 3 days is yellow. `●` marks the profile saved for the next
+launch and `★` the available profile with the most room; duolane never switches
+on its own. The bottom border of the pane gives the total over the accounts with
+fresh usage.
 
 The local monitor also lists your ChatGPT logins in a `ChatGPT accounts` table,
 with the same percent bars. [ChatGPT Accounts](ChatGPT-Accounts.md) explains how
@@ -147,8 +148,7 @@ limited to 10 seconds. Claude Code still verifies the profile identity. When the
 saved login needs renewal or its storage is unsupported, one Claude Code
 `/usage` command may run instead, with a 60-second child limit. These limits
 exclude the account checks. An exhausted Claude usage window shows 100% used (0%
-left). If the usage service throttles the check without identifying an exhausted
-window, Usage shows `Unknown`. duolane never refreshes or writes Claude tokens.
+left). duolane never refreshes or writes Claude tokens.
 
 Select a Claude profile with the arrow keys or a click, then press Enter to
 review and confirm the next-launch choice. Press `r` in Usage to reload the

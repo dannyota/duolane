@@ -651,3 +651,6 @@ fn the_card_counts_another_account_by_its_reading_with_the_mark_first() {
     assert_eq!(extra, "1 more · proxy <1m · fullest week 77% other");
     accounts.close();
 }
+
+#[path = "permission_view_tests.rs"]
+mod permission_view_tests;

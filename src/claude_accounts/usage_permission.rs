@@ -19,7 +19,6 @@ impl Permission {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[allow(dead_code)]
     pub fn grant(&self) {
         match &mut *self.state() {
             State::Open { granted } => *granted = true,
@@ -28,7 +27,15 @@ impl Permission {
         }
     }
 
-    pub(super) fn decide(&self) -> bool {
+    pub fn take(&self) -> bool {
+        match &mut *self.state() {
+            State::Open { granted: held } | State::Decided { late: held, .. } => {
+                std::mem::take(held)
+            }
+        }
+    }
+
+    pub(crate) fn decide(&self) -> bool {
         let mut state = self.state();
         let State::Open { granted } = *state else {
             return false;
@@ -40,12 +47,10 @@ impl Permission {
         granted
     }
 
-    #[allow(dead_code)]
     pub fn late(&self) -> bool {
         matches!(*self.state(), State::Decided { late: true, .. })
     }
 
-    #[allow(dead_code)]
     pub fn held_none(&self) -> bool {
         matches!(
             *self.state(),

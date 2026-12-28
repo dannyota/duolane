@@ -61,6 +61,22 @@ such as `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Claude Code settings
 and managed policies can still change authentication; check `/status` if you use
 them.
 
+## When Anthropic refuses the usage check
+
+Anthropic's usage service sometimes answers HTTP 429 while the account still
+works. duolane asks once more when the wait is at most 5 seconds. Otherwise the
+row shows the numbers the proxy last saw, marked `proxy <age>`, or
+`unknown · check throttled` without any.
+
+If you pressed `r` or a refresh button, duolane then sends one very small Haiku
+message, about 650 tokens, with that account through `claude -p`, and reads the
+current limits from the answer. This needs `duolane serve --intercept`. It is
+skipped when the proxy saw the account's numbers in the last 60 seconds. The
+message starts the account's five hour window if none is open, and its weekly
+window if the last one has reset. Opening Usage and the 5 minute checks never
+send it. If Anthropic answers that the organization may not use Claude Code, the
+row reads `access disabled`.
+
 ## Switch a running session
 
 On macOS and Linux, a session started by `duolane claude` can move to another
