@@ -12,6 +12,8 @@ mod monitor;
 #[cfg(unix)]
 mod picker;
 mod plugins;
+#[cfg(unix)]
+mod probe;
 pub(crate) mod profile_state;
 #[cfg(unix)]
 mod quota_hook;
@@ -33,6 +35,8 @@ mod switch_target;
 mod usage_credentials;
 #[cfg(unix)]
 mod usage_http;
+#[cfg(unix)]
+mod usage_message;
 
 pub use crate::account_store::recorded_login::Confirmed;
 use crate::account_store::valid_name;

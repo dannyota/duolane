@@ -6,7 +6,7 @@ use http::StatusCode;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Outcome {
-    #[allow(dead_code)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) status: Option<StatusCode>,
     #[allow(dead_code)]
     pub(crate) had_window: bool,
@@ -41,7 +41,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn find(id: &str) -> Option<QuotaMessage> {
+pub(crate) fn find(id: &str) -> Option<QuotaMessage> {
     lock(&MESSAGES).get(id).cloned()
 }
 
@@ -51,7 +51,7 @@ pub(crate) struct RegisteredMessage {
 }
 
 impl RegisteredMessage {
-    #[allow(dead_code)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn new(profile: &str) -> Self {
         let id = super::launch::new_id();
         let message = QuotaMessage(Arc::new(Message {
@@ -63,12 +63,12 @@ impl RegisteredMessage {
         Self { id, message }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn outcome(&self) -> Outcome {
         *lock(&self.message.0.outcome)
     }

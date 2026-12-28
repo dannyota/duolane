@@ -632,6 +632,24 @@ pub(crate) fn load() -> BTreeMap<String, Limits> {
     profiles
 }
 
+#[cfg(unix)]
+pub(crate) fn has_recent_reading(names: &[&str], seconds: u64) -> bool {
+    let current = now();
+    let signed_in = read_document(&crate::paths::state_dir(), current).1;
+    let Ok((memory, seen)) = STATE
+        .lock()
+        .map(|state| (state.profiles.clone(), state.window_seen.clone()))
+    else {
+        return true;
+    };
+    let memory = since_sign_in(memory, &seen, &signed_in);
+    names.iter().any(|name| {
+        memory
+            .get(*name)
+            .is_some_and(|limits| current.saturating_sub(limits.observed_at) < seconds)
+    })
+}
+
 #[cfg(not(unix))]
 pub(crate) fn load() -> BTreeMap<String, Limits> {
     STATE

@@ -90,8 +90,9 @@ and its exit code decides nothing. User settings do not load, so they cannot
 name another login, model, or proxy. The environment holds only:
 
 - `HOME`, `USER`, `LOGNAME`, `PATH`, and `TMPDIR` from duolane, and
-  `CLAUDE_CONFIG_DIR` and the
-  [shared plugin folder](shared-claude-config.md#plugins) for a named profile.
+  `CLAUDE_CONFIG_DIR` for a named profile. `CLAUDE_CODE_PLUGIN_CACHE_DIR`
+  follows the [plugin folder](shared-claude-config.md#plugins) rule, where an
+  inherited value wins.
 - `HTTPS_PROXY` and `https_proxy`, which name this process's listener with the
   profile tag, `default` included, and a message id. The port and the password
   come from the running listener.

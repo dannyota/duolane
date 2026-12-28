@@ -119,7 +119,16 @@ impl Accounts {
             live: local.then(|| {
                 live_usage::LiveUsage::new_with_start(
                     crate::claude_accounts::live_usage::check_profile,
-                    crate::claude_accounts::live_usage::refresh_profile_for_with_start,
+                    |name, account, cancel, started| {
+                        crate::claude_accounts::live_usage::refresh_profile_for_with_start(
+                            name,
+                            account,
+                            cancel,
+                            started,
+                            &Default::default(),
+                            &[],
+                        )
+                    },
                     |_| {
                         Err(
                             crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured
@@ -205,7 +214,16 @@ impl Accounts {
             };
             let live = live_usage::LiveUsage::new_with_start(
                 crate::claude_accounts::live_usage::check_profile,
-                crate::claude_accounts::live_usage::refresh_profile_for_with_start,
+                |name, account, cancel, started| {
+                    crate::claude_accounts::live_usage::refresh_profile_for_with_start(
+                        name,
+                        account,
+                        cancel,
+                        started,
+                        &Default::default(),
+                        &[],
+                    )
+                },
                 |_| {
                     Err(
                         crate::providers::codex::live_usage::LiveChatGptFailure::NotConfigured

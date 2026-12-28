@@ -38,8 +38,8 @@ pub(crate) use launch::{
 pub(crate) use launch::{VARIABLE as LAUNCH_VARIABLE, request_here as request_switch};
 pub use listener::InterceptListener;
 pub use renewal::renew;
-#[allow(unused_imports)]
-pub(crate) use running::message_proxy_url;
+#[cfg(unix)]
+pub(crate) use running::{listener_serves, message_environment};
 pub use settings::{cleanup, setup};
 pub use wrapper::run as run_claude;
 

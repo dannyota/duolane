@@ -500,3 +500,12 @@ fn sign_in_times_keep_valid_names_the_past_the_newest_and_a_bound() {
     assert_eq!(signed_in.len(), MAX_PROFILES);
     assert!(signed_in.contains_key("work") && !signed_in.contains_key("p0"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_reading_from_before_a_sign_in_is_not_recent() {
+    record(Some("work"), http::StatusCode::OK, &readings_of(&["5h"]));
+    assert!(has_recent_reading(&["work"], 60));
+    record_sign_in("work");
+    assert!(!has_recent_reading(&["work"], 60));
+}
