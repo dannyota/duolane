@@ -160,6 +160,14 @@ Claude Code 2.1.358, 2026-12-28, on the owner's `team` profiles and one
   recorded 100% for the week.
 - A profile shown as `limited` from an old reading answered HTTP 403
   `oauth_not_allowed_for_organization`.
+- One run of this implementation at 16:01 UTC, over nine profiles. Opening Usage
+  sent nothing. One `r` then sent five messages, all on the Claude route.
+  Anthropic answered each with HTTP 403
+  `OAuth authentication is currently not allowed for this organization` and 0
+  tokens. Six rows read `access disabled`; two of them already did from the
+  usage check alone, before any message. The log does not name the profile of a
+  message. No account got an answer with limits in this run, so that case rests
+  on the measurements above.
 - With a toy key and local listeners, a proxy in the user settings `env`
   replaced the one of the process, and with `--setting-sources ""` it did not.
   The [CLI reference](https://code.claude.com/docs/en/cli-reference) lists the
