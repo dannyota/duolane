@@ -174,6 +174,7 @@ impl LiveUsage {
                                 timestamp_time(usage.observed).unwrap_or(now),
                             ),
                             Ok(found) => {
+                                profile.disabled_at = None;
                                 profile.account = Some(found);
                                 profile.fail(started_at);
                                 ResultState::Failed(LiveFailure::NotAvailable)
@@ -238,6 +239,7 @@ impl LiveUsage {
                 .is_none_or(|known| *known == account)
         });
         if profile.account.as_ref() != Some(&account) {
+            profile.disabled_at = None;
             profile.previous = None;
         }
         profile.account = Some(account.clone());
@@ -518,7 +520,8 @@ impl LiveUsage {
                 None
             };
             profile.answered = Some(Instant::now());
-            profile.disabled_at = Some(disabled_at);
+            profile.disabled_at =
+                matches!(result, Err(LiveFailure::AccessDisabled)).then_some(disabled_at);
             match &result {
                 Err(error) => {
                     profile.previous = None;

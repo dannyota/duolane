@@ -61,6 +61,9 @@ impl Rig {
                 {
                     std::thread::yield_now();
                 }
+                if name == "card" {
+                    return Ok(account("card@example.test"));
+                }
                 Ok(account(&checked.email.lock().unwrap()))
             },
             move |name, _, cancel, started, permission, holders| {
@@ -443,4 +446,62 @@ fn a_sibling_of_the_same_request_sends_no_second_message() {
         rig.settle();
         assert_eq!(rig.permitted(), [false, true, false], "{finished}");
     }
+}
+
+#[test]
+fn access_disabled_passes_to_a_profile_whose_check_was_cut_off() {
+    for trigger in [Trigger::User, Trigger::Auto] {
+        let mut rig = Rig::new(&["one", "two"]);
+        rig.shared
+            .outcomes
+            .lock()
+            .unwrap()
+            .push_back(LiveFailure::AccessDisabled);
+        rig.open();
+        rig.settle();
+        let source = rig.shared.calls.lock().unwrap()[0].name.clone();
+        let other = if source == "one" { "two" } else { "one" };
+        rig.live.age_asks(Duration::from_secs(60));
+        rig.shared.held.lock().unwrap().insert(other.into());
+        rig.live
+            .refresh_profiles(&[other.into()], &rig.identities, trigger);
+        rig.live.stop_profile(other);
+        rig.identities.insert(source, "replaced".into());
+        rig.live.set_identities(&rig.identities);
+        rig.shared.held.lock().unwrap().clear();
+        rig.settle();
+        rig.live.age_asks(PAST_JOIN);
+        rig.live
+            .refresh_profiles(&[other.into()], &rig.identities, Trigger::User);
+        rig.settle();
+        let kind = u8::from(trigger == Trigger::Auto);
+        assert_eq!(rig.row(other), Some(LiveFailure::AccessDisabled), "{kind}");
+    }
+}
+
+#[test]
+fn a_message_killed_by_closing_usage_is_not_sent_again() {
+    let mut rig = Rig::new(&["one", "card"]);
+    rig.live
+        .start_overview(Some("card"), &rig.identities, SystemTime::now());
+    rig.settle();
+    rig.open();
+    rig.settle();
+    rig.live.age_asks(PAST_JOIN);
+    rig.shared.may_finish.store(2, Ordering::SeqCst);
+    let one = ["one".to_owned()];
+    rig.live
+        .refresh_profiles(&one, &rig.identities, Trigger::Key);
+    rig.until(|_, shared| shared.decided.load(Ordering::SeqCst) == 3);
+    rig.live.close();
+    rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
+    rig.settle();
+    rig.open();
+    rig.settle();
+    rig.live
+        .refresh_profiles(&one, &rig.identities, Trigger::Key);
+    rig.settle();
+    let permitted = rig.permitted();
+    let count = permitted.iter().filter(|permitted| **permitted).count();
+    assert_eq!(count, 1, "{permitted:?}");
 }

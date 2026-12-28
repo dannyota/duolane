@@ -613,6 +613,7 @@ impl LiveUsage {
                     task.cancel.store(true, Ordering::Release);
                     self.finishing.push(task);
                 }
+                self.cut_off_permission(&group.account, &group.permission);
                 for (name, _) in group.profiles {
                     cancelled_profiles.push(name);
                 }

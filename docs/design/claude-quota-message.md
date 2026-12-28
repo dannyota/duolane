@@ -136,11 +136,11 @@ name another login, model, or proxy. The environment holds only:
 later attempt that ends as `check throttled` leaves it in place, whichever
 profile led either attempt. A profile that signs in, changes its account, or has
 its directory replaced loses it, and the account keeps it while another profile
-that holds the account shows it. A proxy reading of the account that is newer
-than the `access disabled` result shows in its place as soon as it is recorded,
-as after `check throttled`. An attempt that is cut off changes nothing. Any
-other result replaces it. The `retry-after` still holds automatic refreshes
-back.
+that holds the account was last told it, even if a check of that profile is
+running or was cut off. A proxy reading of the account that is newer than the
+`access disabled` result shows in its place as soon as it is recorded, as after
+`check throttled`. An attempt that is cut off changes nothing. Any other result
+replaces it. The `retry-after` still holds automatic refreshes back.
 
 ## Evidence
 

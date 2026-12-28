@@ -194,8 +194,10 @@ fn restore_failure(profile: &mut Profile, attempts: &[Attempt]) {
             let failure = attempt.result.as_ref()?.as_ref().err().copied()?;
             Some((failure, attempt.disabled_at))
         });
-    profile.disabled_at = failure.and_then(|(_, disabled_at)| disabled_at);
-    profile.state = failure.map(|(failure, _)| ResultState::Failed(failure));
+    if let Some((failure, disabled_at)) = failure {
+        profile.disabled_at = disabled_at;
+        profile.state = Some(ResultState::Failed(failure));
+    }
 }
 
 fn recently_asked(
