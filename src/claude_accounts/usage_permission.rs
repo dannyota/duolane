@@ -8,6 +8,14 @@ enum State {
 
 pub struct Permission(Mutex<State>);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Carried {
+    #[default]
+    Nothing,
+    Grant,
+    Used,
+}
+
 impl Default for Permission {
     fn default() -> Self {
         Self(Mutex::new(State::Open { granted: false }))
@@ -27,10 +35,38 @@ impl Permission {
         }
     }
 
-    pub fn take(&self) -> bool {
-        match &mut *self.state() {
-            State::Open { granted: held } | State::Decided { late: held, .. } => {
-                std::mem::take(held)
+    pub fn cut_off(&self) -> Carried {
+        let mut state = self.state();
+        let (held, used) = match &mut *state {
+            State::Open { granted } => (std::mem::take(granted), false),
+            State::Decided { had, late } => (std::mem::take(late), *had),
+        };
+        match (held, used) {
+            (true, _) => Carried::Grant,
+            (false, true) => Carried::Used,
+            (false, false) => Carried::Nothing,
+        }
+    }
+
+    pub fn carry(&self, carried: Carried) {
+        match carried {
+            Carried::Nothing => {}
+            Carried::Grant => self.grant(),
+            Carried::Used => {
+                let mut state = self.state();
+                if matches!(
+                    *state,
+                    State::Open { granted: false }
+                        | State::Decided {
+                            had: false,
+                            late: false
+                        }
+                ) {
+                    *state = State::Decided {
+                        had: true,
+                        late: false,
+                    };
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 
-pub use permission::Permission;
+pub use permission::{Carried, Permission};
 
 pub(super) fn remove_probe_project(
     home: &std::path::Path,

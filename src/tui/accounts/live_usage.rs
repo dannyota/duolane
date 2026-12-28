@@ -1,7 +1,9 @@
 #![cfg(unix)]
 #![allow(dead_code)]
 
-use crate::claude_accounts::live_usage::{LiveAccount, LiveClaudeUsage, LiveFailure, Permission};
+use crate::claude_accounts::live_usage::{
+    Carried, LiveAccount, LiveClaudeUsage, LiveFailure, Permission,
+};
 #[cfg(test)]
 use crate::providers::codex::live_usage::LiveChatGptFailure;
 use crate::providers::codex::live_usage::{LiveChatGptError, LiveChatGptUsage};
@@ -83,7 +85,8 @@ struct Profile {
     asked: u64,
     kept: bool,
     answered: Option<Instant>,
-    permitted: bool,
+    carried: Carried,
+    disabled_at: Option<SystemTime>,
 }
 
 impl Profile {
@@ -101,7 +104,8 @@ impl Profile {
             asked: 0,
             kept: false,
             answered: None,
-            permitted: false,
+            carried: Carried::Nothing,
+            disabled_at: None,
         }
     }
 
@@ -111,7 +115,11 @@ impl Profile {
 
     fn begin(&mut self, asked: u64, permitted: bool) {
         self.asked = asked;
-        self.permitted = permitted;
+        self.carried = if permitted {
+            Carried::Grant
+        } else {
+            Carried::Nothing
+        };
         self.source = None;
         self.previous = match self.state.replace(ResultState::Refreshing) {
             Some(ResultState::Value(value, account, observed)) => {
@@ -142,7 +150,7 @@ impl Profile {
 
     fn clear(&mut self) {
         self.kept = false;
-        self.permitted = false;
+        self.carried = Carried::Nothing;
         self.state = None;
         self.previous = None;
     }

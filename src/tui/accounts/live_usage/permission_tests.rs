@@ -307,3 +307,92 @@ fn access_disabled_survives_a_throttled_check_only() {
         assert_eq!(rig.row("one"), Some(expected));
     }
 }
+
+#[test]
+fn access_disabled_follows_the_account_until_its_source_is_replaced() {
+    let mut rig = Rig::new(&["one", "two"]);
+    rig.shared
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_back(LiveFailure::AccessDisabled);
+    rig.open();
+    rig.settle();
+    let source = rig.shared.calls.lock().unwrap()[0].name.clone();
+    let other = if source == "one" { "two" } else { "one" };
+    for expected in [
+        LiveFailure::AccessDisabled,
+        LiveFailure::CheckThrottled(None),
+    ] {
+        if expected != LiveFailure::AccessDisabled {
+            rig.identities.insert(source.clone(), "replaced".into());
+        }
+        rig.live.age_asks(PAST_JOIN);
+        rig.live
+            .refresh_profiles(&[other.into()], &rig.identities, Trigger::User);
+        rig.settle();
+        assert_eq!(rig.shared.calls.lock().unwrap().last().unwrap().name, other);
+        assert_eq!(rig.row(other), Some(expected));
+    }
+}
+
+#[test]
+fn access_disabled_keeps_its_time_after_a_sibling_replaces_the_attempt() {
+    let mut rig = Rig::new(&["one", "two"]);
+    rig.shared
+        .outcomes
+        .lock()
+        .unwrap()
+        .extend([LiveFailure::AccessDisabled, LiveFailure::TimedOut]);
+    rig.live
+        .open(&rig.names[..1], &rig.identities, SystemTime::now());
+    rig.settle();
+    rig.live.age_asks(PAST_JOIN);
+    let before = rig.live.access_disabled();
+    rig.live
+        .refresh_profiles(&["two".into()], &rig.identities, Trigger::User);
+    rig.settle();
+    assert_eq!(rig.row("two"), Some(LiveFailure::TimedOut));
+    assert_eq!(rig.row("one"), Some(LiveFailure::AccessDisabled));
+    assert_eq!(before.len(), 1);
+    assert_eq!(rig.live.access_disabled(), before);
+}
+
+#[test]
+fn a_used_permission_cut_off_is_not_sent_again() {
+    for (names, handoff) in [
+        (&["one"][..], false),
+        (&["one"], true),
+        (&["one", "two"], false),
+    ] {
+        for aged in [false, true] {
+            let mut rig = Rig::new(names);
+            rig.open();
+            rig.settle();
+            if aged {
+                rig.live.age_asks(PAST_JOIN);
+            }
+            rig.shared.may_finish.store(1, Ordering::SeqCst);
+            rig.ask(Trigger::Key);
+            rig.until(|live, shared| {
+                shared.decided.load(Ordering::SeqCst) == 2
+                    && live.groups[0].profiles.len() == names.len()
+            });
+            let leader = rig.live.groups[0].profiles[0].0.clone();
+            if handoff {
+                rig.live.pause();
+                rig.live
+                    .resume(None, &rig.names, &rig.identities, SystemTime::now());
+            } else {
+                rig.live.stop_profile(&leader);
+            }
+            rig.shared.may_finish.store(usize::MAX, Ordering::SeqCst);
+            rig.settle();
+            rig.ask(Trigger::Key);
+            rig.settle();
+            let permitted = rig.permitted();
+            let count = permitted.iter().filter(|permitted| **permitted).count();
+            assert_eq!(count, 1, "{names:?} {handoff} {aged}");
+        }
+    }
+}

@@ -120,8 +120,12 @@ impl LiveUsage {
                 }
             }
         }
-        if !grouped && let Some(profile) = self.profiles.get_mut(name) {
-            profile.permitted |= permitted;
+        if !grouped
+            && permitted
+            && let Some(profile) = self.profiles.get_mut(name)
+            && profile.carried == Carried::Nothing
+        {
+            profile.carried = Carried::Grant;
         }
         true
     }
@@ -184,8 +188,12 @@ fn restore_failure(profile: &mut Profile, attempts: &[Attempt]) {
     let failure = attempts
         .iter()
         .filter(|attempt| Some(&attempt.account) == profile.account.as_ref() && attempt.held())
-        .find_map(|attempt| attempt.result.as_ref()?.as_ref().err().copied());
-    profile.state = failure.map(ResultState::Failed);
+        .find_map(|attempt| {
+            let failure = attempt.result.as_ref()?.as_ref().err().copied()?;
+            Some((failure, attempt.disabled_at))
+        });
+    profile.disabled_at = failure.and_then(|(_, disabled_at)| disabled_at);
+    profile.state = failure.map(|(failure, _)| ResultState::Failed(failure));
 }
 
 fn recently_asked(profile: &Profile, attempts: &[Attempt], by_user: bool, permitted: bool) -> bool {

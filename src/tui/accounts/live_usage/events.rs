@@ -81,22 +81,30 @@ impl LiveUsage {
                     } else {
                         Err(LiveFailure::NotAvailable)
                     };
-                    let identity = self.profiles.get(&name).and_then(|p| p.identity.clone());
-                    let disabled = self.attempts.iter().find(|a| {
-                        throttled
-                            && a.account == group.account
-                            && a.identity == identity
-                            && matches!(a.result, Some(Err(LiveFailure::AccessDisabled)))
-                    });
-                    let disabled_at = disabled.and_then(|a| a.disabled_at);
-                    let result = if disabled.is_some() {
-                        Err(LiveFailure::AccessDisabled)
-                    } else {
-                        result
+                    let disabled = self
+                        .attempts
+                        .iter()
+                        .find(|a| {
+                            throttled
+                                && a.account == group.account
+                                && matches!(a.result, Some(Err(LiveFailure::AccessDisabled)))
+                        })
+                        .map(|a| (a.source.clone(), a.identity.clone(), a.disabled_at));
+                    let (origin, identity, result, disabled_at) = match disabled {
+                        Some((origin, identity, disabled_at)) => (
+                            origin,
+                            identity,
+                            Err(LiveFailure::AccessDisabled),
+                            disabled_at,
+                        ),
+                        None => {
+                            let identity =
+                                self.profiles.get(&name).and_then(|p| p.identity.clone());
+                            let disabled_at =
+                                matches!(result, Err(LiveFailure::AccessDisabled)).then_some(now);
+                            (name.clone(), identity, result, disabled_at)
+                        }
                     };
-                    let disabled_at = disabled_at.or_else(|| {
-                        matches!(result, Err(LiveFailure::AccessDisabled)).then_some(now)
-                    });
                     if let Some(at) = group.started_at {
                         let earlier = self
                             .attempts
@@ -108,7 +116,7 @@ impl LiveUsage {
                         self.attempts.retain(|a| a.account != group.account);
                         self.attempts.push(Attempt {
                             request: group.request,
-                            source: name.clone(),
+                            source: origin,
                             account: group.account.clone(),
                             at,
                             due: at + PERIOD,
@@ -155,7 +163,7 @@ impl LiveUsage {
                             .filter(|p| p.version == version)
                     {
                         profile.previous = None;
-                        profile.permitted = false;
+                        profile.carried = Carried::Nothing;
                         profile.state = Some(match result {
                             Ok(found) if found == account => ResultState::Value(
                                 usage.clone(),
@@ -207,7 +215,7 @@ impl LiveUsage {
         else {
             return;
         };
-        let permitted = std::mem::take(&mut profile.permitted);
+        let carried = std::mem::take(&mut profile.carried);
         let account = match result {
             Ok(account) => account,
             Err(error) => {
@@ -220,11 +228,16 @@ impl LiveUsage {
                 return;
             }
         };
-        let permitted = permitted
-            && profile
-                .account
-                .as_ref()
-                .is_none_or(|known| *known == account);
+        let carried = if profile
+            .account
+            .as_ref()
+            .is_none_or(|known| *known == account)
+        {
+            carried
+        } else {
+            Carried::Nothing
+        };
+        let permitted = carried == Carried::Grant;
         if profile.account.as_ref() != Some(&account) {
             profile.previous = None;
         }
@@ -234,13 +247,11 @@ impl LiveUsage {
         let signed_in = profile.signed_in;
         if let Some(group) = self.groups.iter_mut().find(|g| g.account == account) {
             group.request = group.request.max(asked);
-            if permitted {
-                group.permission.grant();
-            }
+            group.permission.carry(carried);
             if !group.profiles.iter().any(|(existing, _)| existing == &name) {
                 group.profiles.push((name, version));
             }
-        } else if let Some(attempt) = self.attempts.iter().find(|a| {
+        } else if let Some(attempt) = self.attempts.iter_mut().find(|a| {
             a.account == account
                 && !(permitted && a.unasked)
                 && if asked == 0 {
@@ -251,7 +262,13 @@ impl LiveUsage {
                         && (a.request >= asked || a.at.elapsed() < ASK_JOIN)
                 }
         }) {
-            if let Some(result) = &attempt.result {
+            attempt.unasked &= carried != Carried::Used;
+            let origin = attempt
+                .identity
+                .clone()
+                .map(|id| (attempt.source.clone(), id));
+            let held = attempt.held();
+            if let Some(result) = attempt.result.clone() {
                 self.completed(
                     Group {
                         id: 0,
@@ -262,14 +279,11 @@ impl LiveUsage {
                         started_at: None,
                         permission: Default::default(),
                     },
-                    result.clone(),
+                    result,
                     now,
-                    attempt
-                        .identity
-                        .clone()
-                        .map(|id| (attempt.source.clone(), id)),
+                    origin,
                 );
-            } else if asked == 0 && attempt.held() {
+            } else if asked == 0 && held {
                 profile.previous = None;
                 profile.state = Some(ResultState::Failed(LiveFailure::CheckThrottled(None)));
             } else {
@@ -283,7 +297,7 @@ impl LiveUsage {
                 profiles: vec![(name, version)],
                 running: false,
                 started_at: None,
-                permission: granted(permitted),
+                permission: carrying(carried),
             });
         }
     }
@@ -424,7 +438,7 @@ impl LiveUsage {
         group.id = 0;
         group.running = false;
         group.started_at = None;
-        group.permission = granted(true);
+        group.permission = carrying(Carried::Grant);
         self.groups.push_front(group);
     }
 
@@ -455,6 +469,12 @@ impl LiveUsage {
         source: Option<(String, String)>,
     ) {
         let mut verifies = Vec::new();
+        let disabled_at = self
+            .attempts
+            .iter()
+            .find(|a| a.account == group.account)
+            .and_then(|a| a.disabled_at)
+            .unwrap_or(now);
         for (index, (name, version)) in group.profiles.into_iter().enumerate() {
             let held = self.paused || Some(name.as_str()) == self.blocked_profile.as_deref();
             let read_here = index == 0 && group.running;
@@ -475,6 +495,7 @@ impl LiveUsage {
                 None
             };
             profile.answered = Some(Instant::now());
+            profile.disabled_at = Some(disabled_at);
             match &result {
                 Err(error) => {
                     profile.previous = None;
@@ -594,10 +615,8 @@ impl LiveUsage {
     }
 }
 
-pub(super) fn granted(permitted: bool) -> Arc<Permission> {
+pub(super) fn carrying(carried: Carried) -> Arc<Permission> {
     let permission = Permission::default();
-    if permitted {
-        permission.grant();
-    }
+    permission.carry(carried);
     Arc::new(permission)
 }
