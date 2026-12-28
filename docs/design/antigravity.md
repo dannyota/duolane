@@ -310,10 +310,11 @@ Bounds for this interface are 50 simultaneous `agy` processes, 64 projects, 32
 retained tasks for each project, 64 KiB per prompt, 1 MiB per ACP/MCP frame, 256
 KiB of events per task, the turn limits below, 30 seconds for lifecycle calls,
 60 seconds for an approval, and five seconds of cancellation grace. Report a
-truncated event window and its next cursor when old events are dropped. DuoLane
-never reads Antigravity credentials. It inherits only launch variables needed
-for local execution and cached login. Use `agy acp --login` to sign in. Model
-availability, quota, and credit settings come from the Antigravity plan.
+truncated event window and its next cursor. DuoLane never reads Antigravity
+credentials; `agy acp --login` signs in. A process inherits only launch
+variables it needs. Each start looks up `agy` on the bridge's `PATH`, so
+upgrades need no restart. If none is found, the request fails as
+`agy executable not found in PATH`. The plan sets models, quota, and credits.
 
 Turns run without a deadline by default. `--turn-timeout-secs N` on
 `duolane agy serve` (or `DUOLANE_AGY_TURN_TIMEOUT_SECS`) sets the timeout for a

@@ -1,3 +1,4 @@
+use super::program::Program;
 use crate::agy::acp::{Client, Launch};
 use crate::agy::children::Children;
 use crate::process_group::probe::{LateMembers, WATCHDOG};
@@ -35,7 +36,7 @@ fn session() -> (tempfile::TempDir, Client) {
 fn start_refused(children: Children) {
     let (_dir, program, workspace) = sleeping_agy();
     let started = Client::start_shared(
-        &program,
+        &Program::Fixed(program),
         &workspace,
         Launch::Bypass,
         Arc::new(children),

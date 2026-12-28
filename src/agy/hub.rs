@@ -9,6 +9,7 @@ mod lifecycle;
 mod screen;
 use super::{
     acp::Launch,
+    program::Program,
     review_launch::ReviewLaunch,
     session::{Connection, Session, session_json, verify_turn},
     turn,
@@ -102,7 +103,7 @@ pub(super) struct State {
     pub(super) snapshots: VecDeque<(String, Value)>,
 }
 pub(super) struct Inner {
-    program: PathBuf,
+    program: Program,
     pub(super) cwd: PathBuf,
     workspace: std::fs::File,
     site: super::review_preflight::Site,
@@ -170,7 +171,7 @@ impl Hub {
     ) -> Result<Self> {
         let records = Arc::new(super::registry::RecordStore::default());
         Self::new_shared(
-            program,
+            Program::Fixed(program),
             workspace,
             records,
             Arc::new(std::sync::atomic::AtomicBool::new(interactive_permissions)),
@@ -185,7 +186,7 @@ impl Hub {
         )
     }
     pub(super) fn new_shared(
-        program: PathBuf,
+        program: Program,
         workspace: super::local::Workspace,
         records: Arc<super::registry::RecordStore>,
         interactive_permissions: Arc<std::sync::atomic::AtomicBool>,

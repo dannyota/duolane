@@ -1,6 +1,7 @@
 use super::{
     hub::{Activity, Hub, PendingPermission, Request},
     local::Workspace,
+    program::Program,
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
@@ -39,7 +40,7 @@ struct State {
     records_clock: Arc<AtomicU64>,
 }
 struct Inner {
-    program: PathBuf,
+    program: Program,
     review: bool,
     review_home: Option<PathBuf>,
     limits: super::limits::Limits,
@@ -89,7 +90,7 @@ impl Bridge {
     #[cfg(test)]
     pub(crate) fn new(program: PathBuf, review: bool, interactive: bool) -> Self {
         Self::with_limits(
-            program,
+            Program::Fixed(program),
             review,
             interactive,
             super::limits::Limits::default(),
@@ -103,7 +104,7 @@ impl Bridge {
         home: Option<PathBuf>,
     ) -> Self {
         Self::with_home(
-            program,
+            Program::Fixed(program),
             review,
             interactive,
             super::limits::Limits::default(),
@@ -111,7 +112,7 @@ impl Bridge {
         )
     }
     pub(super) fn with_limits(
-        program: PathBuf,
+        program: Program,
         review: bool,
         interactive: bool,
         limits: super::limits::Limits,
@@ -125,7 +126,7 @@ impl Bridge {
         )
     }
     fn with_home(
-        program: PathBuf,
+        program: Program,
         review: bool,
         interactive: bool,
         limits: super::limits::Limits,
@@ -390,7 +391,7 @@ impl Bridge {
         }
         CancelOutcome::NotFound
     }
-    pub(crate) fn program(&self) -> &Path {
+    pub(super) fn program(&self) -> &Program {
         &self.inner.program
     }
     pub(crate) fn children(&self) -> Arc<super::children::Children> {

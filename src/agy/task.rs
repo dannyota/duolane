@@ -149,7 +149,7 @@ impl Task {
     }
     pub(super) fn safe_error(error: &anyhow::Error) -> String {
         let detail = error.to_string();
-        if super::review_preflight::is_fixed_error(&detail) {
+        if detail == super::program::NOT_FOUND || super::review_preflight::is_fixed_error(&detail) {
             return detail;
         }
         match detail.as_str() {

@@ -12,6 +12,9 @@ mod mcp;
 mod notify;
 pub(crate) mod permissions;
 mod printable;
+mod program;
+#[cfg(test)]
+mod program_tests;
 pub(crate) mod quota;
 mod registry;
 mod review_launch;

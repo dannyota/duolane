@@ -628,7 +628,7 @@ async fn invalid_effort_is_rejected_as_invalid_request() {
 async fn timeout_refusal_comes_from_hub_before_session_lookup() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new_shared(
-        "/unused".into(),
+        super::super::program::Program::Fixed("/unused".into()),
         super::super::local::Workspace::resolve(dir.path()).unwrap(),
         Arc::new(super::super::registry::RecordStore::default()),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),

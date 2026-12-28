@@ -1,4 +1,5 @@
 use super::{
+    program::{NOT_FOUND, Program, StartError},
     review_launch::ReviewLaunch,
     review_tracker::{Answer, ReviewTracker, Violation},
     wire,
@@ -12,7 +13,6 @@ use serde_json::{Value, json};
 use std::{
     fs::File,
     os::unix::process::CommandExt as _,
-    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -137,9 +137,9 @@ pub(crate) fn apply_child_env(command: &mut Command) {
 
 impl Client {
     #[cfg(test)]
-    pub(super) fn start(program: &Path, cwd: &File, review: bool) -> Result<Self> {
+    pub(super) fn start(program: &std::path::Path, cwd: &File, review: bool) -> Result<Self> {
         Self::start_shared(
-            program,
+            &Program::Fixed(program.to_owned()),
             cwd,
             Launch::normal(review),
             std::sync::Arc::new(super::children::Children::new()),
@@ -147,38 +147,42 @@ impl Client {
         )
     }
     pub(super) fn start_shared(
-        program: &Path,
+        program: &Program,
         cwd: &File,
         launch: Launch,
         children: std::sync::Arc<super::children::Children>,
         permit: Option<std::sync::Arc<super::children::ProcessPermit>>,
     ) -> Result<Self> {
-        if !program.is_absolute() {
-            bail!("agy program path must be absolute");
-        }
         let cwd = cwd
             .try_clone()
             .map_err(|_| anyhow!("workspace unavailable"))?;
-        let mut command = Command::new(program);
-        unsafe {
-            command.pre_exec(move || rustix::process::fchdir(&cwd).map_err(Into::into));
-        }
-        apply_child_env(&mut command);
         let arguments = launch.arguments()?;
-        if let Launch::Review(review) = &launch {
-            command.env("HOME", review.home()?);
-        }
-        command
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Launch::Review(review) = &launch {
-            review.verify()?;
-        }
-        let mut group = children
-            .spawn(&mut command)
-            .map_err(|_| anyhow!("failed to start agy"))?;
+        let home = match &launch {
+            Launch::Review(review) => {
+                review.verify()?;
+                Some(review.home()?.to_owned())
+            }
+            _ => None,
+        };
+        let mut group = program
+            .start(&children, |command| {
+                unsafe {
+                    command.pre_exec(move || rustix::process::fchdir(&cwd).map_err(Into::into));
+                }
+                apply_child_env(command);
+                if let Some(home) = home {
+                    command.env("HOME", home);
+                }
+                command
+                    .args(arguments)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+            })
+            .map_err(|error| match error {
+                StartError::NotFound => anyhow!(NOT_FOUND),
+                StartError::Failed => anyhow!("failed to start agy"),
+            })?;
         let stdin = group
             .stdin()
             .ok_or_else(|| anyhow!("agy stdin unavailable"))?;
